@@ -44,7 +44,21 @@ const Content = Schema.Union([
       }),
       Schema.Struct({ type: Schema.Literal("thinking"), thinking: Schema.String }),
       Schema.Struct({ type: Schema.Literal("image_url"), image_url: Schema.Struct({ url: Schema.String }) }),
-      Schema.Struct({ type: Schema.Literal("artifact"), artifact: Schema.Struct({ artifact_type: Schema.String }) }),
+      Schema.Struct({
+        type: Schema.Literal("artifact"),
+        artifact: Schema.Union([
+          Schema.Struct({
+            artifact_type: Schema.Literal("automation_execution"),
+            automation_id: Schema.String,
+            execution_id: Schema.String,
+          }),
+          Schema.Struct({
+            artifact_type: Schema.Literal("automation_schedule"),
+            automation_id: Schema.String,
+            schedule_id: Schema.String,
+          }),
+        ]),
+      }),
     ]),
   ),
 ])
@@ -287,7 +301,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   }
   const ids = new Set(previous?.calls ?? input.sent)
   const pending: { id: string; name: string }[] = []
-  let omitted: "document" | "image_url" | "artifact" | "thinking" | undefined
+  const labels = { document: "a document", image_url: "an image", artifact: "an artifact", thinking: "content" }
+  let omitted: keyof typeof labels | undefined
   for (const message of reply.messages) {
     if (message.tool_call_id) continue
     const content =
@@ -327,12 +342,15 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   }
   if (!events.length) {
     // An undisplayable completion still acknowledges the input. Use the normal checked save below.
-    if (raw !== "COMPLETE" || !omitted || (previous && previous.pending.length !== input.sent.size))
+    const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
+    const empty = reply.messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
+    if (!stopped || (!omitted && !empty) || (previous && previous.pending.length !== input.sent.size))
       return yield* failed("North returned no supported assistant answer or pending local call.")
-    const item = { document: "a document", image_url: "an image", artifact: "an artifact", thinking: "content" }[
+    text(
       omitted
-    ]
-    text(`[North returned ${item} that OpenDiligence can't display.]`)
+        ? `[North returned ${labels[omitted]} that OpenDiligence can't display.]`
+        : "[North completed the request without a displayable answer.]",
+    )
   } else if (omitted && omitted !== "thinking") text("\n[Unsupported North content omitted.]")
   if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
   const inputTokens = reply.usage?.tokens?.input_tokens ?? undefined

@@ -600,6 +600,9 @@ it.effect(
         { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
         { messages: [{ content: [{ type: "document" }] }] },
         { messages: [{ content: [{ type: "document", document: {} }] }] },
+        { messages: [{ content: [{ type: "artifact", artifact: { artifact_type: "automation_execution" } }] }] },
+        { messages: [{ content: null, tool_calls: [remote] }, returned] },
+        { messages: documentOnly, finish_reason: "TOOL_CALL" },
         { messages: documentOnly, finish_reason: undefined },
         { messages: [] },
         { messages: [{ tool_calls: [{ ...calls[0], function: { name: "unavailable" } }] }] },
@@ -613,9 +616,12 @@ it.effect(
     }),
 )
 
-for (const [kind, messages, first] of [
+for (const [kind, messages, first, finish_reason = "COMPLETE"] of [
   ["document", documentOnly, false],
   ["document", documentOnly, true],
+  ["document", documentOnly, false, "STOP_SEQUENCE"],
+  ["null", [{ content: null }], false],
+  ["empty", [{ content: "" }], false],
   ["image", [{ content: [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }] }], false],
   [
     "artifact",
@@ -633,46 +639,49 @@ for (const [kind, messages, first] of [
   ],
   ["thinking", [{ content: [{ type: "thinking", thinking: "undisclosed" }] }], false],
 ] as const) {
-  sessionTest.effect(`${kind}-only completion on a ${first ? "new" : "bound"} North chat permits a follow-up`, () =>
-    Effect.gen(function* () {
-      const model = yield* language()
-      const database = yield* Database.Service
-      const session = primary(database.db)
-      const conversation_id = first ? "new" : "bound"
-      const reply = { ...answer, conversation_id }
-      const log = recording(
-        ...(first ? [] : [Response.json(reply)]),
-        Response.json({ ...reply, messages }),
-        Response.json(reply),
-      )
-      const run = (...ids: string[]) =>
-        ai
-          .generate({
-            model,
-            messages: ids.map((id) => Message.make({ id, role: "user", content: id })),
-            tools: [double],
-          })
-          .pipe(
-            Effect.provide(AI.layer),
-            Effect.provide(log.http),
-            Effect.provideService(NorthConversation.Current, session),
-          )
-      const history = first ? [] : ["opening"]
-      if (!first) yield* run(...history)
-      const completed = yield* run(...history, kind).pipe(Effect.result)
-      const follow = yield* run(...history, kind, "follow-up")
-      expect(log.sent).toHaveLength(first ? 2 : 3)
-      expect(yield* Effect.promise(() => log.sent.at(-1)!.json())).toMatchObject({
-        conversation: { id: conversation_id },
-        messages: [{ role: "user", content: "follow-up" }],
-      })
-      expect(Message.text(follow.message)).toBe("hello")
-      const notice = yield* Effect.fromResult(completed)
-      expect(Message.text(notice.message)).toMatch(kind === "document" ? /document.*display/i : /display/i)
-      expect(Message.text(notice.message)).not.toMatch(/undisclosed|example\.invalid/)
-      expect(Message.toolCalls(notice.message)).toEqual([])
-      expect(notice.finish.reason).toBe("stop")
-    }),
+  sessionTest.effect(
+    `${kind}-only ${finish_reason} on a ${first ? "new" : "bound"} North chat permits a follow-up`,
+    () =>
+      Effect.gen(function* () {
+        const model = yield* language()
+        const database = yield* Database.Service
+        const session = primary(database.db)
+        const conversation_id = first ? "new" : "bound"
+        const reply = { ...answer, conversation_id }
+        const log = recording(
+          ...(first ? [] : [Response.json(reply)]),
+          Response.json({ ...reply, messages, finish_reason }),
+          Response.json(reply),
+        )
+        const run = (...ids: string[]) =>
+          ai
+            .generate({
+              model,
+              messages: ids.map((id) => Message.make({ id, role: "user", content: id })),
+              tools: [double],
+              stop: finish_reason === "STOP_SEQUENCE" ? ["delimiter"] : undefined,
+            })
+            .pipe(
+              Effect.provide(AI.layer),
+              Effect.provide(log.http),
+              Effect.provideService(NorthConversation.Current, session),
+            )
+        const history = first ? [] : ["opening"]
+        if (!first) yield* run(...history)
+        const completed = yield* run(...history, kind).pipe(Effect.result)
+        const follow = yield* run(...history, kind, "follow-up")
+        expect(log.sent).toHaveLength(first ? 2 : 3)
+        expect(yield* Effect.promise(() => log.sent.at(-1)!.json())).toMatchObject({
+          conversation: { id: conversation_id },
+          messages: [{ role: "user", content: "follow-up" }],
+        })
+        expect(Message.text(follow.message)).toBe("hello")
+        const notice = yield* Effect.fromResult(completed)
+        expect(Message.text(notice.message)).toMatch(kind === "document" ? /document.*display/i : /display/i)
+        expect(Message.text(notice.message)).not.toMatch(/undisclosed|example\.invalid/)
+        expect(Message.toolCalls(notice.message)).toEqual([])
+        expect(notice.finish.reason).toBe("stop")
+      }),
   )
 }
 
