@@ -1,6 +1,7 @@
 export * as SessionExecution from "./execution.js"
 
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Stream } from "effect"
+import { NorthConversation } from "../diligence/north-conversation.js"
 import { Installation } from "../diligence/installation.js"
 import { Credential } from "@opencode/schema/credential"
 import { Diligence } from "../diligence/scope.js"
@@ -71,11 +72,13 @@ export interface Interface {
 /** Routes execution from a Session ID to its selected instance's runner. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionExecution") {}
 
-type InterruptReason = "user" | "shutdown"
+type InterruptReason = "user" | "shutdown" | "stop"
+const reasonForSession = (reason?: InterruptReason) => (reason === "stop" ? "user" : reason)
 
 export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?: InterruptReason) {
   if (Exit.isSuccess(exit)) return { type: "succeeded" as const }
-  if (Cause.hasInterrupts(exit.cause)) return { type: "interrupted" as const, reason: reason ?? "shutdown" }
+  if (Cause.hasInterrupts(exit.cause))
+    return { type: "interrupted" as const, reason: reasonForSession(reason) ?? "shutdown" }
   return { type: "failed" as const, error: toSessionError(Cause.squash(exit.cause)) }
 }
 
@@ -177,11 +180,12 @@ export const layer = Layer.effect(
             sessionID,
             at,
             promotable,
-            interruption: () => interruption(sessionID),
+            interruption: () => reasonForSession(interruption(sessionID)),
             stopReason: (reason) => stop(sessionID, reason),
           }),
         )
       }).pipe(
+        Effect.provideService(NorthConversation.Stopping, () => interruption(sessionID) === "stop"),
         Effect.provideServiceEffect(CodeModeJob.Current, background),
         instances.provide(session),
         Effect.tapCause((cause) =>
@@ -294,7 +298,8 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
-          const interrupted = yield* stop(sessionID, "user")
+          // Rune Stop resumes steering. Scope changes, declines and shutdown cannot authorize a new thread.
+          const interrupted = yield* stop(sessionID, options?.resume ? "stop" : "user")
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never

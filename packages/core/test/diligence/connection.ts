@@ -260,12 +260,18 @@ it.live("sidecar connection: " + scenario, () =>
         const retry = yield* ask(sibling.id, "Retry once", corrected.id)
         expect(retry.extra).toHaveLength(1)
         expect(messages(retry.extra[0], corrected.id)).toEqual(retry.input)
+        const crash = yield* sessions.create({ location, model, title: "Legacy unresolved request" })
+        yield* kv.set("crash", crash.id)
+        yield* kv.set("north.session." + crash.id, { attempt: "legacy", previous: null })
         yield* kv.set("uncertain", branch.id)
         const attempts = turns.length
         yield* sessions.prompt({ sessionID: branch.id, text: "Lost reply", resume: false })
         expect((yield* sessions.resume(branch.id).pipe(Effect.result))._tag).toBe("Failure")
         expect(turns).toHaveLength(attempts + 1)
         expect(messages(turns[attempts], fork.id)).toEqual([{ role: "user", content: "Lost reply" }])
+        const afterLoss = yield* sessions.fork({ sessionID: branch.id })
+        const recoveredFork = yield* ask(afterLoss.id, "Independent question", undefined, true)
+        expect(recoveredFork.input.map((m) => m.content)).not.toContain("Lost reply")
         const read = yield* ask(lead.id, "Read pair", original)
         expect(read.extra).toHaveLength(1)
         expect(messages(read.extra[0], original)).toEqual([
@@ -308,34 +314,129 @@ it.live("sidecar connection: " + scenario, () =>
         const rejected = yield* reject(other.id)
         yield* sessions.revert.stage({ sessionID: other.id, messageID: rejected.prompt.id, files: false })
         yield* ask(other.id, "Corrected question", denied.id)
+        const stop = Effect.fnUntraced(function* (sessionID: Session.ID, text: string, queue = false, results = false) {
+          const held = Promise.withResolvers<void>()
+          const before = turns.length
+          const target = before + (results ? 2 : 1)
+          onReply = () => (turns.length === target ? held.promise : Promise.resolve())
+          const prompt = yield* sessions.prompt({ sessionID, text })
+          yield* eventually(
+            Effect.sync(() => turns.length),
+            (n) => n === target,
+          )
+          // Protect forks during an uncertain write without embedding the prior binding.
+          expect(Object.keys((yield* kv.get("north.session." + sessionID))!).sort()).toEqual([
+            "attempt",
+            "owner",
+            "skipped",
+          ])
+          if (queue) yield* sessions.prompt({ sessionID, text: "Already queued", delivery: "queue", resume: false })
+          expect(yield* sessions.interrupt(sessionID, { resume: true })).toBeTrue()
+          yield* sessions.wait(sessionID)
+          onReply = undefined
+          expect(turns).toHaveLength(target)
+          return { prompt, release: held.resolve, turn: turns[target - 1] }
+        })
         // Rune takes an unanswered prompt back into the composer after Stop.
-        const held = Promise.withResolvers<void>()
-        onReply = () => held.promise
-        const stopped = yield* sessions.prompt({ sessionID: other.id, text: "Stop during send" })
-        yield* eventually(
-          Effect.sync(() => turns.at(-1)?.messages.at(-1)?.content),
-          (text) => text === "Stop during send",
-        )
-        // The durable claim must block replay without copying the conversation.
-        expect(JSON.stringify(yield* kv.get("north.session." + other.id))).not.toContain(denied.id)
-        expect(yield* sessions.interrupt(other.id, { resume: true })).toBeTrue()
-        yield* sessions.wait(other.id)
-        held.resolve()
-        onReply = undefined
-        yield* sessions.revert.stage({ sessionID: other.id, messageID: stopped.id, files: false })
+        const stopped = yield* stop(other.id, "Stop during send")
+        messages(stopped.turn, denied.id)
+        stopped.release()
+        yield* sessions.revert.stage({ sessionID: other.id, messageID: stopped.prompt.id, files: false })
         yield* sessions.revert.commit(other.id)
         yield* kv.set("stopped", other.id)
+        const fresh = yield* sessions.create({ location, model, title: "Interrupted first request" })
+        const first = yield* stop(fresh.id, "Read pair")
+        const edited = yield* ask(fresh.id, "Edited first")
+        first.release() // A late TOOL_CALL cannot run or replace the new binding.
+        yield* ask(fresh.id, "After late reply", edited.id)
+        expect(
+          (yield* sessions.context(fresh.id)).some(
+            (m) => m.type === "assistant" && m.content.some((p) => p.type === "tool"),
+          ),
+        ).toBeFalse()
+        const interrupted = yield* stop(fresh.id, "Unanswered", true)
+        messages(interrupted.turn, edited.id)
+        interrupted.release()
+        const count = turns.length
+        yield* sessions.resume(fresh.id).pipe(Effect.result)
+        expect(turns).toHaveLength(count)
+        const different = yield* sessions.prompt({ sessionID: fresh.id, text: "Different question", resume: false })
+        yield* sessions.resume(fresh.id)
+        expect(
+          messages(turns[count])
+            .filter((m) => m.role === "user")
+            .map((m) => m.content),
+        ).toEqual(["Edited first", "After late reply", "Different question"])
+        // Neither a native fork nor a later edit may bring an interrupted prompt back.
+        const copy = yield* sessions.fork({ sessionID: fresh.id })
+        yield* sessions.prompt({ sessionID: copy.id, text: "Copy", resume: false })
+        yield* sessions.resume(copy.id)
+        const copied = messages(turns.at(-1)!)
+        expect(copied.map((m) => m.content)).not.toContain("Unanswered")
+        expect(copied.map((m) => m.content)).toContain("Different question")
+        yield* sessions.revert.stage({ sessionID: fresh.id, messageID: different.id, files: false })
+        yield* sessions.prompt({ sessionID: fresh.id, text: "Revision", resume: false })
+        yield* sessions.resume(fresh.id)
+        expect(messages(turns.at(-1)!).map((m) => m.content)).not.toContain("Unanswered")
+        const beforeSummary = yield* stop(fresh.id, "Omit from summary")
+        beforeSummary.release()
+        yield* sessions.compact({ sessionID: fresh.id })
+        yield* sessions.wait(fresh.id)
+        expect(turns.at(-1)!.tools).toEqual([])
+        expect(JSON.stringify(turns.at(-1)!.messages)).not.toContain("Omit from summary")
+        yield* sessions.prompt({ sessionID: fresh.id, text: "Parked until recovery", delivery: "queue", resume: false })
+        const failedCreate = yield* reject(fresh.id)
+        const checkpoint = messages(failedCreate.turn)[0]
+        expect(checkpoint.content).toContain("Atlas checkpoint")
+        const after422 = turns.length
+        yield* sessions.resume(fresh.id).pipe(Effect.result)
+        expect(turns).toHaveLength(after422)
+        yield* sessions.prompt({ sessionID: fresh.id, text: "After summary", resume: false })
+        yield* sessions.resume(fresh.id)
+        expect(messages(turns.at(-1)!)).toEqual([checkpoint, { role: "user", content: "After summary" }])
+        expect(checkpoint.content).not.toContain("Omit from summary")
+        // Stop during submission of completed local results. Don't rerun the reads.
+        const toolSession = yield* sessions.create({ location, model, title: "Tool history" })
+        const toolStop = yield* stop(toolSession.id, "Read pair", true, true)
+        toolStop.release()
+        const written = toolStop.turn.messages.filter((m) => m.role === "tool")
+        expect(written).toHaveLength(2)
+        expect(yield* sessions.inbox(toolSession.id)).toHaveLength(1)
+        const resumeAt = turns.length
+        yield* sessions.prompt({ sessionID: toolSession.id, text: "After results", resume: false })
+        yield* sessions.resume(toolSession.id)
+        const replacement = messages(turns[resumeAt])
+        expect(replacement.filter((m) => m.role === "tool")).toEqual(written)
+        expect(replacement.at(-1)?.content).toBe("After results")
+        // The native queue may run normally only after the explicit replacement.
+        expect(messages(turns[resumeAt + 1], scenario + "-" + (resumeAt + 1))).toEqual([
+          { role: "user", content: "Already queued" },
+        ])
         // Both replies lack text. The next question runs in a new Core process.
         yield* steerDuring(lead.id, "Image only", "Document only")
       } else {
         // A restarted runner must not replay a write whose response was lost.
         const uncertain = Session.ID.make(String(yield* kv.get("uncertain")))
         expect((yield* sessions.resume(uncertain).pipe(Effect.result))._tag).toBe("Failure")
+        const crash = Session.ID.make(String(yield* kv.get("crash")))
+        yield* sessions.prompt({ sessionID: crash, text: "After crash", resume: false })
+        expect((yield* sessions.resume(crash).pipe(Effect.result))._tag).toBe("Failure")
         const stopped = Session.ID.make(String(yield* kv.get("stopped")))
         yield* sessions.prompt({ sessionID: stopped, text: "Edited after Stop", resume: false })
-        const result = yield* sessions.resume(stopped).pipe(Effect.result)
         expect(turns).toHaveLength(0)
-        expect(result._tag).toBe("Failure")
+        yield* sessions.resume(stopped)
+        const recovered = messages(turns[0])
+        expect(recovered.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+          "Read pair",
+          "Return to first",
+          "Corrected question",
+          "Edited after Stop",
+        ])
+        const results = recovered.filter((m) => m.role === "tool")
+        expect(results.map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
+        expect(results[0].content).toContain("First selection")
+        expect(results[1].content).not.toContain("Second selection")
+        yield* ask(stopped, "Recovered follow-up", "north-restored-1")
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const restored = yield* steerDuring(id, "Same words", "Steer after restart")
         expect(restored.model).toBe("second-chat")
@@ -374,6 +475,8 @@ it.live("sidecar connection: " + scenario, () =>
         const current = yield* ask(fresh.id, "New Atlas")
         expect(current.turn.tools.map((t) => t.function.name)).toEqual(["question"])
         yield* ask(fresh.id, "Fresh follow-up", current.id)
+        const beforeAuto = yield* reject(beacon.id)
+        messages(beforeAuto.turn, parallel.id)
         yield* ask(beacon.id, "Beacon follow-up", parallel.id)
         // This input is admitted just before automatic compaction replaces the local transcript.
         yield* sessions.prompt({ sessionID: beacon.id, text: "After auto compaction", resume: false })
@@ -383,10 +486,11 @@ it.live("sidecar connection: " + scenario, () =>
         )
         const checkpoint = turns.at(-2)!
         expect(checkpoint.tools).toEqual([])
+        expect(JSON.stringify(checkpoint.messages)).not.toContain("Switch rejected")
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 25 : 14)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 41 : 17)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -797,8 +901,8 @@ const turns: NorthRequest[] = []
 async function chat(req: Request) {
   const body: NorthRequest = JSON.parse(await req.text())
   turns.push(body)
-  await onReply?.()
   const conversation_id = body.conversation?.id ?? scenario + "-" + turns.length
+  await onReply?.()
   if (body.conversation && !threads.has(conversation_id)) return new Response(null, { status: 404 })
   threads.add(conversation_id)
   const text = body.messages.at(-1)?.content

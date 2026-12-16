@@ -5,6 +5,7 @@ import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { isRecord } from "@opencode/util/record"
+import { NorthConversation } from "../diligence/north-conversation.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { MessageDecodeError } from "./error.js"
@@ -275,7 +276,13 @@ const messageEntries = Effect.fnUntraced(function* (
   const start = decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
     return yield* messageEntries(db, sessionID, boundary, compaction.seq)
-  const entries = compaction ? yield* withRecentText(db, sessionID, decoded) : decoded
+  // Apply the same omissions to normal context, manual/automatic summaries
+  // and their verbatim tails. The visible Session transcript stays intact.
+  const omit =
+    typeof boundary === "object" && boundary.ref.providerID === "cohere-north"
+      ? yield* NorthConversation.exclusions(db, sessionID)
+      : undefined
+  const entries = compaction ? yield* withRecentText(db, sessionID, decoded, omit) : decoded
   // Re-expansion may cross a native checkpoint whose completion already advanced the instruction
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
@@ -286,6 +293,7 @@ const messageEntries = Effect.fnUntraced(function* (
   // Skipped native checkpoints are not textual summaries. Their original transcript remains available.
   return entries.filter(
     (entry) =>
+      !omit?.skipped?.includes(entry.message.id) &&
       !(entry.message.type === "system" && native && entry.seq < native.seq) &&
       !(entry.message.type === "system" && entry.message.metadata?.notice === "instructions" && entry.seq < epoch) &&
       replayable(entry.message, boundary),
@@ -301,6 +309,7 @@ const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   entries: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
+  omit?: NorthConversation.Exclusions,
 ) {
   const first = entries[0]
   const compaction = first?.message
@@ -328,7 +337,10 @@ const withRecentText = Effect.fnUntraced(function* (
     .all()
     .pipe(Effect.orDie)
   // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
+  const retained = omit
+    ? rows.filter((row) => !omit.skipped?.includes(row.id) && !omit.stopped?.includes(row.id))
+    : rows
+  const kept = yield* Effect.forEach(yield* withParts(db, retained), decodeStoredRow, { concurrency: 1 })
   const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })

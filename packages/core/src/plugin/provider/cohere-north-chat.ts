@@ -218,6 +218,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   const thread = session && (yield* NorthConversation.open(session, baseURL))
   const previous = thread?.previous
   const input = yield* history(request, previous, thread?.skipped)
+  if (thread?.stopped && !input.attempted.some((id) => thread.stopped?.includes(id)))
+    return yield* invalid("Submit a new question to continue after Stop.")
   const body = {
     stream: false,
     ...(previous?.id ? { conversation: { id: previous.id } } : { visibility: "hidden" }),
@@ -232,7 +234,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     seed: request.seed,
     stop_sequences: request.stop,
   }
-  if (thread) yield* thread.start
+  const attempt = thread && (yield* thread.start(input.attempted))
+  const interrupted = Effect.onInterrupt(() => attempt?.interrupt ?? Effect.void)
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(context.apiKey),
     HttpClientRequest.bodyJsonUnsafe(body),
@@ -278,13 +281,15 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
       return new AIError({ reason: new AIError.InvalidRequest({ http, message }) })
     }),
     Effect.tapError((error) => {
-      if (!thread || !error.status || error.status < 400) return Effect.void
-      return thread.rejected(input.attempted, error.isRetryable)
+      if (!attempt || !error.status || error.status < 400) return Effect.void
+      return attempt.rejected(error.isRetryable)
     }),
+    interrupted,
   )
   if (response.status !== 200) return yield* failed("North Chat returned an unexpected status.")
   const reply = yield* HttpClientResponse.schemaBodyJson(Reply)(response).pipe(
     Effect.mapError(() => failed("Invalid North Chat response.")),
+    interrupted,
   )
   const raw = reply.finish_reason
   if (reply.error || reply.messages.some((m) => m.error)) return yield* failed("North Chat reported an error.")
@@ -309,7 +314,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
       return yield* failed("Invalid or duplicate North tool result.")
     results.add(message.tool_call_id)
   }
-  const ids = new Set(previous?.calls ?? input.sent)
+  const ids = new Set([...(thread?.calls ?? []), ...input.sent])
   const pending: { id: string; name: string }[] = []
   const labels = { document: "a document", image_url: "an image", artifact: "an artifact", thinking: "content" }
   let omitted: keyof typeof labels | undefined
@@ -384,7 +389,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
         : undefined,
     }),
   )
-  if (thread) yield* thread.save({ id: reply.conversation_id, inputs: input.inputs, calls: [...ids], pending })
+  if (attempt) yield* attempt.save({ id: reply.conversation_id, inputs: input.inputs, calls: [...ids], pending })
   return events
 })
 

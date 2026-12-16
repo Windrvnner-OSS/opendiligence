@@ -468,7 +468,9 @@ const layer = Layer.effect(
             // The Session is about to go idle, which leaves the background summary time to finish.
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                (loaded.model.ref.providerID === "cohere-north"
+                  ? SessionHistory.load(db, sessionID, loaded.model)
+                  : store.context(sessionID)).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
                 { idle: outcome.cache },
               )
             return outcome.needsContinuation

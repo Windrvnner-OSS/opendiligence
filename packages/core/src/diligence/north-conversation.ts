@@ -2,11 +2,10 @@ export * as NorthConversation from "./north-conversation.js"
 
 import { AIError } from "@opencode/ai/effect"
 import type { Session } from "@opencode/schema/session"
-import { and, asc, eq, gt, lt, ne } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, lt, ne } from "drizzle-orm"
 import { Context, Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import { KVTable } from "../kv/sql.js"
-import { SessionHistory } from "../session/history.js"
 import { SessionMessage } from "../session/message.js"
 import { SessionMessageTable } from "../session/sql.js"
 import { Diligence } from "./scope.js"
@@ -22,14 +21,25 @@ export const Current = Context.Reference<Binding | undefined>("opendiligence/Nor
   defaultValue: () => undefined,
 })
 
+export const Stopping = Context.Reference<() => boolean>("opendiligence/NorthStopping", {
+  defaultValue: () => () => false,
+})
+
 const keyFor = (sessionID: Session.ID) => "north.session." + sessionID
 const ids = Schema.Array(Schema.String)
-const State = Schema.Struct({
+const Exclusions = Schema.Struct({
   owner: Schema.String,
+  skipped: Schema.optional(ids),
+  // Present only after explicit Stop. Lists prompts submitted since that interruption.
+  stopped: Schema.optional(ids),
+  rejected: Schema.optional(ids),
+})
+export type Exclusions = typeof Exclusions.Type
+const readExclusions = Schema.decodeUnknownOption(Exclusions)
+const State = Schema.Struct({
+  ...Exclusions.fields,
   id: Schema.NullOr(Schema.NonEmptyString),
   inputs: ids,
-  skipped: Schema.optional(ids),
-  rejected: Schema.optional(ids),
   calls: ids,
   pending: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
 })
@@ -50,11 +60,57 @@ const get = Effect.fnUntraced(function* (db: Binding["db"], sessionID: Session.I
   return { key, row, saved: row && Option.getOrUndefined(decode(row.value)) }
 })
 
+const unbound = (owner: string, skipped: readonly string[]): State => ({
+  owner,
+  id: null,
+  inputs: [],
+  skipped,
+  calls: [],
+  pending: [],
+})
+
+// Keep excluded questions out of summaries as well as the Chat request.
+export const exclusions = (db: Binding["db"], sessionID: Session.ID) =>
+  get(db, sessionID).pipe(
+    Effect.map(({ saved, row }) => saved ?? (row && Option.getOrUndefined(readExclusions(row.value)))),
+  )
+
+// The projector maps only excluded IDs when copying settled messages into a fork.
+export const inherit = (db: Binding["db"], sessionID: Session.ID, owner: string, skipped: string[]) =>
+  db
+    .insert(KVTable)
+    .values({ key: keyFor(sessionID), value: unbound(owner, skipped) })
+    .run()
+    .pipe(Effect.orDie)
+
+// Only fresh user submissions can restart a stopped chat. Ignore earlier work
+// delivered while waiting, without discarding anything still parked in the queue.
+export const inbox = Effect.fn("NorthConversation.inbox")(function* (
+  db: Binding["db"],
+  sessionID: Session.ID,
+  id: string,
+  event: "submitted" | "delivered",
+) {
+  const { key, row, saved } = yield* get(db, sessionID)
+  if (!row || !saved?.stopped || saved.stopped.includes(id)) return
+  const value =
+    event === "submitted"
+      ? { ...saved, stopped: [...saved.stopped, id] }
+      : { ...saved, skipped: [...(saved.skipped ?? []), id] }
+  yield* db
+    .update(KVTable)
+    .set({ value })
+    .where(and(eq(KVTable.key, key), eq(KVTable.value, row.value)))
+    .run()
+    .pipe(Effect.orDie)
+})
+
 // Rune also commits a rewind when Stop returns an unanswered prompt to the composer.
 // Keep an uncertain send locked. Only replace a thread if the rewind removed acknowledged input.
 export const rewind = Effect.fn("NorthConversation.rewind")(function* (db: Binding["db"], sessionID: Session.ID) {
-  const { saved } = yield* get(db, sessionID)
-  const last = saved?.inputs.at(-1)
+  const { key, saved } = yield* get(db, sessionID)
+  if (!saved) return
+  const last = saved.inputs.at(-1)
   if (!last) return
   const table = SessionMessageTable
   const retained = yield* db
@@ -63,7 +119,15 @@ export const rewind = Effect.fn("NorthConversation.rewind")(function* (db: Bindi
     .where(and(eq(table.session_id, sessionID), eq(table.id, SessionMessage.ID.make(last))))
     .get()
     .pipe(Effect.orDie)
-  if (!retained) yield* release(db, sessionID)
+  if (retained) return
+  const skipped = [...(saved.skipped ?? []), ...(saved.rejected ?? [])]
+  if (!skipped.length) return yield* release(db, sessionID)
+  yield* db
+    .update(KVTable)
+    .set({ value: unbound(saved.owner, skipped) })
+    .where(eq(KVTable.key, key))
+    .run()
+    .pipe(Effect.orDie)
 })
 
 // Auto-compaction can happen between delivery (including tool completion) and the
@@ -77,7 +141,8 @@ export const afterCompaction = Effect.fn("NorthConversation.afterCompaction")(fu
   if (checkpoint?.type !== "compaction") return messages
   const { saved } = yield* get(db, sessionID)
   const last = saved?.inputs.at(-1)
-  if (!last) return messages
+  const fresh = saved?.stopped?.map((id) => SessionMessage.ID.make(id))
+  if (!last && !fresh?.length) return messages
   const table = SessionMessageTable
   const seq = (id: string) =>
     db
@@ -90,7 +155,7 @@ export const afterCompaction = Effect.fn("NorthConversation.afterCompaction")(fu
     .where(
       and(
         eq(table.session_id, sessionID),
-        gt(table.seq, seq(last)),
+        last ? gt(table.seq, seq(last)) : inArray(table.id, fresh ?? []),
         lt(table.seq, seq(checkpoint.id)),
         ne(table.type, "compaction"),
         ne(table.type, "system"),
@@ -99,8 +164,10 @@ export const afterCompaction = Effect.fn("NorthConversation.afterCompaction")(fu
     .orderBy(asc(table.seq))
     .all()
     .pipe(Effect.orDie)
+  const { SessionHistory } = yield* Effect.promise(() => import("../session/history.js"))
   const tail = yield* SessionHistory.decodeMessageRows(db, rows).pipe(Effect.orDie)
-  return [...tail, ...messages.slice(1)]
+  // A replacement needs the summary too. Keep the new prompt verbatim after it.
+  return [...(last ? [] : [checkpoint]), ...tail, ...messages.slice(1)]
 })
 
 export const open = Effect.fn("NorthConversation.open")(function* (session: Binding, base: string) {
@@ -117,13 +184,34 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
 
   // Only a scheduled retry may reuse the rejected input and pending tool results.
   const abandoned = !session.retry && saved?.rejected
-  const skipped = new Set(saved?.skipped)
+  // Older failed creates stored the rejected IDs in inputs.
+  const skipped = new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
   if (abandoned) for (const id of abandoned) skipped.add(id)
   const previous = saved && abandoned ? { ...saved, pending: [] } : saved
 
   // Claim before sending. A crash, cancellation or ambiguous transport failure must not replay a write on recovery.
-  const sending = { attempt: crypto.randomUUID() }
-  const start = Effect.gen(function* () {
+  const stopping = yield* Stopping
+  const start = Effect.fnUntraced(function* (candidate: string[]) {
+    // A compacted prefix is rendered as a user message even on a new thread.
+    const table = SessionMessageTable
+    const checkpoint =
+      !previous?.id && candidate.length > 1
+        ? yield* db
+            .select({ id: table.id })
+            .from(table)
+            .where(
+              and(
+                eq(table.session_id, sessionID),
+                eq(table.id, SessionMessage.ID.make(candidate[0])),
+                eq(table.type, "compaction"),
+              ),
+            )
+            .get()
+            .pipe(Effect.orDie)
+        : undefined
+    const attempted = checkpoint ? candidate.slice(1) : candidate
+    // A fork or summary can be created even while a response is missing.
+    const sending = { attempt: crypto.randomUUID(), owner, skipped: [...skipped, ...attempted] }
     const claimed = row
       ? yield* db
           .update(KVTable)
@@ -140,43 +228,56 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
           .get()
           .pipe(Effect.orDie)
     if (!claimed) return yield* unsafe("The North conversation has changed. Check the latest reply.")
-  })
-  const claim = and(eq(KVTable.key, key), eq(KVTable.value, sending))
-  const rejected = (attempted: string[], retryable: boolean) =>
-    db
-      .update(KVTable)
-      .set({
-        value: {
-          owner,
-          id: previous?.id ?? null,
-          calls: previous?.calls ?? [],
-          inputs: previous?.inputs ?? [],
-          pending: retryable ? (previous?.pending ?? []) : [],
-          skipped: retryable ? [...skipped] : [...skipped, ...attempted],
-          ...(retryable ? { rejected: attempted } : {}),
-        },
-      })
-      .where(claim)
-      .run()
-      .pipe(Effect.orDie)
-  const save = Effect.fnUntraced(function* (next: Omit<State, "owner">) {
-    if (scope) yield* Diligence.check(db, sessionID)
-    if (previous?.id && previous.id !== next.id)
-      return yield* unsafe("North returned a different conversation. Delivery is uncertain.")
-    if (!previous?.id) {
-      // A create response must never attach a second chat to an already assigned remote thread.
-      const bound = yield* db
-        .insert(KVTable)
-        .values({ key: JSON.stringify(["north.thread", base, next.id]), value: sessionID })
-        .onConflictDoNothing()
-        .returning()
-        .get()
+    const claim = and(eq(KVTable.key, key), eq(KVTable.value, sending))
+    const interrupt = Effect.gen(function* () {
+      if (!stopping()) return
+      // Retire this attempt only. Leave the old thread reserved and keep the
+      // completed calls as history, never as pending work.
+      const value: State = {
+        ...unbound(owner, sending.skipped),
+        calls: previous?.calls ?? [],
+        stopped: [],
+      }
+      yield* db.update(KVTable).set({ value }).where(claim).run().pipe(Effect.orDie)
+    })
+    const rejected = (retryable: boolean) =>
+      db
+        .update(KVTable)
+        .set({
+          value: {
+            owner,
+            id: previous?.id ?? null,
+            calls: previous?.calls ?? [],
+            inputs: previous?.inputs ?? [],
+            pending: retryable ? (previous?.pending ?? []) : [],
+            skipped: retryable ? [...skipped] : sending.skipped,
+            ...(saved?.stopped ? { stopped: saved.stopped } : {}),
+            ...(retryable ? { rejected: attempted } : {}),
+          },
+        })
+        .where(claim)
+        .run()
         .pipe(Effect.orDie)
-      if (!bound) return yield* unsafe("North returned an already assigned conversation.")
-    }
-    const value = { owner, ...(skipped.size && { skipped: [...skipped] }), ...next }
-    const saved = yield* db.update(KVTable).set({ value }).where(claim).returning().get().pipe(Effect.orDie)
-    if (!saved) return yield* unsafe("This North conversation is no longer current.")
+    const save = Effect.fnUntraced(function* (next: Omit<State, "owner">) {
+      if (scope) yield* Diligence.check(db, sessionID)
+      if (previous?.id && previous.id !== next.id)
+        return yield* unsafe("North returned a different conversation. Delivery is uncertain.")
+      if (!previous?.id) {
+        // A create response must never attach a second chat to an already assigned remote thread.
+        const bound = yield* db
+          .insert(KVTable)
+          .values({ key: JSON.stringify(["north.thread", base, next.id]), value: sessionID })
+          .onConflictDoNothing()
+          .returning()
+          .get()
+          .pipe(Effect.orDie)
+        if (!bound) return yield* unsafe("North returned an already assigned conversation.")
+      }
+      const value = { owner, ...(skipped.size && { skipped: [...skipped] }), ...next }
+      const saved = yield* db.update(KVTable).set({ value }).where(claim).returning().get().pipe(Effect.orDie)
+      if (!saved) return yield* unsafe("This North conversation is no longer current.")
+    })
+    return { interrupt, rejected, save }
   })
-  return { previous: previous?.id ? previous : undefined, skipped, start, rejected, save }
+  return { previous: previous?.id ? previous : undefined, skipped, stopped: saved?.stopped, calls: saved?.calls, start }
 })
