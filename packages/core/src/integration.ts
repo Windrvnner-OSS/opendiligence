@@ -4,9 +4,10 @@ import { Installation } from "./diligence/installation.js"
 import { HttpClient } from "effect/http"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { EffectFlock } from "@opencode/util/effect-flock"
-import { accountModels } from "./plugin/provider/account-model-discovery.js"
+import { SharedCache } from "./shared-cache.js"
+import { accountModels, accountModelsKey } from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
-import { discover } from "./plugin/provider/cohere-north-discovery.js"
+import { discover, northModelsKey } from "./plugin/provider/cohere-north-discovery.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   Cause,
@@ -327,6 +328,7 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient
+    const cache = yield* SharedCache.Service
     const credentials = yield* Credential.Service
     const flock = yield* EffectFlock.Service
     const bus = yield* Bus.Service
@@ -414,27 +416,36 @@ const layer = Layer.effect(
             catch: (cause) => cause,
           }),
         )
+        const id = connection.credentialID
+        // Always validate over the network. Publish only a successful result for the
+        // approved credential, after retiring any previous login's cached lists.
+        let publish = Effect.void
         if (input.value.type === "key") {
-          const check =
-            input.integrationID === "cohere-north"
-              ? discover(connection.baseURL, input.value.key).pipe(
-                  Effect.flatMap((models) =>
-                    models.length ? Effect.void : Effect.fail(new Error("No North models available for this login.")),
-                  ),
-                )
-              : accountModels(input.integrationID, input.value.key).pipe(
-                  Effect.flatMap((ids) => {
-                    const entry = state.get().integrations.get(input.integrationID)
-                    const free = connection.allowFreeModels === true
-                    if (Installation.current()?.connection || entry?.hasChatModel?.(ids, free)) return Effect.void
-                    const hint =
-                      input.integrationID === "opencode" && !free
-                        ? "Check model access or select “Allow OpenCode free models”."
-                        : "Check model access or choose another connection."
-                    return Effect.fail(new Error("No usable chat models are available. " + hint))
-                  }),
-                )
-          yield* authorize(check.pipe(Effect.provideService(HttpClient.HttpClient, http)))
+          const key = input.value.key
+          const remember = (key: string, value: unknown) =>
+            cache.get({ key, force: true, load: Effect.succeed(value) }).pipe(Effect.asVoid)
+          if (input.integrationID === "cohere-north") {
+            const models = yield* authorize(
+              discover(connection.baseURL, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+            )
+            if (!models.length)
+              return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
+            publish = remember(northModelsKey(connection.baseURL, id, key), models)
+          } else {
+            const ids = yield* authorize(
+              accountModels(input.integrationID, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+            )
+            const entry = state.get().integrations.get(input.integrationID)
+            const free = connection.allowFreeModels === true
+            if (!Installation.current()?.connection && !entry?.hasChatModel?.(ids, free)) {
+              const hint =
+                input.integrationID === "opencode" && !free
+                  ? "Check model access or select “Allow OpenCode free models”."
+                  : "Check model access or choose another connection."
+              return yield* new AuthorizationError({ cause: new Error("No usable chat models are available. " + hint) })
+            }
+            publish = remember(accountModelsKey(input.integrationID, id, key), ids)
+          }
         }
         // Serialize the marker check and atomic rename across sidecars sharing this installation.
         yield* authorize(
@@ -443,7 +454,6 @@ const layer = Layer.effect(
             Effect.mapError(() => new Error(Installation.restore)),
           ),
         )
-        const id = connection.credentialID
         const value =
           input.value.type === "key"
             ? Credential.Key.make({
@@ -453,8 +463,9 @@ const layer = Layer.effect(
               })
             : input.value
         const previous = yield* credentials.get(id)
+        if (previous) Installation.resetLogin()
+        yield* publish
         if (previous) {
-          Installation.resetLogin()
           const active = (yield* credentials.list(input.integrationID)).at(-1)
           yield* credentials.update(id, { value })
           if (active?.id !== id) yield* credentials.activate(id)
@@ -1103,5 +1114,5 @@ const answerError = (form: ReadonlyArray<Form.Field> | undefined, answer: Form.A
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Credential.node, Bus.node, AppProcess.node, httpClient, EffectFlock.node],
+  deps: [Credential.node, Bus.node, AppProcess.node, httpClient, EffectFlock.node, SharedCache.node],
 })

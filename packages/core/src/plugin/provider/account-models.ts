@@ -6,7 +6,7 @@ import { Integration } from "../../integration.js"
 import { setupModels } from "../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { accountModels, keyBases } from "./account-model-discovery.js"
+import { accountModels, keyBases, accountModelsKey } from "./account-model-discovery.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // A bundled model definition describes the protocol. Only the provider can say which models this key may use.
@@ -44,7 +44,7 @@ export const AccountModelsPlugin = define({
           if (credential?.type !== "key") return { connection, value: undefined }
           const ids = yield* cache
             .get({
-              key: `account-models:${integrationID}:${connection.id}:${SharedCache.fingerprint(credential.key)}`,
+              key: accountModelsKey(integrationID, connection.id, credential.key),
               ...options,
               keep: () => false,
               load: accountModels(integrationID, credential.key).pipe(

@@ -3,7 +3,7 @@ import { Integration } from "@opencode/schema/integration"
 import { Effect } from "effect"
 import { HttpClient } from "effect/http"
 import { SharedCache } from "../../shared-cache.js"
-import { discover, providerID } from "./cohere-north-discovery.js"
+import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -57,10 +57,11 @@ export const CohereNorthPlugin = define({
       load: Effect.fn("North.refresh")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
         const baseURL = normalizeNorthURL(credential?.metadata?.baseURL)
-        if (!connection || credential?.type !== "key" || !baseURL) return { connection, value: undefined }
+        if (connection?.type !== "credential" || credential?.type !== "key" || !baseURL)
+          return { connection, value: undefined }
         const models = yield* cache
           .get({
-            key: `cohere-north:${baseURL}:${SharedCache.fingerprint(credential.key)}`,
+            key: northModelsKey(baseURL, connection.id, credential.key),
             ...options,
             load: discover(baseURL, credential.key).pipe(Effect.provideService(HttpClient.HttpClient, client)),
             keep: () => false,

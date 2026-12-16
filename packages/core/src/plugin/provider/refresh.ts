@@ -135,7 +135,9 @@ export const start = Effect.fnUntraced(function* <A>(input: {
           state.current = input.initial
           yield* input.reload
         }
-        yield* load({ force: true }).pipe(Effect.flatMap(apply))
+        // Desktop resets the login cache on sign-out or renewal. Activation can reuse
+        // the list just checked by Connect, even when several Locations are open.
+        yield* refresh
       })
     : switched(load, apply)
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, onChange))

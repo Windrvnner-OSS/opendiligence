@@ -1,5 +1,9 @@
+import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+
+export const accountModelsKey = (provider: string, id: string, key: string) =>
+  `account-models:${provider}:${id}:${SharedCache.fingerprint(key)}`
 
 export const keyBases = {
   openai: "https://api.openai.com/v1",

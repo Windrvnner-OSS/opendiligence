@@ -174,7 +174,7 @@ it.live("sidecar connection: " + scenario, () =>
       // This fixture runs in its own process. The browser callback uses fetch outside the HTTP layer.
       let nonce: string
       globalThis.fetch = Object.assign(
-        async (input: RequestInfo | URL) => {
+        async (input: Parameters<typeof fetch>[0]) => {
           const target = input instanceof Request ? input.url : String(input)
           if (target === "https://auth.openai.com/.well-known/jwks.json")
             return Response.json({ keys: [{ ...(await exportJWK(keys.publicKey)), kid: "fixture", alg: "RS256" }] })
@@ -218,6 +218,7 @@ it.live("sidecar connection: " + scenario, () =>
       }
       const saved = Installation.current()!.connection!
       const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(sent.filter((r) => r.url === list)).toHaveLength(3)
       const resolved = yield* resolver.resolveModel(choice)
       yield* record(choice, "x".repeat(2 ** 20))
       const post = sent.at(-1)!
@@ -243,6 +244,7 @@ it.live("sidecar connection: " + scenario, () =>
     if (scenario === "anthropic") {
       yield* connect("anthropic")
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
+      expect(sent.filter((r) => r.method === "GET")).toHaveLength(1)
       yield* record(choice)
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([
         "https://api.anthropic.com/v1/messages?beta=true",
@@ -272,6 +274,7 @@ it.live("sidecar connection: " + scenario, () =>
       const opted = scenario === "opt-in"
       yield* connect("opencode", "fixture-key", opted ? { allowFreeModels: true } : undefined)
       const choices = yield* eventually(models.available(), (xs) => xs.length > 0)
+      expect(sent.filter((r) => r.url === zen)).toHaveLength(1)
       expect(choices.some(Model.isFree)).toBe(opted)
       expect(process.env.OPENCODE_DISABLE_FREE_MODELS).toBe(opted ? undefined : "1")
       expect(Model.isFree((yield* resolver.fallback())!)).toBe(false)
@@ -309,6 +312,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.slice(1, 3).map((r) => r.url)).toEqual([base + "/v1/users/me", base + "/v2/models"])
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
       const resolved = yield* resolver.resolveModel(choice)
+      expect(sent.filter((r) => r.url === base + "/v2/models")).toHaveLength(1)
       const context = yield* SessionContext.Service
       const session = yield* sessions.create({ location, model: resolved.ref })
       const selection = yield* context.select(session.id)
@@ -361,6 +365,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(marker).not.toContain("rotated-token")
       for (const secret of [password.trim(), login.email]) expect(JSON.stringify(all) + marker).not.toContain(secret)
       const [restored] = yield* eventually(models.available(), (xs) => xs.length > 0)
+      expect(sent.filter((r) => r.url === base + "/v2/models")).toHaveLength(2)
       const next = yield* resolver.resolveModel(restored)
       yield* ai
         .generate({ model: next.model, http: { fetch: next.fetch }, prompt: "synthetic" })
@@ -471,9 +476,11 @@ it.live("sidecar connection: " + scenario, () =>
     expect((yield* send(resolved).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* integrations.get(openai))?.metadata?.installation).toMatchObject({ state: "unavailable" })
     yield* eventually(models.available(), (xs) => !xs.length)
+    const beforeRestore = sent.length
     restoring = true
     yield* connect("openai")
     const restored = yield* eventually(models.available(), (xs) => xs.length > 0)
+    expect(sent.slice(beforeRestore).map((r) => r.url)).toEqual([list])
     expect(restored.map((model) => model.id)).toEqual([Model.ID.make("gpt-5.4")])
     const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())

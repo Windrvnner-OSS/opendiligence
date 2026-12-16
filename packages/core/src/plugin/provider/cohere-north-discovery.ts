@@ -1,8 +1,12 @@
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { normalizeNorthURL } from "./cohere-north-url.js"
+
+export const northModelsKey = (baseURL: string, id: string, key: string) =>
+  `cohere-north:${baseURL}:${id}:${SharedCache.fingerprint(key)}`
 
 export const providerID = Provider.ID.make("cohere-north")
 const Summary = Schema.Struct({
