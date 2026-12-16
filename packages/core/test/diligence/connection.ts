@@ -33,6 +33,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const sent: Request[] = []
+let onReply: (() => Promise<void>) | undefined
 const base = "https://north.example/deployment"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
@@ -65,6 +66,7 @@ const it = testEffect(
         LayerNodePlatform.fetchLayer(async (input, init) => {
           const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
           sent.push(req)
+          if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
           if (req.url === list) return Response.json({ data: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }] })
           if (req.url === zen)
@@ -189,6 +191,17 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* connect(north, "fixture-key", { baseURL: base + "-other" }).pipe(Effect.result))._tag).toBe(
         "Failure",
       )
+      const id = Installation.current()!.connection!.credentialID
+      onReply = () => Effect.runPromise(integrations.connection.remove(id))
+      const result = yield* ai
+        .generate({
+          model: resolved.model,
+          http: { fetch: resolved.fetch },
+          prompt: "late result",
+        })
+        .pipe(Effect.provide(AI.layer), Effect.result)
+      expect(result._tag).toBe("Failure")
+      expect(sent.at(-1)?.signal.aborted).toBe(true)
       expect(sent.every((r) => r.url === base + "/v2/models" || r.url === base + "/v1/chat")).toBe(true)
       return
     }

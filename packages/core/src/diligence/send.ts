@@ -43,6 +43,7 @@ export function guarded(
     String(model.id) !== (selected.modelID ?? selected.id)
   )
     return
+  const login = Installation.loginSignal()
   const urls = destinations(saved, model)
   if (!urls.length) return
   const current = Effect.gen(function* () {
@@ -67,6 +68,7 @@ export function guarded(
       const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")
       if (
         !token ||
+        login.aborted ||
         !Installation.active() ||
         (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
         headers.has("openai-organization") ||
@@ -74,7 +76,9 @@ export function guarded(
         headers.has("chatgpt-account-id")
       )
         throw new Error(Installation.restore)
-      const response = await send(request, { redirect: "error" })
+      const signal = AbortSignal.any([login, request.signal])
+      const response = await send(request, { redirect: "error", signal })
+      if (signal.aborted || !Installation.active()) throw new Error(Installation.restore)
       if (response.status >= 300 && response.status < 400)
         throw new Error("The installed provider cannot redirect a request.")
       if (response.ok) return response

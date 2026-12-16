@@ -947,6 +947,7 @@ const layer = Layer.effect(
           if (Installation.desktop) {
             if (!credential || !Installation.matches(credential.integrationID, credentialID, credential.value)) return
             yield* credentials.remove(credentialID)
+            Installation.signOut()
           }
           const revoke =
             credential && value?.type === "oauth"
