@@ -1,3 +1,7 @@
+import { Bus } from "@opencode/core/bus"
+import { Project } from "@opencode/core/project"
+import { AbsolutePath } from "@opencode/core/schema"
+import { SessionTitle } from "@opencode/core/session/title"
 import { BlobStore } from "@opencode/core/blob-store"
 import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
@@ -36,11 +40,12 @@ import { eventually } from "../lib/eventually"
 
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
+const stateful = scenario === "north-sessions" || scenario === "north-restored"
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
 let onReply: (() => Promise<void>) | undefined
-const base = "https://north.example/deployment"
+const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
@@ -57,6 +62,8 @@ const it = testEffect(
       PluginSupervisor.node,
       Credential.node,
       Session.node,
+      SessionTitle.node,
+      Project.node,
       SessionRunnerModel.node,
       SessionContext.node,
       Location.node,
@@ -78,13 +85,23 @@ const it = testEffect(
             : [],
         ),
       ),
-      Location.node.replace(tempLocationLayer),
-      LocationServiceMap.node.replace(promptLocationNode),
-      SessionExecution.node.replace(SessionExecution.noopLayer),
+      ...(stateful
+        ? [
+            Bus.node.replace(Bus.configured({ persist: true })),
+            Location.node.replace(
+              Location.boundNode({ directory: AbsolutePath.make(path.join(path.dirname(file), "Atlas")) }),
+            ),
+          ]
+        : [
+            Location.node.replace(tempLocationLayer),
+            LocationServiceMap.node.replace(promptLocationNode),
+            SessionExecution.node.replace(SessionExecution.noopLayer),
+          ]),
       LayerNodePlatform.httpFetch.replace(
         LayerNodePlatform.fetchLayer(async (input, init) => {
           const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
           sent.push(req)
+          if (req.url === base + "/v1/chat" && stateful) return chat(req)
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
           if (req.url === base + "/v1/signin") {
@@ -94,6 +111,10 @@ const it = testEffect(
           }
           if (req.url === base + "/v1/users/me")
             return Response.json({
+              first_name: "Test",
+              last_name: "User",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
               id: req.headers.get("authorization") === "Bearer other-token" ? "other" : "original",
             })
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
@@ -109,10 +130,26 @@ const it = testEffect(
             return Response.json({ data: [{ id: "claude-sonnet-4-6" }] })
           if (req.method === "POST" && req.url !== url && req.url !== base + "/v1/chat")
             return new Response(null, { status: 400 })
+          if (req.url === base + "/v2/models" && req.headers.get("authorization") === "Bearer empty")
+            return Response.json({ data: [], next_token: null })
           if (req.url === base + "/v2/models")
             return Response.json({
               data: [
-                { id: "record", name: "chat", display_name: "Chat", provider: { instance: "Local", name: "test" } },
+                {
+                  id: "record",
+                  name: "chat",
+                  display_name: "Chat",
+                  context_length: stateful ? 64_000 : undefined,
+                  created_at: 1000,
+                  provider: { instance: "Local", name: "single_container" },
+                },
+                {
+                  id: "second",
+                  name: "second-chat",
+                  display_name: "Second",
+                  created_at: 1000,
+                  provider: { instance: "Local", name: "single_container" },
+                },
               ],
             })
           if (req.url === base + "/v1/chat")
@@ -151,6 +188,164 @@ it.live("sidecar connection: " + scenario, () =>
     const openai = Integration.ID.make("openai")
     const connect = (id: string, key = "fixture-key", answer?: Record<string, string | boolean>) =>
       integrations.connection.key({ integrationID: Integration.ID.make(id), key, answer })
+    if (stateful) {
+      const projects = yield* Project.Service
+      const atlas = yield* projects.resolve(location.directory)
+      if (scenario === "north-sessions") {
+        yield* connect("cohere-north", "fixture-key", { baseURL: base })
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
+      }
+      const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
+      const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
+      const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
+      const ask = Effect.fnUntraced(function* (
+        sessionID: Session.ID,
+        text: string,
+        thread?: string,
+        copyHistory = false,
+      ) {
+        const before = turns.length
+        const prompt = yield* sessions.prompt({ sessionID, text, resume: false })
+        yield* sessions.resume(sessionID)
+        const turn = turns[before]
+        const input = messages(turn, thread)
+        expect(turn.tools.length).toBeGreaterThan(0)
+        expect(turn.messages[0].role).toBe("system")
+        if (copyHistory) {
+          expect(input[0]).toEqual({ role: "user", content: "Atlas opening" })
+          expect(input.at(-1)).toEqual({ role: "user", content: text })
+        } else expect(input).toEqual([{ role: "user", content: text }])
+        return { prompt, turn, input, id: thread ?? scenario + "-" + (before + 1), extra: turns.slice(before + 1) }
+      })
+      const original = "north-sessions-1"
+      if (scenario === "north-sessions") {
+        const lead = yield* sessions.create({ location, model, title: "Atlas A" })
+        yield* kv.set("atlas", lead.id)
+        expect((yield* ask(lead.id, "Atlas opening")).turn.model).toBe("chat")
+        yield* ask(lead.id, "Same words", original)
+        yield* ask(lead.id, "Same words", original)
+        const branch = yield* sessions.fork({ sessionID: lead.id })
+        const fork = yield* ask(branch.id, "Branch", undefined, true)
+        expect(fork.input.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+          "Atlas opening",
+          "Same words",
+          "Same words",
+          "Branch",
+        ])
+        yield* kv.set("uncertain", branch.id)
+        const attempts = turns.length
+        yield* sessions.prompt({ sessionID: branch.id, text: "Lost reply", resume: false })
+        expect((yield* sessions.resume(branch.id).pipe(Effect.result))._tag).toBe("Failure")
+        expect(turns).toHaveLength(attempts + 1)
+        expect(messages(turns[attempts], fork.id)).toEqual([{ role: "user", content: "Lost reply" }])
+        const read = yield* ask(lead.id, "Read pair", original)
+        expect(read.extra).toHaveLength(1)
+        expect(messages(read.extra[0], original)).toEqual([
+          { role: "tool", tool_call_id: "read-a", content: expect.stringContaining("First selection") },
+          { role: "tool", tool_call_id: "read-b", content: expect.stringContaining("Second selection") },
+        ])
+        const title = yield* SessionTitle.Service
+        yield* title.generate(lead.id)
+        const background = turns.at(-1)!
+        expect(messages(background)[0].content).toContain("Atlas opening")
+        expect(background.tools).toEqual([])
+        const other = yield* sessions.create({
+          location,
+          model,
+          title: "Atlas B",
+          permissions: [{ action: "read", resource: "b.txt", effect: "deny" }],
+        })
+        const denied = yield* ask(other.id, "Read pair")
+        expect(denied.extra).toHaveLength(1)
+        const results = messages(denied.extra[0], denied.id)
+        expect(results.map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
+        expect(results[0].content).toContain("First selection")
+        expect(results[1].content).not.toContain("Second selection")
+        const child = yield* sessions.create({ parentID: lead.id, model, agent: Agent.ID.make("general") })
+        const review = yield* ask(child.id, "Child read")
+        expect(messages(review.extra[0], review.id).map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
+        // The coordinator delivers the completed review as a synthetic input to the parent.
+        yield* sessions.wait(lead.id)
+        expect(messages(turns.at(-1)!, original)).toEqual([
+          { role: "user", content: expect.stringContaining("Answer " + review.id) },
+        ])
+        yield* sessions.switchModel({ sessionID: lead.id, model: second })
+        expect((yield* ask(lead.id, "Model switch", original)).turn.model).toBe("second-chat")
+        yield* sessions.switchModel({ sessionID: other.id, model: second })
+        const before = turns.length
+        yield* sessions.prompt({ sessionID: other.id, text: "Switch rejected", resume: false })
+        expect((yield* sessions.resume(other.id).pipe(Effect.result))._tag).toBe("Failure")
+        expect(turns).toHaveLength(before + 1)
+        expect(turns[before].model).toBe("second-chat")
+        expect(messages(turns[before], denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
+        yield* sessions.switchModel({ sessionID: other.id, model })
+        yield* ask(other.id, "Return to first", denied.id)
+      } else {
+        // A restarted runner must not replay a write whose response was lost.
+        const uncertain = Session.ID.make(String(yield* kv.get("uncertain")))
+        expect((yield* sessions.resume(uncertain).pipe(Effect.result))._tag).toBe("Failure")
+        expect(turns).toHaveLength(0)
+        const id = Session.ID.make(String(yield* kv.get("atlas")))
+        const restored = yield* ask(id, "Same words", original)
+        expect(restored.turn.model).toBe("second-chat")
+        yield* connect("cohere-north", "renewed-token", { authentication: "token" })
+        yield* eventually(models.available(), (xs) => xs.length === 2)
+        const tail = yield* ask(id, "Discard tail", original)
+        yield* sessions.revert.stage({ sessionID: id, messageID: tail.prompt.id, files: false })
+        const revised = yield* ask(id, "Replace tail", undefined, true)
+        expect(revised.input.map((m) => m.content)).not.toContain("Discard tail")
+        yield* ask(id, "After rewind", revised.id)
+        yield* sessions.compact({ sessionID: id })
+        yield* sessions.wait(id)
+        const summary = turns.at(-1)!
+        expect(messages(summary).some((m) => m.content === "After rewind")).toBe(true)
+        expect(summary.tools).toEqual([])
+        expect(yield* sessions.context(id)).toContainEqual(
+          expect.objectContaining({ type: "compaction", summary: expect.stringContaining("Atlas checkpoint") }),
+        )
+        const beacon = yield* sessions.create({
+          location: { directory: AbsolutePath.make(path.join(path.dirname(file), "Beacon")) },
+          model,
+          title: "Beacon",
+        })
+        const parallel = yield* ask(beacon.id, "Beacon opening")
+        yield* ask(id, "After compaction", revised.id)
+        onReply = () =>
+          Effect.runPromise(
+            projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }).pipe(Effect.asVoid),
+          )
+        yield* sessions.prompt({ sessionID: id, text: "Late Atlas", resume: false })
+        expect((yield* sessions.resume(id).pipe(Effect.exit))._tag).toBe("Failure")
+        onReply = undefined
+        expect(messages(turns.at(-1)!, revised.id)).toEqual([{ role: "user", content: "Late Atlas" }])
+        expect((yield* sessions.prompt({ sessionID: id, text: "Stale" }).pipe(Effect.result))._tag).toBe("Failure")
+        const fresh = yield* sessions.create({ location, model, title: "New selection" })
+        const current = yield* ask(fresh.id, "New Atlas")
+        expect(current.turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        yield* ask(fresh.id, "Fresh follow-up", current.id)
+        yield* ask(beacon.id, "Beacon follow-up", parallel.id)
+        // This input is admitted just before automatic compaction replaces the local transcript.
+        yield* sessions.prompt({ sessionID: beacon.id, text: "After auto compaction", resume: false })
+        yield* sessions.resume(beacon.id)
+        expect(yield* sessions.context(beacon.id)).toContainEqual(
+          expect.objectContaining({ type: "compaction", reason: "auto", status: "completed" }),
+        )
+        const checkpoint = turns.at(-2)!
+        expect(checkpoint.tools).toEqual([])
+        expect(checkpoint).not.toHaveProperty("conversation")
+        expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
+      }
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 16 : 13)
+      for (const body of turns) {
+        expect(body).toMatchObject({ stream: false })
+        expect(body.tools.every((t) => t.type === "function")).toBe(true)
+        for (const key of ["agent", "stateless", "file_ids"]) expect(body).not.toHaveProperty(key)
+      }
+      expect(sent.every((r) => ["/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path))).toBe(
+        true,
+      )
+      return
+    }
     if (scenario === "incomplete-north") {
       expect(Installation.current()).toBeUndefined()
       expect(yield* integrations.list()).toEqual([])
@@ -327,14 +522,28 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Installation.current()?.state).toBe("setup")
       expect(yield* credentials.all()).toHaveLength(0)
       expect(sent.map((r) => r.url)).toEqual([base + "/v1/signin"])
+      for (const baseURL of [base + "/api", base + "/developer", base + "/v1/chat"])
+        expect((yield* connect(north, password, { baseURL, ...login }).pipe(Effect.result))._tag).toBe("Failure")
+      expect(sent).toHaveLength(1)
+      expect((yield* connect(north, "empty", { baseURL: base }).pipe(Effect.result))._tag).toBe("Failure")
+      expect(Installation.current()?.state).toBe("setup")
+      expect(yield* credentials.all()).toHaveLength(0)
       // A previous service may have stopped between writing the staging file and renaming it.
       const abandoned = file + "." + Installation.current()!.id
       yield* Effect.promise(() => Bun.write(abandoned, "incomplete"))
-      yield* connect(north, "fixture-key", { baseURL: base + "///", authentication: "token" })
-      expect(sent.slice(1, 3).map((r) => r.url)).toEqual([base + "/v1/users/me", base + "/v2/models"])
+      yield* connect(north, "fixture-key", { baseURL: "https://north.example/deployment///", authentication: "token" })
+      expect(Installation.current()?.connection?.baseURL).toBe(base)
+      expect(sent.slice(1).map((r) => r.url)).toEqual([
+        base + "/v1/users/me",
+        base + "/v2/models",
+        base + "/v1/users/me",
+        base + "/v2/models",
+      ])
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
       const resolved = yield* resolver.resolveModel(choice)
-      expect(sent.filter((r) => r.url === base + "/v2/models")).toHaveLength(1)
+      expect(
+        sent.filter((r) => r.url === base + "/v2/models" && r.headers.get("authorization") !== "Bearer empty"),
+      ).toHaveLength(1)
       const context = yield* SessionContext.Service
       const session = yield* sessions.create({ location, model: resolved.ref })
       const selection = yield* context.select(session.id)
@@ -387,7 +596,9 @@ it.live("sidecar connection: " + scenario, () =>
       expect(marker).not.toContain("rotated-token")
       for (const secret of [password.trim(), login.email]) expect(JSON.stringify(all) + marker).not.toContain(secret)
       const [restored] = yield* eventually(models.available(), (xs) => xs.length > 0)
-      expect(sent.filter((r) => r.url === base + "/v2/models")).toHaveLength(2)
+      expect(
+        sent.filter((r) => r.url === base + "/v2/models" && r.headers.get("authorization") !== "Bearer empty"),
+      ).toHaveLength(2)
       const next = yield* resolver.resolveModel(restored)
       yield* ai
         .generate({ model: next.model, http: { fetch: next.fetch }, prompt: "synthetic" })
@@ -521,3 +732,60 @@ it.live("sidecar connection: " + scenario, () =>
     expect(sent.every((r) => r.url === url || r.url === list)).toBe(true)
   }),
 )
+
+interface NorthRequest {
+  model: string
+  conversation?: { id: string }
+  tools: { type: string; function: { name: string } }[]
+  messages: { role: string; content: string; tool_call_id?: string }[]
+}
+
+// The second process can still address the first chat. Unknown references never create conversations.
+const threads = new Set(scenario === "north-restored" ? ["north-sessions-1"] : [])
+const turns: NorthRequest[] = []
+async function chat(req: Request) {
+  const body: NorthRequest = JSON.parse(await req.text())
+  turns.push(body)
+  await onReply?.()
+  const conversation_id = body.conversation?.id ?? scenario + "-" + turns.length
+  if (body.conversation && !threads.has(conversation_id)) return new Response(null, { status: 404 })
+  threads.add(conversation_id)
+  const text = body.messages.at(-1)?.content
+  if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
+  if (text === "Switch rejected")
+    return Response.json(
+      {
+        error_type: "invalid_request_error",
+        error_code: "VALIDATION_ERROR",
+        message: "Model unavailable",
+        request_id: "fixture",
+        status_code: 422,
+        is_retryable: false,
+        details: { field_errors: [{ field: "model", message: "Model unavailable", code: "unsupported" }] },
+      },
+      { status: 422 },
+    )
+  if (text === "Read pair" || text === "Child read") {
+    const tool_calls = ["a", "b"].map((name) => ({
+      id: "database-" + name,
+      tool_call_id: "read-" + name,
+      state: "pending",
+      function: { name: "read", arguments: JSON.stringify({ path: name + ".txt" }) },
+    }))
+    return Response.json({ conversation_id, finish_reason: "TOOL_CALL", messages: [{ tool_calls }] })
+  }
+  const content = body.tools.length ? "Answer " + conversation_id : "## Objective\n- Atlas checkpoint"
+  const usage = text === "Beacon follow-up" ? { tokens: { input_tokens: 51_000, output_tokens: 2 } } : undefined
+  return Response.json({ conversation_id, finish_reason: "COMPLETE", messages: [{ content }], usage })
+}
+
+function messages(turn: NorthRequest, thread?: string) {
+  if (thread) {
+    expect(turn.conversation).toEqual({ id: thread })
+    expect(turn).not.toHaveProperty("visibility")
+  } else {
+    expect(turn).toMatchObject({ visibility: "hidden" })
+    expect(turn).not.toHaveProperty("conversation")
+  }
+  return turn.messages.filter((message) => message.role !== "system")
+}
