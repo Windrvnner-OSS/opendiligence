@@ -34,6 +34,7 @@ const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
 const capture = (
   metadataKey = "anthropic",
   options?: {
+    readonly isCurrent?: Effect.Effect<boolean>
     readonly interruptProgress?: boolean
     readonly beforeTextDelta?: Effect.Effect<void>
     readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
@@ -68,6 +69,7 @@ const capture = (
       },
       metadataKey,
       pendingSnapshot: options?.pendingSnapshot,
+      isCurrent: options?.isCurrent,
       started: 0,
       assistantMessageID: SessionMessage.ID.create(),
     }),
@@ -416,6 +418,39 @@ test("reasoning state from start, empty delta, and end is merged", async () => {
     native: { blockType: "thinking", signature: "signed", stopReason: "tool_use" },
   })
 })
+
+it.effect("a scope change discards queued text, reasoning and tool input on timer and cleanup", () =>
+  Effect.gen(function* () {
+    let current = true
+    const { published, publisher } = capture("anthropic", { isCurrent: Effect.sync(() => current) })
+    yield* publisher.publish(StreamEvent.textStart({ id: "t" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "t", text: "Already visible" }))
+    yield* TestClock.adjust("100 millis")
+    yield* publisher.publish(StreamEvent.textDelta({ id: "t", text: "pending text" }))
+    current = false
+    yield* TestClock.adjust("100 millis")
+    yield* publisher.flush()
+    expect(published.find((event) => event.type === "session.text.ended.1")?.data).toMatchObject({
+      text: "Already visible",
+    })
+    expect(JSON.stringify(published)).not.toContain("pending text")
+    for (const [start, delta] of [
+      [StreamEvent.reasoningStart({ id: "r" }), StreamEvent.reasoningDelta({ id: "r", text: "pending reasoning" })],
+      [
+        StreamEvent.toolInputStart({ id: "call", name: "read" }),
+        StreamEvent.toolInputDelta({ id: "call", name: "read", text: "pending file" }),
+      ],
+    ] as const) {
+      current = true
+      const next = capture("anthropic", { isCurrent: Effect.sync(() => current) })
+      yield* next.publisher.publish(start)
+      yield* next.publisher.publish(delta)
+      current = false
+      yield* next.publisher.flush()
+      expect(JSON.stringify(next.published)).not.toContain("pending")
+    }
+  }),
+)
 
 for (const kind of ["text", "reasoning"] as const) {
   it.effect(`publishes the trailing ${kind} chunk while the provider is paused`, () =>

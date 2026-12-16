@@ -89,7 +89,8 @@ export const make = Effect.gen(function* () {
     // so it is captured while the provider request is in flight instead of delaying it.
     const pendingStartSnapshot = yield* capture().pipe(Effect.forkScoped)
     const scope = Diligence.desktop ? yield* Diligence.check(db, input.sessionID) : undefined
-    const current = scope ? Diligence.checkRevision(db, scope) : Effect.void
+    const isCurrent = scope && Diligence.isCurrent(db, scope)
+    const current = isCurrent ? Effect.flatMap(isCurrent, (ok) => (ok ? Effect.void : Effect.interrupt)) : Effect.void
     const started = yield* Clock.currentTimeMillis
     let firstOutputAt: number | undefined
     const modelAttributes = {
@@ -110,6 +111,7 @@ export const make = Effect.gen(function* () {
       credentialID: input.model.credentialID,
       metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
+      isCurrent,
       started,
     })
     let endsTurn = false
@@ -158,7 +160,9 @@ export const make = Effect.gen(function* () {
           if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
-          yield* current
+          // Buffered fragments are checked as a batch when published, including the final flush.
+          if (event.type !== "text-delta" && event.type !== "reasoning-delta" && event.type !== "tool-input-delta")
+            yield* current
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return

@@ -103,10 +103,8 @@ export const check = (db: DB, id: Session.ID) =>
   scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
 
 // The session binding is immutable. During streaming only the saved revision can change.
-export const checkRevision = (db: DB, scope: Scope) =>
-  current(db, scope.projectId, scope.root).pipe(
-    Effect.flatMap((latest) => (latest.revision === scope.revision ? Effect.void : Effect.interrupt)),
-  )
+export const isCurrent = (db: DB, scope: Scope) =>
+  current(db, scope.projectId, scope.root).pipe(Effect.map((latest) => latest.revision === scope.revision))
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 
