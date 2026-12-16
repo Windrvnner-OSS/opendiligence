@@ -259,7 +259,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
             name_field,
             icon_btn: avatar::icon_button(s, p, x),
             color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
-            access: access::view(s, p),
+            access: access::view(s, p, x),
             auto_accept: auto_accept(s, p, x),
             startup: startup(s, p),
         },

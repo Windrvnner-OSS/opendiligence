@@ -588,11 +588,11 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         }
         SettingsReply::ProjectPatched { field, updated, id } => {
             if field == ProjectField::Access {
-                let dir = host.settings_pages().project.dir.clone();
-                if host.project_at(&dir).is_none_or(|p| p.id != id) { return; }
+                let st = &host.settings_pages().project;
+                if st.server.as_ref() != Some(&host.active_server_key()) || host.project_at(&st.dir).is_none_or(|p| p.id != id) { return; }
                 let state = &mut host.settings_pages_mut().project.access;
                 if let Access::Saving(items) = state {
-                    *state = if updated.is_some() { Access::Ready(std::mem::take(items)) } else { Access::Unavailable };
+                    *state = Access::Ready(std::mem::take(items));
                 }
             }
             tx.instant();

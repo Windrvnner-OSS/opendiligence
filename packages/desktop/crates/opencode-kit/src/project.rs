@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod wire;
 
@@ -155,7 +155,9 @@ pub(crate) fn estimated_bytes() -> usize {
         .saturating_add(scoped_map_bytes(&PROJECT_VCS_STORE, |_| 0))
         .saturating_add(scoped_map_bytes(&SANDBOX_STORE, crate::path::Directories::estimated_bytes))
         .saturating_add(scoped_map_bytes(&META_STORE, |meta| {
+            let names = meta.selection.iter().flat_map(|s| s.files.iter().chain(&s.folders));
             meta.name.capacity().saturating_add(meta.start.capacity())
+                .saturating_add(names.map(String::capacity).sum::<usize>())
         }))
 }
 
@@ -342,19 +344,25 @@ pub fn parse_location(v: &Value) -> Option<LocationInfo> {
     })
 }
 
-/// What a project's settings edit (Settings › Projects › a project): its name as given (empty
-/// when it goes by its folder's) and its worktree startup script (`commands.start`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct ProjectSelection {
+    pub folders: Vec<String>,
+    pub files: Vec<String>,
+}
+
+/// Fields edited in Project Settings. A saved sidebar placeholder has no live selection yet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectMeta {
     pub name: String,
     pub start: String,
+    pub selection: Option<Arc<ProjectSelection>>,
 }
 
 fn meta_store() -> &'static Mutex<ScopedMap<ProjectMeta>> {
     META_STORE.get_or_init(Default::default)
 }
 
-/// Project `id`'s name as given and startup script, as the server last reported them.
+/// Project settings as the active server last reported them.
 pub fn project_meta(id: &str) -> ProjectMeta {
     with_scope(|scope| {
         meta_store()
@@ -455,9 +463,10 @@ pub fn parse_project(p: &Value) -> Option<Project> {
     let id = str_of(&p["id"]);
     if !id.is_empty() {
         let is_git = p["vcs"].as_str() == Some("git");
-        let meta = ProjectMeta {
+        let mut meta = ProjectMeta {
             name: p["name"].as_str().map(str::trim).unwrap_or("").to_owned(),
             start: p["commands"]["start"].as_str().unwrap_or("").to_owned(),
+            selection: serde::Deserialize::deserialize(&p["selection"]).ok(),
         };
         with_scope(|scope| {
             let mut outer = project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
@@ -469,7 +478,12 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         });
         with_scope(|scope| {
             let mut outer = meta_store().lock().unwrap_or_else(PoisonError::into_inner);
-            scoped_entry(&mut outer, scope).insert(id.clone(), meta);
+            let store = scoped_entry(&mut outer, scope);
+            // Activity and icon events omit the selection. An explicit empty selection clears it.
+            if p.get("selection").is_none() {
+                meta.selection = store.get(&id).and_then(|old| old.selection.clone());
+            }
+            store.insert(id.clone(), meta);
         });
     }
     let fallback = Some(crate::path::basename(&dir)).filter(|n| !n.is_empty()).unwrap_or(&dir);

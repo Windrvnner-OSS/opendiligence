@@ -11,7 +11,7 @@ use std::time::Duration;
 use rustc_hash::FxHashSet;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{LocationInfo, LocationVcsInfo, ProjectMeta, VcsHeadInfo};
+use super::{LocationInfo, LocationVcsInfo, ProjectMeta, ProjectSelection, VcsHeadInfo};
 use crate::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientStr, StrictLenientString, StrictOptSeq,
     StrictStringItem, lenient_arms, strict_drain_map, strict_drain_seq, strict_map,
@@ -286,6 +286,7 @@ strict_map!('de, WireProjectItem, WireProjectItem(None), |map| {
     let mut id = String::new();
     let mut raw_name: Option<String> = None;
     let mut start = String::new();
+    let mut selection = ProjectSelection::default();
     let mut raw_sandboxes: Option<Vec<String>> = None;
     let mut time = WireProjectTime::default();
     let mut icon = ProjectIcon::default();
@@ -298,6 +299,7 @@ strict_map!('de, WireProjectItem, WireProjectItem(None), |map| {
             "id" => id = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "name" => raw_name = map.next_value::<StrictLenientString>()?.0,
             "commands" => start = map.next_value::<WireCommands>()?.start,
+            "selection" => selection = map.next_value()?,
             "sandboxes" => raw_sandboxes = map.next_value::<StrictOptSeq<StrictStringItem>>()?.0,
             "time" => time = map.next_value::<WireProjectTime>()?,
             "icon" => icon = map.next_value::<WireProjectIcon>()?.0,
@@ -314,7 +316,7 @@ strict_map!('de, WireProjectItem, WireProjectItem(None), |map| {
     let has_vcs = vcs.as_deref().is_some_and(|v| !v.is_empty());
     let is_git = vcs.as_deref() == Some("git");
     let trimmed_name = raw_name.as_deref().map_or("", str::trim);
-    let meta = ProjectMeta { name: trimmed_name.to_owned(), start };
+    let meta = ProjectMeta { name: trimmed_name.to_owned(), start, selection: Some(selection.into()) };
     let fallback = Some(crate::path::basename(&dir)).filter(|n| !n.is_empty()).unwrap_or(&dir);
     let name = if trimmed_name.is_empty() { fallback } else { trimmed_name }.to_owned();
 
