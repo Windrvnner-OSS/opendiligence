@@ -1,11 +1,7 @@
+import { AccountModelsPlugin } from "./provider/account-models.js"
+import { CohereNorthPlugin } from "./provider/cohere-north.js"
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
-import {
-  CerebrasPlugin,
-  KiloPlugin,
-  LLMGatewayPlugin,
-  NvidiaPlugin,
-  ZenmuxPlugin,
-} from "./provider/attribution.js"
+import { CerebrasPlugin, KiloPlugin, LLMGatewayPlugin, NvidiaPlugin, ZenmuxPlugin } from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
 import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
@@ -37,6 +33,17 @@ import { SapAICorePlugin } from "./provider/sap-ai-core.js"
 import { VLLMPlugin } from "./provider/vllm.js"
 import { XAIPlugin } from "./provider/xai.js"
 import type { PluginInternal } from "./internal.js"
+
+// The desktop only loads transports whose account, model discovery and routes it can pin.
+export const DesktopProviders: PluginInternal.InternalPlugin[] = [
+  ChatGPTPlugin,
+  AccountModelsPlugin,
+  CohereNorthPlugin,
+  OpenAIPersistentRemindersPlugin,
+  OpenAIContextCapsPlugin,
+  ClaudeContextCapsPlugin,
+  PromptCacheKeyPlugin,
+]
 
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   AmazonBedrockPlugin,

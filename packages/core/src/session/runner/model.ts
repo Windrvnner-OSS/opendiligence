@@ -1,8 +1,9 @@
 export * as SessionRunnerModel from "./model.js"
 
+import { Installation } from "../../diligence/installation.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { LanguageModel } from "@opencode/ai/effect"
-import { Model } from "@opencode/schema/model"
+import { Model } from "../../model.js"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
@@ -19,6 +20,7 @@ export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedEr
   { sessionID: SessionSchema.ID },
 ) {
   override get message() {
+    if (Installation.desktop) return "No approved model is available. " + Installation.restore
     return `No model is available for session ${this.sessionID}`
   }
 }
@@ -28,6 +30,7 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
   { providerID: Provider.ID, modelID: Model.ID },
 ) {
   override get message() {
+    if (Installation.desktop) return "Select an available model on the saved connection. " + Installation.restore
     if (this.providerID === "azure-cognitive-services")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")
@@ -117,6 +120,8 @@ const layer = Layer.effect(
       // its last step ran on instead of moving to a newer default mid-conversation.
       const ran = yield* store.lastModel(session.id)
       const previous = ran && (yield* find(ran))
+      if (Installation.desktop && ran && (!previous || Model.isFree(previous)))
+        return yield* new ModelUnavailableError({ providerID: ran.providerID, modelID: ran.id })
       if (previous) return { info: previous, variant: ran.variant }
       const info = yield* resolver.fallback()
       if (info) return { info, variant: undefined }

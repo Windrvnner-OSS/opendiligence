@@ -1,0 +1,97 @@
+export * as DiligenceSend from "./send.js"
+import type { LanguageModel } from "@opencode/ai/effect"
+import { Effect, Option, Schema } from "effect"
+import { Integration } from "../integration.js"
+import type { Credential } from "../credential.js"
+import type { Model } from "../model.js"
+import { Installation } from "./installation.js"
+
+const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ model: Schema.String })))
+
+function destinations(connection: Installation.Connection, model: LanguageModel) {
+  const base = connection.baseURL
+  const url = model.api.baseURL
+  const api = model.api.name
+  if (connection.providerID === "cohere-north") return url === base && api === "cohere-north" ? [base + "/v1/chat"] : []
+  const zen = connection.providerID === "opencode"
+  if (url === (zen ? base + "/openai/v1" : base)) {
+    if (api === "responses") return [url + "/responses", url + "/responses/compact"]
+    if (api === "chat-completions" || (zen && api === "mistral-chat")) return [url + "/chat/completions"]
+  }
+  if (api === "messages" && zen && url === base + "/anthropic/v1") return [url + "/messages"]
+  if (api === "messages" && connection.providerID === "anthropic" && url === base) return [url + "/messages?beta=true"]
+  if (api === "interactions" && zen && url === base + "/google/v1beta") return [url + "/interactions"]
+  return []
+}
+
+// Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
+// Re-read authorization here: a prepared background request can outlive its login or entitlement.
+export function guarded(
+  model: LanguageModel,
+  selected: Model.Info,
+  id: Credential.ID | undefined,
+  integrations: Integration.Interface,
+  models: Model.Interface,
+  send: typeof globalThis.fetch,
+) {
+  const saved = Installation.current()?.connection
+  if (
+    !saved ||
+    saved.providerID !== selected.providerID ||
+    saved.credentialID !== id ||
+    model.provider !== saved.providerID ||
+    String(model.id) !== (selected.modelID ?? selected.id)
+  )
+    return
+  const urls = destinations(saved, model)
+  if (!urls.length) return
+  const current = Effect.gen(function* () {
+    const latest = yield* models.get(selected.providerID, selected.id)
+    if (!latest?.enabled || (latest.modelID ?? latest.id) !== String(model.id)) return
+    const entry = yield* integrations.connection.active(Integration.ID.make(selected.providerID))
+    if (entry?.type !== "credential" || entry.id !== id) return
+    const value = yield* integrations.connection.resolve(entry)
+    if (!value || !Installation.matches(selected.providerID, entry.id, value)) return
+    if (value.type === "key") return value.key
+    if (value.type === "oauth" && (!value.expires || value.expires > Date.now())) return value.access
+  })
+  const guarded: typeof globalThis.fetch = Object.assign(
+    async (input: Request | URL | string, init?: RequestInit) => {
+      const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
+      if (request.method !== "POST" || !urls.includes(request.url)) throw new Error(Installation.restore)
+      const data = Option.getOrUndefined(decode(await request.clone().text()))
+      if (data?.model !== model.id) throw new Error("Choose a model available on the saved connection.")
+      const token = await Effect.runPromise(current, { signal: request.signal })
+      const headers = request.headers
+      const auth = headers.get("authorization")
+      const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")
+      if (
+        !token ||
+        !Installation.active() ||
+        (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
+        headers.has("openai-organization") ||
+        headers.has("openai-project") ||
+        headers.has("chatgpt-account-id")
+      )
+        throw new Error(Installation.restore)
+      const response = await send(request, { redirect: "error" })
+      if (response.status >= 300 && response.status < 400)
+        throw new Error("The installed provider cannot redirect a request.")
+      if (response.ok) return response
+      // Provider errors can echo credentials and become persisted session diagnostics.
+      const headersOut = new Headers()
+      for (const name of ["content-type", "retry-after", "retry-after-ms", "x-should-retry"]) {
+        const value = response.headers.get(name)
+        if (value && !value.includes(token)) headersOut.set(name, value)
+      }
+      const status = response.status
+      if (status === 401 || status === 403) {
+        await response.body?.cancel()
+        return Response.json({ error: { message: Installation.restore } }, { status, headers: headersOut })
+      }
+      return new Response((await response.text()).replaceAll(token, "[redacted]"), { status, headers: headersOut })
+    },
+    { preconnect: send.preconnect },
+  )
+  return guarded
+}

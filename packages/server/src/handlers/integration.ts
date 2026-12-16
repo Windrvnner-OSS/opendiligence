@@ -27,10 +27,11 @@ const isMcp = (integration: { readonly metadata?: { readonly source?: unknown } 
 export const requireConnectable = Effect.fnUntraced(function* (integrationID: Integration.ID) {
   const integrations = yield* Integration.Service
   if (isMcp(yield* integrations.get(integrationID))) return
-  const denied = ManagedPolicy.match(yield* statements(), "integration.connect", integrationID)
-  if (denied?.effect !== "deny") return
+  const policies = yield* statements()
+  if (ManagedPolicy.decision(policies, "integration.connect", integrationID) !== "deny") return
+  const denied = ManagedPolicy.match(policies, "integration.connect", integrationID)
   return yield* new InvalidRequestError({
-    message: `${denied.message}: connecting ${integrationID} is not allowed`,
+    message: `${denied?.message ?? "Installation is locked"}: connecting ${integrationID} is not allowed`,
     kind: "integration_policy",
   })
 })

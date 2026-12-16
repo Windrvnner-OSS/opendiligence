@@ -1,5 +1,6 @@
 export * as ManagedPolicy from "./managed-policy.js"
 
+import { Installation } from "./diligence/installation.js"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigIntegration } from "./config/integration.js"
 import { Wildcard } from "./util/wildcard.js"
@@ -39,6 +40,7 @@ export function match<Policy extends ConfigPolicy.Info>(
 }
 
 export function decision(policies: readonly ConfigPolicy.Info[], action: ConfigPolicy.Action, resource: string) {
+  if (!Installation.permits(action, resource)) return "deny"
   return match(policies, action, resource)?.effect ?? "allow"
 }
 

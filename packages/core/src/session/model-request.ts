@@ -556,7 +556,10 @@ export const layer = Layer.effect(
           mediaLimits?.bounds(session.id, model),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
+        // North must receive tools: [] on background calls that cannot execute local tools.
+        toolChoice:
+          input.toolChoice ??
+          (kind !== "primary" && model.ref.providerID === "cohere-north" ? { type: "none" } : undefined),
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })

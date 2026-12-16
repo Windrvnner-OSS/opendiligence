@@ -125,7 +125,7 @@ import { PlanPlugin } from "./plan.js"
 import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
-import { ProviderPlugins } from "./provider.js"
+import { DesktopProviders, ProviderPlugins } from "./provider.js"
 import { ProviderRefresh } from "./provider/refresh.js"
 import { GatewayDiscoveryPlugin } from "./provider/discovery.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
@@ -334,7 +334,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             AgentPlugin.Plugin,
             PlanPlugin.Plugin,
             ModelsDevPlugin,
-            ...ProviderPlugins,
+            ...DesktopProviders,
             QuestionTool.Plugin,
             ReadTool.Plugin,
             GlobTool.Plugin,
@@ -347,8 +347,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
       Diligence.desktop
         ? [
             ConfigAgentPlugin.Plugin,
-            ConfigProviderPlugin.Plugin,
-            DynamicProviderPlugin,
+            // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,
             ConfigObservers.toolOutput,
           ]

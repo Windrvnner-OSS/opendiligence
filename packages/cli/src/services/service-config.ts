@@ -150,7 +150,7 @@ const paths = Effect.gen(function* () {
 // registration away from them, and children of the service (tool shells, a relaunched Desktop) would
 // look for it in the wrong place, so the service keeps the state directory it was launched with.
 export function processEnv(env: Info["env"]) {
-  if (env === undefined) return undefined
+  if (env === undefined || process.env.OPENCODE_CLIENT === "desktop") return undefined
   const { XDG_STATE_HOME: _state, ...rest } = env
   return rest
 }
