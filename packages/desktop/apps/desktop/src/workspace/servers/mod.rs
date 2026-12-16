@@ -30,6 +30,7 @@ use crate::App;
 pub fn has_explicit_server() -> bool {
     static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *EXPLICIT.get_or_init(|| {
+        if crate::dirs::installation_id().is_some() { return false; }
         if crate::arg("--server").is_some() {
             return true;
         }
@@ -119,7 +120,7 @@ pub fn local_server_forced_disabled() -> bool {
 /// Whether the local "This computer" server is currently disabled (by CLI/env override, persisted
 /// `Settings::disable_local_server`, or the synchronized boot marker before SQLite loads).
 pub fn local_server_disabled() -> bool {
-    if !has_local_server_slot() {
+    if crate::dirs::installation_id().is_some() || !has_local_server_slot() {
         return false;
     }
     if no_local_server_override() {
@@ -138,6 +139,7 @@ pub fn local_server_version() -> u64 {
 /// Synchronizes the process-wide cache and on-disk boot marker with `Settings::disable_local_server`.
 /// Returns `true` when the cached setting changed.
 pub fn sync_local_server_disabled(disabled: bool, persists: bool) -> bool {
+    if crate::dirs::installation_id().is_some() { return false; }
     #[cfg(not(target_arch = "wasm32"))]
     init_boot_marker();
     let prev = LOCAL_SERVER_DISABLED_SETTING.swap(disabled, std::sync::atomic::Ordering::AcqRel);

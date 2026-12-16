@@ -296,7 +296,14 @@ fn config() -> Option<StorageConfig> {
     sidecar.extend(crate::arg("--server"));
     // Every group of legacy files is cut over: the app reads and writes none of them.
     let groups = ImportGroup::ALL.to_vec();
-    let config = StorageConfig::app(AppStorage { data: crate::dirs::data(), updates: crate::dirs::updates(), official: crate::dirs::official(), sidecar, groups, clock: crate::wall_ms })?;
+    // The SQLite database includes the outbox. A new installation starts
+    // empty, including on a machine that has run another desktop client.
+    let (data, official) = if cfg!(target_arch = "wasm32") {
+        (crate::dirs::data(), crate::dirs::official())
+    } else {
+        (crate::dirs::installation_data(), Vec::new())
+    };
+    let config = StorageConfig::app(AppStorage { data, updates: crate::dirs::updates(), official, sidecar, groups, clock: crate::wall_ms })?;
     // SQLite's open waits for the instance claim (`claimed`); the record's raw read doesn't.
     Some(crate::glyph_masks::early(config.after_claim().on_packet(|| rune::marks::mark("storage.packet"))))
 }

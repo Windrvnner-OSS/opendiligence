@@ -88,7 +88,10 @@ fn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap
         env.remove("XDG_STATE_HOME");
     }
     for (k, v) in shell_env {
-        env.insert(k.clone(), v.clone());
+        // The installer launched this window. A login shell must not choose its backend profile.
+        if k != "OPENDILIGENCE_INSTALLATION" {
+            env.insert(k.clone(), v.clone());
+        }
     }
 }
 
@@ -97,7 +100,7 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
-    if isolated && let Some(data) = crate::dirs::data() {
+    if let Some(data) = crate::dirs::installation_data().or_else(|| isolated.then(crate::dirs::data).flatten()) {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
 
@@ -182,12 +185,8 @@ pub(super) fn saved_service_env(
     // Like the CLI, keep the state directory Desktop looks in: a saved one would move the
     // registration away from it.
     saved.retain(|k, _| {
-        !k.is_empty()
-            && if cfg!(windows) {
-                !k.eq_ignore_ascii_case("XDG_STATE_HOME")
-            } else {
-                k != "XDG_STATE_HOME"
-            }
+        !k.is_empty() && !["XDG_STATE_HOME", "OPENCODE_CLIENT", "OPENDILIGENCE_INSTALLATION"]
+            .iter().any(|key| k.eq_ignore_ascii_case(key))
     });
     Some(saved)
 }

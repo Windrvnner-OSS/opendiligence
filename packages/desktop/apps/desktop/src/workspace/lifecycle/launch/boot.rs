@@ -184,6 +184,10 @@ pub fn apply_app_icon() {
 /// Initial server target: `--server` if passed, otherwise `:4096` (plus `service.json` discovery
 /// immediately when `on_ready` won't run, such as `--live --snap`).
 pub fn initial_server() -> Server {
+    if crate::dirs::installation_id().is_some() {
+        // Only the installed service can replace this placeholder.
+        return Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+    }
     let explicit = crate::arg("--server");
     // This connection is also cloned by restore, prefetch and reconnect. Negotiating media
     // references can initialize a server location and count it as a project visit. A shared
@@ -365,7 +369,9 @@ static HEAD: std::sync::Mutex<Option<Head>> = std::sync::Mutex::new(None);
 #[cfg(not(target_arch = "wasm32"))]
 pub fn head_start() {
     // As `App::load` decides a live window, and `spawn_probe_waking` that it discovers its server.
-    if crate::servers::has_explicit_server()
+    // Early discovery checks the standalone CLI registration, outside the installation.
+    if crate::dirs::installation_id().is_some()
+        || crate::servers::has_explicit_server()
         || crate::servers::local_server_disabled()
         || crate::arg("--fixture").is_some()
         || crate::demo::requested()
@@ -553,7 +559,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
                 // Never fall back to unversioned `service.json` discovery when the managed sidecar
                 // fails (which could adopt a dying pre-update daemon). Only probe plain `:4096`
                 // without reading `service.json` when no bundled CLI version is required.
-                if crate::servers::sidecar::bundled_probe_version().is_none() {
+                if crate::dirs::installation_id().is_none() && crate::servers::sidecar::bundled_probe_version().is_none() {
                     let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
                     if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
                         .and_then(|v| v.into_string().ok())

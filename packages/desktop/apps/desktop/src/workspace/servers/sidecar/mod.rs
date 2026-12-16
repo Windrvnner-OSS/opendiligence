@@ -674,7 +674,7 @@ fn probe_initial() -> Option<ConnectedService> {
 fn server_flags() -> (bool, bool) {
     let packaged = !cfg!(debug_assertions);
     let flag = |k: &str| std::env::var_os(k).is_some_and(|v| v == "1");
-    let reuse = !packaged && flag("OPENCODE_DESKTOP_REUSE_SERVER");
+    let reuse = !packaged && crate::dirs::installation_id().is_none() && flag("OPENCODE_DESKTOP_REUSE_SERVER");
     let isolated = !packaged && !reuse && flag("OPENCODE_DESKTOP_ISOLATED_SERVER");
     (reuse, isolated)
 }
@@ -687,7 +687,7 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         }
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
-    let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
+    let state = crate::dirs::installation_data().or_else(|| if isolated { crate::dirs::data() } else { service::state_dir_with(var) })?;
     let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }
@@ -697,6 +697,9 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
     let (reuse, isolated) = server_flags();
     let mut env = shell_env::service_env(isolated);
     let resolved = cli::resolve(&env, isolated)?;
+    if !resolved.bundled && crate::dirs::installation_id().is_some() {
+        return Err("Restore the local OpenDiligence service or reinstall.".into());
+    }
     let file =
         registration_file(reuse, isolated, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
     if let Some(saved) = shell_env::saved_service_env(&file, &env)

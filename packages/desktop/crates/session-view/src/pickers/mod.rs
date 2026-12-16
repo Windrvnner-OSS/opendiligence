@@ -401,6 +401,15 @@ impl Pickers {
             || cat.models.iter().any(|m| connected(m.provider()) && (m.provider() != "opencode" || !m.free()))
     }
 
+    /// Free models require an explicit pick. A cold catalog cannot confirm
+    /// whether an OpenCode agent default is paid yet.
+    pub(crate) fn automatic_model(&self, model: &ModelRef) -> bool {
+        if model.provider == "opencode" && self.catalog.models.find_ref(&model.provider, &model.id).is_none_or(Model::free) {
+            return false;
+        }
+        !self.models_loaded() || self.is_model_available(model)
+    }
+
     /// Desktop's model when neither the session nor its agent names one (`selection.tsx:366-404`):
     /// the configured model, else the most recent pick, else the first model of the first
     /// connected provider (preferring non-speed entries), each only while a connected provider
@@ -408,7 +417,8 @@ impl Pickers {
     pub fn fallback_model(&self) -> Option<ModelRef> {
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
-        let find = |provider: &str, id: &str| cat.models.iter().find(|m| m.provider() == provider && m.id() == id && connected(provider));
+        let eligible = |m: &&Model| !m.free() && connected(m.provider());
+        let find = |provider: &str, id: &str| cat.models.find_ref(provider, id).filter(eligible);
         let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };
         let configured = cat.configured.clone().filter(|c| find(&c.provider, &c.id).is_some());
         configured
@@ -418,20 +428,20 @@ impl Pickers {
                     .iter()
                     .find_map(|k| {
                         let std_key = self.standard_key(k);
-                        cat.models.find_key(&std_key).filter(|m| connected(m.provider()))
+                        cat.models.find_key(&std_key).filter(eligible)
                     })
                     .map(pick)
             })
             .or_else(|| match cat.provider_order.is_empty() {
-                true => cat.models.iter().find(|m| !m.is_speed()).or_else(|| cat.models.first()).map(pick),
+                true => cat.models.iter().filter(eligible).find(|m| !m.is_speed()).or_else(|| cat.models.iter().find(eligible)).map(pick),
                 false => cat
                     .provider_order
                     .iter()
                     .find_map(|p| {
                         cat.models
                             .iter()
-                            .find(|m| m.provider() == p.as_str() && !m.is_speed())
-                            .or_else(|| cat.models.iter().find(|m| m.provider() == p.as_str()))
+                            .find(|m| !m.free() && m.provider() == p.as_str() && !m.is_speed())
+                            .or_else(|| cat.models.iter().find(|m| !m.free() && m.provider() == p.as_str()))
                     })
                     .map(pick),
             })
@@ -537,7 +547,10 @@ impl Pickers {
     /// Applies the speed last remembered for `key` when `key` itself is not a speed variant.
     pub fn remembered_speed_key(&self, key: &str) -> String {
         if self.speed_of(key).is_some() { return key.to_owned(); }
-        self.prefs.speed(key).and_then(|sp| self.speed_model_key(key, Some(sp))).unwrap_or_else(|| key.to_owned())
+        self.prefs.speed(key)
+            .and_then(|sp| self.speed_model_key(key, Some(sp)))
+            .filter(|target| self.catalog.models.find_key(target).is_some_and(|m| !m.free()))
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// Applies the speed last remembered for `model` when `model` itself is not a speed variant,

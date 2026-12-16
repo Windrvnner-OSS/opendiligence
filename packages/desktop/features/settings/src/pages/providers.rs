@@ -3,7 +3,7 @@
 //! then the popular providers to connect and Show more providers, which opens the connect list.
 
 use opencode_i18n::t;
-use opencode_kit::integration::{ConnectionStatus, Integration};
+use opencode_kit::integration::{ConnectionStatus, InstallationState, Integration, MethodKind};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu as PopupMenu, MenuButton as _, PopupHost};
 use opencode_ui::widgets::{self, DialogSize, Fit, badge, button, dialog_window, sized_modal};
@@ -274,6 +274,37 @@ fn providers_page_frame(p: &Pal, switcher: Option<El>, connected_rows: Vec<El>, 
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let integrations = s.integrations(None).unwrap_or_default();
+    if let Some(i) = integrations.first()
+        && let Some(InstallationState::Locked { base_url, allow_free_models }) = i.installation.as_ref().map(|it| &it.state)
+    {
+        let header = super::header(p, "Connection", "To change the provider, deployment or login, reinstall OpenDiligence.");
+        let mut body = col().w_full().py(16.0).gap(8.0)
+            .child(text(i.name.clone()).font(NAME).color(p.text))
+            .child(text(base_url.clone()).font(BODY).color(p.muted).wrap());
+        if i.id == "opencode" {
+            let free = if *allow_free_models { "Free models require manual selection." } else { "Free models are disabled." };
+            body = body.child(text(free).font(BODY).color(p.muted));
+        }
+        if let Some(account) = i.connections.iter().find(|c| c.credential) {
+            let removal = Removal::Account {
+                credential: account.id.clone(), provider: i.name.clone(), label: account.label.clone(),
+                last: true, identity: account.identity.clone(),
+            };
+            let mut actions = row().w_full().gap(8.0);
+            let oauth = i.methods.iter().any(|m| m.kind == MethodKind::Oauth);
+            if oauth {
+                let id = i.id.clone();
+                actions = actions.child(button("Sign in again", ButtonVariant::Neutral)
+                    .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
+                    .build(&kit(p)));
+            }
+            body = body.child(text(if oauth { "ChatGPT account" } else { source(Some(i)) }).font(BODY).color(p.muted))
+                .child(actions.child(button("Sign out", ButtonVariant::GhostMuted)
+                    .on_press(move |s: &mut H, tx: &mut Tx| step_accounts(s, Event::Ask(removal.clone()), tx))
+                    .build(&kit(p))));
+        }
+        return page(p, "settings-providers-page", header, catalog(p, "connection", vec![body]));
+    }
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
     let provider_rows = s.provider_rows(None);
     let managed = super::models::console_group(s);

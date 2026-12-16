@@ -109,7 +109,11 @@ fn read_integration(sc: &mut JsonScanner<'_>, depth: usize) -> Result<Integratio
             "metadata" => {
                 item.source = None;
                 sc.read_opt_object(d, |sc, mk, md| {
-                    if mk == "source" { item.source = sc.read_opt_owned(md)?; } else { sc.skip_value(md)?; }
+                    match mk {
+                        "source" => item.source = sc.read_opt_owned(md)?,
+                        "installation" => item.installation = sc.read_opt_non_null_value(md)?.and_then(|v| serde_json::from_value(v).ok()),
+                        _ => sc.skip_value(md)?,
+                    }
                     Ok(())
                 })?;
             }

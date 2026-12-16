@@ -224,11 +224,23 @@ fn key_step_frame(p: &Pal, name: &str, form: El) -> El {
 
 pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
-    let name = crate::provider_name(s, &provider_id(s));
+    let id = provider_id(s);
+    let name = crate::provider_name(s, &id);
+    let label = if id == "cohere-north" {
+        "Bearer token".to_owned()
+    } else {
+        opencode_i18n::t!("provider.connect.apiKey.label", provider = name)
+    };
     let form = entry_form(
-        s, p, opencode_i18n::t!("provider.connect.apiKey.label", provider = name),
+        s, p, label,
         opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
     );
+    if id == "cohere-north"
+        && let Some(url) = conn::sel(c).and_then(|sel| sel.answer.as_ref()?.get("baseURL")?.as_str())
+    {
+        let description = format!("Your bearer token will be sent to {url}. Check the deployment before continuing.");
+        return col().key("connect-key").px(8.0).gap(20.0).child(step_text(p, description)).child(form);
+    }
     key_step_frame(p, &name, form)
 }
 

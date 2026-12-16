@@ -75,6 +75,27 @@ pub fn rooted() -> bool {
     app().is_some_and(AppDirs::is_rooted)
 }
 
+/// The installer chooses the storage namespace before the first frame. Never
+/// open the previous installation's outbox or drafts when this marker is lost.
+pub(crate) fn installation_id() -> Option<&'static str> {
+    static ID: OnceLock<Option<String>> = OnceLock::new();
+    ID.get_or_init(|| {
+        let path = PathBuf::from(std::env::var_os("OPENDILIGENCE_INSTALLATION")?);
+        if !path.is_absolute() { return None; }
+        let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let id = marker["id"].as_str()?;
+        (id.len() == 36 && id.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_digit() || matches!(c, b'a'..=b'f'),
+        })).then(|| id.to_owned())
+    }).as_deref()
+}
+
+/// Share the installation namespace with the sidecar's registration.
+pub(crate) fn installation_data() -> Option<PathBuf> {
+    Some(data()?.join(installation_id()?))
+}
+
 /// The app's database (`opencode.sqlite`) and the files it imported from, retired beside it.
 pub fn data() -> Option<PathBuf> {
     Some(app()?.data().to_owned())
