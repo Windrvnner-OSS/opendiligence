@@ -41,9 +41,13 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await launch("opt-in")
   await install()
   await launch("north")
+  const north = await Bun.file(file).json()
+  delete north.connection.northAccount
+  await Bun.write(file, JSON.stringify(north))
+  await launch("incomplete-north")
   await install()
   await launch("anthropic")
   await install()
   await launch("chatgpt")
-  // Seven cold starts with a migrated SQLite file each, also on Windows CI.
+  // Eight cold starts with a migrated SQLite file each, also on Windows CI.
 }, 90000)

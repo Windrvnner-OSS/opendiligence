@@ -14,15 +14,27 @@ import { keyBases } from "../plugin/provider/account-model-discovery.js"
 export const desktop = process.env.OPENCODE_CLIENT === "desktop"
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
 const file = desktop ? process.env.OPENDILIGENCE_INSTALLATION : undefined
-const Connection = Schema.Struct({
-  providerID: Schema.Literals(["cohere-north", "openai", "anthropic", "opencode"]),
+const fields = {
   baseURL: Schema.String,
   credentialID: Credential.ID,
-  method: Schema.Literals(["key", "oauth"]),
-  identity: Schema.NonEmptyString,
   allowFreeModels: Schema.optional(Schema.Boolean),
-  northAccount: Schema.optional(Schema.NonEmptyString),
-})
+}
+const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+const Connection = Schema.Union([
+  Schema.Struct({
+    ...fields,
+    providerID: Schema.Literal("cohere-north"),
+    method: Schema.Literal("key"),
+    identity: digest,
+    northAccount: digest,
+  }),
+  Schema.Struct({
+    ...fields,
+    providerID: Schema.Literals(["openai", "anthropic", "opencode"]),
+    method: Schema.Literals(["key", "oauth"]),
+    identity: Schema.NonEmptyString,
+  }),
+])
 export type Connection = typeof Connection.Type
 const id = Schema.String.check(Schema.isUUID())
 const decode = Schema.decodeUnknownOption(
@@ -140,15 +152,17 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
   // North returns an opaque token. Bind the account returned by /users/me, and pin
   // the actual token separately so a stale or replaced store entry still fails.
   const northAccount = northUserID && createHash("sha256").update(northUserID).digest("hex")
-  if (provider === "cohere-north" && !northAccount) throw new Error(restore)
   if (saved) {
     if (saved.method !== value.type || saved.baseURL !== baseURL) throw new Error(restore)
-    if (saved.northAccount ? saved.northAccount !== northAccount : saved.identity !== identityKey)
-      throw new Error(restore)
-    return northAccount ? { ...saved, identity: identityKey, northAccount } : saved
+    if (saved.providerID === "cohere-north") {
+      if (saved.northAccount !== northAccount) throw new Error(restore)
+      return { ...saved, identity: identityKey }
+    }
+    if (saved.identity !== identityKey) throw new Error(restore)
+    return saved
   }
-  return Connection.make({
-    providerID: Connection.fields.providerID.make(provider as Connection["providerID"]),
+  return Schema.decodeUnknownSync(Connection)({
+    providerID: provider,
     credentialID: Credential.ID.create(),
     method: value.type,
     baseURL,
@@ -165,12 +179,9 @@ export function lock(connection: Connection) {
   if (prior.connection) {
     const saved = prior.connection
     if (JSON.stringify(saved) === JSON.stringify(connection)) return
-    if (saved.providerID !== "cohere-north" || !connection.northAccount) throw new Error(restore)
-    // A legacy marker can acquire its account binding only with the original token.
-    const allowed = saved.northAccount
-      ? { ...saved, identity: connection.identity }
-      : { ...saved, northAccount: connection.northAccount }
-    if (JSON.stringify(allowed) !== JSON.stringify(connection)) throw new Error(restore)
+    if (saved.providerID !== "cohere-north") throw new Error(restore)
+    const renewed = { ...saved, identity: connection.identity }
+    if (JSON.stringify(renewed) !== JSON.stringify(connection)) throw new Error(restore)
   }
   const next = { id: prior.id, state: "locked" as const, connection }
   // A crash can strand the staging file. Never reuse or read one from a previous attempt.

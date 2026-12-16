@@ -133,6 +133,13 @@ it.live("sidecar connection: " + scenario, () =>
     const openai = Integration.ID.make("openai")
     const connect = (id: string, key = "fixture-key", answer?: Record<string, string | boolean>) =>
       integrations.connection.key({ integrationID: Integration.ID.make(id), key, answer })
+    if (scenario === "incomplete-north") {
+      expect(Installation.current()).toBeUndefined()
+      expect(yield* integrations.list()).toEqual([])
+      expect(yield* models.available()).toEqual([])
+      expect(sent).toHaveLength(0)
+      return
+    }
     if (scenario !== "repair") {
       expect((yield* models.available()).length).toBe(0)
       expect(yield* resolver.resolve()).toBeUndefined()
