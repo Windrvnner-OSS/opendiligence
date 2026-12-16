@@ -36,8 +36,6 @@ export type State = typeof State.Type
 const decode = Schema.decodeUnknownOption(State)
 const unsafe = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 
-// The local projector commits a rewind atomically with removing its superseded messages.
-// A staged or cancelled rewind changes nothing on North.
 export const release = (db: Binding["db"], sessionID: Session.ID) =>
   db
     .delete(KVTable)
@@ -47,6 +45,23 @@ export const release = (db: Binding["db"], sessionID: Session.ID) =>
 
 const get = (db: Binding["db"], key: string) =>
   db.select().from(KVTable).where(eq(KVTable.key, key)).get().pipe(Effect.orDie)
+
+// Rune also commits a rewind when Stop returns an unanswered prompt to the composer.
+// Keep an uncertain send locked. Only replace a thread if the rewind removed acknowledged input.
+export const rewind = Effect.fn("NorthConversation.rewind")(function* (db: Binding["db"], sessionID: Session.ID) {
+  const row = yield* get(db, keyFor(sessionID))
+  const state = row && Option.getOrUndefined(decode(row.value))
+  const last = state?.inputs.at(-1)
+  if (!last) return
+  const table = SessionMessageTable
+  const retained = yield* db
+    .select({ id: table.id })
+    .from(table)
+    .where(and(eq(table.session_id, sessionID), eq(table.id, SessionMessage.ID.make(last))))
+    .get()
+    .pipe(Effect.orDie)
+  if (!retained) yield* release(db, sessionID)
+})
 
 // Auto-compaction can happen between delivery (including tool completion) and the
 // next request. Recover the unacknowledged suffix, even if Core restarted there.

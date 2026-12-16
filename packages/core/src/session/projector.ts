@@ -1231,7 +1231,7 @@ function projectSession(
           revert: null,
           time_updated: event.created,
         })
-        if (Diligence.desktop) yield* NorthConversation.release(db, event.data.sessionID)
+        if (Diligence.desktop) yield* NorthConversation.rewind(db, event.data.sessionID)
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)

@@ -292,13 +292,32 @@ it.live("sidecar connection: " + scenario, () =>
         expect(messages(turns[before], denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
         yield* sessions.switchModel({ sessionID: other.id, model })
         yield* ask(other.id, "Return to first", denied.id)
+        // Rune takes an unanswered prompt back into the composer after Stop.
+        const held = Promise.withResolvers<void>()
+        onReply = () => held.promise
+        const stopped = yield* sessions.prompt({ sessionID: other.id, text: "Stop during send" })
+        yield* eventually(
+          Effect.sync(() => turns.at(-1)?.messages.at(-1)?.content),
+          (text) => text === "Stop during send",
+        )
+        expect(yield* sessions.interrupt(other.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(other.id)
+        held.resolve()
+        onReply = undefined
+        yield* sessions.revert.stage({ sessionID: other.id, messageID: stopped.id, files: false })
+        yield* sessions.revert.commit(other.id)
+        yield* kv.set("stopped", other.id)
         // Both replies lack text. The next question runs in a new Core process.
         yield* steerDuring(lead.id, "Image only", "Document only")
       } else {
         // A restarted runner must not replay a write whose response was lost.
         const uncertain = Session.ID.make(String(yield* kv.get("uncertain")))
         expect((yield* sessions.resume(uncertain).pipe(Effect.result))._tag).toBe("Failure")
+        const stopped = Session.ID.make(String(yield* kv.get("stopped")))
+        yield* sessions.prompt({ sessionID: stopped, text: "Edited after Stop", resume: false })
+        const result = yield* sessions.resume(stopped).pipe(Effect.result)
         expect(turns).toHaveLength(0)
+        expect(result._tag).toBe("Failure")
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const restored = yield* steerDuring(id, "Same words", "Steer after restart")
         expect(restored.model).toBe("second-chat")
@@ -349,7 +368,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 18 : 14)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 19 : 14)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
