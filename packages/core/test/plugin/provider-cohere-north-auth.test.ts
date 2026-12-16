@@ -1,4 +1,5 @@
 import { authenticate } from "@opencode/core/plugin/provider/cohere-north-auth"
+import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { expect } from "bun:test"
 import { Effect, Fiber } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -32,6 +33,10 @@ function fixture(...replies: (Response | Error | Promise<Response>)[]) {
   )
   return {
     sent,
+    models: discover("https://north.example", token).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, handle),
+    ),
     run: (url: string, secret: string, address?: string) =>
       authenticate(url, secret, address).pipe(
         Effect.provide(FetchHttpClient.layer),
@@ -42,11 +47,19 @@ function fixture(...replies: (Response | Error | Promise<Response>)[]) {
 
 it.effect("a pasted token only fetches the current user on the selected North deployment", () =>
   Effect.gen(function* () {
-    const log = fixture(Response.json(user))
-    expect(yield* log.run(base + "///", token)).toEqual({ token, userID: user.id })
-    expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["GET", base + "/v1/users/me", "Bearer " + token, "error"],
-    ])
+    for (const [instance, expected] of [
+      ["https://north.example", "https://north.example/api/v1/users/me"],
+      ["https://other.example/tenant", "https://other.example/tenant/api/v1/users/me"],
+    ]) {
+      for (const suffix of ["", "/", "/api", "/api/"]) {
+        const log = fixture(Response.json(user))
+        expect(yield* log.run(instance + suffix, token)).toEqual({ token, userID: user.id })
+        expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
+          ["GET", expected, "Bearer " + token, "error"],
+        ])
+        expect(log.sent[0].headers.get("content-type")).toBe("application/json")
+      }
+    }
   }),
 )
 
@@ -56,12 +69,46 @@ it.effect("sign-in sends the exact password once, then authenticates with only t
     const url = "https://other.example:8443/tenant/a"
     expect(yield* log.run(url + "/", password, email)).toEqual({ token, userID: user.id })
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["POST", url + "/v1/signin", null, "error"],
-      ["GET", url + "/v1/users/me", "Bearer " + token, "error"],
+      ["POST", url + "/api/v1/signin", null, "error"],
+      ["GET", url + "/api/v1/users/me", "Bearer " + token, "error"],
     ])
     expect(log.sent[0].headers.get("content-type")).toBe("application/json")
     expect(yield* Effect.promise(() => log.sent[0].json())).toEqual({ email, password })
     expect(log.sent[1].body).toBeNull()
+  }),
+)
+
+it.effect("discovery uses the canonical API base and JSON headers, including for an empty catalog", () =>
+  Effect.gen(function* () {
+    const log = fixture(Response.json({ data: [], next_token: null }))
+    expect(yield* log.models).toEqual([])
+    expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
+      ["GET", "https://north.example/api/v2/models", "Bearer " + token, "error"],
+    ])
+    expect(log.sent[0].headers.get("content-type")).toBe("application/json")
+  }),
+)
+
+it.effect("North distinguishes bad credentials, insufficient permission and missing paths without probing", () =>
+  Effect.gen(function* () {
+    for (const [status, guidance] of [
+      [401, /credential/i],
+      [403, /permission/i],
+      [404, /deployment/i],
+    ] as const) {
+      const log = fixture(...Array.from({ length: 3 }, () => new Response(token, { status })))
+      for (const failure of [
+        Effect.flip(log.run(base, password, email)),
+        Effect.flip(log.run(base, token)),
+        Effect.flip(log.models),
+      ]) {
+        const error = yield* failure
+        expect(error.message).toContain(String(status))
+        expect(error.message).toMatch(guidance)
+        expect(error.message).not.toContain(token)
+      }
+      expect(log.sent).toHaveLength(3)
+    }
   }),
 )
 
@@ -70,6 +117,12 @@ it.effect("invalid bases or credentials never reach North and a blank email neve
     const log = fixture()
     for (const attempt of [
       log.run("http://north.example", password, email),
+      log.run("https://@north.example", token),
+      log.run("https://api.cohere.ai..", token),
+      log.run(base + "/control\u0001", token),
+      ...["/api/api/", "/developer", "/developer/api", "/%64eveloper", "/API", "/%61pi", "/x/%ZZ", "/chat/api"].map(
+        (path) => log.run(base + path, password, email),
+      ),
       log.run(base + "/v1/signin", password, email),
       log.run(base + "/v1/users/me", token),
       log.run(base, password, ""),

@@ -136,7 +136,8 @@ export function northBase(input: unknown) {
   const url = normalizeNorthURL(input ?? saved?.baseURL)
   if (!installation || !permits("integration.connect", "cohere-north") || (saved && saved.baseURL !== url))
     throw new Error(restore)
-  if (!url) throw new Error("Enter an HTTPS deployment base without a version, route or query.")
+  if (!url)
+    throw new Error("Enter the HTTPS deployment URL with at most one final /api. Omit /developer and operation paths.")
   return url
 }
 
@@ -232,7 +233,7 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
           required: true,
           options: [
             { value: "token", label: "Paste API token" },
-            { value: "password", label: "Sign in with email and password" },
+            { value: "password", label: "Email and password (requires basic authentication)" },
           ],
         },
         {

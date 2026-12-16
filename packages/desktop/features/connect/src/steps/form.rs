@@ -86,9 +86,12 @@ fn build_form_layout(p: &Pal, f: &form::Form, controls: El) -> El {
 }
 
 fn form_error_el(p: &Pal, f: &form::Form) -> Option<El> {
-    let err = f.error()?;
-    let words = if err == FieldError::Required { t!("provider.connect.form.required") } else { t!("provider.connect.form.number") };
-    Some(text(words).key("connect-form-error").role("alert").font(BODY).color(p.danger))
+    let words = match f.error()? {
+        FieldError::Required => t!("provider.connect.form.required"),
+        FieldError::Number => t!("provider.connect.form.number"),
+        FieldError::NorthUrl => "Use your HTTPS North instance URL. Remove /developer, duplicate /api, operation paths, credentials and queries.",
+    };
+    Some(text(words).key("connect-form-error").role("alert").font(BODY).color(p.danger).wrap())
 }
 
 fn cont<H: ConnectHost + 'static>(p: &Pal, enabled: bool) -> El {

@@ -3,6 +3,7 @@ import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { connectionError } from "./cohere-north-auth.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
 export const northModelsKey = (baseURL: string, id: string, key: string) =>
@@ -27,6 +28,7 @@ export const discover = Effect.fn("North.discover")(
       return yield* Effect.fail(new Error("Enter the North HTTPS deployment base and bearer token."))
     const request = HttpClientRequest.get(`${baseURL}/v2/models`).pipe(
       HttpClientRequest.acceptJson,
+      HttpClientRequest.setHeader("Content-Type", "application/json"),
       HttpClientRequest.bearerToken(key),
     )
     const seen = new Set<string>()
@@ -39,10 +41,7 @@ export const discover = Effect.fn("North.discover")(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
       )
-      if (response.status !== 200)
-        return yield* Effect.fail(
-          new Error(`North model discovery failed (HTTP ${response.status}). Check the deployment and bearer token.`),
-        )
+      if (response.status !== 200) return yield* Effect.fail(connectionError("model discovery", response.status))
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
         Effect.mapError(() => new Error("Invalid North model list.")),
       )

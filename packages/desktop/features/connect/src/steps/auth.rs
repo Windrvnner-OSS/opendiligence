@@ -227,9 +227,9 @@ fn key_step_frame(p: &Pal, description: String, form: El) -> El {
 }
 
 fn north_deployment(sel: &conn::Sel) -> Option<&str> {
-    match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
-        InstallationState::Setup => sel.answer.as_ref()?.get("baseURL")?.as_str(),
-        InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } => Some(base_url),
+    match sel.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
+        Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
+        Some(InstallationState::Setup) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
     }
 }
 
@@ -237,18 +237,22 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
     if id == "cohere-north" {
-        let (label, placeholder, secret) = if conn::sel(c).is_some_and(conn::Sel::north_password) {
-            ("Password", "Enter your North password", "email and password")
+        let Some(url) = conn::sel(c).and_then(north_deployment).filter(|url| url.ends_with("/api")) else {
+            return step_text(p, "Cannot verify the North API address. Reopen Connect and check the deployment URL.".into());
+        };
+        let (label, placeholder, description) = if conn::sel(c).is_some_and(conn::Sel::north_password) {
+            ("Password", "Enter your North password", format!("Your email and password will be sent to {url}"))
         } else {
-            ("API token", "Paste your North API token", "API token")
+            let instance = url.trim_end_matches("/api");
+            let hint = format!("Copy the value under “Retrieve your token” at {instance}/developer\nYour API token will be sent to {url}");
+            ("API token", "Paste your North API token", hint)
         };
         let error = match c {
             Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(placeholder.to_owned()),
             _ => entry_error(c, false),
         };
         let form = entry_form(s, p, label.into(), placeholder, error, conn::submitting(c), true, false, None);
-        let url = conn::sel(c).and_then(north_deployment).unwrap_or("your North deployment");
-        return key_step_frame(p, format!("Check the deployment before continuing. Your {secret} will be sent to {url}."), form);
+        return key_step_frame(p, description, form);
     }
     let name = crate::provider_name(s, &id);
     let form = entry_form(
