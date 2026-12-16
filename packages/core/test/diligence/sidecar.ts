@@ -217,6 +217,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
     expect(Exit.isFailure(yield* context.select(child.id).pipe(Effect.exit))).toBe(true)
+    const late = Session.ID.create()
+    expect(Exit.isFailure(yield* sessions.create({ id: late, parentID: lead.id }).pipe(Effect.exit))).toBe(true)
+    expect((yield* sessions.get(late).pipe(Effect.result))._tag).toBe("Failure")
     const missing = yield* sessions.create({ location })
     yield* (yield* KV.Service).remove("selection.session." + missing.id)
     for (const session of [missing, lead]) {
