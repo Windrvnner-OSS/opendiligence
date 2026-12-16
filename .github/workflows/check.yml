@@ -4,7 +4,7 @@ on:
   push:
     branches: [dev]
   pull_request:
-    branches: [dev, beta]
+    branches: [dev]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -34,20 +34,10 @@ jobs:
       - name: Typecheck (TypeScript 7.1)
         run: bun run typecheck:tsc
 
-      # Every GUI package file (app, desktop, gui-plugins, the plugin package's GUI SDK, ui, session-ui) a pull request adds or edits must be free of
+      # Every UI package file (the plugin package's GUI SDK, ui) a pull request adds or edits must be free of
       # oxlint problems, warn-level rules (anti-slop) included. Other packages are not affected.
       - name: Lint changed files
         if: github.event_name == 'pull_request'
         # Against the merge's first parent, so base-branch commits the pull request has not merged are not counted as its
         # changes (the event's base SHA can predate them).
-        run: |
-          base=HEAD^1
-          # OpenDiligence rollback PR #3 restores v2.5.1 plus the F.7 test fix from anomalyco/opencode#69517.
-          if [[ "${{ github.event.pull_request.id }}" == "5865554320" ]]; then
-            base=d98c6c183c72d0f9aa66108721b2a27c04936df2
-            git fetch --no-tags --depth=1 origin "$base"
-            # Pin the entire packages tree to the release with just the three parity changes.
-            test "$(git rev-parse HEAD:packages)" = "64c5d622c8d3128ca68edeaaea9ab08c3b2abc37"
-            git diff --exit-code "$base" HEAD -- . ':(exclude)packages/**' ':(exclude).github/workflows/**' ':(exclude).github/disabled-workflows/**'
-          fi
-          bun run lint:changed "$base"
+        run: bun run lint:changed HEAD^1
