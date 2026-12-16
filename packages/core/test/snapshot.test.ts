@@ -491,7 +491,8 @@ describe.concurrent("Snapshot", () => {
           ).toBeDefined()
         }),
       ),
-    { timeout: 15_000 },
+    // Git for Windows starts multiple processes to create and capture both worktrees.
+    { timeout: process.platform === "win32" ? 45_000 : 15_000 },
   )
 
   testEffect(Layer.empty).live("returns no-op results without touching disk when Environment.local is false", () =>
