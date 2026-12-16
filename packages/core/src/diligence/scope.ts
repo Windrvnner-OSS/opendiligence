@@ -8,6 +8,7 @@ import type { Session } from "@opencode/schema/session"
 import { eq } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
+import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
 import { SessionTable } from "../session/sql.js"
 
@@ -28,25 +29,26 @@ const get = (db: DB, key: string) =>
       Effect.map((row) => row?.value),
     )
 
-export const selection = Effect.fn("Scope.selection")(function* (db: DB, project: Project.Info) {
-  const value = yield* get(db, selectionKey(project.id, project.canonical))
+function selected(project: Project.Info, value: KV.Value | undefined) {
   if (value === undefined) return project
   return { ...project, selection: Schema.decodeUnknownSync(Project.SavedSelection)(value) }
+}
+
+export const selections = Effect.fn("Scope.selections")(function* (kv: KV.Interface, projects: Project.Info[]) {
+  const entries = yield* KV.scanAll(kv, '["selection",')
+  const saved = new Map(entries.map(({ key, value }) => [key, value]))
+  return projects.map((project) => selected(project, saved.get(selectionKey(project.id, project.canonical))))
 })
 
-export const save = Effect.fn("Scope.save")(function* (
-  db: DB,
+export const update = Effect.fn("Scope.update")(function* (
+  kv: KV.Interface,
   project: Project.Info,
-  input: NonNullable<Project.UpdateInput["selection"]>,
+  input: Project.UpdateInput["selection"],
 ) {
   const key = selectionKey(project.id, project.canonical)
-  const value = { ...input, revision: crypto.randomUUID() }
-  yield* db
-    .insert(KVTable)
-    .values({ key, value })
-    .onConflictDoUpdate({ target: KVTable.key, set: { value } })
-    .run()
-    .pipe(Effect.orDie)
+  if (!input) return selected(project, yield* kv.get(key))
+  const value = { folders: [...input.folders], files: [...input.files], revision: crypto.randomUUID() }
+  yield* kv.set(key, value)
   return { ...project, selection: value }
 })
 
@@ -92,6 +94,12 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Sessi
 
 export const check = (db: DB, id: Session.ID) =>
   scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
+
+// The session binding is immutable. During streaming only the saved revision can change.
+export const checkRevision = (db: DB, scope: Scope) =>
+  current(db, scope.projectId, scope.root).pipe(
+    Effect.flatMap((latest) => (latest.revision === scope.revision ? Effect.void : Effect.interrupt)),
+  )
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 

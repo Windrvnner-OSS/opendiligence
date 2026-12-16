@@ -1,5 +1,6 @@
 export * as ReadToolFileSystem from "./read-filesystem.js"
 
+import { Diligence } from "../diligence/scope.js"
 import path from "path"
 import { pathToFileURL } from "url"
 import { TextBoundary } from "@opencode/util/text-boundary"
@@ -359,7 +360,7 @@ export const list = (items: ReadonlyArray<Environment.DirEntry>, page: PageInput
   const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
   const visible = items
     .flatMap((item) =>
-      item.type === "other"
+      item.type === "other" || (Diligence.desktop && item.type === "symlink")
         ? []
         : [{ name: item.name + (item.type === "directory" ? sep : ""), directory: item.type === "directory" }],
     )

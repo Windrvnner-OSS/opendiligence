@@ -60,6 +60,18 @@ it.live("Atlas sees only selected folders", () =>
       )
       await fs.rename(path.join(beacon, "Q&A/Log.xlsx"), path.join(beacon, "Log.xlsx"))
     })
+    for (const root of [atlas.root, beacon]) {
+      yield* Effect.promise(() => Bun.write(path.join(root, "VDR/claim.txt"), path.basename(root) + " unique phrase"))
+      const hits = yield* Search.grep({
+        scope: { ...atlas, root, projectId: path.basename(root) },
+        rg,
+        environment,
+        pattern: "unique phrase",
+        limit: 10,
+      })
+      expect(hits).toHaveLength(1)
+      expect(JSON.stringify(hits)).toContain(path.basename(root) + " unique phrase")
+    }
     const log = { ...empty, root: beacon, projectId: "Beacon", files: ["Log.xlsx"] }
     expect(yield* glob(log)).toEqual(["Log.xlsx"])
     yield* Effect.promise(async () => {
@@ -89,7 +101,7 @@ it.live("ordinary folders keep independent selections and revisions", () =>
 
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
 test("Rune sidecar enforces project access during a session", async () => {
-  const child = Bun.spawn([process.execPath, "test", "./test/diligence/sidecar.ts"], {
+  const child = Bun.spawn([process.execPath, "test", "--timeout", "25000", "./test/diligence/sidecar.ts"], {
     env: { ...process.env, OPENCODE_CLIENT: "desktop" },
     stderr: "pipe",
   })

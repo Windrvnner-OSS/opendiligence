@@ -62,7 +62,15 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
 // Rune also puts path references and comments directly into the prompt text.
 const References = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
-  comments: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
+  comments: Schema.optional(
+    Schema.Array(
+      Schema.Union([
+        Schema.Struct({ path: Schema.String }),
+        Schema.Struct({ type: Schema.Literal("quote"), text: Schema.String, source: Schema.optionalKey(Schema.Never) }),
+        Schema.Struct({ type: Schema.Literal("note"), comment: Schema.String, href: Schema.optionalKey(Schema.Never) }),
+      ]),
+    ),
+  ),
 })
 
 export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
@@ -82,6 +90,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
     const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
     const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
     for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {
+      if (!("path" in ref)) continue
       yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
     }
     for (const file of input.files ?? []) {

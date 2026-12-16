@@ -150,6 +150,7 @@ const layer = Layer.effect(
     const proc = yield* AppProcess.Service
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
+    const kv = yield* KV.Service
     const scope = yield* Scope.Scope
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
@@ -284,7 +285,7 @@ const layer = Layer.effect(
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
-      return yield* Effect.forEach(rows, (row) => Diligence.selection(db, fromRow(row)))
+      return yield* Diligence.selections(kv, rows.map(fromRow))
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
@@ -308,9 +309,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      const project = input.selection
-        ? yield* Diligence.save(db, fromRow(row), input.selection)
-        : yield* Diligence.selection(db, fromRow(row))
+      const project = yield* Diligence.update(kv, fromRow(row), input.selection)
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })
@@ -561,7 +560,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
+    deps: [Bus.node, EnvironmentHost.node, Database.node, KV.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
   })
 }
 

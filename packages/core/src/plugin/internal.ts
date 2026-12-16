@@ -345,7 +345,13 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
     ),
     post: resolve(
       Diligence.desktop
-        ? [ConfigProviderPlugin.Plugin, DynamicProviderPlugin, ConfigPolicyPlugin.Plugin, ConfigObservers.toolOutput]
+        ? [
+            ConfigAgentPlugin.Plugin,
+            ConfigProviderPlugin.Plugin,
+            DynamicProviderPlugin,
+            ConfigPolicyPlugin.Plugin,
+            ConfigObservers.toolOutput,
+          ]
         : post,
     ),
   }

@@ -88,8 +88,8 @@ export const make = Effect.gen(function* () {
     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
     // so it is captured while the provider request is in flight instead of delaying it.
     const pendingStartSnapshot = yield* capture().pipe(Effect.forkScoped)
-    const current = Diligence.desktop ? Diligence.check(db, input.sessionID) : Effect.void
-    yield* current
+    const scope = Diligence.desktop ? yield* Diligence.check(db, input.sessionID) : undefined
+    const current = scope ? Diligence.checkRevision(db, scope) : Effect.void
     const started = yield* Clock.currentTimeMillis
     let firstOutputAt: number | undefined
     const modelAttributes = {

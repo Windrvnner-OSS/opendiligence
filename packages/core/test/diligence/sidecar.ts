@@ -2,7 +2,17 @@
 import { expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Effect, Exit } from "effect"
+import fs from "node:fs/promises"
+import { Database } from "@opencode/core/database/database"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
+import { Diligence } from "@opencode/core/diligence/scope"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Permission } from "@opencode/core/permission"
+import { Config } from "@opencode/core/config"
+import { Document, Info } from "@opencode/schema/config"
+import { Effect, Exit, Fiber } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -25,6 +35,10 @@ import { toolIdentity } from "../lib/tool"
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
+      Database.node,
+      FSUtil.node,
+      Global.node,
+      Permission.node,
       Project.node,
       Session.node,
       SessionContext.node,
@@ -37,6 +51,16 @@ const it = testEffect(
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Bus.node.replace(Bus.configured({ persist: true })),
+      Config.node.replace(
+        Config.testLayer([
+          new Document({
+            type: "document",
+            info: new Info({
+              permissions: [{ action: "read", resource: "*/denied.txt", effect: "deny" }],
+            }),
+          }),
+        ]),
+      ),
       offlineModels,
     ],
   ),
@@ -54,16 +78,24 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("VDR/claim.txt", "Atlas unique phrase")
     yield* write("Private.txt", "Excluded")
     yield* write("AGENTS.md", "Room instruction")
+    yield* write("VDR/denied.txt", "Denied")
+    yield* Effect.promise(() => fs.symlink(root, path.join(root, "VDR/outside"), "junction"))
     const project = yield* projects.resolve(root)
     const empty = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
     expect(yield* names(empty.id)).toEqual(["question"])
+    yield* sessions.prompt({
+      sessionID: empty.id,
+      text: "Reply",
+      metadata: { comments: [{ type: "quote", text: "Earlier reply" }] },
+      resume: false,
+    })
     const prompt = (id: Session.ID, file: string) =>
       sessions
         .prompt({
           sessionID: id,
           text: "Review",
-          files: [{ uri: pathToFileURL(path.join(root, file)).href }],
+          files: [{ uri: pathToFileURL(path.resolve(root, file)).href }],
           resume: false,
         })
         .pipe(Effect.result)
@@ -96,18 +128,65 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         call: { type: "tool-call", name, id: name, input },
       })
     expect((yield* readInitial(selected.instructions)).text).not.toContain("Room instruction")
+    expect((yield* readInitial(selected.instructions)).text).toContain("Plan mode")
+    expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
+    expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
+    expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
+      "Atlas unique phrase",
+    )
     const listing = yield* call("read", { path: "." })
     expect(JSON.stringify(listing.content)).toContain("VDR")
     expect(JSON.stringify(listing.content)).not.toContain("Private")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas" })).content)).toContain("Atlas unique phrase")
     expect((yield* call("read", { path: "Private.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* call("write", { path: "Private.txt", content: "changed" }).pipe(Effect.result))._tag).toBe("Failure")
+    const db = (yield* Database.Service).db
+    const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
+    const general = yield* sessions.create({ location: scratch })
+    expect(general.projectID.startsWith("scratch-")).toBe(true)
+    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)]).toEqual(["question"])
+    expect((yield* prompt(general.id, "VDR/claim.txt"))._tag).toBe("Failure")
+    yield* sessions.prompt({ sessionID: general.id, text: "Hello", resume: false })
+    const beacon = yield* tmpdirScoped()
+    const directory = AbsolutePath.make(beacon.path)
+    const other = yield* projects.resolve(directory)
+    yield* projects.update({ projectID: other.id, selection: { folders: [], files: ["claim.txt"] } })
+    yield* Effect.promise(() => Bun.write(path.join(directory, "claim.txt"), "Beacon unique phrase"))
+    const switched = yield* sessions.create({ location: { directory } })
+    expect((yield* prompt(switched.id, "VDR/claim.txt"))._tag).toBe("Failure")
+    expect((yield* prompt(switched.id, path.join(directory, "claim.txt")))._tag).toBe("Success")
+    expect(Exit.isFailure(yield* context.select(switched.id).pipe(Effect.exit))).toBe(true)
+    const restored = yield* sessions.create({ id: lead.id, location })
+    expect((yield* Diligence.check(db, restored.id)).root).toBe(root)
+    const permissions = yield* Permission.Service
+    yield* sessions.setPermissions({
+      sessionID: lead.id,
+      permissions: [{ action: "read", resource: "*", effect: "ask" }],
+    })
+    const pending = Effect.gen(function* () {
+      const fiber = yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.forkScoped)
+      while (true) {
+        const [request] = yield* permissions.list()
+        if (request) return { fiber, requestID: request.id }
+        yield* Effect.sleep(10)
+      }
+    })
+    // Rune Auto Accept uses the same one-time reply as a manual approval.
+    const approved = yield* pending
+    yield* permissions.reply({ requestID: approved.requestID, reply: "once" })
+    expect(JSON.stringify((yield* Fiber.join(approved.fiber)).content)).toContain("Atlas unique phrase")
+    const revoked = yield* pending
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
+    expect(Exit.isFailure(yield* Fiber.await(revoked.fiber))).toBe(true)
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
     expect(Exit.isFailure(yield* context.select(child.id).pipe(Effect.exit))).toBe(true)
     const current = yield* sessions.create({ location })
     expect(yield* names(current.id)).toEqual(["question"])
+    expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
+      "Atlas unique phrase",
+    )
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     expect(Exit.isFailure(yield* context.select(lead.id).pipe(Effect.exit))).toBe(true)
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")

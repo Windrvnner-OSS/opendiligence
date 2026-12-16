@@ -8,6 +8,11 @@ import { RelativePath } from "../schema.js"
 import { Diligence } from "./scope.js"
 
 type Input = { scope: Diligence.Scope; path?: string; rg: Ripgrep.Interface }
+function localPattern(relative: string, pattern: string) {
+  const prefix = relative.split(path.sep).join("/") + "/"
+  return pattern.startsWith(prefix) ? pattern.slice(prefix.length) : pattern
+}
+
 export const glob = Effect.fn("Search.glob")(function* (input: Input & Omit<Ripgrep.GlobInput, "cwd">) {
   const hits: FileSystem.Entry[] = []
   const targets = yield* Effect.promise(() => Diligence.targets(input.scope, input.path ?? "."))
@@ -17,8 +22,7 @@ export const glob = Effect.fn("Search.glob")(function* (input: Input & Omit<Ripg
       if ((input.hidden || !relative.startsWith(".")) && path.matchesGlob(relative, input.pattern))
         hits.push({ path: RelativePath.make(relative), type: "file" })
     } else {
-      const prefix = relative.split(path.sep).join("/") + "/"
-      const pattern = input.pattern.startsWith(prefix) ? input.pattern.slice(prefix.length) : input.pattern
+      const pattern = localPattern(relative, input.pattern)
       const entries = yield* input.rg.glob({
         environment: input.environment,
         cwd: target.absolute,
@@ -45,7 +49,7 @@ export const grep = Effect.fn("Search.grep")(function* (input: Input & Omit<Ripg
       cwd,
       file,
       pattern: input.pattern,
-      include: input.include,
+      include: input.include && localPattern(path.relative(input.scope.root, cwd), input.include),
       literal: input.literal,
       caseSensitive: input.caseSensitive,
       limit: input.limit - hits.length,

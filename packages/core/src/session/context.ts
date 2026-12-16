@@ -242,11 +242,18 @@ const layer = Layer.effect(
           scope.files.length || scope.folders.length
             ? "Use read on . to list the selected files and folders."
             : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
+        const instructions = agent.info.instructions
         return {
           session,
           agent: { ...agent, info: agent.info },
           tools,
-          instructions: AgentInstructions.make({ ...agent.info, instructions: hint }),
+          instructions: AgentInstructions.make({
+            ...agent.info,
+            instructions:
+              typeof instructions === "object"
+                ? { ...instructions, selected: instructions.selected + "\n\n" + hint }
+                : [instructions, hint].filter(Boolean).join("\n\n"),
+          }),
         }
       }
       const cwd = yield* sessionCwd.current(session.id)
