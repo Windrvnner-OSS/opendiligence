@@ -804,7 +804,10 @@ for (const status of [422, 429]) {
         const session = primary(database.db)
         const log = recording(
           Response.json(answer),
-          Response.json({ is_retryable: status === 429 }, { status }),
+          Response.json(
+            { is_retryable: status === 429, message: "private detail", request_id: "private id" },
+            { status },
+          ),
           Response.json(answer),
         )
         const run = (...ids: string[]) =>
@@ -816,8 +819,16 @@ for (const status of [422, 429]) {
               Effect.provideService(NorthConversation.Current, session),
             )
         yield* run("one")
-        yield* run("one", "two").pipe(Effect.flip)
+        const failure = yield* run("one", "two").pipe(Effect.flip)
+        if (status === 422) {
+          expect(failure.status).toBe(422)
+          expect(failure.isRetryable).toBeFalse()
+          expect(failure.message).toMatch(/422.*selected model.*request format/i)
+          expect(JSON.stringify(failure)).not.toContain("private")
+        }
+        expect(log.sent).toHaveLength(2)
         yield* run("one", "two", "three")
+        expect(log.sent).toHaveLength(3)
         expect(yield* Effect.promise(() => log.sent[2].json())).toMatchObject({
           conversation: { id: "unused" },
           messages: [{ role: "user", content: "calculate" }],
