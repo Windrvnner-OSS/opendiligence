@@ -64,7 +64,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const run = yield* FiberSet.makeRuntime<never, unknown, unknown>()
     const entries = new Map<string, Entry>()
-    let login = Installation.loginSignal()
+    let login = Installation.desktop ? Installation.loginSignal() : undefined
 
     const start = Effect.fnUntraced(function* <E>(
       key: string,
@@ -90,7 +90,7 @@ const layer = Layer.effect(
     const get = Effect.fnUntraced(function* <A, E>(input: Input<A, E>) {
       // A restored login can have fewer entitlements. Neither a cached nor an in-flight
       // discovery result from the previous login can authorize its requests.
-      if (login.aborted) {
+      if (login?.aborted) {
         entries.clear()
         login = Installation.loginSignal()
       }

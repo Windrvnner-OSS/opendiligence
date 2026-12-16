@@ -53,12 +53,13 @@ function read() {
   }
 }
 
-// Keep pending requests from a previous login cancelled even after a successful restoration.
-let login = new AbortController()
-export const loginSignal = () => login.signal
+// workerd imports Core before a request exists and forbids constructing controllers there.
+let login: AbortController | undefined
+export const loginSignal = () => (login ??= new AbortController()).signal
 export function resetLogin() {
-  login.abort()
-  login = new AbortController()
+  // Keep pending requests from the previous login cancelled even after restoration.
+  login?.abort()
+  login = undefined
 }
 
 let marker = read()
