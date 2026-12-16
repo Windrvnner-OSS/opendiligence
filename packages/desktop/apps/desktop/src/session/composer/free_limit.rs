@@ -60,6 +60,8 @@ pub(crate) fn shown(s: &App) -> bool {
     matches!(*s.route, Route::Session { .. })
         && !s.dock_shown()
         && s.kernel.slots.get(&FREE_LIMIT).hit
+        // Installed sessions keep the timeline's free-limit notice without inviting a provider change.
+        && !crate::connect::installation::applies(s)
         && !s.composer_ext.pickers.has_paid_provider()
 }
 
