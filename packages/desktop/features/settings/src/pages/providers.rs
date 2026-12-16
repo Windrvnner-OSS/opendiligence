@@ -296,7 +296,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             row().gap(8.0).center_y().children(again).child(sign_out)
         });
         let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
-        let connected = if crate::rows_wrap() { connected.wrap() } else { connected };
+        let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
         return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));
     }
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
