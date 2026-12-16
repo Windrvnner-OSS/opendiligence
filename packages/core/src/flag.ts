@@ -6,6 +6,7 @@ import { ConfigFlag } from "@opencode/schema/config/flag"
 import { Event, type Entry } from "@opencode/schema/config"
 import { Bus } from "./bus.js"
 import { App } from "./app.js"
+import { Diligence } from "./diligence/scope.js"
 import { Config } from "./config.js"
 import { FlagResolve } from "./flag/resolve.js"
 
@@ -29,7 +30,8 @@ export const resolve = FlagResolve.resolve
 const make = Effect.fnUntraced(function* (updates: Stream.Stream<unknown>) {
   const app = yield* App.Service
   const config = yield* Config.Service
-  const overrides = yield* Overrides
+  const env = yield* Overrides
+  const overrides = Diligence.desktop ? [env, "no_project", "-full_codemode", "-home_memory"].join(",") : env
   const changes = yield* PubSub.unbounded<ReadonlySet<Key>>()
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes))
   const resolveEntries = (entries: readonly Entry[]) => resolve({ entries, channel: app.channel, overrides })

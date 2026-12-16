@@ -1,5 +1,7 @@
 export * as SessionModelRequest from "./model-request.js"
 
+import { Diligence } from "../diligence/scope.js"
+import { Database } from "../database/database.js"
 import {
   ai,
   AssistantMessage,
@@ -457,6 +459,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
+    const database = yield* Effect.serviceOption(Database.Service)
     const app = yield* App.Service
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
@@ -465,6 +468,7 @@ export const layer = Layer.effect(
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
       const session = input.session
       const model = input.model
+      if (Diligence.desktop) yield* Diligence.check(Option.getOrThrow(database).db, session.id)
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
       const tools = input.tools ?? {
         definitions: [],
@@ -683,5 +687,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node, Flag.node, MediaLimit.node],
+  deps: [Database.node, PluginHooks.node, SessionModelTransport.node, App.node, Flag.node, MediaLimit.node],
 })

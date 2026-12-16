@@ -1,3 +1,6 @@
+import { Search } from "../../diligence/search.js"
+import { Environment } from "../../environment/index.js"
+import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -84,6 +87,7 @@ export const Plugin = {
   effect: Effect.fn("GrepTool.Plugin")(function* (ctx: Context) {
     const ripgrep = yield* Ripgrep.Service
     const location = yield* Location.Service
+    const scoped = yield* Diligence.access
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
@@ -99,7 +103,10 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const target = yield* access.resolve({ path: input.path ?? "." })
+              const scope = scoped && (yield* scoped(context.sessionID))
+              const target = yield* access.resolve({ path: scope?.root ?? input.path ?? "." })
+              if (scope && (target.environment.id !== Environment.localID || target.absolute !== scope.root))
+                return yield* new ToolFailure({ message: "Only selected local files are available." })
               yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
               yield* permission.assert({
@@ -116,6 +123,18 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
+              if (scope && scoped) {
+                yield* scoped(context.sessionID)
+                const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
+                  Search.grep({ ...input, scope, rg: ripgrep, environment: target.environment, limit }),
+                )
+                yield* scoped(context.sessionID)
+                return {
+                  matches: result.items,
+                  truncated: result.truncated,
+                  maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
+                }
+              }
               const root = target.absolute
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
@@ -147,10 +166,12 @@ export const Plugin = {
             }).pipe(
               Effect.map((result) => {
                 const rendered = render(
-                  result.matches.map((match) => ({
-                    ...match,
-                    entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
-                  })),
+                  scoped
+                    ? result.matches
+                    : result.matches.map((match) => ({
+                        ...match,
+                        entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
+                      })),
                   result.truncated,
                   result.maxBytes,
                 )

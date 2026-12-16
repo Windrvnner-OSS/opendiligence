@@ -1,5 +1,6 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
+import { Diligence } from "./diligence/scope.js"
 
 import { AI } from "@opencode/ai/effect"
 import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
@@ -370,6 +371,7 @@ const layer = Layer.effect(
             }),
           )
         if (projected.type === "existing") return projected.session
+        if (Diligence.desktop) yield* Diligence.bind(db, sessionID, project.id, location.directory, input.parentID)
         const inherited =
           input.cwd === undefined && input.parentID ? yield* SessionCwd.read(db, input.parentID) : undefined
         const cwd = input.cwd ?? inherited
@@ -419,6 +421,8 @@ const layer = Layer.effect(
             ...inherited,
           })
           .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
+        if (Diligence.desktop)
+          yield* Diligence.bind(db, sessionID, parent.projectID, parent.location.directory, parent.id)
         const forked = yield* result.get(sessionID).pipe(Effect.orDie)
         yield* Effect.gen(function* () {
           yield* Plugin.awaitActivation

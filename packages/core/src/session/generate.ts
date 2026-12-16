@@ -1,5 +1,6 @@
 export * as SessionGenerate from "./generate.js"
 
+import { Diligence } from "../diligence/scope.js"
 import type { FileSystem } from "../filesystem.js"
 import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import { Effect, type JsonSchema } from "effect"
@@ -63,7 +64,7 @@ const userMessage = Effect.fnUntraced(function* (input: Input) {
   if (!input.files?.length && !input.skills?.length) return Message.user(input.prompt)
   const prompt = yield* SessionPrompt.materialize(
     { text: input.prompt, files: input.files, skills: input.skills },
-    { stage: false },
+    { stage: false, session: input.session },
   )
   // Transient requests have no follow-up tool calls to read opaque binaries from disk.
   for (const file of prompt.files ?? []) {
@@ -172,6 +173,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               .pipe(ModelRetry.retry),
           ),
         )
+    if (Diligence.desktop) yield* Diligence.check(database.db, input.session.id)
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: prepared.session.id, source: "generate", ...usage })
     const call =

@@ -1,7 +1,8 @@
 export * as ReadTool from "./read.js"
 
+import { Diligence } from "../../diligence/scope.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { dirname, extname, isAbsolute, join, relative } from "path"
+import path, { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -45,6 +46,7 @@ const description = (codemode: boolean) =>
 export const Plugin = {
   id: "opencode.tool.read",
   effect: Effect.fn("ReadTool.Plugin")(function* (ctx: Context) {
+    const scoped = yield* Diligence.access
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
@@ -68,6 +70,31 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
+              if (scoped) {
+                const scope = yield* scoped(context.sessionID)
+                const absolute = path.resolve(scope.root, input.path)
+                const root = absolute === scope.root
+                if (!root)
+                  yield* Effect.tryPromise({
+                    try: () => Diligence.resolveRead(scope, absolute),
+                    catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
+                  })
+                const target = yield* access.authorizeRead(absolute, context)
+                if (target.absolute !== absolute || target.environment.id !== Environment.localID)
+                  return yield* new ToolFailure({ message: "Only selected local files are available." })
+                yield* scoped(context.sessionID)
+                const output = root
+                  ? ReadToolFileSystem.list(
+                      (yield* Effect.promise(() => Diligence.targets(scope, "."))).map((item) => ({
+                        name: path.basename(item.absolute),
+                        type: item.directory ? "directory" : "file",
+                      })),
+                      input,
+                    )
+                  : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
+                yield* scoped(context.sessionID)
+                return { output, path: input.path }
+              }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
                 if (!parsed) return yield* new ToolFailure({ message: `File not found: ${input.path}` })
