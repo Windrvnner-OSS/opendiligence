@@ -28,6 +28,7 @@ import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { organizationPolicy } from "../fixture/policy"
 import { tempLocationLayer } from "../fixture/location"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -64,7 +65,19 @@ const it = testEffect(
     [
       Database.node.replace(Database.configured({ path: "shared.db" })),
       Global.node.replace(Global.layerWith({ data: path.dirname(file) })),
-      Config.node.replace(Config.testLayer()),
+      Config.node.replace(
+        Config.testLayer(
+          scenario === "free-only"
+            ? [
+                organizationPolicy([
+                  { action: "provider.use", resource: "openai", effect: "deny" },
+                  { action: "integration.use", resource: "anthropic", effect: "deny" },
+                  { action: "provider.use", resource: "cohere-north", effect: "deny" },
+                ]),
+              ]
+            : [],
+        ),
+      ),
       Location.node.replace(tempLocationLayer),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
@@ -252,6 +265,15 @@ it.live("sidecar connection: " + scenario, () =>
       return
     }
     if (scenario === "free-only") {
+      for (const id of ["openai", "anthropic", "cohere-north"]) {
+        const result = yield* connect(id, "fixture-key", id === "cohere-north" ? { baseURL: base } : undefined).pipe(
+          Effect.result,
+        )
+        expect(result._tag).toBe("Failure")
+        if (result._tag === "Failure") expect(result.failure.message).toContain("policy")
+        expect(Installation.current()?.state).toBe("setup")
+        expect(yield* credentials.all()).toHaveLength(0)
+      }
       for (const ids of [[free], ["gemini-3.1-pro"], ["unknown-model"], ["gemini-embedding-001"], []]) {
         entitlement = ids
         const result = yield* connect("opencode").pipe(Effect.result)

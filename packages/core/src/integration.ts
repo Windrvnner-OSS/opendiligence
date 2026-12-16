@@ -109,7 +109,6 @@ export interface OAuthImplementation {
 export interface KeyImplementation {
   readonly integrationID: ID
   readonly method: KeyMethod
-  readonly hasChatModel?: (ids: ReadonlySet<string>, allowFree: boolean) => boolean
 }
 
 export interface ExternalImplementation {
@@ -176,16 +175,23 @@ type Entry = {
   ref: Types.DeepMutable<Ref>
   methods: Method[]
   implementations: Map<MethodID, OAuthImplementation>
-  hasChatModel?: KeyImplementation["hasChatModel"]
 }
 
+type SetupCheck = (
+  provider: string,
+  value: Credential.Value,
+  ids?: ReadonlySet<string>,
+) => Effect.Effect<void, globalThis.Error>
+
 type Data = {
+  checkSetup?: SetupCheck
   integrations: Map<ID, Entry>
   /** Integrations whose provider sends an identity's token instead of a credential of their own; see offered. */
   identities: Set<ID>
 }
 
 export type Editor = {
+  checkSetup: (check: SetupCheck) => void
   list: () => readonly Types.DeepMutable<Ref>[]
   get: (id: ID) => Types.DeepMutable<Ref> | undefined
   update: (id: ID, update: (integration: Types.DeepMutable<Ref>) => void) => void
@@ -354,6 +360,9 @@ const layer = Layer.effect(
           return current
         }
         return {
+          checkSetup: (check) => {
+            editor.checkSetup = check
+          },
           list: () => Array.from(editor.integrations.values(), (entry) => entry.ref),
           get: (id) => editor.integrations.get(id)?.ref,
           update: (id, update) => {
@@ -371,7 +380,6 @@ const layer = Layer.effect(
               if (index === -1 && options?.first) current.methods.unshift(implementation.method)
               else if (index === -1) current.methods.push(implementation.method)
               else current.methods[index] = implementation.method
-              if ("hasChatModel" in implementation) current.hasChatModel = implementation.hasChatModel
               if ("authorize" in implementation) {
                 current.implementations.set(implementation.method.id, implementation)
               }
@@ -419,6 +427,7 @@ const layer = Layer.effect(
         const id = connection.credentialID
         // Always validate over the network. Publish only a successful result for the
         // approved credential, after retiring any previous login's cached lists.
+        let ids: ReadonlySet<string> | undefined
         let publish = Effect.void
         if (input.value.type === "key") {
           const key = input.value.key
@@ -432,20 +441,16 @@ const layer = Layer.effect(
               return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
             publish = remember(northModelsKey(connection.baseURL, id, key), models)
           } else {
-            const ids = yield* authorize(
+            ids = yield* authorize(
               accountModels(input.integrationID, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
             )
-            const entry = state.get().integrations.get(input.integrationID)
-            const free = connection.allowFreeModels === true
-            if (!Installation.current()?.connection && !entry?.hasChatModel?.(ids, free)) {
-              const hint =
-                input.integrationID === "opencode" && !free
-                  ? "Check model access or select “Allow OpenCode free models”."
-                  : "Check model access or choose another connection."
-              return yield* new AuthorizationError({ cause: new Error("No usable chat models are available. " + hint) })
-            }
             publish = remember(accountModelsKey(input.integrationID, id, key), ids)
           }
+        }
+        if (Installation.current()?.state === "setup") {
+          const check = state.get().checkSetup
+          if (!check) return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
+          yield* authorize(check(input.integrationID, input.value, ids))
         }
         // Serialize the marker check and atomic rename across sidecars sharing this installation.
         yield* authorize(

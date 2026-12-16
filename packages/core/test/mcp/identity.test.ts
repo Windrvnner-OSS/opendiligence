@@ -23,6 +23,7 @@ const integration = (registered: string[]) =>
           update: (id) => void registered.push(id),
           remove: () => {},
           identity: () => {},
+          checkSetup: () => {},
           method: { list: () => [], update: () => {}, remove: () => {} },
         })
         return { dispose: Effect.void }

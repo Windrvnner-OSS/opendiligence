@@ -1,6 +1,8 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { HttpClient } from "effect/http"
+import { Config } from "../../config.js"
+import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
 import { Integration } from "../../integration.js"
 import { setupModels } from "../models-dev.js"
@@ -15,17 +17,36 @@ export const AccountModelsPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
-    const usable = Installation.desktop ? yield* setupModels : undefined
-    const integrations = yield* Integration.Service
-    for (const integrationID of Object.keys(Installation.keyBases)) {
-      if (usable)
-        yield* integrations.transform((editor) =>
-          editor.method.update({
-            integrationID: Integration.ID.make(integrationID),
-            method: { type: "key" },
-            hasChatModel: (ids, free) => usable(integrationID, (model) => ids.has(model.id), free),
+    if (Installation.desktop) {
+      const usable = yield* setupModels
+      const config = yield* Config.Service
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) =>
+        editor.checkSetup(
+          Effect.fnUntraced(function* (provider, value, ids) {
+            // Match the proposed account before activation. decision() also checks the
+            // installation, which cannot allow use until the setup grant is consumed.
+            const policies = ManagedPolicy.statements(yield* config.entries())
+            const account = ManagedPolicy.integrationResource(provider, ManagedPolicy.account(value))
+            const denied = [
+              ManagedPolicy.match(policies, "provider.use", provider),
+              ManagedPolicy.match(policies, "integration.use", account),
+            ].find((policy) => policy?.effect === "deny")
+            if (denied) return yield* Effect.fail(new Error(denied.message))
+            // North and ChatGPT validate their own native model lists.
+            if (!ids) return
+            const free = value.metadata?.allowFreeModels === true
+            if (usable(provider, (model) => ids.has(model.id), free)) return
+            const hint =
+              provider === "opencode" && !free
+                ? "Check model access or select “Allow OpenCode free models”."
+                : "Check model access or choose another connection."
+            return yield* Effect.fail(new Error("No usable chat models are available. " + hint))
           }),
-        )
+        ),
+      )
+    }
+    for (const integrationID of Object.keys(Installation.keyBases)) {
       const active = ctx.integration.connection.active(integrationID)
       const listed = yield* ProviderRefresh.start({
         integrationID,
