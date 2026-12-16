@@ -261,9 +261,12 @@ export const layer = Layer.effect(
 
     if (Diligence.desktop) {
       yield* bus.subscribe([Project.Event.Updated]).pipe(
-        Stream.runForEach(() =>
+        Stream.runForEach(({ data }) =>
           Effect.gen(function* () {
+            if (!data.selection) return
             for (const id of yield* coordinator.active) {
+              const session = yield* store.get(id)
+              if (session?.projectID !== data.id || session.location.directory !== data.canonical) continue
               if (!(yield* Diligence.scopeFor(db, id))) yield* stop(id, "user")
             }
           }),

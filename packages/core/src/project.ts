@@ -289,10 +289,19 @@ const layer = Layer.effect(
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
+      // A banker choosing another root opens that project, without moving the old sessions or selection.
+      if (Diligence.desktop && input.canonical) {
+        const target = yield* resolve(input.canonical)
+        if (target.id !== input.projectID) {
+          const opened = (yield* list()).find((project) => project.id === target.id)
+          if (!opened) return yield* new NotFoundError({ projectID: target.id })
+          return opened
+        }
+      }
       const row = yield* db
         .update(ProjectTable)
         .set({
-          worktree: input.canonical,
+          worktree: Diligence.desktop ? undefined : input.canonical,
           name: input.name === undefined ? undefined : input.name || null,
           icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
           icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
@@ -473,6 +482,9 @@ const layer = Layer.effect(
         if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
         return project
       }
+      // Separate chosen folders remain separate projects even inside the same repository.
+      if (Diligence.desktop)
+        return yield* save({ id: directoryID(directory), directory, canonical: directory, vcs: undefined })
       const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),

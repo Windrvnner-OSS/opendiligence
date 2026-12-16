@@ -2,6 +2,7 @@ export * as Diligence from "./scope.js"
 
 import fs from "node:fs/promises"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
 import type { Session } from "@opencode/schema/session"
@@ -46,7 +47,13 @@ export const update = Effect.fn("Scope.update")(function* (
   input: Project.UpdateInput["selection"],
 ) {
   const key = selectionKey(project.id, project.canonical)
-  if (!input) return selected(project, yield* kv.get(key))
+  const saved = selected(project, yield* kv.get(key))
+  if (
+    !input ||
+    (isDeepStrictEqual(input.folders.toSorted(), saved.selection?.folders.toSorted() ?? []) &&
+      isDeepStrictEqual(input.files.toSorted(), saved.selection?.files.toSorted() ?? []))
+  )
+    return saved
   const value = { folders: [...input.folders], files: [...input.files], revision: crypto.randomUUID() }
   yield* kv.set(key, value)
   return { ...project, selection: value }

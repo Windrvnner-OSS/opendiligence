@@ -8,6 +8,7 @@ import { Cause, Context, Effect, Layer, Schema } from "effect"
 import path from "path"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
+import { Diligence } from "../diligence/scope.js"
 import { FileAccess } from "../file-access.js"
 import { Instance } from "../instance/service.js"
 import { Location } from "../location.js"
@@ -86,6 +87,14 @@ const layer = Layer.effect(
       if (!info) return yield* new DestinationNotFoundError({ directory })
       if (info.type !== "Directory") return yield* new DestinationNotDirectoryError({ directory })
       const project = yield* projects.resolve(directory)
+      // Resolving a new root opens a separate project. Never transfer the old transcript.
+      if (
+        Diligence.desktop &&
+        (project.id !== session.projectID ||
+          directory !== session.location.directory ||
+          input.workspaceID !== session.location.workspaceID)
+      )
+        return yield* new DestinationUnavailableError({ directory })
       const destination: SessionInbox.MovePayload = {
         location: Location.Ref.make({ directory, workspaceID: input.workspaceID }),
         projectID: project.id,

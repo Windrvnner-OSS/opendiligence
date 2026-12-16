@@ -1,4 +1,8 @@
 // Exercise the Core configuration selected at Rune sidecar startup in its own process.
+import { SessionRunner } from "@opencode/core/session/runner/index"
+import type { LocationServices } from "@opencode/core/location-services"
+import type { FileSystem } from "@opencode/core/filesystem"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 import { expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -12,7 +16,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
-import { Effect, Exit, Fiber } from "effect"
+import { Effect, Exit, Fiber, Layer } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -190,5 +194,67 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     expect(Exit.isFailure(yield* context.select(lead.id).pipe(Effect.exit))).toBe(true)
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")
+  }),
+)
+
+const running = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node, Project.node]), [
+    Bus.node.replace(Bus.configured({ persist: true })),
+    LocationServiceMap.node.replace(
+      Layer.effect(
+        LocationServiceMap.Service,
+        makeLocationServiceMap(
+          () =>
+            // Only the runner is used during a drain. Leave it running until the real coordinator interrupts it.
+            Layer.succeed(SessionRunner.Service, { drain: () => Effect.never }) as unknown as Layer.Layer<
+              LocationServices,
+              FileSystem.DirectoryNotFoundError
+            >,
+        ),
+      ),
+    ),
+  ]),
+)
+
+running.live("changing access stops every active session in only that project", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const projects = yield* Project.Service
+    const execution = yield* SessionExecution.Service
+    const root = AbsolutePath.make((yield* tmpdirScoped()).path)
+    const other = AbsolutePath.make(path.join(root, "Beacon"))
+    yield* Effect.promise(() => fs.mkdir(path.join(root, ".git")))
+    yield* Effect.promise(() => fs.mkdir(other))
+    const atlas = yield* projects.resolve(root)
+    const selection = { folders: ["VDR"], files: [] }
+    const initial = yield* projects.update({ projectID: atlas.id, selection })
+    const lead = yield* sessions.create({ location: { directory: root } })
+    const child = yield* sessions.create({ parentID: lead.id })
+    const parallel = yield* sessions.create({ location: { directory: root } })
+    const start = (id: Session.ID) =>
+      Effect.gen(function* () {
+        yield* execution.resume(id).pipe(Effect.forkScoped)
+        while (!(yield* execution.isActive(id))) yield* Effect.sleep(10)
+      })
+    for (const session of [lead, child, parallel]) yield* start(session.id)
+    const beacon = yield* projects.update({ projectID: atlas.id, canonical: other })
+    expect(beacon.id).not.toBe(atlas.id)
+    expect(beacon.selection).toBeUndefined()
+    const switched = yield* sessions.create({ location: { directory: other } })
+    expect(switched.projectID).toBe(beacon.id)
+    expect((yield* sessions.move({ sessionID: lead.id, directory: other }).pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* sessions.get(lead.id)).location.directory).toBe(root)
+    yield* start(switched.id)
+    yield* projects.activate(atlas.id)
+    yield* projects.activate(beacon.id)
+    yield* projects.update({ projectID: atlas.id, name: "Renamed" })
+    const unchanged = yield* projects.update({ projectID: atlas.id, selection })
+    expect(unchanged.selection?.revision).toBe(initial.selection?.revision)
+    expect((yield* execution.active).size).toBe(4)
+    yield* projects.update({ projectID: atlas.id, selection: { folders: [], files: [] } })
+    for (const session of [lead, child, parallel]) yield* execution.awaitIdle(session.id)
+    expect([...(yield* execution.active)]).toEqual([switched.id])
+    yield* execution.interrupt(switched.id)
+    yield* execution.awaitIdle(switched.id)
   }),
 )

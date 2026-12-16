@@ -141,7 +141,7 @@ export const make = Effect.gen(function* () {
         agent: input.agent,
         messageID: input.assistantMessageID,
         call,
-        progress: (update) => publisher.progress(call.id, update),
+        progress: (update) => Effect.andThen(current, publisher.progress(call.id, update)),
         cancel: cancel.effect,
       })
     }
@@ -155,10 +155,10 @@ export const make = Effect.gen(function* () {
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
-          yield* current
           if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
+          yield* current
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
@@ -168,8 +168,8 @@ export const make = Effect.gen(function* () {
             cancel,
             fiber: yield* Effect.uninterruptibleMask((restore) =>
               restore(executeTool(event, cancel)).pipe(
-                Effect.tap(() => current),
                 Effect.flatMap(toolOutput.truncate),
+                Effect.tap(() => current),
                 Effect.flatMap((outcome) => {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
@@ -177,6 +177,7 @@ export const make = Effect.gen(function* () {
                 // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
                   toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.tap(() => current),
                     Effect.flatMap((bounded) =>
                       publisher.failTool(
                         event.id,
