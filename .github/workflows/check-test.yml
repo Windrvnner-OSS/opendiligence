@@ -90,6 +90,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep
 
+      - name: Install ripgrep for Windows search tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ripgrep -y --no-progress
+          rg --version
+
       - name: Run unit tests
         timeout-minutes: 20
         run: |
