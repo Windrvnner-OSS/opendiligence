@@ -17,6 +17,7 @@ import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
+import { Diligence } from "./diligence/scope.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
@@ -283,7 +284,7 @@ const layer = Layer.effect(
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
-      return rows.map(fromRow)
+      return yield* Effect.forEach(rows, (row) => Diligence.selection(db, fromRow(row)))
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
@@ -307,7 +308,9 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      const project = fromRow(row)
+      const project = input.selection
+        ? yield* Diligence.save(db, fromRow(row), input.selection)
+        : yield* Diligence.selection(db, fromRow(row))
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })

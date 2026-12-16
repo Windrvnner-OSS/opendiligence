@@ -37,6 +37,12 @@ export const Time = Schema.Struct({
 }).annotate({ identifier: "Project.Time" })
 export interface Time extends Schema.Schema.Type<typeof Time> {}
 
+const item = Schema.String.check(Schema.isPattern(/^(?!\.{1,2}$)[^/\\\0]+$/u))
+const Selection = Schema.Struct({ folders: Schema.Array(item), files: Schema.Array(item) })
+export const SavedSelection = Schema.Struct({ ...Selection.fields, revision: Schema.String }).annotate({
+  identifier: "Project.SavedSelection",
+})
+
 export const Info = Schema.Struct({
   id: ID,
   canonical: AbsolutePath,
@@ -44,6 +50,7 @@ export const Info = Schema.Struct({
   name: optional(Schema.String),
   icon: optional(Icon),
   commands: optional(Commands),
+  selection: optional(SavedSelection),
   time: Time,
   sandboxes: Schema.Array(Schema.String),
 }).annotate({ identifier: "Project" })
@@ -51,6 +58,7 @@ export interface Info extends Schema.Schema.Type<typeof Info> {}
 
 export const UpdateInput = Schema.Struct({
   projectID: ID,
+  selection: optional(Selection),
   canonical: optional(AbsolutePath),
   name: optional(Schema.String),
   icon: optional(Icon),

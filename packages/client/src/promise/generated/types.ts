@@ -376,6 +376,8 @@ export type ProjectIcon = { url?: string; override?: string; color?: string }
 
 export type ProjectCommands = { start?: string }
 
+export type ProjectSavedSelection = { folders: Array<string>; files: Array<string>; revision: string }
+
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
 
 export type PermissionID = string
@@ -1106,6 +1108,7 @@ export type Project = {
   name?: string
   icon?: ProjectIcon
   commands?: ProjectCommands
+  selection?: ProjectSavedSelection
   time: ProjectTime
   sandboxes: Array<string>
 }
@@ -2295,6 +2298,7 @@ export type ProjectUpdated = {
     name?: string
     icon?: ProjectIcon
     commands?: ProjectCommands
+    selection?: ProjectSavedSelection
     time: ProjectTime
     sandboxes: Array<string>
   }
@@ -5090,6 +5094,7 @@ export type ProjectListOutput = Array<Project>
 
 export type ProjectUpdateInput = {
   readonly projectID: string
+  readonly selection?: { readonly folders: ReadonlyArray<string>; readonly files: ReadonlyArray<string> } | undefined
   readonly canonical?: string | undefined
   readonly name?: string | undefined
   readonly icon?: { readonly url?: string; readonly override?: string; readonly color?: string } | undefined

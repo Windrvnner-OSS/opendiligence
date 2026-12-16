@@ -14,6 +14,7 @@ Returns: `Project[]`
 Update the project canonical directory, display metadata, and workspace commands.
 
 Body:
+- `selection?: { folders: string[]; files: string[] }`
 - `canonical?: string`
 - `name?: string`
 - `icon?: Project.Icon`
@@ -23,7 +24,8 @@ Returns: `Project`
 
 ## Types
 
-- `Project`: `{ id: string; canonical: string; vcs?: string; name?: string; icon?: Project.Icon; commands?: Project.Commands; time: Project.Time; sandboxes: string[] }`
+- `Project`: `{ id: string; canonical: string; vcs?: string; name?: string; icon?: Project.Icon; commands?: Project.Commands; selection?: Project.SavedSelection; time: Project.Time; sandboxes: string[] }`
 - `Project.Commands`: `{ start?: string }`
 - `Project.Icon`: `{ url?: string; override?: string; color?: string }`
+- `Project.SavedSelection`: `{ folders: string[]; files: string[]; revision: string }`
 - `Project.Time`: `{ created: number; updated: number; active: number; archived?: number }`

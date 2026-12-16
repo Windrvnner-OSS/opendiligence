@@ -1,0 +1,148 @@
+export * as Diligence from "./scope.js"
+
+import fs from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { Project } from "@opencode/schema/project"
+import type { Session } from "@opencode/schema/session"
+import { eq } from "drizzle-orm"
+import { Effect, Option, Schema } from "effect"
+import { Database } from "../database/database.js"
+import { KVTable } from "../kv/sql.js"
+import { SessionTable } from "../session/sql.js"
+
+// Rune sets this on its sidecar before startup. Room config and permissions cannot change it.
+export const desktop = process.env.OPENCODE_CLIENT === "desktop"
+type DB = Database.Interface["db"]
+export type Scope = typeof Project.SavedSelection.Type & { projectId: string; root: string }
+const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
+const sessionKey = (id: string) => "selection.session." + id
+const get = (db: DB, key: string) =>
+  db
+    .select()
+    .from(KVTable)
+    .where(eq(KVTable.key, key))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.value),
+    )
+
+export const selection = Effect.fn("Scope.selection")(function* (db: DB, project: Project.Info) {
+  const value = yield* get(db, selectionKey(project.id, project.canonical))
+  if (value === undefined) return project
+  return { ...project, selection: Schema.decodeUnknownSync(Project.SavedSelection)(value) }
+})
+
+export const save = Effect.fn("Scope.save")(function* (
+  db: DB,
+  project: Project.Info,
+  input: NonNullable<Project.UpdateInput["selection"]>,
+) {
+  const key = selectionKey(project.id, project.canonical)
+  const value = { ...input, revision: crypto.randomUUID() }
+  yield* db
+    .insert(KVTable)
+    .values({ key, value })
+    .onConflictDoUpdate({ target: KVTable.key, set: { value } })
+    .run()
+    .pipe(Effect.orDie)
+  return { ...project, selection: value }
+})
+
+const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
+  const key = selectionKey(projectId, root)
+  const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
+  const selected =
+    value === undefined
+      ? { folders: [], files: [], revision: key }
+      : Schema.decodeUnknownSync(Project.SavedSelection)(value)
+  return { projectId, root, ...selected }
+})
+
+// A conversation belongs to exactly one selection, including queued work and restored children.
+export const bind = Effect.fn("Scope.bind")(function* (
+  db: DB,
+  id: Session.ID,
+  projectId: string,
+  root: string,
+  parent?: Session.ID,
+) {
+  const scope = yield* current(db, projectId, root)
+  if (parent && (yield* get(db, sessionKey(parent))) !== scope.revision) return yield* Effect.interrupt
+  yield* db
+    .insert(KVTable)
+    .values({ key: sessionKey(id), value: scope.revision })
+    .onConflictDoNothing()
+    .run()
+    .pipe(Effect.orDie)
+})
+
+export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID) {
+  const row = yield* db
+    .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, id))
+    .get()
+    .pipe(Effect.orDie)
+  if (!row || row.workspace) return
+  const scope = yield* current(db, row.projectId, row.root)
+  if ((yield* get(db, sessionKey(id))) === scope.revision) return scope
+})
+
+export const check = (db: DB, id: Session.ID) =>
+  scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
+
+export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
+
+export async function resolveRead(scope: Scope, input: string) {
+  const absolute = path.resolve(scope.root, input)
+  const relative = path.relative(scope.root, absolute)
+  const [first] = relative.split(path.sep)
+  const folder = scope.folders.includes(first!)
+  if (!folder && !scope.files.includes(relative)) throw new Error("Outside selection")
+  if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
+  const stat = await fs.lstat(absolute)
+  if (
+    !(stat.isFile() || stat.isDirectory()) ||
+    (first === relative && stat.isDirectory() !== folder) ||
+    (await fs.realpath(absolute)) !== absolute
+  )
+    throw new Error("Outside selection")
+  return absolute
+}
+
+export async function attachment(scope: Scope, uri: string) {
+  const absolute = await resolveRead(scope, fileURLToPath(uri))
+  if (!(await fs.stat(absolute)).isFile()) throw new Error("Choose a file")
+  return absolute
+}
+
+export async function targets(scope: Scope, input: string) {
+  const root = path.resolve(scope.root, input)
+  const candidates =
+    root === scope.root ? [...allowedRoots(scope), ...scope.files.map((name) => path.join(root, name))] : [root]
+  const checked = await Promise.all(
+    candidates.map(async (candidate) => {
+      const file = await resolveRead(scope, candidate).catch(() => undefined)
+      if (file) return { absolute: file, directory: (await fs.stat(file)).isDirectory() }
+    }),
+  )
+  return checked.filter((item) => item !== undefined)
+}
+
+export function tools(scope: Scope, reviewer: boolean) {
+  const selected = scope.files.length + scope.folders.length > 0
+  return new Set([
+    ...(selected ? ["read", "glob", "grep"] : []),
+    ...(reviewer ? [] : ["question"]),
+    ...(selected && !reviewer ? ["subagent"] : []),
+  ])
+}
+
+// Built-ins capture the sidecar database at plugin activation, like FileAccess and Permission.
+export const access = Effect.gen(function* () {
+  if (!desktop) return
+  const db = Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
+  return (id: Session.ID) => check(db, id)
+})

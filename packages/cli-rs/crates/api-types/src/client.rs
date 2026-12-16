@@ -1271,6 +1271,9 @@ pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
     let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404]);
     call.path = format!("/api/project/{}", call.param(&input.project_id));
     call.object();
+    if let Some(value) = &input.selection {
+        call.field("selection", value);
+    }
     if let Some(value) = &input.canonical {
         call.field("canonical", value);
     }
@@ -3252,6 +3255,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "project.update" => Some((|| {
             Ok(project_update(&ProjectUpdateInput {
                 project_id: field(input, "projectID")?,
+                selection: field(input, "selection")?,
                 canonical: field(input, "canonical")?,
                 name: field(input, "name")?,
                 icon: field(input, "icon")?,
