@@ -134,15 +134,17 @@ const paths = Effect.gen(function* () {
   const name = filename()
   const legacy = legacyFilename()
   const file = path.join(global.state, name)
+  // Rune gives each installation its own state directory. Never adopt the CLI's remote route or password.
+  const desktop = process.env.OPENCODE_CLIENT === "desktop"
   return {
     fs,
     file,
-    legacyConfigFile: legacy ? path.join(global.config, legacy) : undefined,
+    legacyConfigFile: !desktop && legacy ? path.join(global.config, legacy) : undefined,
     legacyRegistrationFiles: [
       ...(legacy ? [path.join(global.state, legacy)] : []),
       ...(name !== "service.json" && OPENCODE_CHANNEL !== "local" ? [path.join(global.state, "service.json")] : []),
     ],
-    configFile: path.join(global.config, name),
+    configFile: desktop ? path.join(global.state, "config", name) : path.join(global.config, name),
   }
 })
 
