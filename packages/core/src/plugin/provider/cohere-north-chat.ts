@@ -11,6 +11,7 @@ import {
 } from "@opencode/ai/effect"
 import { Effect, Option, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { NorthConversation } from "../../diligence/north-conversation.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
@@ -23,30 +24,31 @@ const Usage = Schema.Struct({
   billed_units: Schema.optional(Schema.NullOr(TokenCounts)),
   cached_tokens: Schema.optional(Schema.NullOr(Schema.Int)),
 })
+const id = Schema.NonEmptyString.check(Schema.isTrimmed())
 const Call = Schema.Struct({
-  type: Schema.optional(Schema.Literal("function")),
-  state: Schema.optional(Schema.Literals(["pending", "pending_approval", "approved"])),
-  // North's "id" is a database record, not the ID accepted in a tool result.
-  tool_call_id: Schema.NonEmptyString,
-  function: Schema.Struct({ name: Schema.NonEmptyString, arguments: optionalText }),
+  type: Schema.optional(Schema.String),
+  tool_id: Schema.optional(Schema.NullOr(id)),
+  tool_call_id: Schema.optional(Schema.NullOr(id)),
+  function: Schema.Struct({ name: optionalText, arguments: optionalText }),
+  state: Schema.optional(Schema.Literals(["pending", "pending_approval", "approved", "result", "rejected"])),
+  elicitations: Schema.optional(Schema.NullOr(Schema.Array(Schema.Struct({ state: Schema.optional(Schema.String) })))),
 })
 const Content = Schema.Union([
   Schema.String,
   Schema.Array(
     Schema.Union([
       Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
-      Schema.Struct({ type: Schema.Literal("thinking"), thinking: Schema.String }),
+      Schema.Struct({ type: Schema.Literals(["thinking", "document", "image_url", "artifact"]) }),
     ]),
   ),
 ])
 const Reply = Schema.Struct({
-  conversation_id: Schema.String,
+  conversation_id: id,
   finish_reason: Schema.optional(Schema.String),
   messages: Schema.Array(
     Schema.Struct({
-      // The response schema does not require a role. A top-level tool_call_id identifies a hosted result.
-      role: Schema.optional(Schema.Literal("assistant")),
-      tool_call_id: Schema.optional(Schema.Never),
+      role: Schema.optional(Schema.Literals(["assistant", "tool"])),
+      tool_call_id: Schema.optional(id),
       content: Schema.optional(Schema.NullOr(Content)),
       tool_calls: Schema.optional(Schema.NullOr(Schema.Array(Call))),
       error: optionalText,
@@ -55,6 +57,12 @@ const Reply = Schema.Struct({
   usage: Schema.optional(Schema.NullOr(Usage)),
   error: Schema.optional(Schema.NullOr(Schema.Struct({ error_code: Schema.String }))),
 })
+
+// AI folds tool changes from message history into tools. A declaration alone cannot grant hosted access.
+const NativeTool = Schema.Struct({ type: Schema.Literal("north_tool") })
+const Hosted = Schema.Struct({ name: id, options: Schema.optional(Schema.Record(Schema.String, Schema.Json)) })
+const approvals = Schema.decodeUnknownOption(Schema.Array(Hosted))
+export type NorthOptions = { approvedNorthTools: readonly (typeof Hosted.Type)[] }
 
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -75,13 +83,21 @@ const inlineImage = (media: Media.Asset) => {
     : Effect.fail(invalid("North accepts only inline images and text."))
 }
 
-const history = Effect.fnUntraced(function* (request: LLMRequest) {
+const history = Effect.fnUntraced(function* (request: LLMRequest, previous?: NorthConversation.State) {
   const messages: object[] = []
   if (request.system.length)
     messages.push({ role: "system", content: request.system.map((part) => part.text).join("\n\n") })
+  const inputs = new Set(previous?.inputs)
+  const pending = new Map(previous?.pending.map((call) => [call.id, call.name]))
+  const sent = new Set<string>()
+  const instructions = messages.length
   for (const message of request.messages) {
     if (message.role === "tool") {
       for (const part of message.content) {
+        if (part.providerExecuted || (previous && !pending.has(part.id))) continue
+        if (sent.has(part.id) || (previous && part.name !== pending.get(part.id)))
+          return yield* invalid("Invalid or duplicate North tool result.")
+        sent.add(part.id)
         const result = part.result
         const content =
           result.type === "content"
@@ -100,17 +116,26 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
       continue
     }
     if (message.role === "assistant") {
-      const calls = Message.toolCalls(message).map((call) => ({
-        type: "function",
-        tool_call_id: call.id,
-        function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) },
-      }))
+      if (previous && message.id) continue
+      const calls = Message.toolCalls(message)
+        .filter((call) => !call.providerExecuted)
+        .map((call) => ({
+          type: "function",
+          tool_call_id: call.id,
+          function: { name: call.name, arguments: JSON.stringify(call.input ?? {}) },
+        }))
+      if (previous && calls.length) continue
+      if (!calls.length && !Message.text(message)) continue
       messages.push({
         role: "assistant",
         content: Message.text(message) || undefined,
         tool_calls: calls.length ? calls : undefined,
       })
       continue
+    }
+    if (message.id) {
+      if (inputs.has(message.id)) continue
+      inputs.add(message.id)
     }
     const content: ({ type: "text"; text: string } | Effect.Success<ReturnType<typeof inlineImage>>)[] = []
     for (const part of message.content) {
@@ -123,33 +148,51 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
       content: content.length === 1 && content[0].type === "text" ? content[0].text : content,
     })
   }
-  return messages
+  if (previous && messages.length === instructions) return yield* invalid("No new input for this North conversation.")
+  return { messages, inputs: [...inputs], sent }
 })
 
 const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Api.Context) {
   const baseURL = normalizeNorthURL(request.model.api.baseURL)
   if (!baseURL || !context.apiKey) return yield* invalid("Restore the North connection before sending.")
+  const session = yield* NorthConversation.Current
   const choice = request.toolChoice
-  const tools = request.tools.flatMap((tool) => {
-    if (
-      tool.type !== "tool" ||
-      tool.native ||
-      choice?.type === "none" ||
-      (choice?.type === "tool" && choice.name !== tool.name)
-    )
-      return []
-    return [
-      { type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } },
-    ]
-  })
+  const grants = Option.getOrUndefined(approvals(request.native?.approvedNorthTools ?? []))
+  if (!grants || new Set(grants.map((grant) => grant.name)).size !== grants.length)
+    return yield* invalid("Invalid or ambiguous North tool authorization.")
+  const local = new Set<string>()
+  const hosted = new Set<string>()
+  const tools = []
+  for (const tool of request.tools) {
+    if (tool.type !== "tool" || choice?.type === "none" || (choice?.type === "tool" && choice.name !== tool.name))
+      continue
+    if (local.has(tool.name) || hosted.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
+    if (tool.native) {
+      const grant = grants.find((item) => item.name === tool.name)
+      if (!grant || !Schema.is(NativeTool)(tool.native["cohere-north"])) continue
+      hosted.add(tool.name)
+      tools.push({ type: "north_tool", north_tool: grant })
+      continue
+    }
+    if (grants.some((grant) => grant.name === tool.name))
+      return yield* invalid("Conflicting local and hosted North tool IDs.")
+    if (session && !session.allowed.has(tool.name)) continue
+    local.add(tool.name)
+    tools.push({
+      type: "function",
+      function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+    })
+  }
   const required = choice?.type === "tool" || choice?.type === "required"
-  if (required && !tools.length) return yield* invalid("North needs the selected local tool to be available.")
-  // The Chat request schema only admits stream=false. Hidden conversations persist, but their IDs are never reused.
+  if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
+  const thread = session && (yield* NorthConversation.open(session, baseURL))
+  const previous = thread?.previous
+  const input = yield* history(request, previous)
   const body = {
     stream: false,
-    visibility: "hidden",
+    ...(previous?.id ? { conversation: { id: previous.id } } : { visibility: "hidden" }),
     model: request.model.id,
-    messages: yield* history(request),
+    messages: input.messages,
     tools,
     tool_choice: required ? "REQUIRED" : undefined,
     max_tokens: request.maxTokens,
@@ -159,6 +202,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     seed: request.seed,
     stop_sequences: request.stop,
   }
+  if (thread) yield* thread.start
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(context.apiKey),
     HttpClientRequest.bodyJsonUnsafe(body),
@@ -167,7 +211,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     Effect.mapError((error) => {
       const status = error.response?.status
       const cause = error.reason.cause
-      if (!status || !(cause instanceof AIError)) return error
+      if (!status || !(cause instanceof AIError))
+        return failed("North Chat delivery is uncertain. The request may have reached North.")
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
@@ -180,14 +225,28 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
             : undefined))
         : undefined
       const message = `North Chat failed (HTTP ${status}).`
+      if (status === 404)
+        return new AIError({
+          reason: new AIError.InvalidRequest({
+            http,
+            message: message + " Resource not found. Check the deployment, conversation and model.",
+          }),
+        })
       if (status === 401 || status === 403)
         return new AIError({
-          reason: new AIError.Authentication({ http, message: message + " Check the approved account." }),
+          reason: new AIError.Authentication({
+            http,
+            message: message + (status === 401 ? " Restore the approved account." : " Access denied."),
+          }),
         })
       if (status === 429) return new AIError({ reason: new AIError.RateLimit({ http, message, retryAfterMs }) })
       if (status >= 500)
         return new AIError({ reason: new AIError.Provider({ http, message, retryAfterMs, problem: "internal" }) })
       return new AIError({ reason: new AIError.InvalidRequest({ http, message }) })
+    }),
+    Effect.tapError((error) => {
+      if (!thread || !error.status || error.status < 400) return Effect.void
+      return thread.rejected(input.inputs, error.isRetryable)
     }),
   )
   if (response.status !== 200) return yield* failed("North Chat returned an unexpected status.")
@@ -202,35 +261,70 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     )
 
   const events: StreamEvent[] = []
-  const ids = new Set<string>()
+  const text = (value: string) => {
+    const id = String(events.length)
+    events.push(StreamEvent.textStart({ id }), StreamEvent.textDelta({ id, text: value }), StreamEvent.textEnd({ id }))
+  }
+  // The two documented message schemas overlap. Results can precede their calls and are never input for the executor.
+  const results = new Set<string>()
   for (const message of reply.messages) {
+    if (!message.tool_call_id) {
+      if (message.role === "tool") return yield* failed("Missing North tool result ID.")
+      continue
+    }
+    if (message.tool_calls?.length || results.has(message.tool_call_id))
+      return yield* failed("Invalid or duplicate North tool result.")
+    results.add(message.tool_call_id)
+  }
+  const ids = new Set(previous?.calls ?? input.sent)
+  const pending: { id: string; name: string }[] = []
+  let omitted = false
+  for (const message of reply.messages) {
+    if (message.tool_call_id) continue
     const content =
       typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content
     for (const part of content ?? []) {
-      if (part.type !== "text" || !part.text) continue
-      const id = String(events.length)
-      events.push(
-        StreamEvent.textStart({ id }),
-        StreamEvent.textDelta({ id, text: part.text }),
-        StreamEvent.textEnd({ id }),
-      )
+      if (part.type === "text") {
+        if (part.text) text(part.text)
+      } else if (part.type !== "thinking") omitted = true
     }
     for (const call of message.tool_calls ?? []) {
       const id = call.tool_call_id
-      const name = call.function.name
-      if (ids.has(id) || !tools.some((tool) => tool.function.name === name))
-        return yield* failed("Invalid North local tool call.")
-      ids.add(id)
-      events.push(StreamEvent.toolCallText({ id, name, input: call.function.arguments ?? "{}" }))
+      const name = call.tool_id ?? call.function.name
+      if (!name || (!hosted.has(name) && !local.has(name)))
+        return yield* failed("North requested an unauthorized tool.")
+      if (id && ids.has(id)) return yield* failed("Duplicate North tool call ID.")
+      if (id) ids.add(id)
+      const resolved = id && results.delete(id)
+      if (call.state === "rejected") text("[North tool request rejected.]")
+      else if (call.state === "pending_approval") text("[North tool approval is not supported here.]")
+      else if (call.elicitations?.some((item) => item.state !== "accepted"))
+        text("[North tool input request is not supported here.]")
+      else if (resolved || call.state === "result") {
+        if (!hosted.has(name)) text("[North reported this call completed. No local action taken.]")
+      } else if (hosted.has(name)) text("[North hosted tool has no returned result.]")
+      else {
+        if (!id || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
+          return yield* failed("Invalid North local tool call.")
+        if (raw === "MAX_TOKENS") continue
+        pending.push({ id, name })
+        events.push(StreamEvent.toolCallText({ id, name, input: call.function.arguments ?? "{}" }))
+      }
     }
   }
-  if (!events.length || (raw === "TOOL_CALL" && !ids.size)) return yield* failed("Incomplete North Chat response.")
+  if (results.size) {
+    if (!events.length || pending.length) return yield* failed("Unmatched North tool result.")
+    text("\n[Unmatched North tool result omitted.]")
+  }
+  if (!events.length) return yield* failed("North returned no supported assistant answer or pending local call.")
+  if (omitted) text("\n[Unsupported North content omitted.]")
+  if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
   const inputTokens = reply.usage?.tokens?.input_tokens ?? undefined
   const outputTokens = reply.usage?.tokens?.output_tokens ?? undefined
   const cacheReadInputTokens = reply.usage?.cached_tokens ?? undefined
   events.push(
     StreamEvent.finish({
-      reason: raw === "MAX_TOKENS" ? "length" : ids.size ? "tool-calls" : "stop",
+      reason: raw === "MAX_TOKENS" ? "length" : pending.length ? "tool-calls" : "stop",
       raw,
       usage: reply.usage
         ? {
@@ -246,6 +340,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
         : undefined,
     }),
   )
+  if (thread) yield* thread.save({ id: reply.conversation_id, inputs: input.inputs, calls: [...ids], pending })
   return events
 })
 

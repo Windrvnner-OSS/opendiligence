@@ -1,5 +1,6 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import { NorthConversation } from "../../diligence/north-conversation.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
@@ -355,13 +356,18 @@ const layer = Layer.effect(
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
+        const messages =
+          loaded.model.ref.providerID === "cohere-north"
+            ? yield* NorthConversation.afterCompaction(db, sessionID, loaded.messages)
+            : loaded.messages
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
           tools: loaded.tools,
           initial: loaded.initial,
-          messages: loaded.messages,
-          attachmentPaths: loaded.attachmentPaths,
+          messages,
+          attachmentPaths:
+            messages === loaded.messages ? loaded.attachmentPaths : yield* context.attachmentPaths(messages),
         })
         const prepared = yield* context.request
           .primary({
@@ -370,6 +376,7 @@ const layer = Layer.effect(
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
+            retry: retryAttempt !== undefined,
             toolChoice:
               stepLimitReached && !endsTurnTool && loaded.model.ref.providerID === "cohere-north"
                 ? { type: "none" }

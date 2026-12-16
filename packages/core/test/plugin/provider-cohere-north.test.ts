@@ -1,7 +1,13 @@
+import { Global } from "@opencode/util/global"
+import { ModelRetry } from "@opencode/core/model-retry"
+import { Database } from "@opencode/core/database/database"
+import { Session } from "@opencode/schema/session"
+import { NorthConversation } from "@opencode/core/diligence/north-conversation"
+import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
 import { it, testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { PluginTestLayer } from "./fixture"
-import { AI, ai, Message, tool } from "@opencode/ai/effect"
+import { AI, ai, type LLMRequestInput, Message, tool } from "@opencode/ai/effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -22,8 +28,8 @@ test("Connect includes Cohere North", () => {
 })
 
 test("North takes an HTTPS deployment prefix without a version, route, credential or query", () => {
-  expect(normalizeNorthURL(" https://NORTH.example:443/a/b/// ")).toBe("https://north.example/a/b")
-  expect(normalizeNorthURL("https://alt.example:8443/")).toBe("https://alt.example:8443")
+  expect(normalizeNorthURL(" https://NORTH.example:443/a/b/// ")).toBe("https://north.example/a/b/api")
+  expect(normalizeNorthURL("https://alt.example:8443/")).toBe("https://alt.example:8443/api")
   for (const input of [
     undefined,
     "",
@@ -60,12 +66,13 @@ const listed = {
   supported_parameters: ["strict_tools", "vision"],
 }
 
-function recording(...replies: Response[]) {
+function recording(...replies: (Response | Error)[]) {
   const sent: Request[] = []
   const handle = Object.assign(
     async (url: Request | string | URL, init?: RequestInit) => {
       sent.push(new Request(String(url), init))
       const reply = replies.shift()
+      if (reply instanceof Error) throw reply
       if (!reply) throw new Error("unexpected request")
       return reply
     },
@@ -93,8 +100,8 @@ it.effect("discovers every North page using the same prefix and bearer and separ
     )
     const models = yield* discover("https://north.example/prefix/", "synthetic").pipe(Effect.provide(log.http))
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["GET", "https://north.example/prefix/v2/models", "Bearer synthetic", "error"],
-      ["GET", "https://north.example/prefix/v2/models?next_token=next%2B%26", "Bearer synthetic", "error"],
+      ["GET", "https://north.example/prefix/api/v2/models", "Bearer synthetic", "error"],
+      ["GET", "https://north.example/prefix/api/v2/models?next_token=next%2B%26", "Bearer synthetic", "error"],
     ])
     expect(models[0]).toMatchObject({
       id: "model-27",
@@ -153,7 +160,13 @@ it.effect("North background calls explicitly disable hosted tools and report non
     expect(
       log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.headers.get("content-type"), r.redirect]),
     ).toEqual(
-      Array(2).fill(["POST", "https://alt.example:8443/a/b/v1/chat", "Bearer synthetic", "application/json", "error"]),
+      Array(2).fill([
+        "POST",
+        "https://alt.example:8443/a/b/api/v1/chat",
+        "Bearer synthetic",
+        "application/json",
+        "error",
+      ]),
     )
     expect(yield* Effect.promise(() => log.sent[0].json())).toEqual({
       model: "command-r-plus",
@@ -174,7 +187,8 @@ it.effect("North background calls explicitly disable hosted tools and report non
       nonCachedInputTokens: 21,
     })
     expect(responses[0].finish.reason).toBe("stop")
-    expect(Message.text(responses[1].message)).toBe("short")
+    expect(Message.text(responses[1].message)).toContain("short")
+    expect(Message.text(responses[1].message)).toContain("truncated")
     expect(responses[1].finish.reason).toBe("length")
   }),
 )
@@ -191,7 +205,16 @@ const double = tool({
   execute: ({ value }) => Effect.succeed(String(value * 2)),
 })
 
-it.effect(
+const sessionTest = testEffect(Database.layer().pipe(Layer.provide(Global.layerWith({}))))
+const primary = (db: Database.Interface["db"]) => ({
+  db,
+  sessionID: Session.ID.create(),
+  account: "test",
+  allowed: new Set(["double"]),
+})
+const prompt = (id: string) => Message.make({ id, role: "user", content: "calculate" })
+
+sessionTest.effect(
   "round trips multiple calls through local tool execution by tool_call_id, never database or conversation IDs",
   () =>
     Effect.gen(function* () {
@@ -204,19 +227,24 @@ it.effect(
         }),
         Response.json(answer),
       )
+      const database = yield* Database.Service
       const result = yield* ai
-        .collect(ai.loop({ model, prompt: "calculate", tools: [double] }))
-        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+        .collect(ai.loop({ model, messages: [prompt("first")], tools: [double] }))
+        .pipe(
+          Effect.provide(AI.layer),
+          Effect.provide(log.http),
+          Effect.provideService(NorthConversation.Current, primary(database.db)),
+        )
       expect(Message.text(result.message)).toBe("hello")
       expect(log.sent.map((r) => r.url)).toEqual([
-        "https://north.example/deployment/v1/chat",
-        "https://north.example/deployment/v1/chat",
+        "https://north.example/deployment/api/v1/chat",
+        "https://north.example/deployment/api/v1/chat",
       ])
       const body = yield* Effect.promise(() => log.sent[1].json())
       expect(body).toEqual({
         model: "command-r-plus",
         stream: false,
-        visibility: "hidden",
+        conversation: { id: "unused" },
         tools: [
           {
             type: "function",
@@ -228,8 +256,6 @@ it.effect(
           },
         ],
         messages: [
-          { role: "user", content: "calculate" },
-          { role: "assistant", tool_calls: calls },
           { role: "tool", tool_call_id: "call-a", content: "8" },
           { role: "tool", tool_call_id: "call-b", content: "18" },
         ],
@@ -243,7 +269,7 @@ it.effect("fails closed on non-local calls, unusable IDs, redirects, API errors 
     for (const response of [
       Response.json({ ...answer, messages: [{ tool_calls: [{ id: "database", function: calls[0].function }] }] }),
       Response.json({ ...answer, messages: [{ tool_calls: [calls[0], calls[0]] }] }),
-      Response.json({ ...answer, messages: [{ tool_calls: [{ ...calls[0], state: "result" }] }] }),
+      Response.json({ ...answer, messages: [{ tool_calls: [{ ...calls[0], tool_id: "unapproved" }] }] }),
       Response.json({ ...answer, messages: [{ tool_calls: [{ ...calls[0], function: { name: "remote" } }] }] }),
       Response.json({ ...answer, messages: [{ tool_call_id: "remote", content: "hosted result" }] }),
       Response.json({ ...answer, finish_reason: "ERROR_LIMIT", error: { error_code: "LIMIT", message: "synthetic" } }),
@@ -305,7 +331,7 @@ testEffect(PluginTestLayer).effect(
       const resolved = yield* ModelResolver.Service.use((resolver) => resolver.resolveModel(first)).pipe(
         Effect.provide(ModelResolver.layer),
       )
-      expect(resolved.model.api.baseURL).toBe("https://alt.example/deployment")
+      expect(resolved.model.api.baseURL).toBe("https://alt.example/deployment/api")
       expect(resolved.model).toMatchObject({ id: "command-r-plus" })
       yield* integrations.connection.remove(resolved.credentialID!)
       expect(yield* models.available()).toHaveLength(0)
@@ -328,7 +354,7 @@ it.effect("preserves inline user and tool images locally without a file API or r
       }),
     ]
     yield* ai.generate({ model, messages }).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
-    expect(log.sent.map((r) => r.url)).toEqual(["https://north.example/deployment/v1/chat"])
+    expect(log.sent.map((r) => r.url)).toEqual(["https://north.example/deployment/api/v1/chat"])
     const image = [{ type: "image_url", image_url: { url: uri } }]
     expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({
       messages: [
@@ -373,3 +399,381 @@ for (const [status, kind, retry] of [
     }),
   )
 }
+
+const lookup = {
+  name: "example.lookup",
+  description: "Lookup",
+  inputSchema: {},
+  native: { "cohere-north": { type: "north_tool" } },
+}
+const approved = { approvedNorthTools: [{ name: lookup.name, options: { limit: 1 } }] } satisfies NorthOptions
+const hosted = { type: "north_tool", north_tool: approved.approvedNorthTools[0] }
+const local = {
+  type: "function",
+  function: {
+    name: "double",
+    description: "Double a number.",
+    parameters: expect.objectContaining({ type: "object" }),
+  },
+}
+const remote = {
+  tool_call_id: "remote",
+  tool_id: lookup.name,
+  function: { name: "double" },
+  state: "result",
+}
+const returned = { tool_call_id: "remote", content: "Hosted data" }
+
+it.effect("sends only current local definitions and authorized registry IDs, including mixed and forced lists", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [tools, native, toolChoice, expected] of [
+      [[double, lookup], approved, "none", []],
+      [[double], undefined, "auto", [local]],
+      [[lookup], approved, "auto", [hosted]],
+      [[double, lookup], approved, "auto", [local, hosted]],
+      [[double, lookup], approved, { type: "tool", name: lookup.name }, [hosted]],
+      [[double, lookup], approved, { type: "tool", name: "double" }, [local]],
+      [[lookup], undefined, "auto", []],
+      [[{ ...lookup, native: { other: {} } }], approved, "auto", []],
+    ] as const) {
+      const log = recording(Response.json(answer))
+      const input: LLMRequestInput = { model, prompt: "hi", tools, native, toolChoice }
+      yield* ai.generate(input).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const body = yield* Effect.promise(() => log.sent[0].json())
+      expect(body).toMatchObject({ tools: expected })
+      expect(body).not.toHaveProperty("agent")
+      if (typeof toolChoice === "object") expect(body).toHaveProperty("tool_choice", "REQUIRED")
+    }
+  }),
+)
+
+it.effect("reads the entire hosted reply before dispatch and never executes a returned action", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const messages = [{ tool_calls: [remote] }, returned, { content: "answer" }]
+    const log = recording(Response.json({ ...answer, messages }))
+    const result = yield* ai
+      .collect(ai.loop({ model, prompt: "ask", tools: [lookup, double], native: approved }))
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(Message.text(result.message)).toBe("answer")
+    expect(log.sent).toHaveLength(1)
+  }),
+)
+
+it.effect("preserves text and calls alongside omitted content without resolving remote references", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const content = [
+      { type: "text", text: "usable" },
+      { type: "document", document: { data: {} } },
+      { type: "image_url", image_url: { url: "https://example.test/not-fetched" } },
+      { type: "artifact", artifact: { artifact_type: "automation_execution", automation_id: "a", execution_id: "b" } },
+    ]
+    const log = recording(
+      Response.json({
+        ...answer,
+        messages: [{ content, tool_calls: calls, citations: [{ text: "usable", start: 0, end: 6 }] }],
+      }),
+    )
+    const response = yield* ai
+      .generate({ model, prompt: "hi", tools: [double] })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(Message.text(response.message)).toContain("usable")
+    expect(Message.text(response.message)).toContain("omitted")
+    expect(Message.toolCalls(response.message)).toHaveLength(2)
+    expect(log.sent).toHaveLength(1)
+  }),
+)
+
+it.effect("does not dispatch blocked, rejected, eliciting or already resolved calls", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const detail of [
+      { state: "pending_approval" },
+      { state: "rejected" },
+      { state: "pending", elicitations: [{ elicitation_id: "e", message: "choose", state: "pending" }] },
+      { state: "result" },
+    ]) {
+      const log = recording(
+        Response.json({
+          ...answer,
+          finish_reason: "TOOL_CALL",
+          messages: [{ tool_calls: [{ ...calls[0], ...detail }] }],
+        }),
+      )
+      const result = yield* ai
+        .collect(ai.loop({ model, prompt: "hi", tools: [double] }))
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      expect(Message.text(result.message)).toMatch(/approval|rejected|input|completed/i)
+      expect(log.sent).toHaveLength(1)
+    }
+  }),
+)
+
+sessionTest.effect(
+  "mixed results in either order bind before execution, submit only local output once and reject reuse",
+  () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      const database = yield* Database.Service
+      for (const reverse of [false, true]) {
+        const session = primary(database.db)
+        const conversation_id = reverse ? "other" : "first"
+        const messages = [{ tool_calls: [remote, { ...calls[0], state: "approved" }] }, returned]
+        const log = recording(
+          Response.json({
+            conversation_id,
+            finish_reason: "TOOL_CALL",
+            messages: reverse ? messages.reverse() : messages,
+          }),
+          Response.json({ ...answer, conversation_id }),
+          Response.json({ ...answer, conversation_id, messages: [{ tool_calls: [calls[0]] }] }),
+        )
+        let executions = 0
+        const counted = tool({
+          name: "double",
+          description: "Double a number.",
+          input: Schema.Struct({ value: Schema.Number }),
+          output: Schema.String,
+          execute: ({ value }) =>
+            Effect.sync(() => {
+              executions++
+              return String(2 * value)
+            }),
+        })
+        const run = (id: string) =>
+          ai
+            .collect(ai.loop({ model, messages: [prompt(id)], tools: [counted, lookup], native: approved }))
+            .pipe(
+              Effect.provide(AI.layer),
+              Effect.provide(log.http),
+              Effect.provideService(NorthConversation.Current, session),
+            )
+        const response = yield* run("one")
+        expect(Message.text(response.message)).toBe("hello")
+        expect(yield* Effect.promise(() => log.sent[1].json())).toEqual({
+          conversation: { id: conversation_id },
+          stream: false,
+          model: "command-r-plus",
+          tools: [local, hosted],
+          messages: [{ role: "tool", tool_call_id: "call-a", content: "8" }],
+        })
+        yield* run("two").pipe(Effect.flip)
+        expect(executions).toBe(1)
+        expect(log.sent).toHaveLength(3)
+      }
+    }),
+)
+
+it.effect("rejects colliding, ambiguous and unavailable selections before sending", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const log = recording()
+    for (const input of [
+      { tools: [double, { ...lookup, name: "double" }], native: { approvedNorthTools: [{ name: "double" }] } },
+      {
+        tools: [lookup],
+        native: { approvedNorthTools: [...approved.approvedNorthTools, ...approved.approvedNorthTools] },
+      },
+      { tools: [lookup], toolChoice: { type: "tool", name: lookup.name } },
+      { tools: [lookup], toolChoice: "required" },
+      { tools: [double], native: { approvedNorthTools: [{ name: "double" }] } },
+    ] as const) {
+      const request: LLMRequestInput = { model, prompt: "hello", ...input }
+      yield* ai.generate(request).pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+    }
+    expect(log.sent).toHaveLength(0)
+  }),
+)
+
+it.effect(
+  "rejects a duplicate result, a failed tool reply and a result without an answer before any local dispatch",
+  () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      for (const reply of [
+        { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
+        { messages: [{ tool_calls: [remote] }, returned] },
+        { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
+        { messages: [{ content: [{ type: "document", document: { data: {} } }] }] },
+        { messages: [{ tool_calls: [{ ...calls[0], function: { name: "unavailable" } }] }] },
+      ]) {
+        const log = recording(Response.json({ ...answer, ...reply }))
+        yield* ai
+          .collect(ai.loop({ model, prompt: "hello", tools: [lookup, double], native: approved }))
+          .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+        expect(log.sent).toHaveLength(1)
+      }
+    }),
+)
+
+sessionTest.effect("a missing, changed or reused thread and ambiguous delivery cannot trigger a replay", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const database = yield* Database.Service
+    for (const [index, bad] of [
+      Response.json({ ...answer, conversation_id: "" }),
+      Response.json(answer),
+      new Error("timeout"),
+    ].entries()) {
+      const session = primary(database.db)
+      const conversation_id = "unique-" + index
+      const log = recording(Response.json({ ...answer, conversation_id }), bad)
+      const run = (id: string) =>
+        ai
+          .generate({ model, messages: [prompt(id)] })
+          .pipe(
+            Effect.provide(AI.layer),
+            Effect.provide(log.http),
+            Effect.provideService(NorthConversation.Current, session),
+          )
+      yield* run("one")
+      const failure = yield* run("two").pipe(Effect.flip)
+      expect(failure.isRetryable).toBeFalse()
+      yield* run("two").pipe(Effect.flip)
+      expect(log.sent).toHaveLength(2)
+    }
+    const log = recording(Response.json(answer), Response.json(answer))
+    const run = ai
+      .generate({ model, messages: [prompt("one")] })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    yield* run.pipe(Effect.provideService(NorthConversation.Current, primary(database.db)))
+    yield* run.pipe(Effect.provideService(NorthConversation.Current, primary(database.db)), Effect.flip)
+    expect(log.sent).toHaveLength(2)
+  }),
+)
+
+sessionTest.effect("only documented retryable rejections release the same input for automatic retry", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const database = yield* Database.Service
+    for (const [status, retryable] of [
+      [401, false],
+      [403, false],
+      [404, false],
+      [422, false],
+      [429, false],
+      [429, true],
+      [500, false],
+      [503, true],
+      [503, false],
+    ] as const) {
+      const session = primary(database.db)
+      const policy = yield* ModelRetry.policy
+      const log = recording(
+        Response.json({ is_retryable: retryable, details: { retry_after_seconds: 5 } }, { status }),
+        Response.json({ ...answer, conversation_id: session.sessionID }),
+      )
+      const run = (retry = false) =>
+        ai
+          .generate({ model, messages: [prompt("first")] })
+          .pipe(
+            Effect.provide(AI.layer),
+            Effect.provide(log.http),
+            Effect.provideService(NorthConversation.Current, { ...session, retry }),
+          )
+      const cause = yield* run().pipe(Effect.flip)
+      expect(cause.status).toBe(status)
+      const decision = yield* policy({ cause, retry: cause.isRetryable })
+      if (decision?.retry) {
+        expect(decision.delay).toBeGreaterThanOrEqual(5000)
+        yield* run(true)
+      }
+      expect(log.sent).toHaveLength(retryable ? 2 : 1)
+    }
+  }),
+)
+
+for (const status of [422, 429]) {
+  sessionTest.effect(
+    `HTTP ${status} does not silently replay a failed question or change the thread on the next prompt`,
+    () =>
+      Effect.gen(function* () {
+        const model = yield* language()
+        const database = yield* Database.Service
+        const session = primary(database.db)
+        const log = recording(
+          Response.json(answer),
+          Response.json({ is_retryable: status === 429 }, { status }),
+          Response.json(answer),
+        )
+        const run = (...ids: string[]) =>
+          ai
+            .generate({ model, messages: ids.map(prompt) })
+            .pipe(
+              Effect.provide(AI.layer),
+              Effect.provide(log.http),
+              Effect.provideService(NorthConversation.Current, session),
+            )
+        yield* run("one")
+        yield* run("one", "two").pipe(Effect.flip)
+        yield* run("one", "two", "three")
+        expect(yield* Effect.promise(() => log.sent[2].json())).toMatchObject({
+          conversation: { id: "unused" },
+          messages: [{ role: "user", content: "calculate" }],
+        })
+      }),
+  )
+}
+sessionTest.effect("history cannot grant local or hosted access after withdrawal", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const database = yield* Database.Service
+    const session = { ...primary(database.db), allowed: new Set<string>() }
+    const log = recording(Response.json(answer))
+    const history = Message.tools({ add: [lookup, { name: "read", inputSchema: {}, description: "withdrawn" }] })
+    yield* ai
+      .generate({ model, messages: [history, prompt("test")] })
+      .pipe(
+        Effect.provide(AI.layer),
+        Effect.provide(log.http),
+        Effect.provideService(NorthConversation.Current, session),
+      )
+    expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [] })
+  }),
+)
+
+sessionTest.effect("overlapping attempts cannot create a second thread or replay after cancellation", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const database = yield* Database.Service
+    const session = primary(database.db)
+    const started = yield* Deferred.make<void>()
+    let attempts = 0
+    const client = HttpClient.make(() =>
+      Effect.gen(function* () {
+        attempts++
+        yield* Deferred.succeed(started, undefined)
+        return yield* Effect.never
+      }),
+    )
+    const run = ai
+      .generate({ model, messages: [prompt("first")] })
+      .pipe(
+        Effect.provide(AI.layer),
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(NorthConversation.Current, session),
+      )
+    const fiber = yield* run.pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+    yield* run.pipe(Effect.flip)
+    yield* Fiber.interrupt(fiber)
+    yield* run.pipe(Effect.flip)
+    expect(attempts).toBe(1)
+  }),
+)
+
+it.effect("an unpaired hosted result is not an answer but preserves separate assistant text", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const log = recording(Response.json({ ...answer, messages: [returned, { content: "Keep this" }] }))
+    const result = yield* ai
+      .generate({ model, prompt: "test", tools: [lookup], native: approved })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(Message.text(result.message)).toContain("Keep this")
+    expect(Message.text(result.message)).toContain("Unmatched")
+    expect(Message.toolCalls(result.message)).toHaveLength(0)
+    expect(log.sent).toHaveLength(1)
+  }),
+)

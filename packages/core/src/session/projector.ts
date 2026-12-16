@@ -5,6 +5,8 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQ
 import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
 import path from "path"
 import { Config } from "../config.js"
+import { NorthConversation } from "../diligence/north-conversation.js"
+import { Diligence } from "../diligence/scope.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
@@ -1053,6 +1055,7 @@ function projectSession(
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
+        if (Diligence.desktop) yield* NorthConversation.release(db, event.data.sessionID)
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
         yield* repl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
@@ -1228,6 +1231,7 @@ function projectSession(
           revert: null,
           time_updated: event.created,
         })
+        if (Diligence.desktop) yield* NorthConversation.release(db, event.data.sessionID)
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)

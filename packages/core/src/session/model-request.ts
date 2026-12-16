@@ -1,5 +1,6 @@
 export * as SessionModelRequest from "./model-request.js"
 
+import { NorthConversation } from "../diligence/north-conversation.js"
 import { Diligence } from "../diligence/scope.js"
 import { Database } from "../database/database.js"
 import {
@@ -94,6 +95,7 @@ export interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
+  readonly retry?: boolean
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
   readonly toolChoice?: LLMRequestInput["toolChoice"]
@@ -557,9 +559,7 @@ export const layer = Layer.effect(
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         // North must receive tools: [] on background calls that cannot execute local tools.
-        toolChoice:
-          input.toolChoice ??
-          (kind !== "primary" && model.ref.providerID === "cohere-north" ? { type: "none" } : undefined),
+        toolChoice: kind !== "primary" && model.ref.providerID === "cohere-north" ? { type: "none" } : input.toolChoice,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
@@ -635,6 +635,8 @@ export const layer = Layer.effect(
             }
           : undefined
 
+      const context = transport.context(interceptor)
+      const north = model.ref.providerID === "cohere-north" && kind === "primary"
       return {
         event: system === shaped.system ? shaped : { ...shaped, system },
         request,
@@ -649,7 +651,15 @@ export const layer = Layer.effect(
               }
             : {}),
         },
-        context: transport.context(interceptor),
+        context: north
+          ? Context.add(context, NorthConversation.Current, {
+              db: Option.getOrThrow(database).db,
+              sessionID: session.id,
+              account: model.credentialID ?? "",
+              allowed: new Set(hooked.keys()),
+              retry: input.retry,
+            })
+          : context,
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot
