@@ -1,7 +1,7 @@
 name: check-test
 
-# Pull requests run the fast tier: the affected unit tests on Linux. The full tier — unit tests on Windows and the
-# compiled builds on both OSes — runs on pushes to dev and on full manual runs.
+# Pull requests run all workspace unit tests on Linux and Windows. Pushes to dev test affected packages.
+# Pushes and full manual runs also compile builds on both platforms.
 # A manual dispatch with `packages` set runs only those packages’ unit tests on Linux.
 on:
   push:
@@ -34,8 +34,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Push and pull request runs test only what changed. Manual runs and the release gate test everything: they
-  # have no base commit to diff against.
+  # Keep auxiliary checks scoped to changes on pushes and pull requests.
   AFFECTED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
   # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
   TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
@@ -48,10 +47,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests, the release gate, and package-scoped dispatches run Linux only; Windows runs the same tests
-        # on pushes and full manual runs. The release gate skips Windows while Bun crashes in the file watcher
-        # on Windows runners in about one run in five.
-        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
+        # Only release gates and package-scoped dispatches run Linux alone.
+        settings: ${{ fromJSON((inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -118,7 +115,7 @@ jobs:
             GITHUB_ACTIONS=false bun turbo test "${filters[@]}" --concurrency=3
             exit 0
           fi
-          if [ "$AFFECTED" = "true" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             GITHUB_ACTIONS=false bun turbo test --affected --concurrency=3
             exit 0
           fi
