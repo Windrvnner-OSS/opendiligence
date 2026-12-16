@@ -103,7 +103,12 @@ const inlineImage = (media: Media.Asset) => {
     : Effect.fail(invalid("North accepts only inline images and text."))
 }
 
-const history = Effect.fnUntraced(function* (request: LLMRequest, previous?: NorthConversation.State) {
+const history = Effect.fnUntraced(function* (
+  request: LLMRequest,
+  previous?: NorthConversation.State,
+  skipped?: ReadonlySet<string>,
+) {
+  const attempted: string[] = []
   const messages: object[] = []
   if (request.system.length)
     messages.push({ role: "system", content: request.system.map((part) => part.text).join("\n\n") })
@@ -137,6 +142,9 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, previous?: Nor
     }
     if (message.role === "assistant") {
       if (previous && message.id) continue
+      // A create also sends settled exchanges from a fork or rewind. A rejection
+      // only retires the unanswered input, never that inherited context.
+      if (!previous && message.id) attempted.length = 0
       const calls = Message.toolCalls(message)
         .filter((call) => !call.providerExecuted)
         .map((call) => ({
@@ -154,8 +162,9 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, previous?: Nor
       continue
     }
     if (message.id) {
-      if (inputs.has(message.id)) continue
+      if (inputs.has(message.id) || skipped?.has(message.id)) continue
       inputs.add(message.id)
+      if (message.role === "user") attempted.push(message.id)
     }
     const content: ({ type: "text"; text: string } | Effect.Success<ReturnType<typeof inlineImage>>)[] = []
     for (const part of message.content) {
@@ -168,8 +177,9 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, previous?: Nor
       content: content.length === 1 && content[0].type === "text" ? content[0].text : content,
     })
   }
-  if (previous && messages.length === instructions) return yield* invalid("No new input for this North conversation.")
-  return { messages, inputs: [...inputs], sent }
+  if ((previous && messages.length === instructions) || (!previous && skipped?.size && !attempted.length))
+    return yield* invalid("No new input for this North conversation.")
+  return { messages, inputs: [...inputs], sent, attempted }
 })
 
 const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Api.Context) {
@@ -207,7 +217,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
   const thread = session && (yield* NorthConversation.open(session, baseURL))
   const previous = thread?.previous
-  const input = yield* history(request, previous)
+  const input = yield* history(request, previous, thread?.skipped)
   const body = {
     stream: false,
     ...(previous?.id ? { conversation: { id: previous.id } } : { visibility: "hidden" }),
@@ -269,7 +279,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     }),
     Effect.tapError((error) => {
       if (!thread || !error.status || error.status < 400) return Effect.void
-      return thread.rejected(input.inputs, error.isRetryable)
+      return thread.rejected(input.attempted, error.isRetryable)
     }),
   )
   if (response.status !== 200) return yield* failed("North Chat returned an unexpected status.")

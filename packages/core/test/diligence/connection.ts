@@ -218,6 +218,13 @@ it.live("sidecar connection: " + scenario, () =>
         return { prompt, turn, input, id: thread ?? scenario + "-" + (before + 1), extra: turns.slice(before + 1) }
       })
       const original = "north-sessions-1"
+      const reject = Effect.fnUntraced(function* (sessionID: Session.ID) {
+        const before = turns.length
+        const prompt = yield* sessions.prompt({ sessionID, text: "Switch rejected", resume: false })
+        expect((yield* sessions.resume(sessionID).pipe(Effect.result))._tag).toBe("Failure")
+        expect(turns).toHaveLength(before + 1)
+        return { prompt, turn: turns[before] }
+      })
       // Admit a native steer while the transport still holds the preceding reply.
       const steerDuring = Effect.fnUntraced(function* (sessionID: Session.ID, prompt: string, steer: string) {
         onReply = () => {
@@ -244,6 +251,15 @@ it.live("sidecar connection: " + scenario, () =>
           "Same words",
           "Branch",
         ])
+        const sibling = yield* sessions.fork({ sessionID: lead.id })
+        const refused = yield* reject(sibling.id)
+        const inherited = fork.input.slice(0, -1)
+        expect(messages(refused.turn)).toEqual([...inherited, { role: "user", content: "Switch rejected" }])
+        const corrected = yield* ask(sibling.id, "Corrected fork", undefined, true)
+        expect(corrected.input).toEqual([...inherited, { role: "user", content: "Corrected fork" }])
+        const retry = yield* ask(sibling.id, "Retry once", corrected.id)
+        expect(retry.extra).toHaveLength(1)
+        expect(messages(retry.extra[0], corrected.id)).toEqual(retry.input)
         yield* kv.set("uncertain", branch.id)
         const attempts = turns.length
         yield* sessions.prompt({ sessionID: branch.id, text: "Lost reply", resume: false })
@@ -284,14 +300,14 @@ it.live("sidecar connection: " + scenario, () =>
         yield* sessions.switchModel({ sessionID: lead.id, model: second })
         expect((yield* ask(lead.id, "Model switch", original)).turn.model).toBe("second-chat")
         yield* sessions.switchModel({ sessionID: other.id, model: second })
-        const before = turns.length
-        yield* sessions.prompt({ sessionID: other.id, text: "Switch rejected", resume: false })
-        expect((yield* sessions.resume(other.id).pipe(Effect.result))._tag).toBe("Failure")
-        expect(turns).toHaveLength(before + 1)
-        expect(turns[before].model).toBe("second-chat")
-        expect(messages(turns[before], denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
+        const switched = yield* reject(other.id)
+        expect(switched.turn.model).toBe("second-chat")
+        expect(messages(switched.turn, denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
         yield* sessions.switchModel({ sessionID: other.id, model })
         yield* ask(other.id, "Return to first", denied.id)
+        const rejected = yield* reject(other.id)
+        yield* sessions.revert.stage({ sessionID: other.id, messageID: rejected.prompt.id, files: false })
+        yield* ask(other.id, "Corrected question", denied.id)
         // Rune takes an unanswered prompt back into the composer after Stop.
         const held = Promise.withResolvers<void>()
         onReply = () => held.promise
@@ -300,6 +316,8 @@ it.live("sidecar connection: " + scenario, () =>
           Effect.sync(() => turns.at(-1)?.messages.at(-1)?.content),
           (text) => text === "Stop during send",
         )
+        // The durable claim must block replay without copying the conversation.
+        expect(JSON.stringify(yield* kv.get("north.session." + other.id))).not.toContain(denied.id)
         expect(yield* sessions.interrupt(other.id, { resume: true })).toBeTrue()
         yield* sessions.wait(other.id)
         held.resolve()
@@ -368,7 +386,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 19 : 14)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 25 : 14)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -798,6 +816,8 @@ async function chat(req: Request) {
       ],
     })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
+  if (text === "Retry once" && turns.at(-2)?.messages.at(-1)?.content !== text)
+    return Response.json({ is_retryable: true, details: { retry_after_seconds: 0 } }, { status: 429 })
   if (text === "Switch rejected")
     return Response.json(
       {
