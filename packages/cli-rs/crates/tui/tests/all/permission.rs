@@ -195,15 +195,14 @@ fn a_subagent_rejection_asks_what_to_do_differently() {
     harness.tui.data.remember(child);
     harness.wait_for("Grep \"TODO\"");
 
-    // A request from below ends with `View`, which `h` wraps to; `l` moves from "Allow once" to "Reject".
-    harness.wait_for("Allow once   Reject   View");
-    harness.app.press("l");
+    // `h` wraps from "Allow once" to "Reject".
+    harness.app.press("h");
     harness.app.press("enter");
     harness.wait_for("Tell OpenCode what to do differently");
     // Escape goes back to the question without replying.
     harness.app.press("escape");
     harness.wait_for("Grep \"TODO\"");
-    harness.app.press("l");
+    harness.app.press("h");
     harness.app.press("enter");
     harness.wait_for("Reject permission");
 
@@ -235,7 +234,7 @@ fn a_theme_switch_keeps_the_rejection_and_its_reason() {
             let child: SessionInfo = serde_json::from_value(session("ses_child", Some("ses_root"))).unwrap();
             harness.tui.data.remember(child);
             harness.wait_for("Grep \"TODO\"");
-            harness.app.press("l");
+            harness.app.press("h");
             harness.app.press("enter");
             harness.wait_for("Reject permission");
             harness.app.type_text("use rg");
@@ -464,7 +463,7 @@ mod model {
 
     const A: &str = "ses_a";
     const B: &str = "ses_b";
-    /// A child of `ses_a`, so its requests ask what to do differently on reject, and offer `View` from `ses_a`.
+    /// A child of `ses_a`, so its requests ask what to do differently on reject.
     const C: &str = "ses_c";
 
     struct Rng(u64);
@@ -603,13 +602,9 @@ mod model {
     }
 
     impl Model {
-        /// The viewed session's requests in prompt order: its own, then its descendants'.
+        /// The viewed session's requests in prompt order: a root's own, then its descendants'.
         fn queue(&self) -> Vec<&Ask> {
-            let family: &[&str] = match self.viewed {
-                A => &[A, C],
-                C => &[C],
-                _ => &[B],
-            };
+            let family: &[&str] = if self.viewed == A { &[A, C] } else { &[B] };
             family.iter().flat_map(|session| self.pending.iter().filter(move |ask| ask.session == *session)).collect()
         }
 
@@ -655,14 +650,11 @@ mod model {
             match self.shown.clone() {
                 Shown::Hidden => unreachable!("no keys while hidden"),
                 Shown::Asking { id, selected, expanded } => {
-                    let ask = self.ask(&id);
-                    let (save, child, below) = (ask.save, ask.session == C, ask.session != self.viewed);
-                    // `Allow once`, `Always allow` with save patterns, `Reject`, and `View` for a request from below.
-                    let count = 2 + usize::from(save) + usize::from(below);
-                    let choice = |selected: usize| match selected {
-                        0 => "once",
-                        1 if save => "always",
-                        last if below && last == count - 1 => "view",
+                    let count = if self.ask(&id).save { 3 } else { 2 };
+                    let child = self.ask(&id).session == C;
+                    let choice = |selected: usize| match (selected, count) {
+                        (0, _) => "once",
+                        (1, 3) => "always",
                         _ => "reject",
                     };
                     let select = match key {
@@ -690,11 +682,6 @@ mod model {
                     match select {
                         Some("reject") if child => {
                             self.shown = Shown::Rejecting { id, text: String::new() };
-                        }
-                        // The request stays pending; the asker's view shows it afresh.
-                        Some("view") => {
-                            self.viewed = self.ask(&id).session;
-                            self.shown = Shown::Hidden;
                         }
                         Some(decision) => sent.push(self.reply(&id, decision, None, fail)),
                         None => {}
@@ -727,8 +714,6 @@ mod model {
         /// What the TUI must show for [`Self::shown`].
         fn observation(&self) -> Observation {
             match &self.shown {
-                // A child has no prompt to focus.
-                Shown::Hidden if self.viewed == C => Observation::default(),
                 Shown::Hidden => Observation { focus: Focus::Prompt, ..Observation::default() },
                 Shown::Asking { id, selected, expanded } => {
                     let always = self.ask(id).save && *selected == 1;
@@ -775,7 +760,7 @@ mod model {
     fn observe(app: &TestApp, tui: &Tui) -> Observation {
         let screen = app.text();
         let commands = tui.keymap.commands();
-        let count = |found: &dyn Fn(&opencode_tui_ui::keymap::CommandView) -> bool| {
+        let count = |found: &dyn Fn(&opencode_ui::keymap::CommandView) -> bool| {
             commands.iter().filter(|command| found(command)).count()
         };
         let prompt = tui.textarea.borrow().as_ref().map(Widget::id);
@@ -825,9 +810,8 @@ mod model {
             let key = rng.pick(model.keys());
             if roll < 15 {
                 // The second key goes only after a first one that sends nothing; two replies in one tick race.
-                // Nor after `View`, whose navigation the second key would race.
                 let mut after = Model { pending: model.pending.clone(), shown: model.shown.clone(), ..*model };
-                if after.press(key, false).is_empty() && after.shown != Shown::Hidden && after.viewed == model.viewed {
+                if after.press(key, false).is_empty() && after.shown != Shown::Hidden {
                     return Step::Keys(key, rng.pick(after.keys()));
                 }
             }

@@ -104,7 +104,7 @@ const itWithModelTransport = testEffect(
       Layer.succeed(
         SessionModelTransport.Service,
         SessionModelTransport.Service.of({
-          context: () => Context.empty(),
+          bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
           close: (sessionID) => Effect.sync(() => void closedTransports.push(sessionID)),
           closeAll: Effect.void,
         }),

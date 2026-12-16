@@ -1773,12 +1773,10 @@ test("a committed revert removes the messages from its boundary, not from an aut
   }
 })
 
-test("a committed revert at a synthetic automation message reads the inbox again for prompts queued after it", async () => {
+test("a committed revert at an automation message reads the inbox again for prompts queued after it", async () => {
   const automation: SessionMessageInfo = {
     id: "msg_aut_1_1",
-    type: "synthetic",
-    description: 'Automation "Build"',
-    metadata: { source: "automation" },
+    type: "user",
     text: "Automation prompt",
     time: { created: 2 },
   }

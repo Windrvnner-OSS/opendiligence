@@ -4,8 +4,7 @@ import { useTheme } from "../context/theme"
 import { entries, filter, flatMap, groupBy, pipe } from "remeda"
 import { batch, createEffect, createMemo, For, Show, type JSX, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import * as fuzzysort from "fuzzysort"
 import { isDeepEqual } from "remeda"
 import {
@@ -15,13 +14,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogLayout,
-  dialogTopGap,
   dialogWidth,
   useDialog,
   type DialogContext,
 } from "./dialog"
 import { Locale } from "../util/locale"
-import { stringWidth } from "../util/string-width"
 import { getScrollAcceleration } from "../util/scroll"
 import { useConfig, useCursorStyle, useNewDesigns } from "../config"
 import { moveSelection, reconcileSelection } from "./select-controller"
@@ -70,8 +67,6 @@ export interface DialogSelectProps<T> {
   searchInTitle?: boolean
   /** Placeholder for the search input while it replaces the title, e.g. "Search models". */
   titlePlaceholder?: string
-  /** Under the "new-designs" experiment, show a selected row's description in the detail area when it clips on the row. */
-  clippedDescriptionDetail?: boolean
 }
 
 type DialogSelectActionBase<T> = {
@@ -118,8 +113,6 @@ export interface DialogSelectOption<T = any> {
   truncateTitle?: boolean | "left"
   category?: string
   disabled?: boolean
-  /** Marks the row as current besides the dialog's `current` value, for a list with more than one. */
-  current?: boolean
   bg?: RGBA
   fg?: RGBA
   gutter?: (color: RGBA) => JSX.Element
@@ -132,8 +125,6 @@ export interface DialogSelectOption<T = any> {
   detail?: string | (() => JSX.Element)
   onSelect?: (ctx: DialogContext) => void
 }
-
-const DEFAULT_TITLE_WIDTH = 61
 
 export function dialogSelectContentWidth(dialogWidth: number) {
   // Scroll padding, row padding, the gutter, title padding, and the separating gap.
@@ -286,61 +277,21 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
 
   const dimensions = useTerminalDimensions()
   const limit = createMemo(() => Math.floor(dimensions().height / 2) - 6)
-  const panelWidth = createMemo(() => Math.min(dialogWidth(dialog.size), Math.max(0, dimensions().width - 2)))
-  const rowTextWidth = createMemo(() => panelWidth() - DIALOG_LIST_INSET * 2)
+  // Computed once here so per-row details do not each call useTerminalDimensions(),
+  // which registers one renderer resize listener per mounted row.
   const detailsWidth = createMemo(() =>
     dialogSelectContentWidth(Math.min(dialogWidth(dialog.size), dimensions().width)),
   )
   const height = createMemo(() => Math.min(rows(), limit()))
 
   const selected = createMemo(() => flat()[store.selected])
-  const optionDescription = (option: DialogSelectOption<T>) =>
-    flatten()
-      ? option.searchDescription || option.description || undefined
-      : option.description !== (option.category ?? "")
-        ? option.description
-        : undefined
-  const optionFooter = (option: DialogSelectOption<T>) =>
-    flatten() ? (option.searchFooter ?? option.category ?? option.footer) : option.footer
-  const searchInTitle = () => newDesigns() && props.searchInTitle === true && props.renderFilter !== false
-  const detailMaxRows = createMemo(() => {
-    const top = Math.ceil(dialogTopGap(dimensions().height, dialog.centered))
-    const header = searchInTitle()
-      ? 1
-      : 1 + (newDesigns() && props.description ? 1 : 0) + (props.renderFilter !== false ? 2 : 0)
-    const footer = props.footer || visibleActions().length > 0 ? (dialog.tight ? 2 : (props.footerGap ?? 1) + 2) : 0
-    const chrome = (dialog.tight ? 0 : 3) + header + footer + 1
-    return dimensions().height - top - chrome - Math.max(0, height())
-  })
-  const canShowClippedDetail = createMemo(
-    () => props.clippedDescriptionDetail === true && rowTextWidth() >= 10 && limit() > 0 && detailMaxRows() > 0,
-  )
-  const optionClippedDetail = (option: DialogSelectOption<T>) => {
-    if (!canShowClippedDetail() || option.detail !== undefined || option.titleView !== undefined) return undefined
-    const description = optionDescription(option)
-    if (!description) return undefined
-    const footer = optionFooter(option)
-    const trailing =
-      typeof footer === "string" && footer.length > 0
-        ? Math.max(0, stringWidth(footer) - (option.footerOverhang ?? 0)) + 1
-        : 0
-    if (stringWidth(formatRowTitle(option)) + 1 + stringWidth(description) <= rowTextWidth() - trailing)
-      return undefined
-    return description
-  }
-  const hasDetail = createMemo(() =>
-    flat().some((option) => option.detail !== undefined || optionClippedDetail(option) !== undefined),
-  )
   const detailView = () => {
     const detail = selected()?.detail
     return typeof detail === "function" ? detail : undefined
   }
   const detailText = () => {
-    const option = selected()
-    if (!option) return undefined
-    if (typeof option.detail === "string") return option.detail
-    const clipped = optionClippedDetail(option)
-    return clipped ? clampDetail(clipped, rowTextWidth(), detailMaxRows()) : undefined
+    const detail = selected()?.detail
+    return typeof detail === "string" ? detail : undefined
   }
 
   createEffect(
@@ -715,6 +666,8 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     return typeof item.disabled === "function" ? item.disabled(option) : item.disabled
   }
 
+  const searchInTitle = () => newDesigns() && props.searchInTitle === true && props.renderFilter !== false
+
   const searchCursorColor = () => (newDesigns() ? theme.text.base : theme.text.formfield.focused)
 
   const searchInput = () => (
@@ -841,7 +794,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                   return <DialogSelectCategory title={entry.header} first={listed()[0] === entry} />
                 const option = entry
                 const active = createMemo(() => !props.locked && isDeepEqual(option.value, selected()?.value))
-                const current = createMemo(() => option.current || isDeepEqual(option.value, props.current))
+                const current = createMemo(() => isDeepEqual(option.value, props.current))
                 return (
                   <box
                     flexDirection="column"
@@ -867,12 +820,18 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                     <DialogSelectRow
                       title={option.title}
                       titleView={option.titleView}
-                      footer={optionFooter(option)}
+                      footer={flatten() ? (option.searchFooter ?? option.category ?? option.footer) : option.footer}
                       footerColor={option.footerColor}
                       footerOverhang={option.footerOverhang}
                       titleWidth={option.titleWidth}
                       truncateTitle={option.truncateTitle}
-                      description={optionDescription(option)}
+                      description={
+                        flatten()
+                          ? option.searchDescription || option.description || undefined
+                          : option.description !== (option.category ?? "")
+                            ? option.description
+                            : undefined
+                      }
                       active={active()}
                       current={current()}
                       activeBackground={option.bg}
@@ -887,7 +846,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
             </For>
           </scrollbox>
           {/* Reserved whenever any option has a detail, so the dialog does not resize as the selection moves. */}
-          <Show when={newDesigns() && hasDetail()}>
+          <Show when={newDesigns() && flat().some((option) => option.detail !== undefined)}>
             <box paddingTop={1} paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET} flexShrink={0}>
               <Show
                 when={detailView()}
@@ -999,7 +958,12 @@ function DialogSelectRow(props: {
         overflow="hidden"
         wrapMode="none"
       >
-        {props.titleView ?? formatRowTitle(props)}
+        {props.titleView ??
+          (props.truncateTitle === false
+            ? props.title
+            : props.truncateTitle === "left"
+              ? Locale.truncateLeft(props.title, props.titleWidth ?? 61)
+              : Locale.truncate(props.title, props.titleWidth ?? 61))}
         <Show when={props.description}>
           <span style={{ fg: secondary() }}>{" " + props.description}</span>
         </Show>
@@ -1023,29 +987,6 @@ function DialogSelectRow(props: {
       </box>
     </Show>
   )
-}
-
-function formatRowTitle(option: Pick<DialogSelectOption, "title" | "titleWidth" | "truncateTitle">) {
-  if (option.truncateTitle === false) return option.title
-  const width = option.titleWidth ?? DEFAULT_TITLE_WIDTH
-  return option.truncateTitle === "left"
-    ? Locale.truncateLeft(option.title, width)
-    : Locale.truncate(option.title, width)
-}
-
-function clampDetail(text: string, width: number, maxLines: number) {
-  const lines: string[] = []
-  let rest = text
-  while (rest.length > 0) {
-    if (stringWidth(rest) <= width) return lines.length === 0 ? text : [...lines, rest].join("\n")
-    if (lines.length === maxLines - 1) return [...lines, Locale.truncateWidth(rest, width)].join("\n")
-    const fit = Locale.takeWidth(rest, width)
-    const space = rest[fit.length] === " " ? fit.length : fit.lastIndexOf(" ")
-    const split = space > 0 ? space : fit.length || 1
-    lines.push(rest.slice(0, split).trimEnd())
-    rest = rest.slice(split).trimStart()
-  }
-  return text
 }
 
 function DialogSelectDetails(props: { details?: string[]; width: number }) {

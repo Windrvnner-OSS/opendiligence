@@ -1,4 +1,3 @@
-import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
@@ -6,11 +5,11 @@ import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
 import {
   AIError,
+  InvalidProviderOutputError,
   NativeMetadata,
   NativeOptions,
   Usage,
   type BaseRequest,
-  type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
@@ -48,7 +47,7 @@ const TranscriptionRequestSchema = Schema.Struct({
   /** Routes that cannot produce the requested granularity fail typed; routes may return more than asked. */
   timestamps: Schema.optional(TranscriptionTimestamps),
   diarize: Schema.optional(Schema.Boolean),
-  speakers: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  speakers: Schema.optional(Schema.Int),
   native: Schema.optional(NativeOptions),
 })
 
@@ -57,7 +56,9 @@ export type TranscriptionRequest<Model extends TranscriptionModel = Transcriptio
   typeof TranscriptionRequestSchema.Type,
   "model" | "native"
 > &
-  BaseRequest<Model, NativeOptionsOf<Model>>
+  BaseRequest<Model, TranscriptionModelOptions<Model>>
+
+export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<infer Options> ? Options : never
 
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
@@ -66,8 +67,7 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 > & {
   /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
   readonly audio: Media.Input
-  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
-  readonly native?: NoInfer<NativeOptionsOf<Model>>
+  readonly native?: NoInfer<TranscriptionModelOptions<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -142,7 +142,14 @@ export const collectTranscriptionResponse = (
 ): Effect.Effect<TranscriptionResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
   if (finish === undefined)
-    return Effect.fail(incompleteStreamError("The transcription stream completed without a finish event"))
+    return Effect.fail(
+      new AIError({
+        reason: new InvalidProviderOutputError({
+          message: "The transcription stream completed without a finish event",
+          classification: "incomplete-stream",
+        }),
+      }),
+    )
   const { type: _type, ...transcript } = finish
   return Effect.succeed(new TranscriptionResponse(transcript))
 }
@@ -185,7 +192,7 @@ export function stream(input: TranscriptionRequestInput, options?: AwaitOptions)
   )
 }
 
-/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
+/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
 ): Effect.Effect<TranscriptionJob, AIError, AIService>
@@ -209,7 +216,7 @@ export const result = (
 ): Effect.Effect<TranscriptionResponse, AIError, AIService> =>
   AIService.use((ai) => ai.transcription.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
+/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
 export const cancel = (
   model: TranscriptionModel,
   id: string,

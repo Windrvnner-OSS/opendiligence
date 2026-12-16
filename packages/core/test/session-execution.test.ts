@@ -1,6 +1,6 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect, test } from "bun:test"
-import { AIError } from "@opencode/ai/effect"
+import { AIError, TransportError } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -29,7 +29,6 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
-import { SessionSynthetic } from "@opencode/core/session/synthetic"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
@@ -92,7 +91,7 @@ describe("SessionExecution lifecycle", () => {
       SessionExecution.terminal(
         Exit.fail(
           new AIError({
-            reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
+            reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
           }),
         ),
       ),
@@ -967,7 +966,7 @@ describe("SessionRestart background recovery", () => {
                 type: "text",
                 text: `Command moved to the background (shell ID: ${info.id}).\nPID: ${info.pid}\nOutput is streaming to: ${info.file}`,
               },
-              { type: "text" },
+              { type: "text", text: expect.stringContaining("You will be notified automatically") },
             ],
           },
         },
@@ -1607,31 +1606,21 @@ describe("SessionRestart background recovery", () => {
         ])
         const background = (yield* jobs.pendingBackground)[0]
         if (!background) return yield* Effect.die("background record missing")
-        // The notice was admitted, but the server stopped before its wake ran.
-        const synthetic = yield* SessionSynthetic.make(() => Effect.void)
-        yield* synthetic({
+        yield* sessions.synthetic({
           id: background.notificationID,
           sessionID,
           text: "Command already completed",
           metadata: { source: "shell", shellID: "sh_notified", state: "completed" },
+          resume: false,
         })
         if (delivered) yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
 
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
         const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
-        const drained: Session.ID[] = []
-        const context = yield* buildExecution(
-          scope,
-          ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)),
-          undefined,
-          restarted,
-        )
+        const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
         yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-        yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
 
-        // The next boot replays the lost wake for an undelivered notice.
-        expect(drained).toEqual(delivered ? [] : [sessionID])
         expect(yield* restarted.pendingBackground).toEqual([])
         expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(delivered ? 0 : 1)
         yield* SessionInbox.promote(database.db, bus, sessionID, "steer")

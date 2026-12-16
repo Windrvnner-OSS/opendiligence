@@ -233,10 +233,8 @@ export default function Home() {
           card width): here, ahead of the hero, as the carousel's own copy of these rules only arrives
           with the carousel, and the hero would otherwise resize once it has painted. */}
       <style>{carouselCss()}</style>
-      {/* Rendered while the default settings keep it on: production folds settings to their defaults, so a
-          later "off" leaves it out of the build, as it was before. The development server always renders
-          it, and data-home-announcement opens and closes it. */}
-      {(import.meta.env.DEV || siteSettings.homeAnnouncement === "on") && <Announcement />}
+      {/* Production keeps the announcement off (Settings › Announcement), so only development renders it. */}
+      {import.meta.env.DEV && <Announcement />}
       <section
         data-component="hero"
         data-section="hero"
@@ -537,11 +535,6 @@ function Announcement() {
     return index < 0 ? undefined : announcementText()[index]
   }
   const shown = () => (local() ? `${local()!.text} ${local()!.link}` : message())
-  // The chosen announcement's shorter phone line, when it has one (announcement.ts).
-  const phone = () => {
-    const entry = item()
-    return entry && "phone" in entry ? entry.phone : undefined
-  }
 
   return (
     <aside
@@ -566,14 +559,7 @@ function Announcement() {
               <Show when={item()} fallback={message()}>
                 {(entry) => (
                   <a href={language.route(entry().href)}>
-                    <Show when={phone()} fallback={shown()}>
-                      {(short) => (
-                        <>
-                          <span data-slot="full">{shown()}</span>
-                          <span data-slot="phone">{short()}</span>
-                        </>
-                      )}
-                    </Show>
+                    {shown()}
                     <ChevronRight />
                   </a>
                 )}

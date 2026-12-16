@@ -123,11 +123,8 @@ fn hidden(name: &str) -> Command {
 }
 
 fn ask(host: &dyn Host, state: &State, session: String, question: String) {
-    let input = SessionGenerateInput {
-        session_id: SessionID(session),
-        prompt: format!("{INSTRUCTIONS}\n\n{question}"),
-        ..SessionGenerateInput::default()
-    };
+    let input =
+        SessionGenerateInput { session_id: SessionID(session), prompt: format!("{INSTRUCTIONS}\n\n{question}") };
     let call = Client::session_generate_call(&input).expect("the generate input encodes");
     match host.try_fetch(fetch_of(call)) {
         Ok(id) => drop(state.pending.borrow_mut().insert(id, question)),

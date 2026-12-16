@@ -39,11 +39,6 @@ export default defineApp({
   steps: [
     { checkpoint: "session", until: "Done.", masks: [startup] },
     { keys: ["down"] },
-    {
-      checkpoint: "composer",
-      until: "Subagents",
-      masks: [startup],
-      deviation: [{ file: "X04-subagents-view", cells: 2712 }],
-    },
+    { checkpoint: "composer", until: "Subagents", masks: [startup] },
   ],
 })

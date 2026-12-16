@@ -2,7 +2,7 @@
 //! created from home.
 
 use indexmap::IndexMap;
-use opencode_api::generated::{SessionForkInput, SessionInfo, SessionListInput, SessionListInputOrder};
+use opencode_api::generated::{SessionForkInput, SessionListInput, SessionListInputOrder};
 use opencode_local::model_pref::Model;
 
 use crate::prelude::*;
@@ -30,9 +30,6 @@ pub struct Args {
     pub no_plugins: bool,
     /// `OPENCODE_FLAGS` when the client started, which decides feature flags above any setting.
     pub flags: Option<String>,
-    /// An explicit `--server` other than the registered service: tabs and terminal selections are stored apart
-    /// (`server.storageKey`).
-    pub storage_key: Option<String>,
 }
 
 impl Default for Args {
@@ -54,7 +51,6 @@ impl Default for Args {
             environment: None,
             no_plugins: false,
             flags: None,
-            storage_key: None,
         }
     }
 }
@@ -63,8 +59,6 @@ pub struct Startup {
     pub args: Args,
     new_session_id: RefCell<Option<SessionID>>,
     prompt: RefCell<Option<Target>>,
-    /// `resolving`: `--continue` or `--fork` has not found the session to open yet.
-    resolving: Cell<bool>,
 }
 
 /// Destination for `--prompt`: home or the session selected at startup.
@@ -73,30 +67,11 @@ enum Target {
     Home,
     Session(SessionID),
     Pending,
-    /// `--continue` or `--fork` found nothing to open: home shows the text unsent (`route.prompt`).
-    Draft,
 }
 
 impl Startup {
     pub fn new(args: Args) -> Self {
-        Self {
-            new_session_id: RefCell::new(args.new_session_id.clone()),
-            prompt: RefCell::new(None),
-            resolving: Cell::new(false),
-            args,
-        }
-    }
-
-    /// Whether `--continue`, or `--fork` of a `--session`, waits for the session it opens before any route mounts.
-    pub(crate) fn resolve(&self, continue_: bool) -> bool {
-        let resolving = continue_ || (self.args.fork && self.args.session.is_some());
-        self.resolving.set(resolving);
-        resolving
-    }
-
-    /// No route mounts, and no tab shows, until `--continue` or `--fork` has found its session.
-    pub fn resolving(&self) -> bool {
-        self.resolving.get()
+        Self { new_session_id: RefCell::new(args.new_session_id.clone()), prompt: RefCell::new(None), args }
     }
 
     /// Picks the prompt `--prompt` goes to, before the first route mounts.
@@ -113,30 +88,27 @@ impl Startup {
         };
     }
 
-    /// The startup prompt, once, for the prompt of `session` (`None` on home), and whether to submit it.
-    pub fn take_prompt(&self, session: Option<&SessionID>) -> Option<(String, bool)> {
+    /// The startup prompt, once, for the prompt of `session` (`None` on home).
+    pub fn take_prompt(&self, session: Option<&SessionID>) -> Option<String> {
         let mut target = self.prompt.borrow_mut();
-        let submit = match (target.as_ref()?, session) {
+        let matches = match (target.as_ref()?, session) {
             (Target::Home, None) => true,
-            (Target::Draft, None) => false,
-            (Target::Session(id), Some(session)) if id == session => true,
-            _ => return None,
+            (Target::Session(id), Some(session)) => id == session,
+            _ => false,
         };
+        if !matches {
+            return None;
+        }
         *target = None;
-        Some((self.args.prompt.clone()?, submit))
+        self.args.prompt.clone()
     }
 
-    /// `--continue` or `--fork` resolved to `route`, so the pending startup prompt goes there. Whether one was pending.
-    fn arrive(&self, route: &Route) -> bool {
+    /// `--continue` or `--fork` opens `id`, so the pending startup prompt goes there.
+    fn arrive(&self, id: &SessionID) {
         let mut target = self.prompt.borrow_mut();
-        if *target != Some(Target::Pending) {
-            return false;
+        if *target == Some(Target::Pending) {
+            *target = Some(Target::Session(id.clone()));
         }
-        *target = Some(match route {
-            Route::Session { id } => Target::Session(id.clone()),
-            _ => Target::Draft,
-        });
-        true
     }
 
     /// `takeNewSessionID`: the first new session created from home takes this ID; later ones mint their own.
@@ -202,47 +174,29 @@ fn continue_latest(tui: &Tui, fork_it: bool) {
         directory: Some(tui.directory.clone().into()),
         ..SessionListInput::default()
     };
-    tui.app.spawn(
-        async move { client.session_list(&input).await },
-        bind!(tui, |tui, _, result| match result.map(|response| response.data.into_iter().next()) {
-            Ok(Some(session)) if fork_it => fork(&tui, session.id),
-            Ok(session) => finish(&tui, session),
-            Err(error) => {
-                tui.toasts.error(error.to_string());
-                finish(&tui, None);
-            }
-        }),
-    );
+    tui.request(async move { client.session_list(&input).await }, move |tui, response| {
+        let Some(session) = response.data.into_iter().next() else { return };
+        if fork_it {
+            return fork(tui, session.id);
+        }
+        let id = session.id.clone();
+        tui.data.remember(session);
+        tui.startup.arrive(&id);
+        tui.navigate(Route::Session { id });
+    });
 }
 
 fn fork(tui: &Tui, id: SessionID) {
     let client = tui.data.client().clone();
-    tui.app.spawn(
+    tui.request(
         async move { client.session_fork(&SessionForkInput { session_id: id, before: None }).await },
-        bind!(tui, |tui, _, result| match result {
-            Ok(session) => finish(&tui, Some(session)),
-            Err(error) => {
-                tui.toasts.error(error.to_string());
-                finish(&tui, None);
-            }
-        }),
+        |tui, session| {
+            let id = session.id.clone();
+            tui.data.remember(session);
+            tui.startup.arrive(&id);
+            tui.navigate(Route::Session { id });
+        },
     );
-}
-
-/// `finishStartup`: mounts the session `--continue` or `--fork` resolved to, which sends the pending startup prompt;
-/// without one, home, which shows it unsent. A route the reader opened meanwhile mounts again only to take that prompt.
-fn finish(tui: &Tui, session: Option<SessionInfo>) {
-    let route = session.map_or(Route::Home, |session| {
-        let id = session.id.clone();
-        tui.data.remember(session);
-        Route::Session { id }
-    });
-    // Before the navigation, whose frame refresh shows the tabs as the route lays out.
-    tui.startup.resolving.set(false);
-    if tui.startup.arrive(&route) || !tui.mounted() || *tui.route() != route {
-        return tui.navigate(route);
-    }
-    crate::frame::refresh(tui);
 }
 
 /// `Model.parse`: the provider before the first `/`, the model after it; both must be present.

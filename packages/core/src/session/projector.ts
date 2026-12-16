@@ -32,7 +32,6 @@ import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
-import { AutomationTable } from "../automation/sql.js"
 
 type DatabaseService = Database.Interface["db"]
 type MessageEvent = Exclude<
@@ -252,7 +251,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
           time_created: row.time_created,
           time_updated: row.time_updated,
           // Split parents' envelopes carry no content, so only unsplit parents' inline media moves here.
-          data: media ? yield* SessionBlob.externalizeRow(row.data) : row.data,
+          data: media ? yield* SessionBlob.externalizeRow(db, row.data) : row.data,
         }
         // A fork owns neither the original session's subagents nor its background jobs, and a summary
         // references the first message it kept, which the fork copied under a new ID.
@@ -308,7 +307,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       const partValues: Array<typeof SessionPartTable.$inferInsert> = yield* Effect.forEach(storedParts, (part) =>
         Effect.gen(function* () {
           const data = media ? SessionBlob.split(part.data) : undefined
-          if (data?.moved) yield* SessionBlob.save(data.blobs)
+          if (data?.moved) yield* SessionBlob.save(db, data.blobs)
           return {
             message_id: idMap.get(part.message_id)!,
             session_id: event.data.sessionID,
@@ -562,7 +561,7 @@ function messageWrites(db: DatabaseService, event: MessageEvent): Writes {
         .pipe(Effect.orDie)
   })
   const updateMessage = Effect.fnUntraced(function* (message: SessionMessage.Info) {
-    const stored = yield* SessionBlob.externalize(message)
+    const stored = yield* SessionBlob.externalize(db, message)
     const { id: _, type, ...data } = encodeStored(stored)
     const parts = message.type === "assistant" && "content" in data ? yield* partRows(message.id) : []
     const updated = yield* db
@@ -725,7 +724,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       return Effect.gen(function* () {
         const owner = yield* prepareAssistantParts(messageID, true)
         if (!owner) return
-        const data = SessionHistory.encodePart(yield* SessionBlob.externalizePart(part))
+        const data = SessionHistory.encodePart(yield* SessionBlob.externalizePart(db, part))
         const next = yield* db
           .select({ ordinal: sql<number>`coalesce(max(${SessionPartTable.ordinal}) + 1, 0)` })
           .from(SessionPartTable)
@@ -771,7 +770,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         const updated = produce(current, recipe)
         if (updated === current) return
         // `externalizePart` returns the same part when it moved nothing, so streaming updates skip the ref tables.
-        const stored = yield* SessionBlob.externalizePart(updated)
+        const stored = yield* SessionBlob.externalizePart(db, updated)
         const data = SessionHistory.encodePart(stored)
         yield* db
           .update(SessionPartTable)
@@ -787,7 +786,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         const owner = yield* prepareAssistantParts(messageID, false)
         if (!owner) return
         yield* db.delete(SessionPartTable).where(eq(SessionPartTable.message_id, messageID)).run().pipe(Effect.orDie)
-        const stored = yield* Effect.forEach(parts, (part) => SessionBlob.externalizePart(part))
+        const stored = yield* Effect.forEach(parts, (part) => SessionBlob.externalizePart(db, part))
         const partRows = stored.map((part, ordinal) =>
           partRow(event.data.sessionID, messageID, ordinal, SessionHistory.encodePart(part), event.created),
         )
@@ -810,7 +809,7 @@ const insertMessage = Effect.fnUntraced(function* (
   event: SessionEvent.DurableEvent,
   message: SessionMessage.Info | SessionStored.User,
 ) {
-  const stored = yield* SessionBlob.externalize(message)
+  const stored = yield* SessionBlob.externalize(db, message)
   const { id: _, type, ...data } = encodeStored(stored)
   const timeCreated = DateTime.toEpochMillis(message.time.created)
   // Assistant content goes to session_part rows; the message row keeps an empty envelope.
@@ -894,14 +893,10 @@ function projectIdle(
     yield* run(db, event)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
     const terminal = yield* latestTerminal(db, event.data.sessionID)
-    yield* setIdle(db, event.data.sessionID, terminal)
-  })
-}
-
-export function setIdle(db: DatabaseService, sessionID: SessionSchema.ID, terminal: Terminal | undefined) {
-  return setSession(db, sessionID, {
-    ...terminalSummary(terminal, true),
-    time_updated: sql`${SessionTable.time_updated}`,
+    yield* setSession(db, event.data.sessionID, {
+      ...terminalSummary(terminal, true),
+      time_updated: sql`${SessionTable.time_updated}`,
+    })
   })
 }
 
@@ -963,29 +958,6 @@ const layer = Layer.effectDiscard(
           },
           { discard: true },
         )
-        // Automations follow the same way, or every run fails because its session moved to another project.
-        const automations = yield* db
-          .select({ id: AutomationTable.id, directory: AutomationTable.directory })
-          .from(AutomationTable)
-          .where(
-            and(
-              inArray(AutomationTable.project_id, candidates),
-              gte(AutomationTable.directory, event.data.directory),
-              lte(AutomationTable.directory, event.data.directory + "\uffff"),
-            ),
-          )
-          .all()
-          .pipe(Effect.orDie)
-        const moved = automations
-          .filter((row) => FSUtil.contains(event.data.directory, path.resolve(row.directory)))
-          .map((row) => row.id)
-        if (moved.length === 0) return
-        yield* db
-          .update(AutomationTable)
-          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
-          .where(inArray(AutomationTable.id, moved))
-          .run()
-          .pipe(Effect.orDie)
       }),
     )
     yield* Effect.forEach(

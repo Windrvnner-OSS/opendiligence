@@ -2,9 +2,16 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { DecisionResponse, type DecisionPart, type DecisionRequest } from "../decision.js"
 import type { Media } from "../media.js"
-import { assetState } from "../media-state.js"
+import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, ProviderID, Usage, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
+import {
+  AIError,
+  ProviderID,
+  UnsupportedOperationError,
+  Usage,
+  mergeJsonRecords,
+  type NativeOptions,
+} from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, knownString, lenient, ProviderShared } from "./shared.js"
 import { SystemOne } from "./system-one.js"
@@ -101,7 +108,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   if (type === undefined)
     return Effect.fail(
       new AIError({
-        reason: new AIError.Unsupported({
+        reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
           route: request.model.api.name,
@@ -120,11 +127,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   const inline = asset.inline()
   if (inline) return Effect.succeed({ ...block, data: inline.base64 })
   // Google fetches URLs itself, so one that needs our download credentials can't be forwarded.
-  if (
-    asset.source.type === "url" &&
-    /^https:\/\//i.test(asset.source.url) &&
-    assetState.get(asset)?.headers === undefined
-  )
+  if (asset.source.type === "url" && /^https:\/\//i.test(asset.source.url) && asset.headers === undefined)
     return Effect.succeed({ ...block, uri: asset.source.url })
   const file = MediaInput.refID(asset, ProviderID.make("google"))
   if (file !== undefined) return Effect.succeed({ ...block, uri: file })
@@ -135,11 +138,12 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   )
 }
 
-const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" })
-const decodeDocument = route.decodeJson(Response)
+const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google" }).decodeJson(Response)
 
-export const protocol: Api.Decision["protocol"] = MediaProtocol.inline(route, {
-  body: { from: (request) => fromRequest(request).pipe(Effect.map((body) => MediaProtocol.json(body))) },
+export const protocol = DecisionRoute.protocol({
+  id: ID,
+  name: NAME,
+  body: { from: fromRequest },
   response: {
     decode: Effect.fn("GoogleDecisions.decodeResponse")(function* (response, context) {
       const output = yield* decodeDocument(response)
@@ -163,10 +167,7 @@ export const protocol: Api.Decision["protocol"] = MediaProtocol.inline(route, {
                 ),
                 ...ProviderShared.modalityUsage(data.usage.input_tokens_by_modality, undefined),
               }),
-        native:
-          data.usage === undefined
-            ? undefined
-            : { [MediaProtocol.metadataKey(context.request.model)]: { usage: data.usage } },
+        native: data.usage === undefined ? undefined : { [context.metadataKey]: { usage: data.usage } },
       })
     }),
   },

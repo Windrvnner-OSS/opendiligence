@@ -195,7 +195,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
       type: "compaction",
       status: "completed",
       reason: "manual",
-      summary: "The haystack was summarized, **foo**bar.",
+      summary: "The haystack was summarized.",
       time: { created: 6 },
     },
     ...filler,
@@ -205,11 +205,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     width: 100,
     height: 30,
     args: { sessionID },
-    config: {
-      animations: false,
-      tabs: { mode: "off" },
-      experimental: { "session-find": true, compaction_fold: true },
-    },
+    config: { animations: false, tabs: { mode: "off" }, experimental: { "session-find": true } },
     fetch: async (url) => {
       if (url.pathname === `/api/session/${sessionID}`)
         return json({
@@ -341,18 +337,12 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
   )
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))
-  // A folded summary counts what it would show, and opens only while it holds the current match.
   await search("foobar")
-  await app.waitForFrame((frame) => frame.includes("Find · 1 of 2") && frame.includes("+ Compaction · 1 match"))
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
   await app.waitFor(() => currentOn("foobar")[0] === "We use typescript, foobar.")
-  app.mockInput.pressEnter()
-  await app.waitForFrame((frame) => frame.includes("Find · 2 of 2") && frame.includes("− Compaction ─"))
-  await app.waitFor(() => painted("foobar").length === 2)
-  app.mockInput.pressEnter()
-  await app.waitForFrame((frame) => frame.includes("Find · 1 of 2") && frame.includes("+ Compaction · 1 match"))
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))
   await search("haystack")
   await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
-  await app.waitFor(() => currentOn("haystack")[0] === "The haystack was summarized, foobar.")
+  await app.waitFor(() => currentOn("haystack")[0] === "The haystack was summarized.")
 })

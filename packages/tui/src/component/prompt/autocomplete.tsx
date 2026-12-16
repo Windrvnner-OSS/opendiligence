@@ -5,6 +5,7 @@ import {
   type TextareaRenderable,
   type ScrollBoxRenderable,
 } from "@opentui/core"
+import { pathToFileURL } from "node:url"
 import fuzzysort from "fuzzysort"
 import path from "path"
 import { firstBy } from "remeda"
@@ -29,8 +30,7 @@ import { useConfig, useNewDesigns } from "../../config"
 import { useLocation } from "../../context/location"
 import { useTheme } from "../../context/theme"
 import { SplitBorder } from "../../ui/border"
-import { useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "../../util/terminal-dimensions"
+import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { Locale } from "../../util/locale"
 import type { ChipData, PromptInfo, PromptPartRef } from "../../prompt/history"
 import { useFrecency } from "../../prompt/frecency"
@@ -43,14 +43,6 @@ import { stringWidth } from "../../util/string-width"
 import { parseFileLineRange, stripFileLineRange } from "../../prompt/parse"
 import { moveSelection, reconcileSelectionWindow, revealSelectionOffset } from "../../ui/select-controller"
 import { directoryAutocomplete, slashArgumentAutocomplete } from "../../prompt/directory-completion"
-import {
-  joinServerPath,
-  listReferenceEntries,
-  matchReferenceQuery,
-  mentionSearchBase,
-  resolveReferenceFile,
-  serverFileURL,
-} from "../../prompt/reference-completion"
 
 export type AutocompleteRef = {
   onInput: (value: string) => void
@@ -73,20 +65,12 @@ export type AutocompleteOption = {
   queueable?: boolean
 }
 
-type FileOptionEntry = {
-  entry: FileSystemEntry
-  serverPath: string
-  displayPath: string
-}
-
 type AutocompleteResults = {
   options: AutocompleteOption[]
-  entries: FileOptionEntry[]
   failed: boolean
   mode: AutocompleteRef["visible"]
   query: string
   resolved: boolean
-  scope?: string
 }
 
 export function Autocomplete(props: {
@@ -275,13 +259,12 @@ export function Autocomplete(props: {
     item: FileSystemEntry,
     filePath: string,
     lineRange?: { startLine: number; endLine?: number },
-    displayPath = item.path,
   ) {
-    const urlObj = serverFileURL(filePath)
+    const urlObj = pathToFileURL(filePath)
     const filename =
       lineRange && item.type !== "directory"
-        ? `${displayPath}#${lineRange.startLine}${lineRange.endLine === undefined ? "-" : lineRange.endLine !== lineRange.startLine ? `-${lineRange.endLine}` : ""}`
-        : displayPath
+        ? `${item.path}#${lineRange.startLine}${lineRange.endLine === undefined ? "-" : lineRange.endLine !== lineRange.startLine ? `-${lineRange.endLine}` : ""}`
+        : item.path
 
     if (lineRange && item.type !== "directory") {
       urlObj.searchParams.set("start", String(lineRange.startLine))
@@ -294,7 +277,7 @@ export function Autocomplete(props: {
       filename,
       part: {
         type: "file" as const,
-        path: displayPath,
+        path: item.path,
         value: {
           uri: urlObj.href,
           name: filename,
@@ -304,17 +287,14 @@ export function Autocomplete(props: {
     }
   }
 
-  const references = createMemo(() => data.location.reference.list(location.current) ?? [])
+  const references = createMemo(() => data.location.reference.list() ?? [])
 
   const referenceMatch = createMemo(() => {
     if (store.visible !== "reference") return
-    return matchReferenceQuery(search(), references())
-  })
-
-  const activeReferenceScope = createMemo(() => {
-    const match = referenceMatch()
-    if (!match?.nested) return undefined
-    return `${match.reference.name}\0${match.reference.path}`
+    const base = parseFileLineRange(search()).base
+    const slash = base.indexOf("/")
+    const alias = slash === -1 ? base : base.slice(0, slash)
+    return references().find((item) => !item.hidden && item.name === alias)
   })
 
   function normalizeMentionPath(filePath: string) {
@@ -349,71 +329,29 @@ export function Autocomplete(props: {
     input.insertText(directory)
   }
 
-  const fileSearchKey = createMemo(
-    () => {
-      if (!store.visible || store.visible === "command") return
-      const match = referenceMatch()
-      if (match && !match.nested) return
-      const base = mentionSearchBase(search())
-      if (store.visible === "directory") {
-        return {
-          mode: "directory" as const,
-          directory: location.current?.directory ?? paths.cwd,
-          query: base,
-          alias: undefined,
-          referencePath: undefined,
-          scope: undefined,
-        }
-      }
-      if (match?.nested) {
-        return {
-          mode: "reference" as const,
-          directory: location.current?.directory,
-          query: match.subquery,
-          alias: match.reference.name,
-          referencePath: match.reference.path,
-          scope: `${match.reference.name}\0${match.reference.path}`,
-        }
-      }
-      return {
-        mode: "reference" as const,
-        directory: location.current?.directory,
-        query: base,
-        alias: undefined,
-        referencePath: undefined,
-        scope: undefined,
-      }
-    },
-    undefined,
-    {
-      equals: (left, right) =>
-        left === right ||
-        (left !== undefined &&
-          right !== undefined &&
-          left.mode === right.mode &&
-          left.directory === right.directory &&
-          left.query === right.query &&
-          left.alias === right.alias &&
-          left.referencePath === right.referencePath &&
-          left.scope === right.scope),
-    },
-  )
-
   const [files] = createResource(
-    fileSearchKey,
+    () => ({ query: search(), location: location.current, visible: store.visible }),
     async (input, info): Promise<AutocompleteResults> => {
+      if (!input.visible || input.visible === "command")
+        return { options: [], failed: false, mode: input.visible, query: input.query, resolved: true }
+      if (referenceMatch())
+        return { options: [], failed: false, mode: input.visible, query: input.query, resolved: true }
+      const { lineRange, base } = parseFileLineRange(input.query ?? "")
+      const requestLocation = {
+        directory: input.location?.directory,
+      }
       const width = props.anchor().width - 4
-      if (input.mode === "directory") {
+      if (input.visible === "directory") {
         const result = await directoryAutocomplete(
           client.api.file,
-          { directory: input.directory },
-          input.query,
+          { ...requestLocation, directory: requestLocation.directory ?? paths.cwd },
+          base,
           paths.home,
         ).catch(() => undefined)
         if (!result)
-          return info.value?.mode === input.mode && info.value.scope === undefined && info.value.query === input.query
+          return info.value?.mode === input.visible
             ? { ...info.value, failed: true }
-            : { options: [], entries: [], failed: true, mode: input.mode, query: input.query, resolved: false }
+            : { options: [], failed: true, mode: input.visible, query: input.query, resolved: false }
         return {
           options: result.map((item) => ({
             display: Locale.truncateMiddle(item.value, width),
@@ -423,127 +361,56 @@ export function Autocomplete(props: {
             absolute: item.absolute,
             onSelect: () => insertDirectory(item.value),
           })),
-          entries: [],
           failed: false,
-          mode: input.mode,
+          mode: input.visible,
           query: input.query,
           resolved: true,
         }
       }
-
-      if (input.alias !== undefined && input.referencePath !== undefined) {
-        const data = await listReferenceEntries(
-          client.api.file,
-          { directory: input.directory },
-          input.referencePath,
-          input.query,
-          20,
-        )
-        if (!data)
-          return {
-            options: [],
-            entries: [],
-            failed: true,
-            mode: input.mode,
-            query: input.query,
-            resolved: false,
-            scope: input.scope,
-          }
-        const alias = input.alias
-        const referencePath = input.referencePath
-        const entries: FileOptionEntry[] = data.flatMap((entry): FileOptionEntry[] => {
-          const resolved = resolveReferenceFile(referencePath, alias, entry)
-          return resolved ? [{ entry, serverPath: resolved.serverPath, displayPath: resolved.displayPath }] : []
-        })
-        return {
-          options: [],
-          entries,
-          failed: false,
-          mode: input.mode,
-          query: input.query,
-          resolved: true,
-          scope: input.scope,
-        }
-      }
-
-      const result = await client.api.file
-        .find({ query: input.query, limit: 20, location: { directory: input.directory } })
-        .then(
-          (result) => result,
-          () => undefined,
-        )
+      const result = await client.api.file.find({ query: base, limit: 20, location: requestLocation }).then(
+        (result) => result,
+        () => undefined,
+      )
 
       if (!result)
-        return {
-          options: [],
-          entries: [],
-          failed: true,
-          mode: input.mode,
-          query: input.query,
-          resolved: false,
-          scope: input.scope,
-        }
+        return info.value?.mode === input.visible
+          ? { ...info.value, failed: true }
+          : { options: [], failed: true, mode: input.visible, query: input.query, resolved: false }
 
-      const rootDir = result.location.directory || input.directory || ""
-      const entries: FileOptionEntry[] = result.data.map((entry) => ({
-        entry,
-        serverPath: joinServerPath(rootDir, entry.path),
-        displayPath: entry.path,
-      }))
+      const options: AutocompleteOption[] = []
 
-      return {
-        options: [],
-        entries,
-        failed: false,
-        mode: input.mode,
-        query: input.query,
-        resolved: true,
-        scope: input.scope,
-      }
+      options.push(
+        ...result.data.map((item): AutocompleteOption => {
+          const { filename, part } = createFilePart(item, path.join(result.location.directory, item.path), lineRange)
+          return {
+            display: Locale.truncateMiddle(filename, width),
+            value: filename,
+            isDirectory: item.type === "directory",
+            path: item.path,
+            onSelect: () => {
+              insertPart(filename, part)
+            },
+          }
+        }),
+      )
+
+      return { options, failed: false, mode: input.visible, query: input.query, resolved: true }
     },
     {
       initialValue: {
         options: [],
-        entries: [],
         failed: false,
         mode: false as AutocompleteRef["visible"],
         query: "",
         resolved: false,
-        scope: undefined,
-      } satisfies AutocompleteResults,
+      },
     },
   )
 
   const visibleFiles = createMemo(() => {
     const value = files.loading ? files.latest : files()
-    const scope = activeReferenceScope()
-    const expectedQuery = fileSearchKey()?.query
-    if (
-      value?.mode === store.visible &&
-      value.scope === scope &&
-      (scope === undefined || value.query === expectedQuery)
-    )
-      return value
-    return { options: [], entries: [], failed: false, query: "", resolved: false, scope }
-  })
-
-  const visibleFileOptions = createMemo((): AutocompleteOption[] => {
-    const value = visibleFiles()
-    if (store.visible !== "reference") return value.options
-    const lineRange = parseFileLineRange(search()).lineRange
-    const width = props.anchor().width - 4
-    return value.entries.map((item): AutocompleteOption => {
-      const filePart = createFilePart(item.entry, item.serverPath, lineRange, item.displayPath)
-      return {
-        display: Locale.truncateMiddle(filePart.filename, width),
-        value: filePart.filename,
-        isDirectory: item.entry.type === "directory",
-        path: item.displayPath,
-        onSelect: () => {
-          insertPart(filePart.filename, filePart.part)
-        },
-      }
-    })
+    if (value?.mode === store.visible) return value
+    return { options: [], failed: false, query: "", resolved: false }
   })
 
   const agents = createMemo(() => {
@@ -589,14 +456,13 @@ export function Autocomplete(props: {
         (reference): AutocompleteOption => ({
           display: "@" + reference.name,
           kind: "reference",
-          isDirectory: true,
           description: ` ${reference.source.type === "git" ? reference.source.repository : reference.source.path}`,
           onSelect: () => {
             insertPart(reference.name, {
               type: "file",
               path: reference.name,
               value: {
-                uri: serverFileURL(reference.path).href,
+                uri: pathToFileURL(reference.path).href,
                 name: reference.name,
                 mention: { start: 0, end: 0, text: "" },
               },
@@ -669,7 +535,6 @@ export function Autocomplete(props: {
 
   const options = createMemo(() => {
     const fileSearch = visibleFiles()
-    const fileSearchOptions = visibleFileOptions()
     const referenceMatchValue = referenceMatch()
     const agentsValue = agents()
     const referenceAliasesValue = referenceAliases()
@@ -683,13 +548,12 @@ export function Autocomplete(props: {
     }
 
     if (store.visible === "reference" && referenceMatchValue) {
-      if (referenceMatchValue.nested) return fileSearchOptions
-      return referenceAliasesValue.filter((item) => item.display === `@${referenceMatchValue.reference.name}`)
+      return referenceAliasesValue.filter((item) => item.display === `@${referenceMatchValue.name}`)
     }
 
     // Files come from fff already fuzzy ranked and filtered
     // it shouldn't be additionally sorted by fuzzysort as it will loose the results
-    const fileOptions: AutocompleteOption[] = store.visible === "reference" ? fileSearchOptions : []
+    const fileOptions: AutocompleteOption[] = store.visible === "reference" ? fileSearch.options : []
     const nonFileOptions: AutocompleteOption[] =
       store.visible === "reference"
         ? [...skillOptions(), ...referenceAliasesValue, ...agentsValue]
@@ -812,12 +676,7 @@ export function Autocomplete(props: {
     }
 
     deleteCells(input, store.index, currentCursorOffset)
-    const nextPath = selectedPath.endsWith("/")
-      ? selectedPath
-      : selectedPath.endsWith("\\")
-        ? `${selectedPath.slice(0, -1)}/`
-        : `${selectedPath}/`
-    input.insertText("@" + nextPath)
+    input.insertText("@" + selectedPath + "/")
 
     setStore("selected", 0)
   }

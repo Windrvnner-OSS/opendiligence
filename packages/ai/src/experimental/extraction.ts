@@ -2,7 +2,6 @@ import { Effect, Schema } from "effect"
 import { tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
-import { isRecord } from "../utils/record.js"
 import {
   AIError,
   NativeMetadata,
@@ -12,8 +11,7 @@ import {
   type ModelID,
   type OpenString,
   type ProviderID,
-  type ModelOptions,
-  type NativeOptionsOf,
+  type TransportOptions,
 } from "../schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -114,11 +112,15 @@ export interface ExtractionModel<Options extends ExtractionOptions = ExtractionO
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: ExtractionRoute
-  /** Defaults under each request's `http` and `native`. */
-  readonly options?: ModelOptions
+  /** Deployment `http` settings, below each request's own. */
+  readonly transport?: TransportOptions
+  /** Defaults under each request's `native`. */
+  readonly native?: NativeOptions
   /** Type only: the provider options requests on this model take. */
   readonly "~options"?: Options
 }
+
+export type ExtractionModelOptions<Model> = Model extends ExtractionModel<infer Options> ? Options : never
 
 // ---------------------------------------------------------------------------
 // Request and response
@@ -127,11 +129,7 @@ export interface ExtractionModel<Options extends ExtractionOptions = ExtractionO
 const ExtractionRequestSchema = Schema.Struct({
   model: Schema.declare(
     (value): value is ExtractionModel =>
-      isRecord(value) &&
-      value.kind === "extraction" &&
-      typeof value.id === "string" &&
-      typeof value.provider === "string" &&
-      isRecord(value.route),
+      typeof value === "object" && value !== null && "kind" in value && value.kind === "extraction",
     { expected: "Extraction.Model" },
   ),
   input: Schema.String,
@@ -146,7 +144,7 @@ const ExtractionRequestSchema = Schema.Struct({
 export interface ExtractionRequest<
   Model extends ExtractionModel = ExtractionModel,
   Fields extends ExtractionFields = ExtractionFields,
-> extends BaseRequest<Model, NativeOptionsOf<Model>> {
+> extends BaseRequest<Model, ExtractionModelOptions<Model>> {
   /** The text to read; text answers carry spans into it. */
   readonly input: string
   readonly fields: Fields
@@ -159,7 +157,7 @@ export type ExtractionRequestInput<
   Model extends ExtractionModel = ExtractionModel,
   Fields extends ExtractionFields = ExtractionFields,
 > = Omit<ExtractionRequest<Model, Fields>, "native"> & {
-  readonly native?: NoInfer<NativeOptionsOf<Model>>
+  readonly native?: NoInfer<ExtractionModelOptions<Model>>
 }
 
 export class ExtractionResponse extends Schema.Class<ExtractionResponse>("Extraction.Response")({

@@ -1,9 +1,8 @@
 import { internal } from "../../src/api-internal.js"
-import { ai } from "../../src/effect.js"
+import { ai, LanguageModel } from "../../src/effect.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { model } from "../../src/providers/google-vertex/interactions.js"
-import { languageModel } from "../lib/model.js"
 
 const selected = GoogleVertex.googleVertex({ project: "project" }).model("gemini-3.8-flash", { api: "interactions" })
 
@@ -20,7 +19,7 @@ ai.request({
   native: { store: "yes" },
 })
 
-languageModel({ ...selected, auth: undefined, api: internal(selected.api).with({ auth: Auth.bearer("token") }) })
+LanguageModel.update(selected, { api: internal(selected.api).with({ auth: Auth.bearer("token") }) })
 // @ts-expect-error Public API settings take API key data, not auth definitions.
 selected.api.with({ auth: Auth.bearer("token") })
 GoogleVertex.googleVertex({ apiKey: "key" })

@@ -1,4 +1,4 @@
-import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal } from "solid-js"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"

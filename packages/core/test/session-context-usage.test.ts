@@ -8,9 +8,7 @@ import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
-import { BlobStore } from "@opencode/core/blob-store"
 import { SessionBlob } from "@opencode/core/session/blob"
-import { BlobV2Table } from "@opencode/core/blob-store/sql"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
@@ -19,6 +17,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import {
   BlobRefTable,
+  BlobTable,
   InstructionBlobTable,
   InstructionStateTable,
   SessionMessageTable,
@@ -88,27 +87,16 @@ const seedBlob = (
 ) =>
   Effect.gen(function* () {
     const raw = Buffer.from(`blob-${mime}-${bytes}-${seq}`)
-    const { hash } = BlobStore.Bytes.of(raw)
-    const blobID = BlobStore.ID.create()
+    const hash = SessionBlob.hashBytes(raw)
     yield* db
-      .insert(BlobV2Table)
-      .values({
-        id: blobID,
-        session_id: sessionID,
-        hash,
-        mime,
-        bytes,
-        width: dims?.width ?? null,
-        height: dims?.height ?? null,
-        time_created: 0,
-        time_updated: 0,
-      })
+      .insert(BlobTable)
+      .values({ hash, mime, bytes, width: dims?.width ?? null, height: dims?.height ?? null, data: raw })
       .onConflictDoNothing()
       .run()
       .pipe(Effect.orDie)
     yield* db
       .insert(BlobRefTable)
-      .values({ session_id: sessionID, message_id: messageID, blob_id: blobID, seq })
+      .values({ session_id: sessionID, message_id: messageID, hash, seq })
       .onConflictDoNothing()
       .run()
       .pipe(Effect.orDie)

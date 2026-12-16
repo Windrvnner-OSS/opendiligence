@@ -7,8 +7,7 @@ import {
   type Renderable,
   type TimerHandle,
 } from "@opentui/core"
-import { useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "../../util/terminal-dimensions"
+import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show, Switch } from "solid-js"
 import { useNewDesigns } from "../../config"
 import { Keymap } from "../../context/keymap"

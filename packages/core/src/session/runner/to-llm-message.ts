@@ -9,12 +9,9 @@ import {
   type NativeMetadata,
   TextPart,
 } from "@opencode/ai/effect"
-import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
-import { extension } from "mime-types"
-import path from "path"
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
@@ -22,7 +19,7 @@ import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
-import type { FileAttachment, Prompt } from "@opencode/schema/prompt"
+import type { FileAttachment } from "@opencode/schema/prompt"
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
@@ -67,16 +64,13 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
     .join("\n")}`,
 })
 
-/** Where a pasted attachment's stored file is, by attachment; see {@link SessionBlob.attachmentPaths}. */
-export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
-
 const isMediaAttachment = (file: FileAttachment) =>
   imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
 
-export const canInline = (file: FileAttachment) =>
-  file.mime === "text/plain" || file.mime === "application/x-directory" || isMediaAttachment(file)
-
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
+  const location = attachmentLocation(file)
+  if (location !== undefined) return `Attached file: ${location}`
+
   if (file.source.type !== "inline") return undefined
   const mention = file.mention?.text
   const mentionName = mention?.startsWith("@") ? mention.slice(1) : undefined
@@ -94,97 +88,40 @@ const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   return undefined
 }
 
-const fileExtension = (file: FileAttachment) => {
-  const fromName = file.name ? path.extname(file.name) : ""
-  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
-  const fromMime = extension(file.mime)
-  return fromMime ? `.${fromMime}` : undefined
-}
-
-/**
- * Names the stored file, which is read-only and has no extension. Says nothing about the media being visible: a model
- * without image or PDF input gets an error in its place. A copy of a read-only file is read-only too, hence the last step.
- */
-const storedFile = (file: FileAttachment, savedPath: string, viewable: boolean) => {
-  const ext = fileExtension(file)
-  const label = [
-    viewable ? "The attached file" : "File",
-    file.name ? `"${file.name}"` : undefined,
-    file.mention?.text ? `(${file.mention.text})` : undefined,
-  ]
-    .filter((part): part is string => part !== undefined)
-    .join(" ")
-  const copyHint = ext ? `copy it to a path ending in ${ext}` : "copy it"
-  return TextPart.make(
-    [
-      `${label} ${viewable ? "is also" : "is"} saved, read-only, at "${savedPath}" (${file.mime}).`,
-      viewable ? undefined : "Read it with your file tools when you need its contents.",
-      `To edit or move it, ${copyHint} and make the copy writable.`,
-    ]
-      .filter((line): line is string => line !== undefined)
-      .join(" "),
-  )
-}
-
-const attachmentContent = (
-  file: FileAttachment,
-  labelAllInline = false,
-  paths?: AttachmentPaths,
-): Array<TextPart | MediaPart> => {
+const attachmentContent = (file: FileAttachment, labelAllInline = false): Array<TextPart | MediaPart> => {
   if (file.mime === "text/plain") return [textAttachment(file)]
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
-  const saved = paths?.get(file)
   if (isMediaAttachment(file)) {
-    const location = attachmentLocation(file)
-    if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
-    if (saved !== undefined) return [storedFile(file, saved, true), media(file)]
     const label = mediaLabel(file, labelAllInline)
     return [...(label === undefined ? [] : [TextPart.make(label)]), media(file)]
   }
-  // A type the model can't take as media is still a file its tools can open.
-  if (saved !== undefined) return [storedFile(file, saved, false)]
   return []
 }
 
-export const userContent = (message: Prompt, paths?: AttachmentPaths) => [
-  ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
-  ...(message.text === "" ? [] : [TextPart.make(message.text)]),
-  ...userAttachmentContent(message.files ?? [], paths),
-]
-
-const userAttachmentContent = (files: readonly FileAttachment[], paths?: AttachmentPaths) => {
+const userAttachmentContent = (files: readonly FileAttachment[]) => {
   const labelAllInline = files.some(
     (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text.startsWith("@"),
   )
   const eligible = files.filter(
     (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text,
   )
-  if (eligible.length < 2) return files.flatMap((file) => attachmentContent(file, labelAllInline, paths))
+  if (eligible.length < 2) return files.flatMap((file) => attachmentContent(file, labelAllInline))
 
   const seen = new Map<string, Set<string>>()
   return files.flatMap((file) => {
     if (!isMediaAttachment(file) || file.source.type !== "inline" || !file.mention?.text)
-      return attachmentContent(file, labelAllInline, paths)
+      return attachmentContent(file, labelAllInline)
     const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
     const payloads = seen.get(metadata) ?? new Set<string>()
     if (payloads.has(file.data)) return []
     payloads.add(file.data)
     seen.set(metadata, payloads)
-    return attachmentContent(file, labelAllInline, paths)
+    return attachmentContent(file, labelAllInline)
   })
 }
 
-/** Internal native marker recording that a hosted tool's text content is encoded JSON for verbatim replay. */
-export const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult"
-
 const decodeToolInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeNativeWindow = Schema.decodeUnknownSync(SessionHistory.NativeWindow)
-
-const stripHostedJsonMarker = (state: Record<string, unknown> | undefined) => {
-  if (state === undefined || !(HOSTED_JSON_RESULT_KEY in state)) return state
-  const entries = Object.entries(state).filter(([key]) => key !== HOSTED_JSON_RESULT_KEY)
-  return entries.length === 0 ? undefined : Object.fromEntries(entries)
-}
 
 const nativeMetadata = (provider: string, state: Record<string, unknown> | undefined): NativeMetadata | undefined =>
   state === undefined ? undefined : { [provider]: state }
@@ -203,23 +140,18 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
-const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
-  const single = content.length === 1 ? content[0] : undefined
-  if (single?.type !== "text") return { type: "content" as const, value: content }
-  if (jsonResult) {
-    const parsed = decodeToolInput(single.text)
-    if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
-  }
-  return { type: "text" as const, value: single.text }
-}
-
-const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined, jsonResult = false) => {
+const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined) => {
   if (tool.state.status === "completed") {
     // TODO: Materialize remote and managed URIs before provider-history lowering.
+    const content = tool.state.content
+    const single = content.length === 1 ? content[0] : undefined
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
-      result: completedResult(tool.state.content, jsonResult),
+      result:
+        single?.type === "text"
+          ? { type: "text" as const, value: single.text }
+          : { type: "content" as const, value: content },
       providerExecuted: tool.executed,
       native,
     })
@@ -240,16 +172,9 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (
-  message: SessionMessage.Assistant,
-  model: Model.Ref,
-  metadataKey: string,
-  credentialID: Credential.ID | undefined,
-) => {
+const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadataKey: string) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
-  // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
-  const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
@@ -279,7 +204,7 @@ const assistant = (
         {
           type: "text",
           text: item.text,
-          native: canReplay && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
+          native: sameModel && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
         },
       ]
     // Let the destination adapter handle readable reasoning after a model/provider switch.
@@ -291,7 +216,7 @@ const assistant = (
           .some((after) => after.type === "tool" || (after.type === "text" && after.text.trim() !== ""))
       )
         return []
-      return canReplay
+      return sameModel
         ? [
             {
               type: "reasoning",
@@ -303,17 +228,15 @@ const assistant = (
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
-    const hostedJson = item.executed === true && item.native?.[HOSTED_JSON_RESULT_KEY] === true
-    const toolNative = stripHostedJsonMarker(item.native)
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, toolNative) : undefined)
+    const call = toolCall(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
-    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
+    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, item.native) : undefined)
     return result ? [call, result] : [call]
   })
   const meaningful = content.filter((part) => {
@@ -323,7 +246,7 @@ const assistant = (
   })
   const results = items
     .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .map((item) => toolResult(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
+    .map((item) => toolResult(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined))
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
@@ -332,9 +255,8 @@ const assistant = (
 
 const EFFORT_VARIANTS = new Set<string>(ReasoningEfforts)
 
-const variantEffort = (variant: Model.VariantID | undefined, providerID: Model.Ref["providerID"]) => {
+const variantEffort = (variant: Model.VariantID | undefined) => {
   if (variant === undefined || variant === "default") return { effort: undefined }
-  if (providerID === "openai" && variant === "persistent") return { effort: "disabled" }
   return EFFORT_VARIANTS.has(variant) ? { effort: variant } : undefined
 }
 
@@ -343,19 +265,13 @@ const modelSwitched = (message: SessionMessage.ModelSelected, model: Model.Ref):
   if (previous === undefined) return []
   const same = (ref: Model.Ref) => ref.providerID === model.providerID && ref.id === model.id
   if (!same(message.model) || !same(previous)) return []
-  const to = variantEffort(message.model.variant, model.providerID)
-  const from = variantEffort(previous.variant, model.providerID)
+  const to = variantEffort(message.model.variant)
+  const from = variantEffort(previous.variant)
   if (to === undefined || from === undefined) return []
   return [Message.effort({ effort: to.effort, previous: from.effort })]
 }
 
-function toLLMMessage(
-  message: SessionMessage.Info,
-  model: Model.Ref,
-  metadataKey: string,
-  paths?: AttachmentPaths,
-  credentialID?: Credential.ID,
-): Message[] {
+function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, metadataKey: string): Message[] {
   switch (message.type) {
     case "agent-switched":
     case "idle":
@@ -371,7 +287,11 @@ function toLLMMessage(
         }),
       ]
     case "user":
-      const content = userContent(message, paths)
+      const content = [
+        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
+        ...(message.text === "" ? [] : [TextPart.make(message.text)]),
+        ...userAttachmentContent(message.files ?? []),
+      ]
       if (content.length === 0) return []
       return [
         Message.make({
@@ -397,7 +317,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey, credentialID)
+      return assistant(message, model, metadataKey)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -445,7 +365,4 @@ export const toLLMMessages = (
   messages: readonly SessionMessage.Info[],
   model: Model.Ref,
   metadataKey: string = model.providerID,
-  paths?: AttachmentPaths,
-  /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
-  credentialID?: Credential.ID,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey))

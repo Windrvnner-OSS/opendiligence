@@ -10,6 +10,4 @@ export const cartesia = Provider.make({
   apis: { speech: CartesiaSpeech.api },
 })
 
-export type Settings = Provider.SettingsOf<typeof cartesia>
-
 export * as Cartesia from "./cartesia.js"

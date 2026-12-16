@@ -6,11 +6,11 @@ use opencode_local::cli_config::{CliConfig, Info, Resolved, ThemeMode as ConfigM
 use opencode_local::paths::Paths;
 use opencode_local::storage::Storage;
 use opencode_store::{Data, Options, Unwoken};
-use opencode_tui_ui::dialog::{DialogKeymap, Dialogs, focus_path};
-use opencode_tui_ui::help;
-use opencode_tui_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
-use opencode_tui_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
-use opencode_tui_ui::toast::Toasts;
+use opencode_ui::dialog::{DialogKeymap, Dialogs, focus_path};
+use opencode_ui::help;
+use opencode_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
+use opencode_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
+use opencode_ui::toast::Toasts;
 use opentui::app::ProxyError;
 use opentui::widget::Textarea;
 
@@ -86,6 +86,7 @@ pub struct Tui {
     pub panels: crate::panel::Panels,
     pub terminals: crate::terminal::Terminals,
     pub client_mcp: crate::client_mcp::ClientMcp,
+    pub composer: crate::composer::Memory,
     /// Rich media: the viewer and the players of inline tiles.
     pub media: crate::media::Media,
     /// The channel feature flags resolve with: the TUI storage channel, or `test` without roots, as TypeScript's test
@@ -220,19 +221,6 @@ impl Tui {
             return;
         }
         self.navigate(route);
-    }
-
-    /// Whether a route is mounted: none is while `--continue` or `--fork` resolves.
-    pub fn mounted(&self) -> bool {
-        self.view.borrow().is_some()
-    }
-
-    /// Mounts the route shown again, as a plugin change needs its claims to show. With none shown yet, `--continue`
-    /// or `--fork` mounts the one it resolves to later.
-    pub(crate) fn remount_route(&self) {
-        if self.mounted() {
-            self.navigate(Route::clone(&self.route()));
-        }
     }
 
     pub fn navigate(&self, route: Route) {
@@ -392,10 +380,8 @@ impl Tui {
         crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
-        // Reports depend on the session family, active work, input requests and unread results.
-        if changes.any(
-            Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS,
-        ) {
+        // The status records read the sessions' titles and families, their status and inbox, and what waits on the user.
+        if changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS) {
             crate::features::attention::program_status::sync(self);
         }
     }
@@ -503,7 +489,7 @@ impl Drop for Tui {
     }
 }
 
-impl opencode_tui_ui::bind::WeakRef for Tui {
+impl opencode_ui::bind::WeakRef for Tui {
     type Target = Tui;
     fn weak_ref(&self) -> Weak<Tui> {
         self.weak()
@@ -540,8 +526,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         config: CliConfig::new(&roots.paths),
         storage: Storage::new(&roots.paths.state, &roots.storage_channel)
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
-            .ok()
-            .map(|storage| storage.with_server(args.storage_key.clone())),
+            .ok(),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });
@@ -559,7 +544,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     });
     let keymap = Rc::new(DialogKeymap::new(
         keybinds,
-        opencode_tui_ui::keymap::Options {
+        opencode_ui::keymap::Options {
             leader_timeout: deps.config.leader_timeout,
             textarea_enabled: textarea_focused(app, &textarea),
             textarea_run: {
@@ -575,7 +560,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         },
     ));
 
-    opencode_tui_ui::motion::set_running(app, opencode_tui_ui::motion::enabled(deps.config.info.animations));
+    opencode_ui::motion::set_running(app, opencode_ui::motion::enabled(deps.config.info.animations));
     let page = theme.theme().page();
     app.set_theme(app_theme(&page));
     let shell = View::new(app).column().grow(1.0).basis(Length::Auto);
@@ -590,7 +575,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         .height(Length::percent(100.0))
         .visible(false);
     // Before the plugin behaviors' hook, which stays the root's last child.
-    opencode_tui_ui::root::add(app, &plugin_overlays);
+    opencode_ui::root::add(app, &plugin_overlays);
     let local_files = deps.roots.as_ref().map(|roots| crate::local::Files {
         state: roots.paths.state.clone(),
         storage: files.as_ref().and_then(|files| files.storage.clone()),
@@ -633,6 +618,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         panels: Default::default(),
         terminals: Default::default(),
         client_mcp: Default::default(),
+        composer: Default::default(),
         media: crate::media::Media::new(media_directory),
         flag_channel,
         flag_overrides,
@@ -683,15 +669,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::dialogs::integration::install(&tui);
     // Mount the route before registering built-ins to preserve palette order.
     let held = tui.keymap.hold(|| crate::plugins::host::install(&tui));
-    // An explicit `--session`, known or new, wins over `--continue`.
-    let continue_ = deps.continue_ && tui.startup.args.session.is_none() && tui.startup.args.new_session_id.is_none();
-    tui.startup.aim(&deps.route, continue_);
-    // `--continue`, and `--fork` of a `--session`, mount nothing until the session they open is known, and the tabs
-    // stay hidden meanwhile.
-    match tui.startup.resolve(continue_) {
-        true => crate::frame::refresh(&tui),
-        false => tui.navigate(deps.route),
-    }
+    tui.startup.aim(&deps.route, deps.continue_);
+    tui.navigate(deps.route);
     drop(held);
     // Start route reads before the event stream to avoid reading active sessions twice.
     let status = deps.events.then(|| connect(&tui));
@@ -701,7 +680,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
     crate::media::install(&tui);
-    crate::features::startup::run(&tui, continue_);
+    crate::features::startup::run(&tui, deps.continue_);
     tui
 }
 
@@ -840,7 +819,7 @@ fn install_keys(tui: &Rc<Tui>) {
     crate::features::selection::install(tui);
     crate::terminal::install_keys(tui);
     route_keys(tui);
-    tui.layers.borrow_mut().push(opencode_tui_ui::dialog::expire_leader(&tui.app, &tui.keymap));
+    tui.layers.borrow_mut().push(opencode_ui::dialog::expire_leader(&tui.app, &tui.keymap));
 
     tui.keymap.set_first_layer(app_commands());
     // Keep commands globally available to the palette over dialogs; bind their keys in separate layers.
@@ -1009,13 +988,13 @@ pub(crate) fn discover_themes(tui: &Tui, prepare: impl FnOnce(&std::path::Path) 
         return;
     };
     let config = files.config.path().parent().unwrap_or(files.config.path()).to_path_buf();
-    let directories = opencode_tui_ui::theme::config_directories(&config, std::path::Path::new(&tui.directory));
+    let directories = opencode_ui::theme::config_directories(&config, std::path::Path::new(&tui.directory));
     let scan = tui.theme_scans.get() + 1;
     tui.theme_scans.set(scan);
     let (send, scanned) = tokio::sync::oneshot::channel();
     WORKER.get_or_init(|| opencode_local::serial::Serial::new("themes")).run(move || {
         prepare(&config);
-        let _ = send.send(opencode_tui_ui::theme::discover(&directories).ok());
+        let _ = send.send(opencode_ui::theme::discover(&directories).ok());
     });
     tui.app.spawn(
         async move { scanned.await.ok().flatten() },

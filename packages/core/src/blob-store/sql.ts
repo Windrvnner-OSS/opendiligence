@@ -2,7 +2,6 @@ import { sql } from "drizzle-orm"
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { BlobStore } from "@opencode/schema/blob-store"
 import type { SessionSchema } from "../session/schema.js"
-import type { Hash } from "../blob-store.js"
 import { Timestamps } from "../database/schema.sql.js"
 
 /**
@@ -15,7 +14,7 @@ export const BlobV2Table = sqliteTable(
   {
     id: text().$type<BlobStore.ID>().primaryKey(),
     session_id: text().$type<SessionSchema.ID>(),
-    hash: text().$type<Hash>().notNull(),
+    hash: text().notNull(),
     mime: text().notNull(),
     bytes: integer().notNull(),
     name: text(),
@@ -27,7 +26,6 @@ export const BlobV2Table = sqliteTable(
   },
   (table) => [
     index("blob_v2_hash_idx").on(table.hash),
-    index("blob_v2_session_hash_idx").on(table.session_id, table.hash),
     index("blob_v2_session_idx")
       .on(table.session_id, table.time_created)
       .where(sql`${table.session_id} is not null`),

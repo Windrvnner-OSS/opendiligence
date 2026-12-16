@@ -1,4 +1,3 @@
-// Hand-written: typed with the OAuth settings Vertex takes.
 import type { AnthropicMessages } from "../../protocols/anthropic-messages.js"
 import type { ProviderPackage } from "../../provider-package.js"
 import { Provider } from "../../provider.js"

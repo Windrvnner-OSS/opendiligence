@@ -1,7 +1,7 @@
 import type { EventStreamCodec } from "@smithy/eventstream-codec"
 import { Effect, Schema, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { AIError, withContext } from "../schema/index.js"
+import { AIError, AIErrorReason, InvalidProviderOutputError } from "../schema/index.js"
 import { Framing } from "../route/framing.js"
 import { ProviderShared } from "./shared.js"
 
@@ -45,8 +45,9 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
       const remaining = state.buffer.subarray(state.offset)
       if (remaining.length > 0)
         return yield* new AIError({
-          reason: new AIError.Provider({
-            problem: "incomplete-stream",
+          reason: new InvalidProviderOutputError({
+            route,
+            classification: "incomplete-stream",
             message: `Incomplete Bedrock Converse event-stream frame: ${remaining.length} buffered bytes remain at end of stream`,
             body: Base64.encode(remaining),
           }),
@@ -108,7 +109,7 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
         Effect.mapError(
           (error) =>
             new AIError({
-              reason: withContext(error.reason, { body }),
+              reason: AIErrorReason.make({ ...error.reason, message: error.message, cause: error.reason.cause, body }),
             }),
         ),
       )
@@ -130,6 +131,7 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
  * payload directly.
  */
 export const framing = (route: string): Framing.Definition<Frame> => ({
+  id: "aws-event-stream",
   body: (frame) => frame.rawBody,
   raw: ({ rawBody: _, ...event }) => event,
   frame: (bytes) =>

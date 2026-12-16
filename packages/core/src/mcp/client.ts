@@ -46,7 +46,6 @@ import {
   Schema,
   Semaphore,
   Stream,
-  type Types,
 } from "effect"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/schema/mcp"
@@ -672,8 +671,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       Effect.tryPromise({ try: run, catch: failure }).pipe(
         Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
       )
-    // Catalog listings and resource reads are safe to retry after transient failures.
-    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>) =>
+    // Listing is read-only, so a transient failure is safe to retry.
+    const list = <A>(what: string, run: (signal: AbortSignal) => Promise<A>) =>
       retrying(what, Effect.tryPromise({ try: run, catch: (error) => error })).pipe(
         Effect.mapError(failure),
         Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
@@ -698,7 +697,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       const events: unknown[] = []
       let cursor: string | undefined
       for (let page = 0; page < EVENT_LIST_PAGES; page++) {
-        const result = yield* read("list MCP events", (signal) =>
+        const result = yield* list("list MCP events", (signal) =>
           client.request({ method: "events/list", params: cursor === undefined ? {} : { cursor } }, EventList, {
             ...catalog,
             signal,
@@ -852,7 +851,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       skills: skills?.supported
         ? {
             list: () =>
-              read("list MCP skills", (signal) => skills.list({}, { ...catalog, signal })).pipe(
+              list("list MCP skills", (signal) => skills.list({}, { ...catalog, signal })).pipe(
                 Effect.tap((result) =>
                   Effect.forEach(
                     result.invalid,
@@ -888,7 +887,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       // relisted an expired list before a call either.
       tools: () =>
         advertised("tools")
-          ? read("list MCP tools", (signal) =>
+          ? list("list MCP tools", (signal) =>
               client.listTools(undefined, { ...catalog, cacheMode: "bypass", signal }),
             ).pipe(
               // Our SDK patch leaves the listed tools unchecked, so one malformed tool doesn't fail the
@@ -905,19 +904,22 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (!isRecord(tool.inputSchema)) return skip("inputSchema is not an object")
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
-                  // Match McpResilience.Saved's key order so switching to live tools preserves the prompt prefix.
-                  // Providers reject malformed top-level fields. Leave nested schemas as sent.
-                  const { type: _type, properties, required, ...rest } = tool.inputSchema
-                  const schema: Types.Mutable<Tool["inputSchema"]> = { type: "object" }
-                  if (isRecord(properties)) schema.properties = properties
-                  if (Array.isArray(required) && required.every((key): key is string => typeof key === "string"))
-                    schema.required = required
+                  const { properties, required, ...inputSchema } = tool.inputSchema
                   return [
                     {
                       name: tool.name,
                       title: typeof tool.title === "string" ? tool.title : undefined,
                       description: typeof tool.description === "string" ? tool.description : undefined,
-                      inputSchema: { ...schema, ...rest },
+                      // Providers that check tool parameters against the JSON Schema metaschema reject the
+                      // whole request over a malformed top level. Nested property schemas are left as sent.
+                      inputSchema: {
+                        ...inputSchema,
+                        type: "object",
+                        ...(isRecord(properties) ? { properties } : {}),
+                        ...(Array.isArray(required) && required.every((key): key is string => typeof key === "string")
+                          ? { required }
+                          : {}),
+                      },
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
@@ -937,25 +939,25 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           : Effect.succeed([]),
       prompts: () =>
         advertised("prompts")
-          ? read("list MCP prompts", (signal) => client.listPrompts(undefined, { ...catalog, signal })).pipe(
+          ? list("list MCP prompts", (signal) => client.listPrompts(undefined, { ...catalog, signal })).pipe(
               Effect.map((r) => r.prompts),
             )
           : Effect.succeed([]),
       resources: () =>
         advertised("resources")
-          ? read("list MCP resources", (signal) => client.listResources(undefined, { ...catalog, signal })).pipe(
+          ? list("list MCP resources", (signal) => client.listResources(undefined, { ...catalog, signal })).pipe(
               Effect.map((r) => r.resources),
             )
           : Effect.succeed([]),
       resourceTemplates: () =>
         advertised("resources")
-          ? read("list MCP resource templates", (signal) =>
+          ? list("list MCP resource templates", (signal) =>
               client.listResourceTemplates(undefined, { ...catalog, signal }),
             ).pipe(Effect.map((r) => r.resourceTemplates))
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
-        return read("read MCP resource", (signal) =>
+        return request("read MCP resource", (signal) =>
           client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
         )
       },

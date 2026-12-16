@@ -47,11 +47,6 @@ const islands: {
     when: "near",
     load: () => import("./islands/download-list"),
   },
-  {
-    selector: '[data-component="install-box"]',
-    when: "idle",
-    load: () => import("./islands/install-box"),
-  },
   // The font page's typewriter, then its plates as they come near (one module, islands/font.tsx).
   { selector: '[data-component="font-hero"]', when: "idle", load: () => import("./islands/font") },
   {

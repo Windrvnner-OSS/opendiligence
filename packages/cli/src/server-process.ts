@@ -76,8 +76,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
       if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
-      // Older Desktop builds launch the service without its saved environment. This covers variables read at runtime;
-      // startup-only ones such as NODE_EXTRA_CA_CERTS must already be in the spawn environment.
+      // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
       if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))

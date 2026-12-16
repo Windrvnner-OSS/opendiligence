@@ -52,8 +52,7 @@ export default defineApp({
   width: 100,
   height: 30,
   args: { sessionID },
-  // Rust always folds compactions (X05-compaction-fold-graduated).
-  config: { tabs: { mode: "off" }, experimental: { "session-find": true, compaction_fold: true } },
+  config: { tabs: { mode: "off" }, experimental: { "session-find": true } },
   routes: [
     { path: `/api/session/${sessionID}`, json: { data: session(sessionID, "Find fixture", { updated: 2 }) } },
     { path: `/api/session/${sessionID}/message`, json: { data: messages.toReversed(), cursor: {} } },

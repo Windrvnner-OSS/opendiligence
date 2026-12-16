@@ -1,7 +1,6 @@
 import { existsSync } from "fs"
 import path from "path"
-import { render, useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "./util/terminal-dimensions"
+import { render, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import "./component/spinner-renderable"
 import { Effect, Latch } from "effect"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
@@ -193,7 +192,6 @@ export type TuiInput = {
   app: TuiApp
   server: {
     endpoint: Endpoint
-    storageKey?: string
     local?: boolean
     service?: {
       reconnect: (signal: AbortSignal) => Promise<Endpoint>
@@ -358,7 +356,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                           worktree: global.data + "/worktree",
                         }}
                       >
-                        <StorageProvider serverKey={input.server.storageKey}>
+                        <StorageProvider>
                           <TuiLifecycleProvider
                             value={{
                               add(finalizer) {
@@ -402,7 +400,16 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                     >
                                       <Keymap.Provider>
                                         <ToastProvider>
-                                          <RouteProvider>
+                                          <RouteProvider
+                                            initialRoute={
+                                              input.args.continue
+                                                ? {
+                                                    type: "session",
+                                                    sessionID: "dummy",
+                                                  }
+                                                : undefined
+                                            }
+                                          >
                                             <ClientProvider
                                               api={api}
                                               url={input.server.endpoint.url}
@@ -629,36 +636,11 @@ function App() {
 
     renderer.clearSelection()
   }
-  const args = useArgs()
-  // Explicit --session (existing or new) takes precedence over --continue.
-  const shouldContinue = Boolean(args.continue && !args.sessionID && !args.newSessionID)
-  const startupText = args.sessionID || shouldContinue ? args.takePrompt() : undefined
-  const startupPrompt = startupText ? { text: startupText, files: [], agents: [], pasted: [] } : undefined
-  // Only --fork with --session, or --continue without an explicit --session, waits on the server before mounting.
-  const [resolving, setResolving] = createSignal(Boolean(args.sessionID ? args.fork : shouldContinue))
-  const finishStartup = (sessionID?: string) => {
-    batch(() => {
-      route.navigate(
-        sessionID
-          ? { type: "session", sessionID, prompt: startupPrompt }
-          : startupPrompt
-            ? { type: "home", prompt: startupPrompt }
-            : { type: "home" },
-      )
-      setResolving(false)
-    })
-  }
-  const failStartup = (error: unknown) => {
-    if (disposed) return
-    toast.error(error)
-    finishStartup()
-  }
   const terminalTitleEnabled = () => config.data.terminal?.title ?? true
   const pasteSummaryEnabled = () => config.data.prompt?.paste !== "full"
   const tabsVertical = () =>
     config.data.tabs.layout === "vertical" && sessionTabsFitVertically(dimensions().width, tabsResize.size())
-  const tabsAvailable = () =>
-    !resolving() && sessionTabs.enabled() && sessionTabs.tabs().length > 0 && route.data.type !== "plugin"
+  const tabsAvailable = () => sessionTabs.enabled() && sessionTabs.tabs().length > 0 && route.data.type !== "plugin"
   const fullscreenPanel = () =>
     route.data.type === "session" &&
     panels.current()?.sessionID === route.data.sessionID &&
@@ -706,19 +688,21 @@ function App() {
     }
   })
 
+  const args = useArgs()
+  const startupText = args.sessionID || args.continue ? args.takePrompt() : undefined
+  const startupPrompt = startupText ? { text: startupText, files: [], agents: [], pasted: [] } : undefined
   onMount(() => {
     batch(() => {
       if (args.agent) local.agent.set(args.agent)
       if (args.model) {
         const { providerID, modelID } = Model.parse(args.model)
-        if (!providerID || !modelID) {
-          toast.show({
+        if (!providerID || !modelID)
+          return toast.show({
             variant: "warning",
             message: `Invalid model format: ${args.model}`,
             duration: 3000,
           })
-        }
-        if (providerID && modelID) local.model.set({ providerID, modelID }, { recent: true })
+        local.model.set({ providerID, modelID }, { recent: true })
       }
       if (args.sessionID && !args.fork) {
         route.navigate({
@@ -732,7 +716,7 @@ function App() {
 
   let continued = false
   createEffect(() => {
-    if (continued || !shouldContinue) return
+    if (continued || !args.continue) return
     continued = true
     const location = data.location.default()
     void client.api.session
@@ -744,25 +728,18 @@ function App() {
         directory: location.directory,
       })
       .then((response) => {
-        if (disposed) return
         const match = response.data[0]?.id
-        if (!match) {
-          finishStartup()
-          return
-        }
+        if (!match) return
         if (!args.fork) {
-          finishStartup(match)
+          route.navigate({ type: "session", sessionID: match, prompt: startupPrompt })
           return
         }
         void client.api.session
           .fork({ sessionID: match })
-          .then((result) => {
-            if (disposed) return
-            finishStartup(result.id)
-          })
-          .catch(failStartup)
+          .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
+          .catch(toast.error)
       })
-      .catch(failStartup)
+      .catch(toast.error)
   })
 
   // Handle --session with --fork once.
@@ -772,11 +749,8 @@ function App() {
     forked = true
     void client.api.session
       .fork({ sessionID: args.sessionID })
-      .then((result) => {
-        if (disposed) return
-        finishStartup(result.id)
-      })
-      .catch(failStartup)
+      .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
+      .catch(toast.error)
   })
 
   // Opens the release highlights once after an update, but only into an idle home screen during startup.
@@ -1502,7 +1476,7 @@ function App() {
           <SessionTabs orientation="vertical" width={tabsResize.size()} />
         </Show>
         <box flexGrow={1} minWidth={0} flexDirection="column">
-          <Show when={plugins.ready() && !resolving()}>
+          <Show when={plugins.ready()}>
             <box flexGrow={1} minHeight={0} flexDirection="column">
               <Show when={tabsVisible() && !tabsVertical()}>
                 <SessionTabs />
@@ -1541,10 +1515,7 @@ function App() {
         <DevToolsBar />
       </Show>
       <Show when={!startup.skipInitialLoading}>
-        <StartupLoading
-          ready={() => plugins.ready() && !resolving()}
-          label={() => (plugins.ready() ? "Loading session…" : "Loading plugins…")}
-        />
+        <StartupLoading ready={plugins.ready} />
       </Show>
       <Show when={showReconnecting()}>
         <Reconnecting managed={client.restart !== undefined} />

@@ -13,11 +13,9 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "./git.js"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
-import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
-import { KV } from "./kv.js"
+import { ProjectTable, upsertProject } from "./project/sql.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
@@ -66,14 +64,6 @@ export const root = Effect.fn("Project.root")(
   },
   Effect.orElseSucceed(() => undefined),
 )
-
-// An independent Project key keeps each scratch folder's permissions and working root separate.
-const uuid = Schema.is(Schema.String.check(Schema.isUUID(4)))
-export const scratch = Effect.fn("Project.scratch")(function* (fs: FSUtil.Interface, global: Global.Interface) {
-  const directory = path.join(global.data, "scratch", crypto.randomUUID())
-  yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
-  return { directory: AbsolutePath.make(yield* fs.resolve(directory)) }
-})
 
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
@@ -152,12 +142,9 @@ const layer = Layer.effect(
     const scope = yield* Scope.Scope
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
-    const global = yield* Global.Service
-    const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
-    const refreshingIcons = new Set<ID>()
     const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
       const previous = local
         ? yield* db
@@ -191,10 +178,8 @@ const layer = Layer.effect(
           : undefined
       const changed = replaced ?? unarchived
       if (changed) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(changed))
-      if (local && !refreshingIcons.has(project.id)) {
-        refreshingIcons.add(project.id)
-        yield* ProjectIcon.refresh(fs, db, project.id, project.directory).pipe(
-          Effect.ensuring(Effect.sync(() => refreshingIcons.delete(project.id))),
+      if (local) {
+        yield* ProjectIcon.refresh(fs, db, project.id).pipe(
           Effect.flatMap((row) => (row ? bus.publish(ProjectSchema.Event.Updated, fromRow(row)) : Effect.void)),
           Effect.ignoreCause,
           Effect.forkIn(scope),
@@ -279,7 +264,7 @@ const layer = Layer.effect(
       const rows = yield* db
         .select()
         .from(ProjectTable)
-        .where(and(visibleProject, input?.archived ? undefined : isNull(ProjectTable.time_archived)))
+        .where(input?.archived ? undefined : isNull(ProjectTable.time_archived))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
@@ -302,7 +287,7 @@ const layer = Layer.effect(
                 : null,
           time_updated: Date.now(),
         })
-        .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
+        .where(eq(ProjectTable.id, input.projectID))
         .returning()
         .get()
         .pipe(Effect.orDie)
@@ -326,7 +311,6 @@ const layer = Layer.effect(
     })
     const activate = (projectID: ID, options?: ActivateOptions): Effect.Effect<void> =>
       Effect.suspend(() => {
-        if (projectID.startsWith("scratch-")) return Effect.void
         const timestamp = now()
         const last = activated.get(projectID)
         if (last !== undefined && timestamp - last < ACTIVATE_INTERVAL) return Effect.void
@@ -465,12 +449,6 @@ const layer = Layer.effect(
         })
       }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
-      // Previously created sessions must still resolve when no_project is off.
-      if (path.dirname(directory) === scratchRoot && uuid(path.basename(directory))) {
-        const project = { id: ID.make(`scratch-${path.basename(directory)}`), directory, canonical: directory }
-        if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
-        return project
-      }
       const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),
@@ -516,7 +494,7 @@ const layer = Layer.effect(
       const projects = yield* db
         .select({ id: ProjectTable.id, canonical: ProjectTable.worktree })
         .from(ProjectTable)
-        .where(and(visibleProject, idle, ne(ProjectTable.id, ID.global)))
+        .where(and(idle, ne(ProjectTable.id, ID.global)))
         .all()
         .pipe(Effect.orDie)
       const worktrees = yield* db.select().from(WorktreeTable).all().pipe(Effect.orDie)
@@ -558,7 +536,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
+    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
   })
 }
 
@@ -571,10 +549,6 @@ export const sweepNode = makeGlobalNode({
       const host = yield* EnvironmentHost.Service
       if (!host.available) return
       const project = yield* Service
-      const fs = yield* FSUtil.Service
-      const database = yield* Database.Service
-      const kv = yield* KV.Service
-      const bus = yield* Bus.Service
       yield* project
         .sweep()
         .pipe(
@@ -582,10 +556,7 @@ export const sweepNode = makeGlobalNode({
           Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)),
           Effect.forkScoped,
         )
-      yield* ProjectIcon.refreshStale(fs, database.db, kv, (row) =>
-        bus.publish(ProjectSchema.Event.Updated, fromRow(row)),
-      ).pipe(Effect.ignoreCause({ log: "Error", message: "Project icon refresh failed" }), Effect.forkScoped)
     }),
   ),
-  deps: [EnvironmentHost.node, FSUtil.node, Database.node, KV.node, Bus.node, node],
+  deps: [EnvironmentHost.node, node],
 })

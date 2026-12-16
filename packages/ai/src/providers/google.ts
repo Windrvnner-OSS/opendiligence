@@ -6,7 +6,6 @@ import {
 } from "../protocols/google-embed-content.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
-import { GoogleInteractionsImages } from "../protocols/google-interactions-images.js"
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
 import { GoogleSpeech } from "../protocols/google-speech.js"
 import { GoogleTranscription } from "../protocols/google-transcription.js"
@@ -14,11 +13,6 @@ import { Provider } from "../provider.js"
 
 export type { OptionsInput as GoogleEmbeddingOptions } from "../protocols/google-embed-content.js"
 export type { GoogleImageOptions } from "../protocols/google-images.js"
-export type {
-  GoogleInteractionsImageAnnotation,
-  GoogleInteractionsImageOptions,
-  GoogleInteractionsImageResponseFormat,
-} from "../protocols/google-interactions-images.js"
 export type { GoogleVideoOptions } from "../protocols/google-interactions-video.js"
 export type { GoogleSpeechOptions } from "../protocols/google-speech.js"
 export type { GoogleTranscriptionOptions } from "../protocols/google-transcription.js"
@@ -38,7 +32,7 @@ export const google = Provider.make({
       Gemini.api.with<Gemini.NativeOptionsInput>({}),
       GoogleInteractions.api.with<GoogleInteractions.NativeOptionsInput>({}),
     ],
-    image: [GoogleImages.api, GoogleInteractionsImages.api],
+    image: GoogleImages.api,
     video: GoogleInteractionsVideo.api,
     speech: GoogleSpeech.api,
     transcription: GoogleTranscription.api,

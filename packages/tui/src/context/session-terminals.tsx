@@ -26,7 +26,6 @@ export const { use: useSessionTerminals, provider: SessionTerminalsProvider } = 
     let check = initial.promise
     const storage = useStorage()
     const [store, update] = storage.store<SessionTerminalsState>("session-terminal-selection", {
-      perServer: true,
       initial: { sessions: {} },
     })
     const [terminals, updateTerminals] = storage.memory<Record<string, PersistentPtyInfo[]>>("session-terminals", {

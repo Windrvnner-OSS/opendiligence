@@ -1,5 +1,4 @@
 import stringWidth from "string-width"
-import { DiagramLayoutError } from "../diagnostics.js"
 import { diagramTextGraphemes } from "./text.js"
 
 export type DiagramCanvasCell<Style extends string, Metadata extends object = object> = {
@@ -43,7 +42,7 @@ export interface DiagramCanvasRunOptions<Style extends string, Metadata extends 
 
 const MAX_DIAGRAM_CELLS = 250_000
 
-export class DiagramCanvasSizeError extends DiagramLayoutError {
+export class DiagramCanvasSizeError extends Error {
   constructor(
     readonly width: number,
     readonly height: number,

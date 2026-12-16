@@ -55,13 +55,13 @@ export default defineApp({
     { method: "POST", path: "/api/experimental/job/:id/cancel", status: 204 },
   ],
   steps: [
-    { checkpoint: "session", until: "2 scripts · 1 subagent", deviation: [{ file: "X04-subagents-view", cells: 29 }] },
+    { checkpoint: "session", until: "2 scripts · 1 subagent" },
     { keys: ["down"] },
-    { checkpoint: "opened", until: "interrupt", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "opened", until: "interrupt" },
     { keys: ["right", "right"] },
-    { checkpoint: "scripts", until: "Watch the logs", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "scripts", until: "Watch the logs" },
     { keys: ["down"] },
-    { checkpoint: "moved", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "moved" },
     { keys: ["ctrl+d"] },
     {
       event: {
@@ -72,11 +72,10 @@ export default defineApp({
         data: { info: { ...jobs[1], status: "cancelled", time: { started: STARTED, completed: STARTED + 2000 } } },
       },
     },
-    { checkpoint: "cancelled", until: "Build both packages", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "cancelled", until: "Build both packages" },
     { keys: ["left", "left"] },
-    { checkpoint: "subagents", until: "interrupt", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "subagents", until: "interrupt" },
     { keys: ["ctrl+d"] },
-    { checkpoint: "interrupted", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "interrupted" },
   ],
-  requests: { deviation: "X04-subagents-view" },
 })

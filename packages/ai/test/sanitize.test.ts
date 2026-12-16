@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import { ai, LanguageModel, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
-import { languageModel } from "./lib/model.js"
 
-const model = languageModel({
+const model = LanguageModel.make({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({

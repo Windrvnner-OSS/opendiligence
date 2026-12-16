@@ -1,6 +1,5 @@
 import { CliRenderEvents, TextAttributes, type Renderable } from "@opentui/core"
-import { TimeToFirstDraw, useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { TimeToFirstDraw, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { open } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"

@@ -7,6 +7,7 @@ import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
+  InvalidProviderOutputError,
   StreamEvent,
   Usage,
   type FinishReason,
@@ -18,7 +19,6 @@ import {
   type ToolCallPart,
   type ToolDefinition,
 } from "../schema/index.js"
-import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Media } from "../media.js"
 import { JsonObject, knownString, lenient, optionalNull, ProviderShared } from "./shared.js"
@@ -111,7 +111,6 @@ type GeminiContent = {
 }
 
 const GeminiResponseContent = Schema.Struct({
-  // Intentionally strict: do not loosen without asking the owner.
   role: optionalNull(Schema.Literals(["user", "model"])),
   parts: optionalNull(Schema.Array(Schema.Unknown)),
 })
@@ -617,20 +616,17 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     usage: event.usageMetadata ?? state.usage,
     finishReason: finishReason ?? state.finishReason,
   }
-  if (finishReason && mapFinishReason(finishReason, state.hasToolCalls) === "error") {
-    const details = {
-      message: `Gemini stopped with ${finishReason}`,
-      body: ProviderShared.encodeJson(event),
-      code: reportedCode(ProviderShared.encodeJson(event), undefined),
-    }
+  if (finishReason && mapFinishReason(finishReason, state.hasToolCalls) === "error")
     return Effect.fail(
       new AIError({
-        reason: RECOVERABLE_FINISH_REASONS.has(finishReason)
-          ? new AIError.Provider({ ...details, problem: "incomplete-stream" })
-          : new AIError.InvalidOutput({ ...details, route: state.route }),
+        reason: new InvalidProviderOutputError({
+          route: state.route,
+          message: `Gemini stopped with ${finishReason}`,
+          body: ProviderShared.encodeJson(event),
+          classification: RECOVERABLE_FINISH_REASONS.has(finishReason) ? "incomplete-stream" : undefined,
+        }),
       }),
     )
-  }
   if (!candidate?.content) return Effect.succeed([nextState, []] as const)
 
   const events: StreamEvent[] = []
@@ -809,7 +805,7 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
             ),
             Stream.catchIf(
               // A connection failure may resume; a timeout keeps its meaning and ends the response.
-              (error) => error.reason._tag === "Network",
+              (error) => error.reason._tag === "Transport" && error.reason.code !== "Timeout",
               (error) => {
                 dropped = error
                 return Stream.empty
@@ -850,16 +846,11 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
  * The Gemini protocol — request body construction and the
  * streaming-event state machine shared by Google AI Studio and Vertex Gemini.
  */
-export const nativeKeys = Object.keys(Options.fields)
-
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
     from: fromRequest,
   },
-  nativeKeys,
-  // Gemini's top-level fields are a closed set this API already types; new knobs are generation settings.
-  nativeField: "generationConfig",
   // Gemini's schema rules are this API's default, including for tuned endpoints whose IDs do not name Gemini.
   sanitizer: "gemini",
   stream: {

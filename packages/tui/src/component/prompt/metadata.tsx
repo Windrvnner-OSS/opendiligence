@@ -1,5 +1,5 @@
 import { RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "../../util/terminal-dimensions"
+import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
 import { Locale } from "../../util/locale"

@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
@@ -10,7 +10,6 @@ import { compileRequest } from "../../src/testing.js"
 import { recordedTests } from "../recorded-test.js"
 import { weatherTool, weatherToolName } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
-import { languageModel } from "../lib/model.js"
 
 const model = Google.google({ apiKey: process.env.GEMINI_API_KEY ?? "fixture" }).model("gemini-3.8-flash", {
   api: "interactions",
@@ -22,7 +21,7 @@ const recorded = recordedTests({
   requires: ["GEMINI_API_KEY"],
 })
 const InteractionMetadata = Schema.Struct({ interactionId: Schema.String })
-const updating = languageModel({
+const updating = LanguageModel.make({
   id: "gemini-4-neon",
   provider: "google",
   api: GoogleInteractions.api.with({

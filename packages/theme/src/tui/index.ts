@@ -42,7 +42,7 @@ export type {
   ResolvedThemeTokens,
   StatefulColor,
 } from "./types.js"
-export { contrast, rgbToOklch } from "./color.js"
+export { rgbToOklch } from "./color.js"
 export { expandTheme } from "./expand.js"
 export { migrateV1 } from "./v1-migrate.js"
 export { migrateV1NewDesigns } from "./v1-migrate-new-designs.js"

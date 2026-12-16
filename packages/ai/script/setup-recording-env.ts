@@ -443,7 +443,7 @@ const validateChat = (input: {
   readonly model: string
   readonly headers?: Record<string, string>
 }) =>
-  ProviderShared.jsonPostEffect({
+  ProviderShared.jsonPost({
     url: input.url,
     headers: { ...input.headers, [input.tokenHeader ?? "authorization"]: `Bearer ${Redacted.value(input.token)}` },
     body: ProviderShared.encodeJson({
@@ -452,7 +452,7 @@ const validateChat = (input: {
       max_tokens: 3,
       temperature: 0,
     }),
-  }).pipe(Effect.flatMap(executeRequest))
+  }).pipe(executeRequest)
 
 const validateBedrock = (env: Env) =>
   Effect.gen(function* () {

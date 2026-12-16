@@ -1,8 +1,7 @@
 import { Config, Effect, Option } from "effect"
 import { Headers } from "effect/http"
 import { Auth, type AuthInput } from "../../route/auth.js"
-import { AIError } from "../../schema/index.js"
-import type { ApiKeyInput } from "../../secret.js"
+import { AIError, AuthenticationError } from "../../schema/index.js"
 import { ProviderShared } from "../shared.js"
 
 /**
@@ -48,7 +47,7 @@ export const defaultChain = (options: DefaultChainOptions): Effect.Effect<Creden
     },
     catch: (error) =>
       new AIError({
-        reason: new AIError.Authentication({
+        reason: new AuthenticationError({
           message: `AWS default credential chain failed: ${ProviderShared.errorText(error)}`,
           cause: error,
         }),
@@ -126,10 +125,7 @@ export const region = (input: {
 }
 
 /** The bearer token: the configured key, else `AWS_BEARER_TOKEN_BEDROCK`. `sigv4` mode ignores both. */
-export const bearerToken = (
-  input: { readonly apiKey?: ApiKeyInput },
-  mode: "bearer" | "sigv4" | undefined,
-): Effect.Effect<ApiKeyInput | undefined, Config.ConfigError> => {
+export const bearerToken = (input: { readonly apiKey?: string }, mode: "bearer" | "sigv4" | undefined) => {
   if (mode === "sigv4") return Effect.succeed(undefined)
   // A null key from JSON config falls back like an omitted one.
   if (input.apiKey !== undefined && input.apiKey !== null) return Effect.succeed(input.apiKey)
@@ -137,7 +133,7 @@ export const bearerToken = (
 }
 
 export interface ResolveAuthInput {
-  readonly apiKey?: ApiKeyInput
+  readonly apiKey?: string
   readonly credentials?: Credentials
   readonly profile?: string
   readonly region?: string
@@ -172,7 +168,7 @@ export const auth = (input: ResolveAuthInput, options: ResolveAuthOptions = {}) 
         error instanceof AIError
           ? error
           : new AIError({
-              reason: new AIError.Authentication({
+              reason: new AuthenticationError({
                 message: `Failed to resolve auth config: ${error.message}`,
                 cause: error,
               }),

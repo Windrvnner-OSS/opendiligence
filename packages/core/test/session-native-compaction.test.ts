@@ -177,19 +177,17 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   yield* hooks.register("session", "http.request", (event) =>
     Effect.sync(() => event.request.headers.set("x-http-hook", event.kind)),
   )
-  const prompt = Effect.fnUntraced(function* (text: string, source?: string) {
+  const prompt = Effect.fnUntraced(function* (text: string, synthetic = false) {
     const id = SessionMessage.ID.create()
     yield* inbox.admit({
       id,
       sessionID,
-      item: source
-        ? { type: "synthetic", payload: { text, metadata: { source } }, delivery: "steer" }
-        : { type: "user", payload: { text }, delivery: "steer" },
+      item: { type: synthetic ? "synthetic" : "user", payload: { text }, delivery: "steer" },
     })
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
   })
   const load = Effect.gen(function* () {
-    const history = yield* SessionHistory.preview(db, sessionID, instructions, model)
+    const history = yield* SessionHistory.preview(db, sessionID, instructions, model.ref)
     return {
       session,
       model,
@@ -242,25 +240,13 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   }
 })
 
-it.live("native compaction retains the task in an automation-only run", () =>
-  Effect.gen(function* () {
-    const fixture = yield* setup()
-    yield* fixture.prompt("Review the build", "automation")
-    expect(yield* fixture.compact).toEqual({ status: "completed" })
-    expect(decode(yield* fixture.checkpoint)).toMatchObject([
-      { role: "user", content: [TextPart.make("Review the build")] },
-      { role: "assistant" },
-    ])
-  }),
-)
-
 it.live(
   "manual trigger persists and continues, retains earlier users repeatedly, and preserves context on failure/cancellation",
   () =>
     Effect.gen(function* () {
       const fixture = yield* setup()
       yield* fixture.prompt("First real user request")
-      yield* fixture.prompt("Synthetic context, not a user request", "shell")
+      yield* fixture.prompt("Synthetic context, not a user request", true)
       expect(yield* fixture.compact).toEqual({ status: "completed" })
       const first = yield* fixture.checkpoint
       expect(decode(first).map((message) => message.role)).toEqual(["user", "assistant"])

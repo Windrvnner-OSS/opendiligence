@@ -5,6 +5,8 @@ import { HttpTransport } from "../route/transport/http.js"
 import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
+  ContentPolicyError,
+  InvalidProviderOutputError,
   StreamEvent,
   ProviderID,
   Usage,
@@ -15,7 +17,6 @@ import {
   type ToolEntry,
   type ToolResultPart,
 } from "../schema/index.js"
-import { reportedCode } from "../utils/provider-codes.js"
 import { foldTools, type ToolUpdateEncoding } from "../tool-updates.js"
 import { Media } from "../media.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
@@ -279,7 +280,7 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
       : MediaInput.refID(asset, ProviderID.make("google"))
   if (uri !== undefined) return { type, uri, mime_type: asset.mediaType }
   const inline = yield* ProviderShared.requireInlineMedia("Google Interactions", asset)
-  return { type, data: inline.base64, mime_type: inline.mediaType }
+  return { type, data: inline.base64, mime_type: inline.mime }
 })
 
 const signature = (metadata: NativeMetadata | undefined, key: string) => {
@@ -673,16 +674,11 @@ const INVALID_OUTPUT_CODES = new Set(["MISSING_THOUGHT_SIGNATURE", "TOO_MANY_TOO
 const failureReason = (route: string, code: string | undefined, message: string, data: unknown, rawBody: string) => {
   const normalized = code?.trim().toUpperCase().replaceAll("-", "_")
   if (normalized && RECOVERABLE_CODES.has(normalized))
-    return new AIError.Provider({
-      message,
-      body: rawBody,
-      code: reportedCode(rawBody, undefined),
-      problem: "incomplete-stream",
-    })
+    return new InvalidProviderOutputError({ route, message, body: rawBody, classification: "incomplete-stream" })
   if (normalized && INVALID_OUTPUT_CODES.has(normalized))
-    return new AIError.InvalidOutput({ route, message, body: rawBody, code: reportedCode(rawBody, undefined) })
+    return new InvalidProviderOutputError({ route, message, body: rawBody })
   if (normalized && (normalized === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(normalized)))
-    return new AIError.ContentFilter({ message, body: rawBody, code: reportedCode(rawBody, undefined) })
+    return new ContentPolicyError({ message, body: rawBody })
   return classifyProviderFailure({ message, data, rawBody })
 }
 
@@ -797,7 +793,6 @@ interface Resume {
 const sse = HttpTransport.sseJson.with<Body>()
 const WireEvent = Protocol.jsonEvent(Event)
 const decodeEvent = Schema.decodeUnknownEffect(WireEvent)
-const decodedEvents = new WeakSet<object>()
 
 export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   id: sse.id,
@@ -826,7 +821,6 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 ),
                 Effect.map((event) => {
                   raw.set(event, frame)
-                  decodedEvents.add(event)
                   switch (event.event_type) {
                     case "interaction.created":
                       owner = event.interaction.id
@@ -871,7 +865,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
             ),
             Stream.takeUntil((event) => event.event_type === "interaction.completed"),
             Stream.catchIf(
-              (error) => error.reason._tag === "Network",
+              (error) => error.reason._tag === "Transport" && error.reason.code !== "Timeout",
               (error) => {
                 dropped = error
                 return Stream.empty
@@ -896,12 +890,12 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                     if (!lastError) return Stream.empty
                     return Stream.fail(
                       new AIError({
-                        reason: new AIError.Provider({
+                        reason: new InvalidProviderOutputError({
+                          route: label,
                           message: lastError.reason.message,
-                          problem: "incomplete-stream",
+                          classification: "incomplete-stream",
                           cause: lastError,
                           http: lastError.reason.http,
-                          code: reportedCode(undefined, lastError.reason.http),
                         }),
                       }),
                     )
@@ -958,15 +952,9 @@ export const protocol = Protocol.make({
   id: ADAPTER,
   sanitizer: "gemini",
   body: { from: fromRequest },
-  nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
-    event: Schema.Union([
-      Schema.instanceOf(NextRequest),
-      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
-      Schema.toType(Event),
-      WireEvent,
-    ]),
+    event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

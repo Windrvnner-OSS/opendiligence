@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { StreamEvent, Message } from "../src/effect.js"
-import { ResponseFold } from "../src/schema/index.js"
-import { responseOf } from "./lib/response.js"
+import { ResponseFold, LLMResponse } from "../src/schema/index.js"
 
 const reduce = (events: ReadonlyArray<StreamEvent>) => events.reduce(ResponseFold.reduce, ResponseFold.empty())
 const finishEvents = (events: ReadonlyArray<StreamEvent>) => events.filter((event) => event.type === "finish")
 
-describe("ResponseFold", () => {
+describe("LLMResponse reducer", () => {
   test("assembles interleaved reasoning and text with end metadata", () => {
     const events = [
       StreamEvent.reasoningStart({ id: "r1" }),
@@ -18,7 +17,7 @@ describe("ResponseFold", () => {
       StreamEvent.textEnd({ id: "t1" }),
       StreamEvent.finish({ reason: "stop", usage: { outputTokens: 5 } }),
     ]
-    const response = responseOf(events)
+    const response = LLMResponse.fromEvents(events)
 
     expect(response?.finish).toEqual({ reason: "stop" })
     expect(response?.usage).toMatchObject({ outputTokens: 5 })
@@ -66,7 +65,7 @@ describe("ResponseFold", () => {
     const deltas = Array.from({ length: 50_000 }, (_, index) =>
       StreamEvent.textDelta({ id: "t1", text: `${index % 10}` }),
     )
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.textStart({ id: "t1" }),
       ...deltas,
       StreamEvent.finish({ reason: "stop" }),
@@ -86,7 +85,7 @@ describe("ResponseFold", () => {
         return {}
       },
     }
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.toolInputStart({ id: "call-1", name: "write" }),
       delta,
       StreamEvent.toolCall({ id: "call-1", name: "write", input: { path: "a.txt" } }),
@@ -107,17 +106,17 @@ describe("ResponseFold", () => {
     const partial = ResponseFold.partial(state)
     ResponseFold.reduce(state, StreamEvent.textDelta({ id: "t1", text: "b" }))
 
-    expect(response?.message.content).toEqual([{ type: "text", text: "a" }])
-    expect(partial).toEqual({ text: "a" })
-    expect(ResponseFold.empty()).not.toBe(ResponseFold.empty())
+    expect(response?.events).toHaveLength(3)
+    expect(partial?.message.content).toEqual([{ type: "text", text: "a" }])
+    expect(ResponseFold.empty().events).not.toBe(ResponseFold.empty().events)
   })
 
   test("uses terminal usage when present and keeps prior usage when finish omits it", () => {
-    const withFinishUsage = responseOf([
+    const withFinishUsage = LLMResponse.fromEvents([
       StreamEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 3 } }),
       StreamEvent.finish({ reason: "stop", usage: { outputTokens: 2 } }),
     ])
-    const withoutFinishUsage = responseOf([
+    const withoutFinishUsage = LLMResponse.fromEvents([
       StreamEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 3 } }),
       StreamEvent.finish({ reason: "stop" }),
     ])
@@ -127,23 +126,22 @@ describe("ResponseFold", () => {
   })
 
   test("preserves the raw finish reason", () => {
-    const response = responseOf([StreamEvent.finish({ reason: "unknown", raw: "provider_limit" })])
+    const response = LLMResponse.fromEvents([StreamEvent.finish({ reason: "unknown", raw: "provider_limit" })])
 
     expect(response?.finish).toEqual({ reason: "unknown", raw: "provider_limit" })
   })
 
   test("assembles tool-call content only after the completed tool call event", () => {
-    const start = [
+    const pending = reduce([
       StreamEvent.toolInputStart({ id: "call_1", name: "lookup" }),
       StreamEvent.toolInputDelta({ id: "call_1", name: "lookup", text: '{"query"' }),
-    ]
-    const pending = reduce(start)
+    ])
 
     expect(pending.message.content).toEqual([])
-    expect(ResponseFold.partial(pending)).toEqual({ text: "" })
+    expect(pending.toolInputs.call_1?.text).toBe('{"query"')
 
-    const response = responseOf([
-      ...start,
+    const response = LLMResponse.fromEvents([
+      ...pending.events,
       StreamEvent.toolInputDelta({ id: "call_1", name: "lookup", text: ':"weather"}' }),
       StreamEvent.toolInputEnd({ id: "call_1", name: "lookup" }),
       StreamEvent.toolCall({ id: "call_1", name: "lookup", input: { query: "weather" } }),
@@ -156,7 +154,7 @@ describe("ResponseFold", () => {
   })
 
   test("authoritative text-end value replaces accumulated deltas", () => {
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.textStart({ id: "t1" }),
       StreamEvent.textDelta({ id: "t1", text: "Hel" }),
       StreamEvent.textEnd({ id: "t1", text: "Hello!" }),
@@ -168,7 +166,7 @@ describe("ResponseFold", () => {
   })
 
   test("text-end without value keeps joined deltas", () => {
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.textStart({ id: "t1" }),
       StreamEvent.textDelta({ id: "t1", text: "Hel" }),
       StreamEvent.textDelta({ id: "t1", text: "lo" }),
@@ -181,7 +179,7 @@ describe("ResponseFold", () => {
   })
 
   test("authoritative reasoning-end value replaces only its own fragment", () => {
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.reasoningStart({ id: "r1:0" }),
       StreamEvent.reasoningDelta({ id: "r1:0", text: "First summ" }),
       StreamEvent.reasoningEnd({ id: "r1:0", text: "First summary." }),
@@ -199,7 +197,7 @@ describe("ResponseFold", () => {
   })
 
   test("end value recovers a fragment that streamed no deltas", () => {
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.textStart({ id: "t1" }),
       StreamEvent.textEnd({ id: "t1", text: "Hello!" }),
       StreamEvent.finish({ reason: "stop" }),
@@ -210,7 +208,7 @@ describe("ResponseFold", () => {
   })
 
   test("message helpers read the same text, reasoning and tool calls as the events", () => {
-    const response = responseOf([
+    const response = LLMResponse.fromEvents([
       StreamEvent.reasoningDelta({ id: "r1", text: "Think" }),
       StreamEvent.reasoningEnd({ id: "r1", text: "Thought." }),
       StreamEvent.textDelta({ id: "t1", text: "Hel" }),
@@ -246,7 +244,7 @@ describe("ResponseFold", () => {
       }),
     ])
 
-    expect(state.invalid).toHaveLength(1)
+    expect(state.toolInputs).toEqual({})
     expect(state.message.content).toEqual([])
   })
 })
