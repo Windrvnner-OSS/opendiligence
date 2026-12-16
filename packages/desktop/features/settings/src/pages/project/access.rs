@@ -60,7 +60,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, project: &Project) -> El 
             control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))
         } else { control };
         row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
-            .child(text(name).font(COPY).color(p.text).grow(1.0).truncate()).child(control)
+            .child(text(name.clone()).font(COPY).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(name).help_above())
+            .child(control)
     }))
 }
 
