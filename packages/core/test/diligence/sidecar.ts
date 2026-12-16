@@ -106,6 +106,31 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* prompt(empty.id, "Private.txt"))._tag).toBe("Failure")
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     const lead = yield* sessions.create({ location })
+    // Rune file_source stores the viewer path in source.subject, not the display label.
+    const quote = (sessionID: Session.ID, subject: string, icon = "file") =>
+      sessions
+        .prompt({
+          sessionID,
+          text: `From ${subject}:\n> Atlas unique phrase\n\nReview`,
+          metadata: {
+            comments: [
+              {
+                type: "quote",
+                text: "Atlas unique phrase",
+                comment: "Review",
+                source: { label: path.basename(subject), icon, subject },
+              },
+            ],
+          },
+          resume: false,
+        })
+        .pipe(Effect.result)
+    expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Success")
+    expect((yield* quote(lead.id, path.join(root, "VDR/claim.txt")))._tag).toBe("Success")
+    for (const subject of ["Private.txt", "VDR/outside/Private.txt", "VDR", "../claim.txt"]) {
+      expect((yield* quote(lead.id, subject))._tag).toBe("Failure")
+    }
+    expect((yield* quote(lead.id, "VDR/claim.txt", "browser"))._tag).toBe("Failure")
     const child = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
     expect(yield* names(child.id)).toEqual(["glob", "grep", "read"])
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
@@ -149,6 +174,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const general = yield* sessions.create({ location: scratch })
     expect(general.projectID.startsWith("scratch-")).toBe(true)
     expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)]).toEqual(["question"])
+    expect((yield* quote(general.id, path.join(root, "VDR/claim.txt")))._tag).toBe("Failure")
     expect((yield* prompt(general.id, "VDR/claim.txt"))._tag).toBe("Failure")
     yield* sessions.prompt({ sessionID: general.id, text: "Hello", resume: false })
     const beacon = yield* tmpdirScoped()
@@ -157,6 +183,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* projects.update({ projectID: other.id, selection: { folders: [], files: ["claim.txt"] } })
     yield* Effect.promise(() => Bun.write(path.join(directory, "claim.txt"), "Beacon unique phrase"))
     const switched = yield* sessions.create({ location: { directory } })
+    expect((yield* quote(switched.id, "claim.txt"))._tag).toBe("Success")
+    expect((yield* quote(switched.id, path.join(root, "VDR/claim.txt")))._tag).toBe("Failure")
     expect((yield* prompt(switched.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(switched.id, path.join(directory, "claim.txt")))._tag).toBe("Success")
     expect(Exit.isFailure(yield* context.select(switched.id).pipe(Effect.exit))).toBe(true)
@@ -183,6 +211,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
     expect(Exit.isFailure(yield* Fiber.await(revoked.fiber))).toBe(true)
+    expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
     expect(Exit.isFailure(yield* context.select(child.id).pipe(Effect.exit))).toBe(true)

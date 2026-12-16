@@ -65,8 +65,12 @@ const References = Schema.Struct({
   comments: Schema.optional(
     Schema.Array(
       Schema.Union([
-        Schema.Struct({ path: Schema.String }),
-        Schema.Struct({ type: Schema.Literal("quote"), text: Schema.String, source: Schema.optionalKey(Schema.Never) }),
+        Schema.Struct({ path: Schema.String, type: Schema.optionalKey(Schema.Never) }),
+        Schema.Struct({
+          type: Schema.Literal("quote"),
+          text: Schema.String,
+          source: Schema.optionalKey(Schema.Struct({ icon: Schema.Literal("file"), subject: Schema.String })),
+        }),
         Schema.Struct({ type: Schema.Literal("note"), comment: Schema.String, href: Schema.optionalKey(Schema.Never) }),
       ]),
     ),
@@ -90,8 +94,12 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
     const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
     const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
     for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {
-      if (!("path" in ref)) continue
-      yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
+      if ("path" in ref) {
+        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
+      } else if (ref.type === "quote" && ref.source) {
+        const file = ref.source.subject
+        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, file, "file"), catch: denied })
+      }
     }
     for (const file of input.files ?? []) {
       yield* Effect.tryPromise({

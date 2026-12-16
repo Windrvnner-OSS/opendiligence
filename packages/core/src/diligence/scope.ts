@@ -110,7 +110,7 @@ export const checkRevision = (db: DB, scope: Scope) =>
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 
-export async function resolveRead(scope: Scope, input: string) {
+export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
@@ -119,7 +119,7 @@ export async function resolveRead(scope: Scope, input: string) {
   if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
   const stat = await fs.lstat(absolute)
   if (
-    !(stat.isFile() || stat.isDirectory()) ||
+    !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
     (first === relative && stat.isDirectory() !== folder) ||
     (await fs.realpath(absolute)) !== absolute
   )
@@ -128,9 +128,7 @@ export async function resolveRead(scope: Scope, input: string) {
 }
 
 export async function attachment(scope: Scope, uri: string) {
-  const absolute = await resolveRead(scope, fileURLToPath(uri))
-  if (!(await fs.stat(absolute)).isFile()) throw new Error("Choose a file")
-  return absolute
+  return resolveRead(scope, fileURLToPath(uri), "file")
 }
 
 export async function targets(scope: Scope, input: string) {
