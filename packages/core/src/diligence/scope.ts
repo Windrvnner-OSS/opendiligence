@@ -146,6 +146,22 @@ export async function targets(scope: Scope, input: string) {
   return checked.filter((item) => item !== undefined)
 }
 
+// rg always includes explicit file arguments, even if they do not match its --glob.
+export async function searchTargets(scope: Scope, input: string, pattern?: string, hidden = true) {
+  const checked = await targets(scope, input)
+  return checked.flatMap(({ absolute, directory }) => {
+    const relative = path.relative(scope.root, absolute)
+    if (!hidden && relative.split(path.sep).some((part) => part.startsWith("."))) return []
+    if (!directory && pattern) {
+      const exclude = pattern.startsWith("!")
+      const glob = exclude ? pattern.slice(1) : pattern
+      const name = glob.includes("/") ? relative : path.basename(relative)
+      if (path.matchesGlob(name, glob) === exclude) return []
+    }
+    return ["." + path.sep + relative]
+  })
+}
+
 export function tools(scope: Scope, reviewer: boolean) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set([

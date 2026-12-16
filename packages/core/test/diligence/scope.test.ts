@@ -2,7 +2,6 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Ripgrep } from "@opencode/core/ripgrep"
-import { Search } from "@opencode/core/diligence/search"
 import { tempLocationLayer } from "../fixture/location"
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
@@ -26,10 +25,17 @@ it.live("Atlas sees only selected folders", () =>
     const tmp = yield* tmpdirScoped()
     const rg = yield* Ripgrep.Service
     const environment = yield* Environment.Service
-    const glob = (scope: Diligence.Scope) =>
-      Search.glob({ scope, rg, environment, pattern: "**/*", limit: 100 }).pipe(
-        Effect.map((items) => items.map((item) => item.path.split(path.sep).join("/"))),
-      )
+    const glob = (scope: Diligence.Scope, pattern = "**/*", dir = ".") =>
+      Effect.gen(function* () {
+        const targets = yield* Effect.promise(() => Diligence.searchTargets(scope, dir, pattern, false))
+        const items = yield* rg.glob({ cwd: scope.root, targets, environment, pattern, limit: 100 })
+        return items.map((item) => item.path.split(path.sep).join("/"))
+      })
+    const grep = (scope: Diligence.Scope, pattern: string, include?: string, dir = ".") =>
+      Effect.gen(function* () {
+        const targets = yield* Effect.promise(() => Diligence.searchTargets(scope, dir, include))
+        return yield* rg.grep({ cwd: scope.root, targets, environment, pattern, include, limit: 100 })
+      })
     const root = path.join(tmp.path, "Atlas")
     const beacon = path.join(tmp.path, "Beacon")
     yield* Effect.promise(async () => {
@@ -62,16 +68,36 @@ it.live("Atlas sees only selected folders", () =>
     })
     for (const root of [atlas.root, beacon]) {
       yield* Effect.promise(() => Bun.write(path.join(root, "VDR/claim.txt"), path.basename(root) + " unique phrase"))
-      const hits = yield* Search.grep({
-        scope: { ...atlas, root, projectId: path.basename(root) },
-        rg,
-        environment,
-        pattern: "unique phrase",
-        limit: 10,
-      })
+      const hits = yield* grep({ ...atlas, root, projectId: path.basename(root) }, "unique phrase")
       expect(hits).toHaveLength(1)
       expect(JSON.stringify(hits)).toContain(path.basename(root) + " unique phrase")
     }
+    yield* Effect.promise(async () => {
+      await Bun.write(path.join(root, "VDR/Financial/Revenue.txt"), "Atlas search marker")
+      await Bun.write(path.join(root, "Fees/Financial/Revenue.txt"), "Atlas search marker")
+      await Bun.write(path.join(root, "Fees/Financial/Revenue.xlsx"), "Excluded")
+      await Bun.write(path.join(root, "Log.md"), "Atlas search marker")
+    })
+    const mixed = { ...atlas, files: ["Log.md"] }
+    for (const [pattern, expected] of [
+      ["**/*.xlsx", ["VDR/Financial/Revenue.xlsx"]],
+      ["VDR/**/*.xlsx", ["VDR/Financial/Revenue.xlsx"]],
+      ["*/Financial/*.xlsx", ["VDR/Financial/Revenue.xlsx"]],
+      ["**/VDR/**/*.xlsx", ["VDR/Financial/Revenue.xlsx"]],
+      ["Financial/*.xlsx", []],
+      ["Fees/**/*.xlsx", []],
+      ["Log.md", ["Log.md"]],
+    ] as const) {
+      expect(yield* glob(mixed, pattern), pattern).toEqual([...expected])
+      const matches = yield* grep(mixed, "search marker", pattern.replace("xlsx", "txt"))
+      expect(
+        matches.map((x) => x.entry.path.split(path.sep).join("/")),
+        pattern,
+      ).toEqual(expected.map((p) => p.replace("xlsx", "txt")))
+    }
+    expect(yield* grep(mixed, "search marker", undefined, "Fees")).toEqual([])
+    expect(yield* glob(mixed, "**/*", "VDR/outside")).toEqual([])
+    expect(yield* glob(mixed, "**/*.xlsx", "VDR/Financial")).toEqual(["VDR/Financial/Revenue.xlsx"])
     const log = { ...empty, root: beacon, projectId: "Beacon", files: ["Log.xlsx"] }
     expect(yield* glob(log)).toEqual(["Log.xlsx"])
     yield* Effect.promise(async () => {

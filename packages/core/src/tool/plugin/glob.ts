@@ -1,4 +1,3 @@
-import { Search } from "../../diligence/search.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GlobTool from "./glob.js"
@@ -84,15 +83,15 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
-              if (scope && scoped) {
-                yield* scoped(context.sessionID)
-                const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
-                  Search.glob({ ...input, scope, rg: ripgrep, environment: target.environment, limit }),
-                )
-                yield* scoped(context.sessionID)
-                return { entries: result.items, truncated: result.truncated }
-              }
-              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
+              if (scoped) yield* scoped(context.sessionID)
+              const targets = scope
+                ? yield* Effect.promise(() =>
+                    Diligence.searchTargets(scope, searchPath, input.pattern, input.hidden ?? false),
+                  )
+                : undefined
+              const type = scope
+                ? "directory"
+                : yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
               if (type !== "directory")
                 return yield* Effect.fail(new ToolFailure({ message: `Search path is not a directory: ${searchPath}` }))
               const root = target.absolute
@@ -100,11 +99,13 @@ export const Plugin = {
                 ripgrep.glob({
                   environment: target.environment,
                   cwd: root,
+                  targets,
                   pattern: input.pattern,
                   hidden: input.hidden,
                   limit,
                 }),
               )
+              if (scoped) yield* scoped(context.sessionID)
               return {
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({

@@ -1,4 +1,3 @@
-import { Search } from "../../diligence/search.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -123,25 +122,20 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
-              if (scope && scoped) {
-                yield* scoped(context.sessionID)
-                const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
-                  Search.grep({ ...input, scope, rg: ripgrep, environment: target.environment, limit }),
-                )
-                yield* scoped(context.sessionID)
-                return {
-                  matches: result.items,
-                  truncated: result.truncated,
-                  maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
-                }
-              }
+              if (scoped) yield* scoped(context.sessionID)
+              const targets = scope
+                ? yield* Effect.promise(() => Diligence.searchTargets(scope, input.path ?? ".", input.include))
+                : undefined
               const root = target.absolute
-              const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
+              const type = scope
+                ? "directory"
+                : yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.grep({
                   environment: target.environment,
                   cwd,
+                  targets,
                   pattern: input.pattern,
                   file: type === "file" ? path.basename(root) : undefined,
                   include: input.include,
@@ -150,6 +144,7 @@ export const Plugin = {
                   limit,
                 }),
               )
+              if (scoped) yield* scoped(context.sessionID)
               return {
                 matches: result.items.map((match) =>
                   FileSystem.Match.make({
