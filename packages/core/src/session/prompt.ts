@@ -1,5 +1,6 @@
 export * as SessionPrompt from "./prompt.js"
 
+import { Diligence } from "../diligence/scope.js"
 import { Base64, FileAttachment } from "@opencode/schema/prompt"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { SessionInbox } from "@opencode/schema/session-inbox"
@@ -50,7 +51,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: structuredClone(request.input.metadata),
     delivery: request.input.delivery ?? "steer",
   })
-  const prompt = yield* materialize(event.prompt, { stage: true })
+  const prompt = yield* materialize(event.prompt, { stage: true, session: request.session, metadata: event.metadata })
   return {
     type: "user",
     payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
@@ -58,13 +59,59 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   } satisfies SessionInbox.Item
 })
 
+// Rune also puts path references and comments directly into the prompt text.
+const References = Schema.Struct({
+  attachments: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
+  comments: Schema.optional(
+    Schema.Array(
+      Schema.Union([
+        Schema.Struct({ path: Schema.String, type: Schema.optionalKey(Schema.Never) }),
+        Schema.Struct({
+          type: Schema.Literal("quote"),
+          text: Schema.String,
+          source: Schema.optionalKey(Schema.Struct({ icon: Schema.Literal("file"), subject: Schema.String })),
+        }),
+        Schema.Struct({ type: Schema.Literal("note"), comment: Schema.String, href: Schema.optionalKey(Schema.Never) }),
+      ]),
+    ),
+  ),
+})
+
 export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   input: PromptInput.Prompt,
-  options: { stage: boolean },
+  options: { stage: boolean; session?: Session.Info; metadata?: unknown },
 ) {
+  const db = (yield* Database.Service).db
+  if (Diligence.desktop) {
+    const scope = options.session && (yield* Diligence.scopeFor(db, options.session.id))
+    if (!scope)
+      return yield* new AttachmentError({
+        uri: "",
+        message: "Project access changed. Start a new chat to use the current selection.",
+      })
+    if (input.skills?.length)
+      return yield* new AttachmentError({ uri: "", message: "Skill attachments are unavailable." })
+    const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
+    const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
+    for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {
+      if ("path" in ref) {
+        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, ref.path), catch: denied })
+      } else if (ref.type === "quote" && ref.source) {
+        const file = ref.source.subject
+        yield* Effect.tryPromise({ try: () => Diligence.resolveRead(scope, file, "file"), catch: denied })
+      }
+    }
+    for (const file of input.files ?? []) {
+      yield* Effect.tryPromise({
+        try: () => Diligence.attachment(scope, file.uri),
+        catch: denied,
+      })
+    }
+  }
   const files = input.files
     ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
     : undefined
+  if (Diligence.desktop && options.session) yield* Diligence.check(db, options.session.id)
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined

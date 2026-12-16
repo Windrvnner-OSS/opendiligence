@@ -3015,6 +3015,7 @@ declare module "opencode:plugin" {
     name?: string
     icon?: ProjectIcon
     commands?: ProjectCommands
+    selection?: ProjectSavedSelection
     time: ProjectTime
     sandboxes: string[]
   }
@@ -3031,6 +3032,12 @@ declare module "opencode:plugin" {
     color?: string
   }
 
+  export type ProjectSavedSelection = {
+    folders: string[]
+    files: string[]
+    revision: string
+  }
+
   export type ProjectTime = {
     created: number
     updated: number
@@ -3045,6 +3052,7 @@ declare module "opencode:plugin" {
     name?: string
     icon?: ProjectIcon
     commands?: ProjectCommands
+    selection?: ProjectSavedSelection
     time: ProjectTime
     sandboxes: string[]
   }>
@@ -5810,6 +5818,10 @@ declare module "opencode:plugin" {
       }) => Promise<Project[]>
       update: (input: {
         projectID: string
+        selection?: {
+          folders: string[]
+          files: string[]
+        }
         canonical?: AbsolutePath
         name?: string
         icon?: ProjectIcon

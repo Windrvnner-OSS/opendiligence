@@ -2785,6 +2785,7 @@ export function make(options: ClientOptions) {
             method: "PATCH",
             path: `/api/project/${encodeURIComponent(input.projectID)}`,
             body: {
+              selection: input["selection"],
               canonical: input["canonical"],
               name: input["name"],
               icon: input["icon"],

@@ -8295,6 +8295,13 @@ pub struct ProjectCommands {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectSavedSelection {
+    pub folders: Vec<String>,
+    pub files: Vec<String>,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectTime {
     pub created: i64,
     pub updated: i64,
@@ -8315,6 +8322,8 @@ pub struct Project {
     pub icon: Option<ProjectIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<ProjectCommands>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ProjectSavedSelection>,
     pub time: ProjectTime,
     pub sandboxes: Vec<String>,
 }
@@ -8322,10 +8331,17 @@ pub struct Project {
 /// Output of `Client::project_list`.
 pub type ProjectListOutput = Vec<Project>;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateInputSelection {
+    pub folders: Vec<String>,
+    pub files: Vec<String>,
+}
+
 /// Input of `Client::project_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ProjectUpdateInput {
     pub project_id: ProjectID,
+    pub selection: Option<ProjectUpdateInputSelection>,
     pub canonical: Option<AbsolutePath>,
     pub name: Option<String>,
     pub icon: Option<ProjectIcon>,
@@ -9021,6 +9037,8 @@ pub struct ProjectUpdatedData {
     pub icon: Option<ProjectIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commands: Option<ProjectCommands>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ProjectSavedSelection>,
     pub time: ProjectTime,
     pub sandboxes: Vec<String>,
 }

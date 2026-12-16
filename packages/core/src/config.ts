@@ -1,5 +1,6 @@
 export * as Config from "./config.js"
 
+import { Diligence } from "./diligence/scope.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
@@ -141,10 +142,11 @@ export const testLayer = (
     }),
   )
 
-export const layer = (options?: Options) =>
+export const layer = (settings?: Options) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
+      const options = Diligence.desktop ? { ...settings, project: false, claude: false } : settings
       const fs = yield* FSUtil.Service
       const location = yield* Location.Service
       const watcher = yield* Watcher.Service

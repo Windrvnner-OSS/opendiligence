@@ -17,6 +17,7 @@ import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
+import { Diligence } from "./diligence/scope.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
@@ -149,6 +150,7 @@ const layer = Layer.effect(
     const proc = yield* AppProcess.Service
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
+    const kv = yield* KV.Service
     const scope = yield* Scope.Scope
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
@@ -283,14 +285,23 @@ const layer = Layer.effect(
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
-      return rows.map(fromRow)
+      return yield* Diligence.selections(kv, rows.map(fromRow))
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
+      // A banker choosing another root opens that project, without moving the old sessions or selection.
+      if (Diligence.desktop && input.canonical) {
+        const target = yield* resolve(input.canonical)
+        if (target.id !== input.projectID) {
+          const opened = (yield* list()).find((project) => project.id === target.id)
+          if (!opened) return yield* new NotFoundError({ projectID: target.id })
+          return opened
+        }
+      }
       const row = yield* db
         .update(ProjectTable)
         .set({
-          worktree: input.canonical,
+          worktree: Diligence.desktop ? undefined : input.canonical,
           name: input.name === undefined ? undefined : input.name || null,
           icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
           icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
@@ -307,7 +318,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      const project = fromRow(row)
+      const project = yield* Diligence.update(kv, fromRow(row), input.selection)
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })
@@ -471,6 +482,9 @@ const layer = Layer.effect(
         if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
         return project
       }
+      // Separate chosen folders remain separate projects even inside the same repository.
+      if (Diligence.desktop)
+        return yield* save({ id: directoryID(directory), directory, canonical: directory, vcs: undefined })
       const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),
@@ -558,7 +572,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
+    deps: [Bus.node, EnvironmentHost.node, Database.node, KV.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
   })
 }
 

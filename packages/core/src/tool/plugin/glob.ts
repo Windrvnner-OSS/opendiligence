@@ -1,3 +1,5 @@
+import { Environment } from "../../environment/index.js"
+import { Diligence } from "../../diligence/scope.js"
 export * as GlobTool from "./glob.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
@@ -48,6 +50,7 @@ export const Plugin = {
   effect: Effect.fn("GlobTool.Plugin")(function* (ctx: Context) {
     const ripgrep = yield* Ripgrep.Service
     const location = yield* Location.Service
+    const scoped = yield* Diligence.access
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
 
@@ -62,7 +65,10 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const searchPath = input.path ?? "."
-              const target = yield* access.resolve({ path: searchPath, kind: "directory" })
+              const scope = scoped && (yield* scoped(context.sessionID))
+              const target = yield* access.resolve({ path: scope?.root ?? input.path ?? ".", kind: "directory" })
+              if (scope && (target.environment.id !== Environment.localID || target.absolute !== scope.root))
+                return yield* new ToolFailure({ message: "Only selected local files are available." })
               yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
               yield* permission.assert({
@@ -77,7 +83,15 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
-              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
+              if (scoped) yield* scoped(context.sessionID)
+              const targets = scope
+                ? yield* Effect.promise(() =>
+                    Diligence.searchTargets(scope, searchPath, input.pattern, input.hidden ?? false),
+                  )
+                : undefined
+              const type = scope
+                ? "directory"
+                : yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
               if (type !== "directory")
                 return yield* Effect.fail(new ToolFailure({ message: `Search path is not a directory: ${searchPath}` }))
               const root = target.absolute
@@ -85,11 +99,13 @@ export const Plugin = {
                 ripgrep.glob({
                   environment: target.environment,
                   cwd: root,
+                  targets,
                   pattern: input.pattern,
                   hidden: input.hidden,
                   limit,
                 }),
               )
+              if (scoped) yield* scoped(context.sessionID)
               return {
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
@@ -103,7 +119,9 @@ export const Plugin = {
               Effect.map((result) => ({
                 output: result.entries,
                 content: toModelContent(
-                  result.entries.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
+                  scoped
+                    ? result.entries
+                    : result.entries.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
                   result.truncated,
                 ),
                 metadata: { count: result.entries.length, truncated: result.truncated },

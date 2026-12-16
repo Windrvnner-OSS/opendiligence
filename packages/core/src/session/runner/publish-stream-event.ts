@@ -22,6 +22,7 @@ import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
+  readonly isCurrent?: Effect.Effect<boolean>
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
@@ -200,14 +201,16 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       const value = current.pending
       // New chunks can arrive while the timer is publishing this batch.
       current.pending = ""
+      if (input.isCurrent && !(yield* input.isCurrent)) return
+      current.values.push(value)
       yield* delta(id, value, current.ordinal)
       return undefined
     }, Effect.uninterruptible)
     const append = Effect.fnUntraced(function* (id: string, value: string, native?: SessionMessage.Native) {
       const current = chunks.get(id)
       if (!current) return yield* Effect.die(new Error(`${name} delta before start: ${id}`))
-      current.values.push(value)
       if (delta) current.pending += value
+      else current.values.push(value)
       if (native !== undefined) current.native = { ...current.native, ...native }
       if (current.pending && !current.timer) {
         // Own the trailing flush in the provider fiber, even if no more chunks arrive.
@@ -232,12 +235,17 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (!current) return yield* Effect.die(new Error(`${name} end before start: ${id}`))
       if (current.timer) yield* Fiber.interrupt(current.timer)
       yield* publishDelta(id)
-      yield* ended(
-        id,
-        value ?? current.values.join(""),
-        current.ordinal,
-        native === undefined ? current.native : { ...current.native, ...native },
-      )
+      // Cancellation still closes open fragments. Keep only text already shown to the user.
+      if (input.isCurrent && !(yield* input.isCurrent)) {
+        yield* ended(id, delta ? current.values.join("") : "", current.ordinal)
+      } else {
+        yield* ended(
+          id,
+          value ?? current.values.join(""),
+          current.ordinal,
+          native === undefined ? current.native : { ...current.native, ...native },
+        )
+      }
       chunks.delete(id)
       return undefined
     })

@@ -97,6 +97,8 @@ export interface FindInput {
 export interface GlobInput {
   readonly environment: Environment.Interface
   readonly cwd: string
+  /** Explicit paths relative to cwd. An empty selection must never fall back to ".". */
+  readonly targets?: readonly string[]
   readonly pattern: string
   readonly limit: number
   readonly hidden?: boolean
@@ -107,6 +109,8 @@ export interface GlobInput {
 export interface GrepInput {
   readonly environment: Environment.Interface
   readonly cwd: string
+  /** Explicit paths relative to cwd. An empty selection must never fall back to ".". */
+  readonly targets?: readonly string[]
   readonly pattern: string
   readonly file?: string
   readonly include?: string
@@ -143,12 +147,14 @@ const layer = Layer.effect(
       readonly environment: Environment.Interface
       readonly cwd: string
       readonly args: string[]
+      readonly targets?: readonly string[]
       readonly limit: number
       readonly signal?: AbortSignal
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
     }) => {
+      if (input.targets?.length === 0) return Effect.succeed<A[]>([])
       const program = Effect.scoped(
         Effect.gen(function* () {
           const command = !input.environment.rg
@@ -210,6 +216,7 @@ const layer = Layer.effect(
     return Service.of({
       glob: (input) =>
         run<string>({
+          targets: input.targets,
           environment: input.environment,
           cwd: input.cwd,
           limit: input.limit,
@@ -223,7 +230,8 @@ const layer = Layer.effect(
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
-            ".",
+            "--",
+            ...(input.targets ?? ["."]),
           ],
           parse: (line) => Effect.succeed(normalizePath(line, input.environment)),
         }).pipe(
@@ -278,7 +286,7 @@ const layer = Layer.effect(
             "--glob=!**/.git/**",
             "--",
             input.pattern,
-            input.file ?? ".",
+            ...(input.targets ?? [input.file ?? "."]),
           ],
           parse: (line) =>
             decodeJsonRecord(line).pipe(

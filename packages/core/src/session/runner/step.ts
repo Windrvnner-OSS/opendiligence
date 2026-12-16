@@ -1,5 +1,7 @@
 export * as SessionStep from "./step.js"
 
+import { Diligence } from "../../diligence/scope.js"
+import { Database } from "../../database/database.js"
 import { AI, AIError, type LLMRequest, type ToolCall } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
@@ -77,13 +79,18 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const llm = yield* AI.Service
+  const db = (yield* Database.Service).db
   const snapshots = yield* Snapshot.Service
+  const capture = () => (Diligence.desktop ? Effect.undefined : snapshots.capture())
   const toolOutput = yield* ToolOutput.Service
 
   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
     // so it is captured while the provider request is in flight instead of delaying it.
-    const pendingStartSnapshot = yield* snapshots.capture().pipe(Effect.forkScoped)
+    const pendingStartSnapshot = yield* capture().pipe(Effect.forkScoped)
+    const scope = Diligence.desktop ? yield* Diligence.check(db, input.sessionID) : undefined
+    const isCurrent = scope && Diligence.isCurrent(db, scope)
+    const current = isCurrent ? Effect.flatMap(isCurrent, (ok) => (ok ? Effect.void : Effect.interrupt)) : Effect.void
     const started = yield* Clock.currentTimeMillis
     let firstOutputAt: number | undefined
     const modelAttributes = {
@@ -104,6 +111,7 @@ export const make = Effect.gen(function* () {
       credentialID: input.model.credentialID,
       metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
+      isCurrent,
       started,
     })
     let endsTurn = false
@@ -135,7 +143,7 @@ export const make = Effect.gen(function* () {
         agent: input.agent,
         messageID: input.assistantMessageID,
         call,
-        progress: (update) => publisher.progress(call.id, update),
+        progress: (update) => Effect.andThen(current, publisher.progress(call.id, update)),
         cancel: cancel.effect,
       })
     }
@@ -152,6 +160,9 @@ export const make = Effect.gen(function* () {
           if (publisher.providerFailed()) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
+          // Buffered fragments are checked as a batch when published, including the final flush.
+          if (event.type !== "text-delta" && event.type !== "reasoning-delta" && event.type !== "tool-input-delta")
+            yield* current
           yield* publisher.publish(event)
           if (firstOutputAt === undefined && publisher.outputStarted()) firstOutputAt = yield* Clock.currentTimeMillis
           if (event.type !== "tool-call" || event.providerExecuted) return
@@ -162,6 +173,7 @@ export const make = Effect.gen(function* () {
             fiber: yield* Effect.uninterruptibleMask((restore) =>
               restore(executeTool(event, cancel)).pipe(
                 Effect.flatMap(toolOutput.truncate),
+                Effect.tap(() => current),
                 Effect.flatMap((outcome) => {
                   if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
                   return publisher.toolExecution(event.id, event.name, outcome)
@@ -169,6 +181,7 @@ export const make = Effect.gen(function* () {
                 // A failed tool's message reaches the model like its output does, so it gets the same limits.
                 Effect.catchTag("Tool.Error", (error) =>
                   toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                    Effect.tap(() => current),
                     Effect.flatMap((bounded) =>
                       publisher.failTool(
                         event.id,
@@ -392,7 +405,7 @@ export const make = Effect.gen(function* () {
         const record = publisher.record()
         if (record.finish || record.failure) {
           const startSnapshot = yield* Fiber.join(pendingStartSnapshot)
-          const snapshot = yield* snapshots.capture()
+          const snapshot = yield* capture()
           const files =
             startSnapshot && snapshot
               ? startSnapshot === snapshot

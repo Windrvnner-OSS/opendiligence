@@ -1,5 +1,6 @@
 export * as PluginSupervisor from "./supervisor.js"
 
+import { Diligence } from "../diligence/scope.js"
 import { Event } from "@opencode/schema/config"
 import { Cause, Effect, Layer, Queue, Stream } from "effect"
 import { ConfigPluginSource } from "../config/plugin/source.js"
@@ -148,9 +149,9 @@ export const layer = Layer.effectDiscard(
       // Combine internal plugins with host-contributed plugins in boot order.
       // Instance-bound plugins come last: later activation can override earlier
       // container writes, so the instance's explicit choices win over globals.
-      const pre = [...internal.pre, ...sdk.all(), ...instance.all()]
+      const pre = Diligence.desktop ? internal.pre : [...internal.pre, ...sdk.all(), ...instance.all()]
       const post = internal.post
-      const operations = yield* sources.operations()
+      const operations = Diligence.desktop ? [] : yield* sources.operations()
       // Activate everything available locally before waiting on missing package installs.
       const immediate = yield* resolve(modules, pre, post, operations, false, running)
       const source = (source: Plugin.Source) =>

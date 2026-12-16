@@ -1,5 +1,6 @@
 export * as SessionTitle from "./title.js"
 
+import { Diligence } from "../diligence/scope.js"
 import { isDeepStrictEqual } from "node:util"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
@@ -178,7 +179,7 @@ export const layer = Layer.effect(
         (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
-      if (!title) return
+      if (!title || (Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID)))) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
       if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return

@@ -1,5 +1,6 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
+import { Diligence } from "./diligence/scope.js"
 
 import { AI } from "@opencode/ai/effect"
 import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
@@ -351,7 +352,12 @@ const layer = Layer.effect(
               permissions: input.permissions ?? parent?.permissions,
               model: input.model,
             },
-            { location },
+            {
+              location,
+              commit: Diligence.desktop
+                ? () => Diligence.bind(db, sessionID, project.id, location.directory, input.parentID)
+                : undefined,
+            },
           )
           .pipe(
             Effect.as({ type: "created" } as const),
@@ -412,12 +418,20 @@ const layer = Layer.effect(
         // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
         const media = yield* mediaBlob(parent)
         yield* bus
-          .publish(SessionEvent.Forked, {
-            sessionID,
-            parentID: parent.id,
-            boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
-            ...inherited,
-          })
+          .publish(
+            SessionEvent.Forked,
+            {
+              sessionID,
+              parentID: parent.id,
+              boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
+              ...inherited,
+            },
+            {
+              commit: Diligence.desktop
+                ? () => Diligence.bind(db, sessionID, parent.projectID, parent.location.directory, parent.id)
+                : undefined,
+            },
+          )
           .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
         const forked = yield* result.get(sessionID).pipe(Effect.orDie)
         yield* Effect.gen(function* () {

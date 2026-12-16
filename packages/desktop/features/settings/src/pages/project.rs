@@ -5,6 +5,7 @@
 //! is set), Auto-accept permissions (the default, On or Off for this project) and the Worktree
 //! startup script; a save that fails says so under its field with Retry.
 
+pub mod access;
 mod avatar;
 mod menu;
 
@@ -57,6 +58,7 @@ pub enum Field {
     Name,
     Icon,
     Startup,
+    Access,
 }
 
 /// What the page holds for the project it shows.
@@ -79,6 +81,7 @@ pub struct State {
     /// Whether the server reported `LocationNotFoundError` for the loaded project's folder
     /// (`workspaces/location.tsx:63-77`, works on both local and remote servers).
     pub missing: bool,
+    pub access: access::Access,
     pub extensions: super::project_extensions::State,
 }
 
@@ -110,6 +113,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.sent = (shown, meta.start.clone());
         st.failed.clear();
         st.missing = false;
+        st.access = access::Access::Loading;
     }
     if !dir.is_empty() {
         s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned() }));
@@ -194,6 +198,7 @@ struct ProjectPageSlots {
     icon_btn: El,
     color_picker: Option<El>,
     auto_accept: El,
+    access: El,
     startup: El,
 }
 
@@ -213,6 +218,7 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
         rows.push(("settings-project-color", setting(p, "settings-project-color", t!("dialog.project.edit.color"), t!("project.settings.color.description"), colors)));
     }
     rows.push(("settings-project-auto-accept-permissions", setting(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
+    rows.push(("settings-project-access", slots.access));
     rows.push(("settings-project-startup", slots.startup));
     let card = list(p, "settings-project-list", super::rows(s, p, 20.0, rows));
     let body = col().w_full().gap(16.0).children(s.settings_pages().project.missing.then(|| folder_missing(p, &x.directory))).child(card);
@@ -253,6 +259,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
             name_field,
             icon_btn: avatar::icon_button(s, p, x),
             color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
+            access: access::view(s, p, x),
             auto_accept: auto_accept(s, p, x),
             startup: startup(s, p),
         },
@@ -421,6 +428,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
             let typed = st.name.text.trim();
             json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
         }
+        Field::Access => return,
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
         Field::Icon => avatar::icon_patch(&x.icon.color, &x.icon.override_url),
     };

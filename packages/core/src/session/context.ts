@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import { Diligence } from "../diligence/scope.js"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
@@ -188,7 +189,8 @@ const layer = Layer.effect(
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
 
-      yield* mcpTools.flush
+      const scope = Diligence.desktop ? yield* Diligence.check(db, session.id) : undefined
+      if (!scope) yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
@@ -210,7 +212,7 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const full = !scope && fullCodeMode && Tool.codeModeAvailable(policy)
       const mode = {
         full,
         agents: codeModeAgents,
@@ -231,8 +233,29 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
-        tools: available,
+        tools: scope
+          ? { ...available, allowed: Diligence.tools(scope, !!session.parentID || agent.info.mode === "subagent") }
+          : available,
       })
+      if (scope) {
+        const hint =
+          scope.files.length || scope.folders.length
+            ? "Use read on . to list the selected files and folders."
+            : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
+        const instructions = agent.info.instructions
+        return {
+          session,
+          agent: { ...agent, info: agent.info },
+          tools,
+          instructions: AgentInstructions.make({
+            ...agent.info,
+            instructions:
+              typeof instructions === "object"
+                ? { ...instructions, selected: instructions.selected + "\n\n" + hint }
+                : [instructions, hint].filter(Boolean).join("\n\n"),
+          }),
+        }
+      }
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {

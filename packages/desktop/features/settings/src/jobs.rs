@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::host::SettingsHost;
 use crate::pages::extensions;
 use crate::pages::plugin_update;
+use crate::pages::project::access::{self, Access};
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
@@ -205,11 +206,13 @@ pub enum SettingsReply {
         lsps: Result<(bool, Vec<Lsp>), ()>,
     },
     ProjectLocationChecked {
+        entries: Option<Vec<access::Entry>>,
         dir: String,
         /// `Some(true)` only on server-reported `LocationNotFoundError`; `None` leaves prior state intact.
         missing: Option<bool>,
     },
     ProjectPatched {
+        id: String,
         field: ProjectField,
         updated: Option<Project>,
     },
@@ -383,10 +386,10 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
                 Err(_) => None,
             };
-            SettingsReply::ProjectLocationChecked { dir, missing }
+            SettingsReply::ProjectLocationChecked { entries: access::entries(srv, &dir), dir, missing }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            SettingsReply::ProjectPatched { field, updated: patch_project(srv, &id, body).ok().flatten() }
+            SettingsReply::ProjectPatched { field, updated: patch_project(srv, &id, body).ok().flatten(), id }
         }
         SettingsRequest::RenameProject { id, name } => {
             SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
@@ -570,17 +573,28 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             st.apply_loaded(plugins, skills, sources, lsps);
         }
-        SettingsReply::ProjectLocationChecked { dir, missing } => {
+        SettingsReply::ProjectLocationChecked { dir, missing, entries } => {
             let st = &host.settings_pages().project;
             if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
                 return;
+            }
+            if !matches!(st.access, Access::Saving(_)) {
+                host.settings_pages_mut().project.access = entries.map_or(Access::Unavailable, Access::Ready);
             }
             if let Some(missing) = missing {
                 tx.instant();
                 host.settings_pages_mut().project.missing = missing;
             }
         }
-        SettingsReply::ProjectPatched { field, updated } => {
+        SettingsReply::ProjectPatched { field, updated, id } => {
+            if field == ProjectField::Access {
+                let st = &host.settings_pages().project;
+                if st.server.as_ref() != Some(&host.active_server_key()) || host.project_at(&st.dir).is_none_or(|p| p.id != id) { return; }
+                let state = &mut host.settings_pages_mut().project.access;
+                if let Access::Saving(items) = state {
+                    *state = Access::Ready(std::mem::take(items));
+                }
+            }
             tx.instant();
             match updated {
                 Some(project) => host.apply_project(project),

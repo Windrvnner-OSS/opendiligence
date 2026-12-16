@@ -1,5 +1,6 @@
 export * as PluginInternal from "./internal.js"
 
+import { Diligence } from "../diligence/scope.js"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { Generation } from "./service.js"
@@ -327,7 +328,31 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
         }) satisfies Generation,
     )
   return {
-    pre: resolve(pre),
-    post: resolve(post),
+    pre: resolve(
+      Diligence.desktop
+        ? [
+            AgentPlugin.Plugin,
+            PlanPlugin.Plugin,
+            ModelsDevPlugin,
+            ...ProviderPlugins,
+            QuestionTool.Plugin,
+            ReadTool.Plugin,
+            GlobTool.Plugin,
+            GrepTool.Plugin,
+            SubagentTool.Plugin,
+          ]
+        : pre,
+    ),
+    post: resolve(
+      Diligence.desktop
+        ? [
+            ConfigAgentPlugin.Plugin,
+            ConfigProviderPlugin.Plugin,
+            DynamicProviderPlugin,
+            ConfigPolicyPlugin.Plugin,
+            ConfigObservers.toolOutput,
+          ]
+        : post,
+    ),
   }
 })

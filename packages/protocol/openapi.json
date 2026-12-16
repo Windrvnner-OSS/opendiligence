@@ -9555,6 +9555,27 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "selection": {
+                    "type": "object",
+                    "properties": {
+                      "folders": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(?!\\.{1,2}$)[^/\\\\\\0]+$"
+                        }
+                      },
+                      "files": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^(?!\\.{1,2}$)[^/\\\\\\0]+$"
+                        }
+                      }
+                    },
+                    "required": ["folders", "files"],
+                    "additionalProperties": false
+                  },
                   "canonical": {
                     "$ref": "#/components/schemas/AbsolutePath"
                   },
@@ -27980,6 +28001,9 @@
           "commands": {
             "$ref": "#/components/schemas/Project.Commands"
           },
+          "selection": {
+            "$ref": "#/components/schemas/Project.SavedSelection"
+          },
           "time": {
             "$ref": "#/components/schemas/Project.Time"
           },
@@ -28019,6 +28043,30 @@
             "type": "string"
           }
         },
+        "additionalProperties": false
+      },
+      "Project.SavedSelection": {
+        "type": "object",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(?!\\.{1,2}$)[^/\\\\\\0]+$"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(?!\\.{1,2}$)[^/\\\\\\0]+$"
+            }
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": ["folders", "files", "revision"],
         "additionalProperties": false
       },
       "Project.Time": {
@@ -34410,6 +34458,9 @@
               },
               "commands": {
                 "$ref": "#/components/schemas/Project.Commands"
+              },
+              "selection": {
+                "$ref": "#/components/schemas/Project.SavedSelection"
               },
               "time": {
                 "$ref": "#/components/schemas/Project.Time"

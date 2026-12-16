@@ -1,6 +1,8 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer, Option } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Stream } from "effect"
+import { Diligence } from "../diligence/scope.js"
+import { Project } from "@opencode/schema/project"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
@@ -115,6 +117,7 @@ export const layer = Layer.effect(
     const background = CodeModeJob.make(jobs, yield* SessionSynthetic.make(wake), scope)
     const subagentReport = SubagentReport.make({
       store,
+      current: Diligence.desktop ? (id) => Diligence.scopeFor(db, id).pipe(Effect.map(Boolean)) : undefined,
       jobs,
       inbox,
       wake,
@@ -256,6 +259,21 @@ export const layer = Layer.effect(
     })
     holder.coordinator = coordinator
 
+    if (Diligence.desktop) {
+      yield* bus.subscribe([Project.Event.Updated]).pipe(
+        Stream.runForEach(({ data }) =>
+          Effect.gen(function* () {
+            if (!data.selection) return
+            for (const id of yield* coordinator.active) {
+              const session = yield* store.get(id)
+              if (session?.projectID !== data.id || session.location.directory !== data.canonical) continue
+              if (!(yield* Diligence.scopeFor(db, id))) yield* stop(id, "user")
+            }
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    }
     interruption = coordinator.interruption
     return Service.of({
       active: coordinator.active,

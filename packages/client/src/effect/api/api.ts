@@ -2042,6 +2042,7 @@ export type ProjectListOperation<E = never> = (input?: ProjectListInput) => Effe
 
 export type ProjectUpdateInput = {
   readonly projectID: Project.ID
+  readonly selection?: { readonly folders: ReadonlyArray<string>; readonly files: ReadonlyArray<string> } | undefined
   readonly canonical?: AbsolutePath | undefined
   readonly name?: string | undefined
   readonly icon?: Project.Icon | undefined
