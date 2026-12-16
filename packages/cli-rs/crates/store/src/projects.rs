@@ -36,6 +36,7 @@ impl State {
             name: data.name.clone(),
             icon: data.icon.clone(),
             commands: data.commands.clone(),
+            selection: data.selection.clone(),
             time: data.time.clone(),
             sandboxes: data.sandboxes.clone(),
         };
