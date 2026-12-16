@@ -218,6 +218,18 @@ it.live("sidecar connection: " + scenario, () =>
         return { prompt, turn, input, id: thread ?? scenario + "-" + (before + 1), extra: turns.slice(before + 1) }
       })
       const original = "north-sessions-1"
+      // Admit a native steer while the transport still holds the preceding reply.
+      const steerDuring = Effect.fnUntraced(function* (sessionID: Session.ID, prompt: string, steer: string) {
+        onReply = () => {
+          onReply = undefined
+          return Effect.runPromise(sessions.prompt({ sessionID, text: steer, delivery: "steer" }).pipe(Effect.asVoid))
+        }
+        const active = yield* ask(sessionID, prompt, original)
+        expect(active.extra).toHaveLength(1)
+        expect(messages(active.extra[0], original)).toEqual([{ role: "user", content: steer }])
+        expect(yield* sessions.inbox(sessionID)).toEqual([])
+        return active.turn
+      })
       if (scenario === "north-sessions") {
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -280,14 +292,16 @@ it.live("sidecar connection: " + scenario, () =>
         expect(messages(turns[before], denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
         yield* sessions.switchModel({ sessionID: other.id, model })
         yield* ask(other.id, "Return to first", denied.id)
+        // Both replies lack text. The next question runs in a new Core process.
+        yield* steerDuring(lead.id, "Image only", "Document only")
       } else {
         // A restarted runner must not replay a write whose response was lost.
         const uncertain = Session.ID.make(String(yield* kv.get("uncertain")))
         expect((yield* sessions.resume(uncertain).pipe(Effect.result))._tag).toBe("Failure")
         expect(turns).toHaveLength(0)
         const id = Session.ID.make(String(yield* kv.get("atlas")))
-        const restored = yield* ask(id, "Same words", original)
-        expect(restored.turn.model).toBe("second-chat")
+        const restored = yield* steerDuring(id, "Same words", "Steer after restart")
+        expect(restored.model).toBe("second-chat")
         yield* connect("cohere-north", "renewed-token", { authentication: "token" })
         yield* eventually(models.available(), (xs) => xs.length === 2)
         const tail = yield* ask(id, "Discard tail", original)
@@ -335,7 +349,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 16 : 13)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 18 : 14)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -751,6 +765,19 @@ async function chat(req: Request) {
   if (body.conversation && !threads.has(conversation_id)) return new Response(null, { status: 404 })
   threads.add(conversation_id)
   const text = body.messages.at(-1)?.content
+  if (text === "Document only" || text === "Image only")
+    return Response.json({
+      conversation_id,
+      finish_reason: "COMPLETE",
+      messages: [
+        {
+          content:
+            text === "Document only"
+              ? [{ type: "document", document: { data: { title: "Example" } } }]
+              : [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }],
+        },
+      ],
+    })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
   if (text === "Switch rejected")
     return Response.json(

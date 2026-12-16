@@ -38,7 +38,13 @@ const Content = Schema.Union([
   Schema.Array(
     Schema.Union([
       Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
-      Schema.Struct({ type: Schema.Literals(["thinking", "document", "image_url", "artifact"]) }),
+      Schema.Struct({
+        type: Schema.Literal("document"),
+        document: Schema.Struct({ data: Schema.Record(Schema.String, Schema.Unknown) }),
+      }),
+      Schema.Struct({ type: Schema.Literal("thinking"), thinking: Schema.String }),
+      Schema.Struct({ type: Schema.Literal("image_url"), image_url: Schema.Struct({ url: Schema.String }) }),
+      Schema.Struct({ type: Schema.Literal("artifact"), artifact: Schema.Struct({ artifact_type: Schema.String }) }),
     ]),
   ),
 ])
@@ -278,7 +284,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   }
   const ids = new Set(previous?.calls ?? input.sent)
   const pending: { id: string; name: string }[] = []
-  let omitted = false
+  let omitted: "document" | "image_url" | "artifact" | "thinking" | undefined
   for (const message of reply.messages) {
     if (message.tool_call_id) continue
     const content =
@@ -286,7 +292,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     for (const part of content ?? []) {
       if (part.type === "text") {
         if (part.text) text(part.text)
-      } else if (part.type !== "thinking") omitted = true
+      } else if (!omitted || omitted === "thinking") omitted = part.type
     }
     for (const call of message.tool_calls ?? []) {
       const id = call.tool_call_id
@@ -316,8 +322,15 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     if (!events.length || pending.length) return yield* failed("Unmatched North tool result.")
     text("\n[Unmatched North tool result omitted.]")
   }
-  if (!events.length) return yield* failed("North returned no supported assistant answer or pending local call.")
-  if (omitted) text("\n[Unsupported North content omitted.]")
+  if (!events.length) {
+    // An undisplayable completion still acknowledges the input. Use the normal checked save below.
+    if (raw !== "COMPLETE" || !omitted || (previous && previous.pending.length !== input.sent.size))
+      return yield* failed("North returned no supported assistant answer or pending local call.")
+    const item = { document: "a document", image_url: "an image", artifact: "an artifact", thinking: "content" }[
+      omitted
+    ]
+    text(`[North returned ${item} that OpenDiligence can't display.]`)
+  } else if (omitted && omitted !== "thinking") text("\n[Unsupported North content omitted.]")
   if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
   const inputTokens = reply.usage?.tokens?.input_tokens ?? undefined
   const outputTokens = reply.usage?.tokens?.output_tokens ?? undefined

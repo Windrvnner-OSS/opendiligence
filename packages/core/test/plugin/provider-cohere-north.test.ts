@@ -587,6 +587,8 @@ it.effect("rejects colliding, ambiguous and unavailable selections before sendin
   }),
 )
 
+const documentOnly = [{ content: [{ type: "document", document: { data: { title: "Example" } } }] }]
+
 it.effect(
   "rejects a duplicate result, a failed tool reply and a result without an answer before any local dispatch",
   () =>
@@ -596,7 +598,10 @@ it.effect(
         { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
         { messages: [{ tool_calls: [remote] }, returned] },
         { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
-        { messages: [{ content: [{ type: "document", document: { data: {} } }] }] },
+        { messages: [{ content: [{ type: "document" }] }] },
+        { messages: [{ content: [{ type: "document", document: {} }] }] },
+        { messages: documentOnly, finish_reason: undefined },
+        { messages: [] },
         { messages: [{ tool_calls: [{ ...calls[0], function: { name: "unavailable" } }] }] },
       ]) {
         const log = recording(Response.json({ ...answer, ...reply }))
@@ -608,6 +613,109 @@ it.effect(
     }),
 )
 
+for (const [kind, messages, first] of [
+  ["document", documentOnly, false],
+  ["document", documentOnly, true],
+  ["image", [{ content: [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }] }], false],
+  [
+    "artifact",
+    [
+      {
+        content: [
+          {
+            type: "artifact",
+            artifact: { artifact_type: "automation_execution", automation_id: "a", execution_id: "b" },
+          },
+        ],
+      },
+    ],
+    false,
+  ],
+  ["thinking", [{ content: [{ type: "thinking", thinking: "undisclosed" }] }], false],
+] as const) {
+  sessionTest.effect(`${kind}-only completion on a ${first ? "new" : "bound"} North chat permits a follow-up`, () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      const database = yield* Database.Service
+      const session = primary(database.db)
+      const conversation_id = first ? "new" : "bound"
+      const reply = { ...answer, conversation_id }
+      const log = recording(
+        ...(first ? [] : [Response.json(reply)]),
+        Response.json({ ...reply, messages }),
+        Response.json(reply),
+      )
+      const run = (...ids: string[]) =>
+        ai
+          .generate({
+            model,
+            messages: ids.map((id) => Message.make({ id, role: "user", content: id })),
+            tools: [double],
+          })
+          .pipe(
+            Effect.provide(AI.layer),
+            Effect.provide(log.http),
+            Effect.provideService(NorthConversation.Current, session),
+          )
+      const history = first ? [] : ["opening"]
+      if (!first) yield* run(...history)
+      const completed = yield* run(...history, kind).pipe(Effect.result)
+      const follow = yield* run(...history, kind, "follow-up")
+      expect(log.sent).toHaveLength(first ? 2 : 3)
+      expect(yield* Effect.promise(() => log.sent.at(-1)!.json())).toMatchObject({
+        conversation: { id: conversation_id },
+        messages: [{ role: "user", content: "follow-up" }],
+      })
+      expect(Message.text(follow.message)).toBe("hello")
+      const notice = yield* Effect.fromResult(completed)
+      expect(Message.text(notice.message)).toMatch(kind === "document" ? /document.*display/i : /display/i)
+      expect(Message.text(notice.message)).not.toMatch(/undisclosed|example\.invalid/)
+      expect(Message.toolCalls(notice.message)).toEqual([])
+      expect(notice.finish.reason).toBe("stop")
+    }),
+  )
+}
+
+for (const [name, response, message] of [
+  [
+    "embedded error",
+    { finish_reason: "ERROR", error: { error_code: "FAILED" }, messages: [{ tool_calls: calls }] },
+    /reported an error/i,
+  ],
+  ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, /TIMEOUT/],
+  ["lost response", new Error("connection lost"), /delivery is uncertain/i],
+] as const) {
+  sessionTest.effect(`North ${name} is surfaced without tool execution, retry or replay`, () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      const database = yield* Database.Service
+      const session = primary(database.db)
+      const log = recording(
+        Response.json(answer),
+        response instanceof Error ? response : Response.json({ ...answer, ...response }),
+      )
+      let executions = 0
+      const counted = { ...double, execute: () => Effect.sync(() => String(++executions)) }
+      const run = (...ids: string[]) =>
+        ai
+          .collect(ai.loop({ model, messages: ids.map(prompt), tools: [counted] }))
+          .pipe(
+            Effect.provide(AI.layer),
+            Effect.provide(log.http),
+            Effect.provideService(NorthConversation.Current, session),
+          )
+      yield* run("one")
+      const failure = yield* run("one", "two").pipe(Effect.flip)
+      expect(failure.message).toMatch(message)
+      expect(failure.isRetryable).toBeFalse()
+      const blocked = yield* run("one", "two", "three").pipe(Effect.flip)
+      expect(blocked.message).toContain("delivery is uncertain")
+      expect(executions).toBe(0)
+      expect(log.sent).toHaveLength(2)
+    }),
+  )
+}
+
 sessionTest.effect("a missing, changed or reused thread and ambiguous delivery cannot trigger a replay", () =>
   Effect.gen(function* () {
     const model = yield* language()
@@ -616,6 +724,7 @@ sessionTest.effect("a missing, changed or reused thread and ambiguous delivery c
       Response.json({ ...answer, conversation_id: "" }),
       Response.json(answer),
       new Error("timeout"),
+      Response.json({ ...answer, messages: documentOnly }),
     ].entries()) {
       const session = primary(database.db)
       const conversation_id = "unique-" + index
