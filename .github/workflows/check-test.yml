@@ -52,7 +52,7 @@ jobs:
   affected:
     name: affected packages
     if: ${{ !github.event.pull_request.draft && github.event_name != 'pull_request' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       e2e: ${{ steps.packages.outputs.app }}
     steps:
@@ -87,7 +87,7 @@ jobs:
         # Pull requests and the release gate run Linux only; Windows runs the same tests on pushes and nightly runs.
         # The release gate skips Windows while Bun crashes in the file watcher on Windows runners in about one run
         # in five.
-        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -120,6 +120,12 @@ jobs:
         run: |
           git config --global user.email "bot@opencode.ai"
           git config --global user.name "opencode"
+
+      - name: Install ripgrep for search tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep
 
       - name: Run unit tests
         timeout-minutes: 20
@@ -167,9 +173,9 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: blacksmith-4vcpu-ubuntu-2404
+            host: ubuntu-24.04
           - name: windows
-            host: blacksmith-4vcpu-windows-2025
+            host: windows-2025
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -233,7 +239,7 @@ jobs:
       matrix:
         # The release gate runs the Linux browser suites only: the Windows legs still fail on dev pushes often
         # enough that a stable release must not wait for them. Pushes and nightly runs cover Windows.
-        settings: ${{ fromJSON(inputs.release_gate && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
+        settings: ${{ fromJSON(inputs.release_gate && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
         quarantine: ${{ fromJSON(inputs.quarantine && '[true]' || '[false]') }}
         # Playwright splits whole spec files across shards by test count, not duration. Every app-N
         # entry must use the same total, and the entries must cover 1..total. The service worker suite
