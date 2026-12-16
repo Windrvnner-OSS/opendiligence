@@ -87,6 +87,11 @@ pub struct Sel {
 }
 
 impl Sel {
+    pub(crate) fn north_password(&self) -> bool {
+        self.catalog.integration.as_ref().is_some_and(|i| i.id == "cohere-north")
+            && self.answer.as_ref().and_then(|a| a.get("authentication")?.as_str()) == Some("password")
+    }
+
     fn at(&self, attempt: u32) -> Sel {
         Sel { attempt, ..self.clone() }
     }
@@ -277,10 +282,13 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         },
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
-            Event::EntrySubmitted(value) if value.trim().is_empty() => (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]),
             Event::EntrySubmitted(value) => {
+                // The password travels only in this submit effect. Whitespace is significant.
+                let value = if s.north_password() { value } else { value.trim().to_owned() };
+                if value.is_empty() {
+                    return (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]);
+                }
                 let attempt = s.attempt + 1;
-                let value = value.trim().to_owned();
                 let effect = Effect::Submit { attempt, signin: signin.clone(), value, answer: s.answer.clone() };
                 (State::Submitting(s.at(attempt), signin.clone()), vec![effect])
             }

@@ -1,6 +1,7 @@
 //! Sign-in steps: API key entry, OAuth code entry, browser OAuth wait (with optional redirect
 //! URL paste), and server-side command execution output.
 
+use opencode_kit::integration::InstallationState;
 use opencode_ui::focus::FocusExt;
 use rune::{Cursor, El, Link, LinkPaint, Span, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
@@ -34,7 +35,12 @@ fn entry_error(c: &Conn, code: bool) -> Option<String> {
 }
 
 fn submit_entry(host: &mut dyn ConnectHost, tx: &mut Tx) {
-    let value = host.connect().dialog().map_or(String::new(), |o| o.entry.text.clone());
+    let Some(open) = host.connect_mut().dialog_mut() else { return };
+    let value = open.entry.text.clone();
+    if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
+        // Rune wipes the old buffer on replacement or drop (including cancellation).
+        open.entry.replace_text("");
+    }
     input(host, Input::EntrySubmitted(value), tx);
 }
 
@@ -216,32 +222,40 @@ fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<Stri
 }
 
 #[inline(never)]
-fn key_step_frame(p: &Pal, name: &str, form: El) -> El {
-    col().key("connect-key").px(8.0).gap(20.0)
-        .child(step_text(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name)))
-        .child(form)
+fn key_step_frame(p: &Pal, description: String, form: El) -> El {
+    col().key("connect-key").px(8.0).gap(20.0).child(step_text(p, description)).child(form)
+}
+
+fn north_deployment(sel: &conn::Sel) -> Option<&str> {
+    match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
+        InstallationState::Setup => sel.answer.as_ref()?.get("baseURL")?.as_str(),
+        InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } => Some(base_url),
+    }
 }
 
 pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
+    if id == "cohere-north" {
+        let (label, placeholder, secret) = if conn::sel(c).is_some_and(conn::Sel::north_password) {
+            ("Password", "Enter your North password", "email and password")
+        } else {
+            ("API token", "Paste your North API token", "API token")
+        };
+        let error = match c {
+            Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(placeholder.to_owned()),
+            _ => entry_error(c, false),
+        };
+        let form = entry_form(s, p, label.into(), placeholder, error, conn::submitting(c), true, false, None);
+        let url = conn::sel(c).and_then(north_deployment).unwrap_or("your North deployment");
+        return key_step_frame(p, format!("Check the deployment before continuing. Your {secret} will be sent to {url}."), form);
+    }
     let name = crate::provider_name(s, &id);
-    let label = if id == "cohere-north" {
-        "Bearer token".to_owned()
-    } else {
-        opencode_i18n::t!("provider.connect.apiKey.label", provider = name)
-    };
     let form = entry_form(
-        s, p, label,
+        s, p, opencode_i18n::t!("provider.connect.apiKey.label", provider = name),
         opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
     );
-    if id == "cohere-north"
-        && let Some(url) = conn::sel(c).and_then(|sel| sel.answer.as_ref()?.get("baseURL")?.as_str())
-    {
-        let description = format!("Your bearer token will be sent to {url}. Check the deployment before continuing.");
-        return col().key("connect-key").px(8.0).gap(20.0).child(step_text(p, description)).child(form);
-    }
-    key_step_frame(p, &name, form)
+    key_step_frame(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name), form)
 }
 
 #[inline(never)]

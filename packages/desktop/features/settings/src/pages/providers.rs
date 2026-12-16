@@ -292,13 +292,15 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             };
             let mut actions = row().w_full().gap(8.0);
             let oauth = i.methods.iter().any(|m| m.kind == MethodKind::Oauth);
-            if oauth {
+            let north = i.id == "cohere-north";
+            if oauth || north {
                 let id = i.id.clone();
                 actions = actions.child(button("Sign in again", ButtonVariant::Neutral)
                     .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
                     .build(&kit(p)));
             }
-            body = body.child(text(if oauth { "ChatGPT account" } else { source(Some(i)) }).font(BODY).color(p.muted))
+            let login = if north { "North account" } else if oauth { "ChatGPT account" } else { source(Some(i)) };
+            body = body.child(text(login).font(BODY).color(p.muted))
                 .child(actions.child(button("Sign out", ButtonVariant::GhostMuted)
                     .on_press(move |s: &mut H, tx: &mut Tx| step_accounts(s, Event::Ask(removal.clone()), tx))
                     .build(&kit(p))));
