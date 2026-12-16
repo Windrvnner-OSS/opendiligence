@@ -1,3 +1,4 @@
+import { BlobStore } from "@opencode/core/blob-store"
 import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
@@ -43,6 +44,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       LayerNodePlatform.httpClient,
+      BlobStore.node,
       Model.node,
       ModelResolver.node,
       Integration.node,
@@ -107,6 +109,12 @@ it.live("sidecar connection: " + scenario, () =>
     const runner = yield* SessionRunnerModel.Service
     const location = yield* Location.Service
     const kv = yield* KV.Service
+    const blobs = yield* BlobStore.Service
+    const bytes = BlobStore.Bytes.of(new TextEncoder().encode("prior attachment"))
+    if (scenario === "setup") yield* blobs.stage(bytes)
+    expect(yield* Effect.promise(() => Bun.file(blobs.path(bytes.hash)).exists())).toBe(
+      scenario === "setup" || scenario === "repair",
+    )
     yield* Plugin.awaitActivation
     const openai = Integration.ID.make("openai")
     const connect = (id: string, key = "fixture-key", answer?: Record<string, string | boolean>) =>

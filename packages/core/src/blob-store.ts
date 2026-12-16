@@ -9,6 +9,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Context, Duration, Effect, Layer, Schedule, Schema, Stream } from "effect"
+import { Installation } from "./diligence/installation.js"
 import { Database } from "./database/database.js"
 import type { SessionSchema } from "./session/schema.js"
 import { BlobV2Table } from "./blob-store/sql.js"
@@ -124,7 +125,10 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
     const db = (yield* Database.Service).db
-    const directory = path.join(global.data, DIRECTORY)
+    // Garbage collection counts references in one installation's database only.
+    const directory = Installation.desktop
+      ? path.join(global.data, DIRECTORY, Installation.current()?.id ?? "unavailable")
+      : path.join(global.data, DIRECTORY)
     const file = (hash: Hash) => path.join(directory, hash)
     const missing = (id: string) => new NotFoundError({ id, message: `Blob not found: ${id}` })
     const readFile = (target: string, range: Range) =>

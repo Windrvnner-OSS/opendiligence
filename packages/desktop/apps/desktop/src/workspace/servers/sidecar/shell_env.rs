@@ -100,7 +100,12 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
-    if let Some(data) = crate::dirs::installation_data().or_else(|| isolated.then(crate::dirs::data).flatten()) {
+    if let Some(data) = crate::dirs::installation_data() {
+        // Keep tool outputs, artifacts and cached discovery separate across reinstalls as well.
+        env.insert("XDG_DATA_HOME".into(), data.join("data").to_string_lossy().into_owned());
+        env.insert("XDG_CACHE_HOME".into(), data.join("cache").to_string_lossy().into_owned());
+        env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
+    } else if isolated && let Some(data) = crate::dirs::data() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
 
@@ -178,6 +183,7 @@ pub(super) fn saved_service_env(
     registration: &Path,
     base_env: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
+    if crate::dirs::installation_id().is_some() { return None; }
     let name = registration.file_name()?;
     let config_dir = config_dir_with(|key| lookup_env(Some(base_env), key))?;
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;
@@ -185,8 +191,12 @@ pub(super) fn saved_service_env(
     // Like the CLI, keep the state directory Desktop looks in: a saved one would move the
     // registration away from it.
     saved.retain(|k, _| {
-        !k.is_empty() && !["XDG_STATE_HOME", "OPENCODE_CLIENT", "OPENDILIGENCE_INSTALLATION"]
-            .iter().any(|key| k.eq_ignore_ascii_case(key))
+        !k.is_empty()
+            && if cfg!(windows) {
+                !k.eq_ignore_ascii_case("XDG_STATE_HOME")
+            } else {
+                k != "XDG_STATE_HOME"
+            }
     });
     Some(saved)
 }
