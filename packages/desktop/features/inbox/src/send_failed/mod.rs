@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
-use opencode_kit::wire_error::WireError;
+use opencode_kit::wire_error::{WireError, WireKind};
 use rune::TextEdit;
 use rune::task::Queue;
 use opencode_ui::prompt_history::Entry;
@@ -544,7 +544,8 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
             return true;
         }
         opencode_kernel::diag_eprintln!("opencode-rune: prompt send failed: {error}");
-        let why = if error.is_skill_load_error() {
+        let invalid = matches!(&error.kind, WireKind::Status { status: 400, tag: Some(tag), .. } if tag == "InvalidRequestError");
+        let why = if error.is_skill_load_error() || invalid {
             error.message().map(str::to_owned).unwrap_or_else(|| reason::words(error).to_owned())
         } else {
             reason::words(error).to_owned()

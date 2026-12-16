@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
 import { Database } from "@opencode/core/database/database"
 import { FSUtil } from "@opencode/util/fs-util"
+import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -40,6 +41,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
+      KV.node,
       FSUtil.node,
       Global.node,
       Permission.node,
@@ -215,6 +217,17 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
     expect(Exit.isFailure(yield* context.select(child.id).pipe(Effect.exit))).toBe(true)
+    const missing = yield* sessions.create({ location })
+    yield* (yield* KV.Service).remove("selection.session." + missing.id)
+    for (const session of [missing, lead]) {
+      const failure = yield* sessions
+        .prompt({ sessionID: session.id, text: "Follow up", resume: false })
+        .pipe(Effect.flip)
+      expect(failure).toMatchObject({
+        _tag: "Session.AttachmentError",
+        message: expect.stringContaining("Start a new chat"),
+      })
+    }
     const current = yield* sessions.create({ location })
     expect(yield* names(current.id)).toEqual(["question"])
     expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
@@ -282,6 +295,15 @@ running.live("changing access stops every active session in only that project", 
     expect((yield* execution.active).size).toBe(4)
     yield* projects.update({ projectID: atlas.id, selection: { folders: [], files: [] } })
     for (const session of [lead, child, parallel]) yield* execution.awaitIdle(session.id)
+    expect([...(yield* execution.active)]).toEqual([switched.id])
+    // Adding access invalidates the old model context too.
+    const fresh = yield* sessions.create({ location: { directory: root } })
+    const reviewer = yield* sessions.create({ parentID: fresh.id })
+    yield* start(fresh.id)
+    yield* start(reviewer.id)
+    yield* projects.update({ projectID: atlas.id, selection })
+    yield* execution.awaitIdle(fresh.id)
+    yield* execution.awaitIdle(reviewer.id)
     expect([...(yield* execution.active)]).toEqual([switched.id])
     yield* execution.interrupt(switched.id)
     yield* execution.awaitIdle(switched.id)
