@@ -56,5 +56,3 @@ export const accountModels = Effect.fn("AccountModels.list")(
   Effect.timeout("15 seconds"),
   Effect.catchTag("TimeoutError", () => Effect.fail(new Error("Model discovery timed out."))),
 )
-
-export const validateKey = (providerID: string, key: string) => accountModels(providerID, key).pipe(Effect.asVoid)

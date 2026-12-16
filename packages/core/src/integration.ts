@@ -4,7 +4,7 @@ import { Installation } from "./diligence/installation.js"
 import { HttpClient } from "effect/http"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { EffectFlock } from "@opencode/util/effect-flock"
-import { validateKey } from "./plugin/provider/account-model-discovery.js"
+import { accountModels } from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
 import { discover } from "./plugin/provider/cohere-north-discovery.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -108,6 +108,7 @@ export interface OAuthImplementation {
 export interface KeyImplementation {
   readonly integrationID: ID
   readonly method: KeyMethod
+  readonly hasChatModel?: (ids: ReadonlySet<string>, allowFree: boolean) => boolean
 }
 
 export interface ExternalImplementation {
@@ -174,6 +175,7 @@ type Entry = {
   ref: Types.DeepMutable<Ref>
   methods: Method[]
   implementations: Map<MethodID, OAuthImplementation>
+  hasChatModel?: KeyImplementation["hasChatModel"]
 }
 
 type Data = {
@@ -367,6 +369,7 @@ const layer = Layer.effect(
               if (index === -1 && options?.first) current.methods.unshift(implementation.method)
               else if (index === -1) current.methods.push(implementation.method)
               else current.methods[index] = implementation.method
+              if ("hasChatModel" in implementation) current.hasChatModel = implementation.hasChatModel
               if ("authorize" in implementation) {
                 current.implementations.set(implementation.method.id, implementation)
               }
@@ -419,7 +422,18 @@ const layer = Layer.effect(
                     models.length ? Effect.void : Effect.fail(new Error("No North models available for this login.")),
                   ),
                 )
-              : validateKey(input.integrationID, input.value.key)
+              : accountModels(input.integrationID, input.value.key).pipe(
+                  Effect.flatMap((ids) => {
+                    const entry = state.get().integrations.get(input.integrationID)
+                    const free = connection.allowFreeModels === true
+                    if (Installation.current()?.connection || entry?.hasChatModel?.(ids, free)) return Effect.void
+                    const hint =
+                      input.integrationID === "opencode" && !free
+                        ? "Check model access or select “Allow OpenCode free models”."
+                        : "Check model access or choose another connection."
+                    return Effect.fail(new Error("No usable chat models are available. " + hint))
+                  }),
+                )
           yield* authorize(check.pipe(Effect.provideService(HttpClient.HttpClient, http)))
         }
         // Serialize the marker check and atomic rename across sidecars sharing this installation.

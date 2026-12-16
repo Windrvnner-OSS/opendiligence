@@ -36,6 +36,8 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await launch("setup")
   await launch("repair")
   await install()
+  await launch("free-only")
+  await install()
   await launch("off")
   await install()
   await launch("opt-in")
@@ -49,5 +51,5 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await launch("anthropic")
   await install()
   await launch("chatgpt")
-  // Eight cold starts with a migrated SQLite file each, also on Windows CI.
+  // Nine cold starts with a migrated SQLite file each, also on Windows CI.
 }, 90000)

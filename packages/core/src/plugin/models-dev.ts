@@ -31,15 +31,38 @@ const BEDROCK_PROFILE_ONLY_IDS = [
   "writer.palmyra-x5-v1:0",
 ]
 
+const catalog = Effect.gen(function* () {
+  const modelsDev = yield* ModelsDev.Service
+  const flags = yield* Flag.Service
+  return Effect.suspend(() =>
+    modelsDev.get(flags.current().model_speeds.enabled, flags.current().model_promotions.enabled),
+  )
+})
+
+// Check the same prepared catalog the provider will register, before consuming a setup grant.
+// A speed cannot qualify on its own, since it also requires its base model.
+export const setupModels = Effect.gen(function* () {
+  const get = yield* catalog
+  const data = snapshots(yield* get)
+  return (provider: string, allowed: (model: Model.Info) => boolean, allowFree = false) =>
+    data
+      .find((item) => item.info.id === provider)
+      ?.models.some(
+        (model) =>
+          model.enabled &&
+          Model.isChat(model) &&
+          !model.experimental?.speed?.base &&
+          (allowFree || !Model.isFree(model)) &&
+          allowed(model),
+      ) ?? false
+})
+
 export const ModelsDevPlugin = define({
   id: "opencode.models.dev",
   effect: Effect.fn(function* (ctx) {
-    const modelsDev = yield* ModelsDev.Service
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
-    const get = Effect.suspend(() =>
-      modelsDev.get(flags.current().model_speeds.enabled, flags.current().model_promotions.enabled),
-    )
+    const get = yield* catalog
     // Filtering and definition indexes are shared across Locations. Only Model materialization
     // makes mutable copies, after provider configuration and access have been resolved.
     const loaded = { data: snapshots(yield* get) }
@@ -108,7 +131,7 @@ function snapshots(data: readonly ModelsDev.Snapshot[]) {
         (model) =>
           model.status !== "deprecated" &&
           // Non-chat models are kept for lookups; the Model service never offers them for sessions.
-          ((model.type ?? "chat") !== "chat" || Model.supportsText(model)) &&
+          (!Model.isChat(model) || Model.supportsText(model)) &&
           !(
             provider.info.id === Provider.ID.amazonBedrock &&
             BEDROCK_PROFILE_ONLY_IDS.includes(model.modelID ?? model.id)

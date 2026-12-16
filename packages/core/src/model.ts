@@ -297,7 +297,7 @@ const layer = Layer.effect(
         const other = new Map<Model.Type, Info[]>()
         byProvider.forEach((models) =>
           models.forEach((model, id) => {
-            if ((model.type ?? "chat") === "chat") return
+            if (isChat(model)) return
             models.delete(id)
             if (model.enabled && !Installation.desktop)
               other.set(model.type!, [...(other.get(model.type!) ?? []), model])
@@ -411,15 +411,16 @@ export const node = makeLocationNode({
 // these free models ahead of each new free launch instead of letting release order pick the default.
 const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
+export function isChat(model: Info) {
+  return (model.type ?? "chat") === "chat"
+}
+
 export function isFree(model: Info) {
   return model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0)
 }
 
 function preferFree(models: Info[]) {
-  const freeOnly = models.every(
-    (model) => model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0),
-  )
-  if (!freeOnly) return models
+  if (!models.every(isFree)) return models
   const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
   return [...picks, ...models.filter((model) => !picks.includes(model))]
 }

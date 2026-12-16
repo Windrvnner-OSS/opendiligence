@@ -3,6 +3,7 @@ import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
 import { expect } from "bun:test"
+import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Effect } from "effect"
@@ -35,6 +36,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const sent: Request[] = []
+let entitlement: string[] | undefined
 let restoring = false
 let onReply: (() => Promise<void>) | undefined
 const base = "https://north.example/deployment"
@@ -81,8 +83,11 @@ const it = testEffect(
             return Response.json({
               id: req.headers.get("authorization") === "Bearer other-token" ? "other" : "original",
             })
+          if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
           if (req.url === list && scenario === "chatgpt")
-            return Response.json({ models: [{ slug: "gpt-5.5", visibility: "list", supported_in_api: true }] })
+            return Response.json({
+              models: entitlement?.map((slug) => ({ slug, visibility: "list", supported_in_api: true })),
+            })
           if (req.url === list && restoring) return Response.json({ data: [{ id: "gpt-5.4" }] })
           if (req.url === list) return Response.json({ data: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }] })
           if (req.url === zen)
@@ -163,22 +168,55 @@ it.live("sidecar connection: " + scenario, () =>
           ),
         )
     if (scenario === "chatgpt") {
-      const value = Credential.OAuth.make({
-        type: "oauth",
-        methodID: Integration.MethodID.make("chatgpt-token-sharing"),
-        access: "synthetic-token",
-        refresh: "synthetic-refresh",
-        expires: Date.now() + 3600000,
-        metadata: {
-          clientID: "oaiapp_issued",
-          subject: "user-1",
-          accountID: "workspace-1",
-          scopes: ["chatgpt.tokens.use.direct"],
+      const methodID = Integration.MethodID.make("chatgpt-token-sharing")
+      const clientID = "oaiapp_issued"
+      const keys = yield* Effect.promise(() => generateKeyPair("RS256"))
+      // This fixture runs in its own process. The browser callback uses fetch outside the HTTP layer.
+      let nonce: string
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL) => {
+          const target = input instanceof Request ? input.url : String(input)
+          if (target === "https://auth.openai.com/.well-known/jwks.json")
+            return Response.json({ keys: [{ ...(await exportJWK(keys.publicKey)), kid: "fixture", alg: "RS256" }] })
+          if (target !== "https://auth.openai.com/api/accounts/oauth/token") throw new Error("Unexpected request")
+          const token = await new SignJWT({ sub: "user-1", nonce, chatgpt_account_id: "workspace-1" })
+            .setProtectedHeader({ alg: "RS256", kid: "fixture" })
+            .setIssuer("https://auth.openai.com")
+            .setAudience(clientID)
+            .setIssuedAt()
+            .setExpirationTime("1h")
+            .sign(keys.privateKey)
+          return Response.json({
+            token_type: "bearer",
+            access_token: "synthetic-" + sent.length,
+            refresh_token: "synthetic-refresh",
+            expires_in: 3600,
+            scope: "chatgpt.tokens.use.direct",
+            id_token: token,
+          })
         },
-      })
-      const saved = Installation.prepare(openai, value)
-      Installation.lock(saved)
-      yield* credentials.create({ id: saved.credentialID, integrationID: openai, value })
+        { preconnect: () => {} },
+      )
+      for (const ids of [[], ["unsupported"], ["gpt-5.5"]]) {
+        entitlement = ids
+        const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID })
+        const params = new URL(attempt.url).searchParams
+        nonce = params.get("nonce")!
+        const callback = new URL(params.get("redirect_uri")!)
+        callback.searchParams.set("state", params.get("state")!)
+        callback.searchParams.set("code", "fixture")
+        callback.searchParams.set("client_id", clientID)
+        const target = { integrationID: openai, attemptID: attempt.attemptID }
+        yield* integrations.oauth.complete({ ...target, code: callback.href })
+        const result = yield* eventually(integrations.oauth.status(target), (value) => value.status !== "pending")
+        if (ids.includes("gpt-5.5")) expect(result.status).toBe("complete")
+        else {
+          expect(result).toMatchObject({ status: "failed", message: expect.stringContaining("No usable chat models") })
+          expect(Installation.current()?.state).toBe("setup")
+          expect(yield* credentials.all()).toHaveLength(0)
+        }
+      }
+      const saved = Installation.current()!.connection!
       const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
       const resolved = yield* resolver.resolveModel(choice)
       yield* record(choice, "x".repeat(2 ** 20))
@@ -194,7 +232,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(altered._tag).toBe("Failure")
       expect(sent.filter((r) => r.method === "POST")).toHaveLength(1)
       yield* credentials.remove(saved.credentialID)
-      const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID: value.methodID })
+      const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID })
       yield* integrations.oauth.cancel({ integrationID: openai, attemptID: attempt.attemptID })
       const params = new URL(attempt.url).searchParams
       expect(params.get("client_id")).toBe("oaiapp_issued")
@@ -209,6 +247,25 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([
         "https://api.anthropic.com/v1/messages?beta=true",
       ])
+      return
+    }
+    if (scenario === "free-only") {
+      for (const ids of [[free], ["gemini-3.1-pro"], ["unknown-model"], ["gemini-embedding-001"], []]) {
+        entitlement = ids
+        const result = yield* connect("opencode").pipe(Effect.result)
+        expect(result._tag).toBe("Failure")
+        if (result._tag === "Failure") expect(result.failure.message).toMatch(/no .*models?/i)
+        expect(Installation.current()?.state).toBe("setup")
+        expect(yield* credentials.all()).toHaveLength(0)
+        expect(yield* models.available()).toHaveLength(0)
+      }
+      entitlement = [free]
+      yield* connect("opencode", "fixture-key", { allowFreeModels: true })
+      const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(choice.id).toBe(Model.ID.make(free))
+      expect(yield* resolver.fallback()).toBeUndefined()
+      yield* record(choice)
+      expect(sent.at(-1)?.method).toBe("POST")
       return
     }
     if (scenario === "off" || scenario === "opt-in") {

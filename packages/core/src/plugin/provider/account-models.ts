@@ -1,6 +1,9 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
 import { HttpClient } from "effect/http"
+import { Installation } from "../../diligence/installation.js"
+import { Integration } from "../../integration.js"
+import { setupModels } from "../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
 import { accountModels, keyBases } from "./account-model-discovery.js"
@@ -12,7 +15,17 @@ export const AccountModelsPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
+    const usable = Installation.desktop ? yield* setupModels : undefined
+    const integrations = yield* Integration.Service
     for (const integrationID of Object.keys(keyBases)) {
+      if (usable)
+        yield* integrations.transform((editor) =>
+          editor.method.update({
+            integrationID: Integration.ID.make(integrationID),
+            method: { type: "key" },
+            hasChatModel: (ids, free) => usable(integrationID, (model) => ids.has(model.id), free),
+          }),
+        )
       const active = ctx.integration.connection.active(integrationID)
       const listed = yield* ProviderRefresh.start({
         integrationID,

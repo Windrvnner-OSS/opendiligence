@@ -8,7 +8,7 @@ import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { AccountModelsPlugin } from "@opencode/core/plugin/provider/account-models"
-import { accountModels, validateKey } from "@opencode/core/plugin/provider/account-model-discovery"
+import { accountModels } from "@opencode/core/plugin/provider/account-model-discovery"
 import { SharedCache } from "@opencode/core/shared-cache"
 import { Provider } from "@opencode/core/provider"
 import { drain } from "../lib/clock"
@@ -118,7 +118,7 @@ it.effect("setup rejects invalid credentials, redirects, malformed or empty list
           ),
         ),
       )
-      const error = yield* validateKey("openai", "synthetic").pipe(
+      const error = yield* accountModels("openai", "synthetic").pipe(
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.flip,
       )
