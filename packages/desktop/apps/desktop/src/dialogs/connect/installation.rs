@@ -8,7 +8,8 @@ use opencode_ui::widgets::button;
 use rune::{El, Tx};
 use rune_kit::ButtonVariant;
 
-use crate::{App, servers::runtime, view::server_unavailable};
+use super::ConnectHost;
+use crate::{App, launch, servers::runtime, view::server_unavailable};
 
 pub(super) fn connection(s: &App) -> Option<(&Integration, &InstallationState)> {
     if !runtime::is_local_sidecar(runtime::active(s)) {
@@ -42,7 +43,7 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
             t!("session.error.signedOut.signIn"),
             Some(i.id.clone()),
         ),
-        _ if crate::dirs::installation_id().is_some() && s.integrations(None).is_none() && runtime::is_local_sidecar(runtime::active(s)) => (
+        _ if crate::dirs::installation_id().is_some() && s.integrations(None).is_none() && runtime::active(s).is_sidecar() => (
             "Checking your connection",
             "Waiting for the local service. Retry if the connection does not load.".to_owned(),
             t!("common.retry"),
@@ -56,9 +57,12 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
         ),
     };
     let action = button(action, ButtonVariant::Neutral)
+        .disabled(launch::waiting(s) || launch::checking(s))
         .on_press(move |s: &mut App, tx: &mut Tx| match connection(s) {
             Some(_) => s.open_connect(provider.as_deref(), true, tx),
-            None => s.sync_catalogs(None),
+            None if launch::offline(s) => launch::retry(s, tx),
+            None if s.server_connected() && runtime::is_local_sidecar(runtime::active(s)) => s.sync_catalogs(None),
+            None => {}
         }).build(&kit(p)).key("installation-action");
     let heading = server_unavailable::heading(p, title.to_owned(), description);
     server_unavailable::frame("installation", vec![heading])

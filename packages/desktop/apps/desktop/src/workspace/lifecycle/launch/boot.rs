@@ -185,8 +185,8 @@ pub fn apply_app_icon() {
 /// immediately when `on_ready` won't run, such as `--live --snap`).
 pub fn initial_server() -> Server {
     if crate::dirs::installation_id().is_some() {
-        // Only the installed service can replace this placeholder.
-        return Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+        // Even early catalog and plugin reads must not target a service on the default port.
+        return Server::anonymous("");
     }
     let explicit = crate::arg("--server");
     // This connection is also cloned by restore, prefetch and reconnect. Negotiating media
