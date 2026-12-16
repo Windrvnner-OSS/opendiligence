@@ -1,9 +1,8 @@
 name: check-test
 
 # Pull requests run the fast tier: the affected unit tests on Linux. The full tier — unit tests on Windows and the
-# compiled builds on both OSes — runs on pushes to dev and on nightly and manual runs. A stable release also
-# runs it through release.yml's gate, with unit tests on Linux only. A manual dispatch with `packages` set runs only
-# those workspace packages' unit tests on Linux.
+# compiled builds on both OSes — runs on pushes to dev and on full manual runs.
+# A manual dispatch with `packages` set runs only those packages’ unit tests on Linux.
 on:
   push:
     branches:
@@ -50,9 +49,9 @@ jobs:
       fail-fast: false
       matrix:
         # Pull requests, the release gate, and package-scoped dispatches run Linux only; Windows runs the same tests
-        # on pushes and full nightly/manual runs. The release gate skips Windows while Bun crashes in the file watcher
+        # on pushes and full manual runs. The release gate skips Windows while Bun crashes in the file watcher
         # on Windows runners in about one run in five.
-        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -165,7 +164,7 @@ jobs:
   build-web:
     name: build web
     if: ${{ !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
@@ -227,9 +226,9 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: blacksmith-4vcpu-ubuntu-2404
+            host: ubuntu-24.04
           - name: windows
-            host: blacksmith-4vcpu-windows-2025
+            host: windows-2025
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
