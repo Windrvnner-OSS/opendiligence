@@ -6,7 +6,7 @@ import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
 import { Context, Effect } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
@@ -22,6 +22,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
+import { OpenAISubscriptionModels } from "@opencode/core/plugin/provider/openai-subscription-models"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
@@ -990,6 +991,43 @@ describe("ChatGPTPlugin", () => {
           .map((model) => model.id)
           .sort(),
       ).toEqual([Model.ID.make("gpt-6-sol"), Model.ID.make("gpt-7")])
+    }),
+  )
+
+  it.effect("shares discovery for a bound grant only until its access token changes", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const plugin = yield* Plugin.Service
+      const host = yield* PluginHost.make(plugin, ChatGPTPlugin.id)
+      const value = Credential.OAuth.make({
+        type: "oauth",
+        methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+        access: "first",
+        refresh: "refresh",
+        expires: Date.now() + 3_600_000,
+        metadata: { clientID: "oaiapp_issued", subject: "user-1", accountID: "workspace-1" },
+      })
+      const saved = yield* credentials.create({ integrationID: Integration.ID.make("openai"), value })
+      let calls = 0
+      const http = HttpClient.make((request) => {
+        const slug = ++calls === 1 ? "gpt-5.5" : "gpt-5.4"
+        const models = [{ slug, visibility: "list", supported_in_api: true }]
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ models })))
+      })
+      const account = yield* OpenAISubscriptionModels.live(host, {
+        methods: new Set([value.methodID]),
+        request: () => HttpClientRequest.get("https://api.openai.com/v1/models"),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http))
+      yield* drain
+      yield* account.refresh
+      yield* drain
+      expect(account.current).toEqual({ "gpt-5.5": [] })
+      expect(calls).toBe(1)
+      yield* credentials.update(saved.id, { value: Credential.OAuth.make({ ...value, access: "renewed" }) })
+      yield* account.refresh
+      yield* drain
+      expect(account.current).toEqual({ "gpt-5.4": [] })
+      expect(calls).toBe(2)
     }),
   )
 

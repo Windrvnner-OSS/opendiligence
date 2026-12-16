@@ -89,7 +89,35 @@ export const live = Effect.fnUntraced(function* (
   const cache = yield* SharedCache.Service
   const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-  return yield* ProviderRefresh.start({
+  const list = (credential: Credential.OAuth, options: ProviderRefresh.Options, connection?: string) => {
+    // A bound grant is checked before it has a stored connection. Share only that grant's result with activation.
+    const key = credential.metadata?.subject ? SharedCache.fingerprint(credential.access) : connection
+    return cache
+      .get({
+        key: `openai-subscription-models:${credential.methodID}:${key}`,
+        ...options,
+        // Never reuse a previous entitlement list after a failed refresh for a bound grant.
+        keep: () => !credential.metadata?.subject,
+        load: http
+          .execute(input.request(credential).pipe(HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app))))
+          .pipe(
+            Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Listed)),
+            Effect.flatMap((body) => {
+              const models = body.models.filter((model) => model.visibility === "list" && model.supported_in_api)
+              if (models.length === 0) return Effect.fail(new Error("The account lists no models"))
+              return Effect.succeed(
+                Object.fromEntries(
+                  models.map((model) => [model.slug, (model.service_tiers ?? []).map((tier) => tier.id).toSorted()]),
+                ),
+              )
+            }),
+            Effect.timeout("15 seconds"),
+          ),
+      })
+      .pipe(Effect.orElseSucceed(() => undefined))
+  }
+  const state = yield* ProviderRefresh.start({
     integrationID: "openai",
     initial: undefined as Readonly<Record<string, readonly string[]>> | undefined,
     active: ctx.integration.connection.active("openai"),
@@ -101,32 +129,12 @@ export const live = Effect.fnUntraced(function* (
         return { connection: stored.connection, value: undefined, poll: false }
       const { connection, credential } = yield* activeCredential(ctx, "openai")
       if (!connection || credential?.type !== "oauth") return { connection, value: undefined }
-      const value = yield* cache
-        .get({
-          key: `openai-subscription-models:${credential.methodID}:${IntegrationConnection.key(connection)}`,
-          ...options,
-          // Never reuse a previous entitlement list after a failed refresh for a bound grant.
-          keep: () => !credential.metadata?.subject,
-          load: http
-            .execute(input.request(credential).pipe(HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app))))
-            .pipe(
-              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-              Effect.flatMap(HttpClientResponse.schemaBodyJson(Listed)),
-              Effect.flatMap((body) => {
-                const models = body.models.filter((model) => model.visibility === "list" && model.supported_in_api)
-                if (models.length === 0) return Effect.fail(new Error("The account lists no models"))
-                return Effect.succeed(
-                  Object.fromEntries(
-                    models.map((model) => [model.slug, (model.service_tiers ?? []).map((tier) => tier.id).toSorted()]),
-                  ),
-                )
-              }),
-              Effect.timeout("15 seconds"),
-            ),
-        })
-        .pipe(Effect.orElseSucceed(() => undefined))
+      const value = yield* list(credential, options, IntegrationConnection.key(connection))
       return { connection, value }
     }),
+  })
+  return Object.assign(state, {
+    preflight: (credential: Credential.OAuth) => list(credential, { force: true }),
   })
 })
 

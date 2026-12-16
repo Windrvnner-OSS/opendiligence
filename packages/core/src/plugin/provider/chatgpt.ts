@@ -15,6 +15,7 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
+import { setupModels } from "../models-dev.js"
 import { configuredSettings } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
@@ -31,6 +32,7 @@ const tokenSharingScope = "chatgpt.tokens.use.direct"
 const providerID = Provider.ID.openai
 const integrationID = Integration.ID.make("openai")
 const methodID = Integration.MethodID.make("chatgpt-token-sharing")
+const pro = Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))
 const modelCacheKey = (clientID: string) => `models:${clientID}`
 // Clients whose refresh token OpenAI rejected. Signing in while the active connection is one of these reconnects it.
 const expiredKey = "chatgpt-expired-clients"
@@ -114,7 +116,12 @@ const decodeMetadata = Schema.decodeUnknownOption(
   }),
 )
 
-const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
+const signIn = (
+  app: App.Info,
+  active: () => Credential.OAuth | undefined,
+  storage: Context["storage"],
+  check: (credential: Credential.OAuth) => Effect.Effect<void, Error>,
+) =>
   ({
     integrationID,
     method: {
@@ -217,11 +224,13 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
                   )
                 if (installed && (identity.subject !== installed[1] || identity.accountID !== installed[2]))
                   return yield* Effect.fail(new Error("Reconnect the original ChatGPT account and workspace."))
-                return yield* boundCredential(tokens, {
+                const grant = yield* boundCredential(tokens, {
                   clientID,
                   subject: identity.subject,
                   accountID: identity.accountID,
                 })
+                if (installation?.state === "setup") yield* check(grant)
+                return grant
               }
               const stale = yield* expiredClients(storage)
               if (stale.includes(clientID))
@@ -273,8 +282,22 @@ export const ChatGPTPlugin = define({
       return !Equal.equals(previous, source)
     })
 
+    const usable = Installation.desktop ? yield* setupModels : undefined
+    const check = Effect.fnUntraced(function* (grant: Credential.OAuth) {
+      if (!usable) return
+      const listed = yield* account.preflight(grant)
+      if (
+        !listed ||
+        !usable(providerID, (model) => OpenAISubscriptionModels.allowed(listed, model) && !pro(model.body?.reasoning))
+      )
+        return yield* Effect.fail(
+          new Error(
+            "No usable chat models could be verified for this ChatGPT account. Check model access and try again.",
+          ),
+        )
+    })
     yield* ctx.integration.transform((editor) => {
-      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))
+      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage, check))
     })
     yield* Effect.forEach(
       Installation.desktop ? [] : yield* credentials.list(Integration.ID.make("openai")),
@@ -366,7 +389,7 @@ export const ChatGPTPlugin = define({
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
           // Token sharing does not support native /responses/compact.
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }
-          if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
+          if (pro(draft.body?.reasoning)) {
             draft.enabled = false
             return
           }
