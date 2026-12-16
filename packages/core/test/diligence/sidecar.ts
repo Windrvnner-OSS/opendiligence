@@ -83,6 +83,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const write = (file: string, text: string) => Effect.promise(() => Bun.write(path.join(root, file), text))
     yield* write("VDR/claim.txt", "Atlas unique phrase")
     yield* write("Private.txt", "Excluded")
+    yield* write("Log.txt", "Original file")
     yield* write("AGENTS.md", "Room instruction")
     yield* write("VDR/denied.txt", "Denied")
     yield* Effect.promise(() => fs.symlink(root, path.join(root, "VDR/outside"), "junction"))
@@ -106,7 +107,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         })
         .pipe(Effect.result)
     expect((yield* prompt(empty.id, "Private.txt"))._tag).toBe("Failure")
-    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: ["Log.txt"] } })
     const lead = yield* sessions.create({ location })
     // Rune file_source stores the viewer path in source.subject, not the display label.
     const quote = (sessionID: Session.ID, subject: string, icon = "file") =>
@@ -197,8 +198,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       sessionID: lead.id,
       permissions: [{ action: "read", resource: "*", effect: "ask" }],
     })
-    const pending = Effect.gen(function* () {
-      const fiber = yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.forkScoped)
+    const pending = Effect.fnUntraced(function* (path: string) {
+      const fiber = yield* call("read", { path }).pipe(Effect.forkScoped)
       while (true) {
         const [request] = yield* permissions.list()
         if (request) return { fiber, requestID: request.id }
@@ -206,10 +207,15 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       }
     })
     // Rune Auto Accept uses the same one-time reply as a manual approval.
-    const approved = yield* pending
+    const approved = yield* pending("VDR/claim.txt")
     yield* permissions.reply({ requestID: approved.requestID, reply: "once" })
     expect(JSON.stringify((yield* Fiber.join(approved.fiber)).content)).toContain("Atlas unique phrase")
-    const revoked = yield* pending
+    const replaced = yield* pending("Log.txt")
+    yield* Effect.promise(() => fs.unlink(path.join(root, "Log.txt")))
+    yield* write("Log.txt/Excluded.txt", "Outside the file grant")
+    yield* permissions.reply({ requestID: replaced.requestID, reply: "once" })
+    expect(Exit.isFailure(yield* Fiber.await(replaced.fiber))).toBe(true)
+    const revoked = yield* pending("VDR/claim.txt")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
     expect(Exit.isFailure(yield* Fiber.await(revoked.fiber))).toBe(true)

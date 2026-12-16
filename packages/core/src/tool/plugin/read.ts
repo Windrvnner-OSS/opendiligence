@@ -74,15 +74,18 @@ export const Plugin = {
                 const scope = yield* scoped(context.sessionID)
                 const absolute = path.resolve(scope.root, input.path)
                 const root = absolute === scope.root
-                if (!root)
-                  yield* Effect.tryPromise({
-                    try: () => Diligence.resolveRead(scope, absolute),
-                    catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
-                  })
+                const validate = root
+                  ? Effect.void
+                  : Effect.tryPromise({
+                      try: () => Diligence.resolveRead(scope, absolute),
+                      catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
+                    })
+                yield* validate
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 yield* scoped(context.sessionID)
+                yield* validate
                 const output = root
                   ? ReadToolFileSystem.list(
                       (yield* Effect.promise(() => Diligence.targets(scope, "."))).map((item) => ({
