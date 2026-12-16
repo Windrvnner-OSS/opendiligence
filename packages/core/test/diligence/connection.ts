@@ -35,6 +35,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const sent: Request[] = []
+let restoring = false
 let onReply: (() => Promise<void>) | undefined
 const base = "https://north.example/deployment"
 const list = "https://api.openai.com/v1/models"
@@ -73,6 +74,7 @@ const it = testEffect(
           if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
           if (req.url === list && scenario === "chatgpt")
             return Response.json({ models: [{ slug: "gpt-5.5", visibility: "list", supported_in_api: true }] })
+          if (req.url === list && restoring) return Response.json({ data: [{ id: "gpt-5.4" }] })
           if (req.url === list) return Response.json({ data: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }] })
           if (req.url === zen)
             return Response.json({ data: [{ id: free }, { id: "gpt-5.4" }, { id: "mistral-large-4" }] })
@@ -345,12 +347,16 @@ it.live("sidecar connection: " + scenario, () =>
     yield* integrations.connection.remove(saved.credentialID)
     expect((yield* send(resolved).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* integrations.get(openai))?.metadata?.installation).toMatchObject({ state: "unavailable" })
+    yield* eventually(models.available(), (xs) => !xs.length)
+    restoring = true
     yield* connect("openai")
-    yield* eventually(models.available(), (xs) => xs.length > 0)
+    const restored = yield* eventually(models.available(), (xs) => xs.length > 0)
+    expect(restored.map((model) => model.id)).toEqual([Model.ID.make("gpt-5.4")])
+    const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())
     expect(locked).not.toContain("fixture-key")
     yield* Effect.promise(() => Bun.write(file, "{}"))
-    expect((yield* send(resolved).pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* send(current).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
     yield* Effect.promise(() => Bun.write(file, locked))
     const posts = sent.filter((r) => r.method === "POST")

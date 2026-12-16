@@ -427,6 +427,7 @@ const layer = Layer.effect(
             : input.value
         const previous = yield* credentials.get(id)
         if (previous) {
+          Installation.resetLogin()
           const active = (yield* credentials.list(input.integrationID)).at(-1)
           yield* credentials.update(id, { value })
           if (active?.id !== id) yield* credentials.activate(id)
@@ -947,7 +948,7 @@ const layer = Layer.effect(
           if (Installation.desktop) {
             if (!credential || !Installation.matches(credential.integrationID, credentialID, credential.value)) return
             yield* credentials.remove(credentialID)
-            Installation.signOut()
+            Installation.resetLogin()
           }
           const revoke =
             credential && value?.type === "oauth"

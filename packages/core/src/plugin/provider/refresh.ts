@@ -2,6 +2,7 @@ export * as ProviderRefresh from "./refresh.js"
 
 import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Scope, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { Installation } from "../../diligence/installation.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -128,7 +129,16 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       )
       .pipe(Effect.uninterruptible)
   const refresh = load({}).pipe(Effect.flatMap(apply))
-  yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
+  const onChange = Installation.desktop
+    ? Effect.gen(function* () {
+        if (state.current !== input.initial) {
+          state.current = input.initial
+          yield* input.reload
+        }
+        yield* load({ force: true }).pipe(Effect.flatMap(apply))
+      })
+    : switched(load, apply)
+  yield* onSwitch(input.integrationID, FiberHandle.run(loading, onChange))
   yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
   return {
     get current() {

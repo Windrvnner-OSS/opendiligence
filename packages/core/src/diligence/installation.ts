@@ -54,7 +54,7 @@ function read() {
 // Keep pending requests from a previous login cancelled even after a successful restoration.
 let login = new AbortController()
 export const loginSignal = () => login.signal
-export function signOut() {
+export function resetLogin() {
   login.abort()
   login = new AbortController()
 }
