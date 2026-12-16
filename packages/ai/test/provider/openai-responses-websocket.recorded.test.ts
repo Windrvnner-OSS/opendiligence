@@ -15,7 +15,6 @@ import { decodeJson } from "../../src/protocols/shared.js"
 import { weatherRuntimeTool, weatherTool } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
-import { session, through } from "../lib/websocket.js"
 
 const model = openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-5.5")
 const recorded = recordedTests({
@@ -72,10 +71,10 @@ const makeChannel = Effect.gen(function* () {
         if (create.mode === "full") checkpoint = undefined
         pending = undefined
         sent.push(decodeJson(create.message))
-        yield* current.send(create.message)
+        yield* current.sendText(create.message)
         const decoder = new TextDecoder()
         return {
-          frames: current.receive.pipe(
+          frames: current.messages.pipe(
             Stream.map((message) => WebSocketTransport.messageText(message, decoder)),
             Stream.mapEffect((frame) => exchange.driver.observe(create, frame)),
             Stream.tap((observation) =>
@@ -124,9 +123,7 @@ describe("OpenAI Responses WebSocket recorded", () => {
         maxTokens: 50,
         cache: "none",
       })
-      const first = yield* generateResponse(request, { webSocket: session }).pipe(
-        Effect.provideContext(through(channel.executor)),
-      )
+      const first = yield* generateResponse(request, { webSocket: channel.executor })
       const call = first.toolCalls[0]
       if (!call) yield* Effect.die("Expected get_weather tool call")
       const result = yield* ToolRuntime.dispatch([weatherRuntimeTool], call)
@@ -139,8 +136,8 @@ describe("OpenAI Responses WebSocket recorded", () => {
             Message.tool({ id: call.id, name: call.name, result: result.result }),
           ],
         },
-        { webSocket: session },
-      ).pipe(Effect.provideContext(through(channel.executor)))
+        { webSocket: channel.executor },
+      )
 
       expect(second.text).toBe("Paris is sunny.")
       expect(channel.opens()).toBe(1)
@@ -164,14 +161,12 @@ describe("OpenAI Responses WebSocket recorded", () => {
         maxTokens: 30,
         cache: "none",
       })
-      const first = yield* generateResponse(request, { webSocket: session }).pipe(
-        Effect.provideContext(through(channel.executor)),
-      )
+      const first = yield* generateResponse(request, { webSocket: channel.executor })
       yield* channel.reconnect()
       const second = yield* generateResponse(
         { ...request, messages: [...request.messages, first.message, Message.user("Reply exactly: Beta.")] },
-        { webSocket: session },
-      ).pipe(Effect.provideContext(through(channel.executor)))
+        { webSocket: channel.executor },
+      )
 
       expect(first.text).toBe("Alpha.")
       expect(second.text).toBe("Beta.")
@@ -196,23 +191,17 @@ describe("OpenAI Responses WebSocket recorded", () => {
         maxTokens: 30,
         cache: "none",
       })
-      const first = yield* generateResponse(request, { webSocket: session }).pipe(
-        Effect.provideContext(through(channel.executor)),
-      )
+      const first = yield* generateResponse(request, { webSocket: channel.executor })
       const continuation = {
         ...request,
         messages: [...request.messages, first.message, Message.user("Reply exactly: Recovered.")],
       }
       yield* channel.reconnect(true)
-      const rejected = yield* ai
-        .generate(continuation, { webSocket: session })
-        .pipe(Effect.provideContext(through(channel.executor)), Effect.flip)
-      const recovered = yield* generateResponse(continuation, { webSocket: session }).pipe(
-        Effect.provideContext(through(channel.executor)),
-      )
+      const rejected = yield* ai.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
+      const recovered = yield* generateResponse(continuation, { webSocket: channel.executor })
 
       expect(rejected).toMatchObject({
-        reason: { _tag: "Network", delivery: "rejected", recovery: "retry-full" },
+        reason: { _tag: "Transport", delivery: "rejected", recovery: "retry-full" },
       })
       expect(recovered.text).toBe("Recovered.")
       expect(channel.opens()).toBe(2)

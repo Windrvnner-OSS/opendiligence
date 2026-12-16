@@ -1,7 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import type { ScrollBoxRenderable } from "@opentui/core"
-import { useKeyboard } from "@opentui/solid"
-import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import "../component/spinner-renderable"
 import { Show, createMemo, createSignal, indexArray } from "solid-js"
 import { SPINNER_FRAMES } from "../component/spinner-frames"

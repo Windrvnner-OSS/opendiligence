@@ -11,8 +11,9 @@ import {
   type RGBA,
   type StyledText,
 } from "@opentui/core"
-import { DiagramLayoutError, MermaidSyntaxError } from "./diagnostics.js"
+import { MermaidSyntaxError } from "./diagnostics.js"
 import type { OpenCodeDiagramPalette } from "./palette.js"
+import { DiagramCanvasSizeError } from "./core/canvas.js"
 import { detectMermaidDiagram } from "./detect.js"
 import { drawFlowchartDiagramGrid } from "./flowchart/drawing.js"
 import { parseMermaidFlowchartDiagram } from "./flowchart/parser.js"
@@ -144,7 +145,7 @@ function relayoutDiagram(
   try {
     return prepareDiagram(current.kind, current.source, options, layoutMaxWidth)
   } catch (error) {
-    if (error instanceof DiagramLayoutError) return undefined
+    if (error instanceof DiagramCanvasSizeError) return undefined
     throw error
   }
 }
@@ -358,11 +359,11 @@ export function createMermaidCodeBlockRenderer(
           if (!prepared.height) return undefined
           return create(prepared)
         } catch (error) {
-          if (error instanceof MermaidSyntaxError || error instanceof DiagramLayoutError) return undefined
+          if (error instanceof MermaidSyntaxError || error instanceof DiagramCanvasSizeError) return undefined
           throw error
         }
       }
-      if (error instanceof DiagramLayoutError) return undefined
+      if (error instanceof DiagramCanvasSizeError) return undefined
       throw error
     }
   }

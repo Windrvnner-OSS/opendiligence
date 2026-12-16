@@ -13,17 +13,13 @@ export type { CloudflareWorkersAIImageOptions } from "../protocols/cloudflare-wo
 
 const auth = Provider.apiKey(CloudflareShared.workersAIAuthEnvVars)
 
-/**
- * Workers AI on `accountId`: chat on the OpenAI-compatible `/ai/v1`, images and decisions on the Run API. `gatewayId`
- * is a connection setting shared with Cloudflare AI Gateway; Workers AI doesn't use it, and it never reaches a request.
- */
+/** Workers AI on `accountId`: chat on the OpenAI-compatible `/ai/v1`, images and decisions on the Run API. */
 export const cloudflareWorkersAI = ({
   accountId,
   baseURL,
-  gatewayId: _,
   ...settings
 }: Provider.Settings<OpenAINativeOptionsInput> &
-  AtLeastOne<{ readonly accountId: string; readonly baseURL: string }> & { readonly gatewayId?: string }) => {
+  AtLeastOne<{ readonly accountId: string; readonly baseURL: string }>) => {
   const location = { accountId, baseURL }
   const run = CloudflareShared.runBaseURL(location, ID, "CloudflareWorkersAI")
   return Provider.make({

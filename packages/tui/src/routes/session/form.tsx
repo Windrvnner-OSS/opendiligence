@@ -1,7 +1,6 @@
 import { createStore, unwrap } from "solid-js/store"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
-import { usePaste, useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "../../util/terminal-dimensions"
+import { usePaste, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import {
   decodePasteBytes,
   stripAnsiSequences,

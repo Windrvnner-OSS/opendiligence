@@ -460,8 +460,8 @@ const invalid = ProviderShared.invalidRequest
 // =============================================================================
 // Anthropic accepts at most 4 explicit cache_control breakpoints per request,
 // across `tools`, `system`, and `messages`. Beyond the cap the API returns a
-// 400 — so the lowering layer counts emitted markers and drops (with a warning)
-// any that exceed it.
+// 400 — so the lowering layer counts emitted markers and silently drops any
+// that exceed it.
 const ANTHROPIC_BREAKPOINT_CAP = 4
 
 const cacheControl = (breakpoints: Cache.Breakpoints, cache: CacheHint | undefined) => {
@@ -517,12 +517,11 @@ const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
 
 const scrubToolCallID = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_")
 
-const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): AnthropicToolUseBlock => ({
+const lowerToolCall = (part: ToolCallPart): AnthropicToolUseBlock => ({
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
   input: part.input,
-  cache_control: cacheControl(breakpoints, part.cache),
 })
 
 const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock => ({
@@ -632,11 +631,11 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
       data: Buffer.from(media.base64, "base64").toString("utf8"),
     })
 
-  if (media.mediaType === "application/pdf")
+  if (media.mime === "application/pdf")
     return document({ type: "base64", media_type: "application/pdf", data: media.base64 })
-  if (!media.mediaType.startsWith("image/"))
+  if (!media.mime.startsWith("image/"))
     return yield* invalid(`Anthropic Messages does not support media type ${part.media.mediaType}`)
-  return image({ type: "base64", media_type: media.mediaType, data: media.base64 })
+  return image({ type: "base64", media_type: media.mime, data: media.base64 })
 })
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
@@ -662,7 +661,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
   if (signature === "") return false
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
-  const baseURL = (request.model.api.baseURL ?? "").toLowerCase()
+  const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
   if (
     provider === "kimi-for-coding" ||
     provider === "moonshotai" ||
@@ -848,7 +847,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part, breakpoints))
+          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part))
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted) {
@@ -886,7 +885,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 })
 
 // The model-ID checks below are fallbacks for models that leave `capabilities.reasoning.updates`,
-// `capabilities.systemUpdates` and `capabilities.reasoning.blockBinding` unset.
+// `capabilities.systemUpdates` and `compatibility.supportsThinkingBlockBinding` unset.
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
@@ -1487,14 +1486,11 @@ const step = (state: ParserState, event: AnthropicEvent) => {
  * and the streaming-event state machine shared by Anthropic-compatible and
  * Vertex-hosted Messages routes.
  */
-export const nativeKeys = Object.keys(Options.fields)
-
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
     from: fromRequest,
   },
-  nativeKeys,
   stream: {
     event: Protocol.jsonEvent(AnthropicEvent),
     initial: (request) => ({
@@ -1572,8 +1568,6 @@ function requiredBetaHeaders(
 const path = (input: EndpointInput<AnthropicMessagesBody>) =>
   input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
 
-const VERSION_HEADER = () => ({ "anthropic-version": "2023-06-01" })
-
 /** The Anthropic Messages API, which any host binds with its own base URL and auth. */
 export const api = Api.http({
   name: "messages",
@@ -1581,25 +1575,8 @@ export const api = Api.http({
   protocol,
   path,
   transport: transport<AnthropicMessagesBody>(),
-  headers: VERSION_HEADER,
-  capabilities: { cache: { explicit: true } },
+  headers: () => ({ "anthropic-version": "2023-06-01" }),
+  cachePolicy: "auto",
 })
-
-/** Anthropic Messages over plain HTTP+SSE (without Anthropic's beta-header transport), for compatible hosts. */
-export const compatibleApi = <Body = AnthropicMessagesBody, Event = AnthropicEvent, State = ParserState>(
-  options: {
-    readonly protocol?: Protocol<Body, string, Event, State>
-    readonly headers?: (() => Record<string, string>) | undefined
-  } = {},
-) =>
-  Api.http({
-    name: "messages",
-    kind: "language",
-    protocol: (options.protocol ?? protocol) as Protocol<Body, string, Event, State>,
-    path: PATH,
-    framing,
-    headers: "headers" in options ? options.headers : VERSION_HEADER,
-    capabilities: { cache: { explicit: true } },
-  })
 
 export * as AnthropicMessages from "./anthropic-messages.js"

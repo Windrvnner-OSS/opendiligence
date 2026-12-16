@@ -5,7 +5,6 @@ import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
 import { PositiveInt } from "@opencode/schema/schema"
 import {
   BlobNotFoundError,
-  ConflictError,
   InvalidCursorError,
   InvalidRequestError,
   ServiceUnavailableError,
@@ -121,12 +120,6 @@ export const BlobEndpoints = [
   HttpApiEndpoint.delete("blob.remove", "/api/experimental/blob/:blobID", {
     params,
     success: HttpApiSchema.NoContent,
-    error: [BlobNotFoundError, ConflictError],
-  }).annotateMerge(
-    annotations(
-      "remove",
-      "Delete blob",
-      `Delete a blob and its bytes. Returns 409 if it is still referenced by a session.`,
-    ),
-  ),
+    error: [BlobNotFoundError],
+  }).annotateMerge(annotations("remove", "Delete blob", `Delete a blob and its bytes.`)),
 ] as const

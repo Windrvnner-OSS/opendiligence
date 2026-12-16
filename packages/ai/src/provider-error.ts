@@ -1,7 +1,17 @@
 import { Option, Schema, SchemaGetter } from "effect"
-import { ProviderID } from "./schema/ids.js"
-import { AIError, type HttpContext, type HttpRateLimitDetails } from "./schema/errors.js"
-import { awsErrorType, providerCodes, reportedCode } from "./utils/provider-codes.js"
+import {
+  AuthenticationError,
+  ContentPolicyError,
+  InvalidRequestError,
+  AIError,
+  ProviderInternalError,
+  QuotaExceededError,
+  RateLimitError,
+  UnknownProviderError,
+  type HttpContext,
+  type HttpRateLimitDetails,
+} from "./schema/errors.js"
+import { awsErrorType, providerCodes } from "./utils/provider-codes.js"
 
 const patterns = [
   /prompt is too long/i,
@@ -106,7 +116,6 @@ const QUOTA_CODES = new Set([
   "gousagelimiterror",
   "budgetlimiterror",
   "freeusagelimiterror",
-  "freelimitgoactiveerror",
   "creditlimitexceeded",
 ])
 // Google reports an invalid API key as HTTP 400 INVALID_ARGUMENT with this `details[].reason`.
@@ -146,7 +155,6 @@ const CONTENT_POLICY_CODES = new Set([
   "refusal",
   "datainspectionfailed",
   "moderation_blocked",
-  "imagine:content-moderated",
   // Gemini Decisions rejects blocked input with these `error.code` strings on a 400.
   "safety",
   "prohibited_content",
@@ -172,7 +180,7 @@ const QUOTA_TEXT =
 // Bedrock Mantle reuses it for schema validation; Anthropic reports blocked output
 // under `invalid_request_error`. The Vercel AI Gateway drops OpenAI's `moderation_blocked` code.
 const CONTENT_POLICY_TEXT =
-  /violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use|contains sensitive content/i
+  /violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use/i
 // Anthropic: "messages.1.content.0: Invalid `signature` in `thinking` block".
 const THINKING_SIGNATURE_TEXT = /invalid \W?signature\W? in \W?thinking\W? block/i
 const SERVER_ERROR_TEXT =
@@ -180,29 +188,23 @@ const SERVER_ERROR_TEXT =
 
 const Message = Schema.String.check(Schema.isPattern(/\S/))
 
-const ErrorEnvelope = Schema.Struct({ error: Schema.Struct({ message: Message }) })
-
-const messageFrom = <S extends Schema.Top>(schema: S, message: (body: S["Type"]) => string) =>
-  schema.pipe(
+const messageAt = <Fields extends Schema.Struct.Fields>(
+  fields: Fields,
+  message: (body: Schema.Struct<Fields>["Type"]) => string,
+) =>
+  Schema.Struct(fields).pipe(
     Schema.decodeTo(Schema.String, {
       decode: SchemaGetter.transform(message),
       encode: SchemaGetter.forbidden(() => "Provider error messages are decode-only"),
     }),
   )
 
-const messageAt = <Fields extends Schema.Struct.Fields>(
-  fields: Fields,
-  message: (body: Schema.Struct<Fields>["Type"]) => string,
-) => messageFrom(Schema.Struct(fields), message)
-
 // Common error body layouts that carry a human-readable message, in priority order.
 // Provider-specific layouts belong in their protocol.
 const decodeMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Union([
-      messageFrom(ErrorEnvelope, (body) => body.error.message),
-      // Google/Vertex streaming endpoints (e.g. `:streamRawPredict`) wrap `{ error }` in a one-element array.
-      messageFrom(Schema.Tuple([ErrorEnvelope]), ([body]) => body.error.message),
+      messageAt({ error: Schema.Struct({ message: Message }) }, (body) => body.error.message),
       messageAt({ error: Message }, (body) => body.error),
       messageAt({ message: Message }, (body) => body.message),
       // AWS services
@@ -235,18 +237,12 @@ export interface ProviderFailure {
 
 // Classification records affirmative evidence about a failure. Deterministic
 // failures need positive identification (a 4xx status, quota/auth/policy
-// signals); anything unrecognized stays an `unknown` Provider failure, which the session
+// signals); anything unrecognized stays UnknownProvider, which the session
 // retry policy treats as retry-eligible because transient failures arrive in
 // unpredictable shapes while deterministic rejections almost always carry a
 // status or known code.
 export function classifyProviderFailure(input: ProviderFailure): AIError["reason"] {
-  const details = {
-    message: input.message,
-    body: input.rawBody,
-    http: input.http,
-    cause: input.cause,
-    code: reportedCode(input.rawBody, input.http),
-  }
+  const details = { message: input.message, body: input.rawBody, http: input.http, cause: input.cause }
   const body = input.rawBody ?? ""
   const codes = [
     ...providerCodes(input.data),
@@ -266,7 +262,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     !codes.includes("throttlingexception") &&
     (codes.some((code) => MEDIA_LIMIT_CODES.has(code)) || isMediaLimit(text))
   )
-    return new AIError.MediaLimit(details)
+    return new InvalidRequestError({ ...details, classification: "media-limit" })
   // Check explicit byte-size failures before context-overflow so gateways that wrap a body cap in
   // context_length_exceeded (e.g. Console's 64 MiB 413) or request_too_large (Anthropic's 32 MB 413)
   // trim inline media before falling back to compaction. Bare 413 stays below so Workers AI token 413s
@@ -276,7 +272,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     !codes.includes("throttlingexception") &&
     (codes.includes("request_too_large") || codes.includes("user_request_timeout") || isPayloadTooLarge(text))
   )
-    return new AIError.PayloadTooLarge(details)
+    return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (
     clientScoped &&
     (codes.includes("context_length_exceeded") ||
@@ -285,25 +281,25 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       // "too many tokens processed". Text matching stays on for 4xx and mid-stream errors without a status.
       (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
-    return new AIError.ContextOverflow(details)
-  if (input.status === 413) return new AIError.PayloadTooLarge(details)
+    return new InvalidRequestError({ ...details, classification: "context-overflow" })
+  if (input.status === 413) return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
-    return new AIError.InvalidReasoning(details)
+    return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))
-    return new AIError.ContentFilter(details)
+    return new ContentPolicyError(details)
   if (
     input.status === 402 ||
     codes.some((code) => QUOTA_CODES.has(code)) ||
     (input.status === 429 && QUOTA_TEXT.test(text))
   )
-    return new AIError.QuotaExceeded({ ...details, retryAfterMs: input.retryAfterMs })
+    return new QuotaExceededError({ ...details, retryAfterMs: input.retryAfterMs })
   if (
     input.status === 401 ||
     input.status === 403 ||
     codes.some((code) => AUTH_CODES.has(code)) ||
     (input.status === 400 && AUTH_TEXT.test(text))
   )
-    return new AIError.Authentication(details)
+    return new AuthenticationError(details)
   if (
     input.status === 429 ||
     codes.some(
@@ -311,7 +307,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     ) ||
     RATE_LIMIT_TEXT.test(text)
   )
-    return new AIError.RateLimit({
+    return new RateLimitError({
       ...details,
       retryAfterMs: input.retryAfterMs,
       rateLimit: input.rateLimit,
@@ -327,13 +323,12 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       ((!codes.some((code) => INVALID_REQUEST_CODES.has(code)) && SERVER_ERROR_TEXT.test(text)) ||
         codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable"))))
   )
-    return new AIError.Provider({ ...details, problem: "internal", retryAfterMs: input.retryAfterMs })
-  if (codes.some((code) => INVALID_REQUEST_CODES.has(code))) return new AIError.InvalidRequest(details)
+    return new ProviderInternalError({
+      ...details,
+      retryAfterMs: input.retryAfterMs,
+    })
+  if (codes.some((code) => INVALID_REQUEST_CODES.has(code))) return new InvalidRequestError(details)
   // Any remaining 4xx is a deterministic rejection of this request.
-  if (input.status !== undefined && input.status >= 400 && input.status < 500)
-    return new AIError.InvalidRequest(details)
-  return new AIError.Provider({ ...details, problem: "unknown" })
+  if (input.status !== undefined && input.status >= 400 && input.status < 500) return new InvalidRequestError(details)
+  return new UnknownProviderError(details)
 }
-
-export const configurationError = (provider: string, message: string) =>
-  new AIError({ reason: new AIError.ProviderConfiguration({ provider: ProviderID.make(provider), message }) })

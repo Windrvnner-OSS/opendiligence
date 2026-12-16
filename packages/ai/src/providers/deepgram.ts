@@ -12,6 +12,4 @@ export const deepgram = Provider.make({
   apis: { speech: DeepgramSpeech.api, transcription: DeepgramTranscription.api },
 })
 
-export type Settings = Provider.SettingsOf<typeof deepgram>
-
 export * as Deepgram from "./deepgram.js"

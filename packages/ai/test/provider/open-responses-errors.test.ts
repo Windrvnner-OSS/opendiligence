@@ -7,11 +7,10 @@ import { Meta } from "../../src/providers/meta.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { XAI } from "../../src/providers/xai.js"
 import { WebSocketTransport } from "../../src/route/transport/index.js"
-import { openaiCompatible } from "../../src/providers/openai-compatible.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
-import { session, through } from "../lib/websocket.js"
 
 const decodeEvent = Schema.decodeUnknownEffect(OpenResponses.protocol.stream.event)
 
@@ -59,16 +58,16 @@ it.effect("extracts error details from every shape and falls back to the raw fra
       [
         { type: "error", code: "server_shutting_down", message: "Shutting down" },
         "server_shutting_down: Shutting down",
-        "Provider",
+        "UnknownProvider",
       ],
-      [{ type: "error", error: "Gateway failed" }, "Gateway failed", "Provider"],
-      [{ type: "error", error: { code: 429, message: "slow down" } }, "429: slow down", "Provider"],
+      [{ type: "error", error: "Gateway failed" }, "Gateway failed", "UnknownProvider"],
+      [{ type: "error", error: { code: 429, message: "slow down" } }, "429: slow down", "UnknownProvider"],
       [{ type: "error", error: { message: "slow down" }, status: 429 }, "slow down", "RateLimit"],
-      [{ type: "error", code: 500, message: ["not", "a", "string"] }, "500", "Provider"],
+      [{ type: "error", code: 500, message: ["not", "a", "string"] }, "500", "UnknownProvider"],
       [
         { type: "response.failed", response: { id: "resp_failed", error: "Gateway failed" } },
         "Gateway failed",
-        "Provider",
+        "UnknownProvider",
       ],
     ]
     for (const [frame, message, tag] of cases) {
@@ -85,10 +84,10 @@ it.effect("extracts error details from every shape and falls back to the raw fra
       const event = yield* OpenResponses.decodeChannelEvent(JSON.stringify(frame))
       const error = OpenResponses.providerFailure(event, "fallback", JSON.stringify(frame))
       expect(error.message).toBe(JSON.stringify(frame))
-      expect(error.reason._tag).toBe("Provider")
+      expect(error.reason._tag).toBe("UnknownProvider")
     }
     expect(OpenResponses.providerFailure({ type: "error" }, "fallback", "{}").message).toBe("fallback")
-    expect(OpenResponses.providerFailure({ type: "error" }, "fallback", "{}").reason._tag).toBe("Provider")
+    expect(OpenResponses.providerFailure({ type: "error" }, "fallback", "{}").reason._tag).toBe("ProviderInternal")
   }),
 )
 
@@ -100,14 +99,14 @@ for (const model of [
   it.effect(`preserves string error messages and raw bodies through ${model.provider} Responses`, () =>
     Effect.gen(function* () {
       const raw = '{ "type": "error", "error": "Gateway rejected the request", "trace": "original" }'
-      const webSocket = WebSocketTransport.makeDirect(() =>
-        Effect.succeed({ send: () => Effect.void, receive: Stream.make(raw), close: Effect.void }),
-      )
-      for (const options of [{ webSocket: session }, {}]) {
+      const webSocket = WebSocketTransport.makeDirect({
+        open: () => Effect.succeed({ sendText: () => Effect.void, messages: Stream.make(raw), close: Effect.void }),
+      })
+      for (const options of [{ webSocket }, {}]) {
         const error = yield* ai
           .generate(ai.request({ model, prompt: "Hello" }), options)
-          .pipe(Effect.provideContext(through(webSocket)), Effect.provide(fixedResponse(sseEvents(raw))), Effect.flip)
-        expect(error.reason._tag).toBe("Provider")
+          .pipe(Effect.provide(fixedResponse(sseEvents(raw))), Effect.flip)
+        expect(error.reason._tag).toBe("UnknownProvider")
         expect(error.message).toBe("Gateway rejected the request")
         expect(error.reason.body).toBe(raw)
       }
@@ -127,16 +126,16 @@ it.effect("retains classification and original error bodies through Meta and gen
 }`
     for (const model of [
       Meta.meta({ apiKey: "fixture" }).model("muse-spark-1.3"),
-      openaiCompatible({
+      openaiCompatibleResponses({
         apiKey: "fixture",
         provider: "gateway",
         baseURL: "https://responses.example.test/v1",
-      }).model("example-model", { api: "responses" }),
+      }).model("example-model"),
     ]) {
       const error = yield* ai
         .generate(ai.request({ model, prompt: "Hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents(raw.replaceAll("\n", "\ndata: ")))), Effect.flip)
-      expect(error.reason._tag).toBe("Provider")
+      expect(error.reason._tag).toBe("ProviderInternal")
       expect(error.message).toBe("server_shutting_down: Server is shutting down. Please retry your request.")
       expect(error.reason.body).toBe(raw)
       expect(error.reason.http?.status).toBe(200)

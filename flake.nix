@@ -42,7 +42,7 @@
               inherit node_modules;
             };
             opencode-desktop = final.callPackage ./nix/desktop.nix {
-              inherit opencode rev;
+              inherit opencode;
             };
           };
       };
@@ -59,12 +59,10 @@
           opencode = pkgs.callPackage ./nix/opencode.nix {
             inherit node_modules;
           };
-          desktop = pkgs.callPackage ./nix/desktop.nix {
-            inherit opencode rev;
+          opencode-desktop = pkgs.callPackage ./nix/desktop.nix {
+            inherit opencode;
           };
-          opencode-desktop = desktop;
-          # Updater derivation with fakeHash - build fails and reveals correct hash.
-          # Desktop FOD updaters live under desktop.passthru.updaters so packages.<system> stays flat.
+          # Updater derivation with fakeHash - build fails and reveals correct hash
           node_modules_updater = node_modules.override {
             hash = pkgs.lib.fakeHash;
           };

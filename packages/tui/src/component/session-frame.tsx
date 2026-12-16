@@ -6,8 +6,7 @@ import {
   type Renderable,
   type ScrollBoxRenderable,
 } from "@opentui/core"
-import { useRenderer } from "@opentui/solid"
-import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js"
 import { useConfig } from "../config"
 import { useData } from "../context/data"

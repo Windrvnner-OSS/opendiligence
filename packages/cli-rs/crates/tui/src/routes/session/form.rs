@@ -18,7 +18,7 @@ thread_local! {
     static DRAFTS: RefCell<HashMap<FormID, Draft>> = RefCell::default();
 }
 
-pub use opencode_tui_ui::form::*;
+pub use opencode_ui::form::*;
 
 fn truncate(label: &str, max: usize) -> String {
     if label.chars().count() <= max {
@@ -32,15 +32,6 @@ pub struct Host {
     tui: Weak<Tui>,
     region: View,
     current: RefCell<Option<FormPrompt>>,
-}
-
-/// Where a session form came from, when the viewed session's subtree asks: its origin line, how many wait, and the
-/// session `view` opens.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Context {
-    pub origin: Option<String>,
-    pub waiting: usize,
-    pub asker: Option<SessionID>,
 }
 
 impl Host {
@@ -69,19 +60,8 @@ impl Host {
     }
 
     pub fn show(&self, form: Option<&Form>) {
-        self.show_in(form, Context::default());
-    }
-
-    /// [`Host::show`] with where the form came from; a new context redraws the form shown.
-    pub fn show_in(&self, form: Option<&Form>, context: Context) {
         let current = self.current.borrow().as_ref().map(|prompt| prompt.0.form.info.id.clone());
         if current.as_ref() == form.map(|form| &form.info.id) {
-            if let Some(prompt) = &*self.current.borrow()
-                && *prompt.0.context.borrow() != context
-            {
-                *prompt.0.context.borrow_mut() = context;
-                prompt.0.render_soon();
-            }
             return;
         }
         // Drop the old prompt first: it stashes its draft and releases its keys.
@@ -90,35 +70,26 @@ impl Host {
         self.region.visible(form.is_some());
         let (Some(tui), Some(form)) = (self.tui.upgrade(), form) else { return };
         let prompt = FormPrompt::new(&tui, form.clone());
-        *prompt.0.context.borrow_mut() = context;
-        prompt.0.render();
         self.region.add(&prompt.0.root);
         *self.current.borrow_mut() = Some(prompt);
         tui.app.request_redraw();
     }
 }
 
-/// Prioritize permission requests, then the forms of the viewed session and everything below it, then this location's
-/// global forms. A form from below shows where it came from, how many wait, and `view`.
+/// Prioritize permission requests, then session-family forms, then this location's global forms. Child sessions show
+/// only global forms.
 pub struct SessionForms {
     host: Host,
     session: SessionID,
     read: RefCell<(Vec<SessionID>, Option<Location>)>,
-    /// The form the last read found first, shown unless `blocked`, and where it came from.
+    /// The form the last read found first, shown unless `blocked`.
     head: RefCell<Option<Form>>,
-    context: RefCell<Context>,
 }
 
 impl SessionForms {
     pub fn new(tui: &Tui, session: &SessionID) -> Self {
         let host = Host::new(tui, View::new(&tui.app).column().shrink(0.0).visible(false));
-        Self {
-            host,
-            session: session.clone(),
-            read: RefCell::default(),
-            head: RefCell::default(),
-            context: RefCell::default(),
-        }
+        Self { host, session: session.clone(), read: RefCell::default(), head: RefCell::default() }
     }
 
     pub fn root(&self) -> &View {
@@ -141,47 +112,37 @@ impl SessionForms {
     pub fn sync(&self, tui: &Tui, changes: &Changes, blocked: bool) {
         // The family's info and forms, and the global forms of its location.
         let reads = Touched::INFO | Touched::FORMS;
-        // Also any new form (it may be a new grandchild's) and a new member of the family (registering touches the
-        // root's info).
         let stale = changes.forms(GLOBAL)
             || changes.has(&self.session, reads)
-            || self.read.borrow().0.iter().any(|id| changes.has(id, reads))
-            || changes.any(Touched::FORMS)
-            || tui.data.read(|state| changes.has(state.root(&self.session), Touched::INFO));
+            || self.read.borrow().0.iter().any(|id| changes.has(id, reads));
         if !stale {
-            return self.host.show_in(self.head.borrow().as_ref().filter(|_| !blocked), self.context.borrow().clone());
+            return self.host.show(self.head.borrow().as_ref().filter(|_| !blocked));
         }
         let (owners, location, head) = tui.data.read(|state| {
             let session = state.session(&self.session);
             let location = session.map(|info| Location::from(&info.location));
-            // The viewed session and everything below it, so a child shows its own questions and
-            // its children's (the root's subtree is its whole family, as before).
-            let owners: Vec<SessionID> =
-                if session.is_some() { crate::subagents::subtree(state, &self.session) } else { Vec::new() };
-            let head = first_form(state, &owners, location.as_ref());
-            let asker = head
-                .as_ref()
-                .map(|form| SessionID(form.info.session_id.clone()))
-                .filter(|asker| *asker != self.session);
-            let context = Context {
-                origin: asker.as_ref().and_then(|asker| crate::subagents::origin(state, &self.session, asker)),
-                waiting: owners.iter().map(|owner| state.forms(owner.as_str(), None).len()).sum(),
-                asker: asker.filter(|asker| state.session(asker).is_some()),
+            let owners: Vec<SessionID> = if session.is_some_and(|info| info.parent_id.is_some()) {
+                Vec::new()
+            } else {
+                std::iter::once(&self.session)
+                    .chain(state.family(&self.session).iter().filter(|id| **id != self.session))
+                    .cloned()
+                    .collect()
             };
-            *self.context.borrow_mut() = context;
+            let head = first_form(state, &owners, location.as_ref());
             (owners, location, head)
         });
         let read = (owners, location);
         let session =
             changes.has(&self.session, Touched::INFO) || read.0.iter().any(|id| changes.has(id, Touched::INFO));
         if changes.all() || session || *self.read.borrow() != read {
-            // One read per location of the subtree, global forms included.
+            // A child shows no session's forms, only the global ones of its location.
             for location in tui.data.read(|state| state.session_locations(read.0.iter().chain([&self.session]))) {
                 quiet(tui, tui.data.form_sync(&location));
             }
             *self.read.borrow_mut() = read;
         }
-        self.host.show_in(head.as_ref().filter(|_| !blocked), self.context.borrow().clone());
+        self.host.show(head.as_ref().filter(|_| !blocked));
         *self.head.borrow_mut() = head;
     }
 }
@@ -225,7 +186,6 @@ pub struct FormPrompt(Rc<Inner>);
 struct Inner {
     tui: Weak<Tui>,
     form: Form,
-    context: RefCell<Context>,
     root: View,
     draft: RefCell<Draft>,
     editor: RefCell<Option<(Editor, Textarea)>>,
@@ -250,7 +210,6 @@ impl FormPrompt {
         let inner = Rc::new(Inner {
             tui: tui.weak(),
             form,
-            context: RefCell::default(),
             root: View::new(&tui.app).column().shrink(0.0),
             draft: RefCell::new(draft),
             editor: RefCell::default(),
@@ -1136,7 +1095,7 @@ impl Inner {
             .padding_edge(Edge::Right, 3)
             .padding_edge(Edge::Top, 1)
             .padding_edge(Edge::Bottom, 1)
-            .child(&self.title_row(app, theme));
+            .child(&pad(app, 1).child(&Text::new(app, self.form.info.title.clone()).fg(theme.text.muted)));
         let message = self.form.info.metadata.as_ref().and_then(|metadata| metadata.get("message"));
         if let Some(message) = message.and_then(serde_json::Value::as_str) {
             body.add(&pad(app, 1).child(&Text::new(app, message.to_owned()).fg(theme.text.base)));
@@ -1386,32 +1345,11 @@ impl Inner {
             .height(Length::Cells(lines.min(max) as f32))
             .child(&content);
         if let Some(tui) = self.tui.upgrade() {
-            opencode_tui_ui::scroll::apply(&review, crate::dialogs::scroll_config(&tui.settings.info()));
+            opencode_ui::scroll::apply(&review, crate::dialogs::scroll_config(&tui.settings.info()));
         }
         *self.review.borrow_mut() = Some(review.clone());
         self.review_lines.set(lines);
         review
-    }
-
-    /// The form's title, `1 of N` when more wait, and where it came from when the viewed session's subtree asked.
-    fn title_row(self: &Rc<Self>, app: &App, theme: &Theme) -> View {
-        let context = self.context.borrow();
-        let title = View::new(app)
-            .row()
-            .gap(1)
-            .child(&Text::new(app, self.form.info.title.clone()).fg(theme.text.muted).grow(1.0));
-        if context.waiting > 1 {
-            title.add(&Text::new(app, format!("1 of {}", context.waiting)).fg(theme.text.muted).shrink(0.0));
-        }
-        let column = View::new(app).column().child(&title);
-        if let Some(origin) = &context.origin {
-            column.add(
-                &View::new(app)
-                    .padding_edge(Edge::Left, 2)
-                    .child(&Text::new(app, origin.clone()).fg(theme.text.muted).wrap(WrapMode::None).truncate(true)),
-            );
-        }
-        pad(app, 1).child(&column)
     }
 
     fn footer(
@@ -1466,16 +1404,6 @@ impl Inner {
         let dismiss = hint("esc", if draft.editing && !textual { "close" } else { "dismiss" });
         dismiss.mouse_pointer(MousePointer::POINTER).on_click(bind!(self, |inner, _, _| inner.cancel()));
         hints.add(&dismiss);
-        // A form from below the viewed session: `view` jumps to the session that asked, leaving the form pending.
-        if let Some(asker) = self.context.borrow().asker.clone() {
-            let view = Text::new(app, Span::styled("view", Style::new().fg(theme.text.base)));
-            view.mouse_pointer(MousePointer::POINTER).on_click(bind!(self, |inner, _, _| {
-                let Some(tui) = inner.tui.upgrade() else { return };
-                let asker = asker.clone();
-                tui.app.defer(bind!(tui, |tui, _| tui.navigate(Route::Session { id: asker.clone() })));
-            }));
-            hints.add(&view);
-        }
         let footer = View::new(app)
             .row()
             .shrink(0.0)

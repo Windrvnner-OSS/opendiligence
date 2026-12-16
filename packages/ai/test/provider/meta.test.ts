@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai } from "../../src/effect.js"
+import { ai, LanguageModel } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -14,8 +14,6 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
-import { session, unused } from "../lib/websocket.js"
-import { languageModel } from "../lib/model.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
@@ -47,9 +45,8 @@ it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", 
           model: Meta.meta({ apiKey: "fixture", baseURL }).model("muse-spark-1.3"),
           prompt: "Hello",
         }),
-        { webSocket: session },
+        { webSocket: { execute: () => Effect.die("Meta must not execute WebSocket requests") } },
       ).pipe(
-        Effect.provideContext(unused("Meta must not execute WebSocket requests")),
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -135,7 +132,7 @@ it.effect("Meta resolves environment credentials and accepts explicit auth overr
         {
           model: () => {
             const model = build()
-            return languageModel({ ...model, auth: undefined, api: model.api.with({ auth: Auth.none }) })
+            return LanguageModel.update(model, { api: model.api.with({ auth: Auth.none }) })
           },
           authorization: undefined,
         },

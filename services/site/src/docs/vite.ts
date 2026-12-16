@@ -11,7 +11,6 @@ import { VFile } from "vfile"
 import type { Plugin } from "vite"
 import { parse } from "yaml"
 import { docsSets, latestDocs, v1Docs, type DocsSet } from "./config"
-import { aiPages, loadExamples, stripExampleMeta, syncExamples, type Examples } from "./lib/ai-examples"
 import { frontmatterSchema } from "./frontmatter"
 import { headingDepths, sameHeadingStructure } from "./lib/heading-structure"
 import { apiReferenceSlug, docsLocaleBase, docsSlug, docsTranslation } from "./lib/navigation"
@@ -77,9 +76,6 @@ function setOf(file: string) {
   return docsSets.find((set) => file.startsWith(path.join(repository, set.content) + path.sep))
 }
 
-let aiExamplesCache: Promise<Examples> | undefined
-const aiExamples = () => (aiExamplesCache ??= loadExamples())
-
 const pageSlugsCache = new Map<string, ReadonlySet<string>>()
 /** A set's page slugs as a set, for deciding whether a root-relative link points at a docs page. */
 function pageSlugs(set: DocsSet) {
@@ -116,8 +112,7 @@ async function compileMdx(source: string, id: string, set: DocsSet) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source)
   const parsed = frontmatterSchema.safeParse(match ? parse(match[1]) : {})
   if (!parsed.success) throw new Error(`${id}: invalid frontmatter\n${parsed.error.message}`)
-  const rawBody = match ? source.slice(match[0].length) : source
-  const body = id.startsWith(aiPages + path.sep) ? syncExamples(rawBody, id, await aiExamples()) : rawBody
+  const body = match ? source.slice(match[0].length) : source
   const translation = set.id === "latest" ? translationOf(id) : undefined
   const base = translation ? docsLocaleBase(translation.locale, set) : set.base
   const english = translation ? await headingsOf(translation.slug) : undefined
@@ -148,7 +143,7 @@ async function compileMdx(source: string, id: string, set: DocsSet) {
     rehypePlugins: [rehypeShiki, rehypeTableScroll, [rehypeHeadings, { ids: english?.ids }]],
     recmaPlugins: [recmaSolid],
   })
-  const markdown = set.id === "v1" ? v1Markdown(body) : (id.startsWith(aiPages + path.sep) ? stripExampleMeta(body) : body).trim()
+  const markdown = set.id === "v1" ? v1Markdown(body) : body.trim()
   return [
     String(compiled.value).replaceAll("import.meta.env.BASE_URL", JSON.stringify(set.base)),
     `export const frontmatter = ${JSON.stringify(parsed.data)}`,

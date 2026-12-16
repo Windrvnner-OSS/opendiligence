@@ -1,3 +1,4 @@
+import { internal } from "./api-internal.js"
 // Apply an `LLMRequest.cache` policy by injecting `CacheHint`s onto the parts
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
@@ -9,14 +10,8 @@
 // reusable during long agent runs.
 //
 // Manual `cache: CacheHint` placements on individual parts are preserved and
-// count against the model's breakpoint budget; auto only fills remaining slots.
-import {
-  CacheHint,
-  type CachePolicy,
-  type CachePolicyObject,
-  type CacheTTL,
-  type Capabilities,
-} from "./schema/options.js"
+// count against the four-breakpoint budget; auto only fills remaining slots.
+import { CacheHint, type CachePolicy, type CachePolicyObject, type CacheTTL } from "./schema/options.js"
 import {
   AssistantMessage,
   type LLMRequest,
@@ -38,6 +33,7 @@ const AUTO: CachePolicyObject = {
 }
 
 const NONE: CachePolicyObject = {}
+const BREAKPOINT_CAP = 4
 
 // Resolution rules, given the route's automatic placements:
 //   - undefined   → "auto" — caching is on by default.
@@ -57,22 +53,16 @@ const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): Cach
 /** The requested cache lifetime, for routes that send it as a request-level option instead of on markers. */
 export const requestTTL = (request: LLMRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
 
-type Explicit = Exclude<Capabilities["cache"], false | undefined>["explicit"]
-
-/** Qwen ignores breakpoints on tool definitions and caches tools with the system prompt. */
-export const QWEN: Explicit = { targets: ["system", "messages"] }
-
-/**
- * The inline markers a gateway model takes, by the upstream its ID names. Upstreams other than Anthropic and Alibaba
- * Qwen cache without breakpoints. Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new
- * cache every step and costs more than none.
- */
-export const gatewayCache = (modelID: string): Explicit => {
+// OpenRouter and Vercel AI Gateway upstreams other than Anthropic and Alibaba Qwen cache without breakpoints.
+// Gemini uses only the last breakpoint, so a conversation-tail breakpoint writes a new cache every step and costs
+// more than none. Qwen ignores breakpoints on tool definitions and caches tools with the system prompt.
+const QWEN: CachePolicyObject = { system: true, messages: { tail: 1 } }
+const gatewayPolicy = (modelID: string): CachePolicyObject => {
   // `~anthropic/claude-sonnet-latest` style IDs are OpenRouter aliases for the latest model in a family.
   const id = modelID.replace(/^~/, "")
-  if (id.startsWith("anthropic/")) return true
+  if (id.startsWith("anthropic/")) return AUTO
   if (id.startsWith("qwen/") || id.startsWith("alibaba/qwen")) return QWEN
-  return undefined
+  return NONE
 }
 
 const makeHint = (ttl: CacheTTL | undefined): CacheHint =>
@@ -129,8 +119,9 @@ const markMessageAt = (
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
-  const target = messages[index]
-  if (target === undefined || target.content.length === 0) return messages
+  if (index < 0 || index >= messages.length) return messages
+  const target = messages[index]!
+  if (target.content.length === 0) return messages
   const lastTextIndex = target.content.findLastIndex((part) => part.type === "text")
   const markAt = lastTextIndex >= 0 ? lastTextIndex : target.content.findLastIndex(isCacheablePart)
   const existing = target.content[markAt]
@@ -176,12 +167,10 @@ const markMessages = (
   let remaining = strategy.tail
   while (remaining > 0 && start > 0) {
     start -= 1
-    const message = messages[start]
-    if (message !== undefined && !isMarker(message)) remaining -= 1
+    if (!isMarker(messages[start]!)) remaining -= 1
   }
   let next = messages
-  for (const [i, message] of messages.entries())
-    if (i >= start && !isMarker(message)) next = markMessageAt(next, i, hint, budget)
+  for (let i = start; i < messages.length; i++) if (!isMarker(messages[i]!)) next = markMessageAt(next, i, hint, budget)
   return next
 }
 
@@ -201,13 +190,11 @@ const countHints = (request: LLMRequest) =>
   )
 
 export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
-  const explicit = explicitCache(request)
-  const policy = selectPolicy(explicit, request.cache)
+  const policy = selectPolicy(request)
   if (!policy.tools && !policy.system && !policy.messages) return request
 
   const hint = makeHint(requestTTL(request))
-  const cap = (explicit === true ? undefined : explicit?.maxBreakpoints) ?? 4
-  const budget = { remaining: Math.max(0, cap - countHints(request)) }
+  const budget = { remaining: Math.max(0, BREAKPOINT_CAP - countHints(request)) }
   const tools = policy.tools ? markLastTool(request.tools, hint, budget) : request.tools
   const system = policy.system ? markSystemBoundaries(request.system, hint, budget) : request.system
   const messages = policy.messages ? markMessages(request.messages, policy.messages, hint, budget) : request.messages
@@ -218,27 +205,21 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
 
 /** Whether the cache policy places inline markers, which then carry the requested lifetime. */
 export const placesMarkers = (request: LLMRequest) => {
-  const policy = selectPolicy(explicitCache(request), request.cache)
+  const policy = selectPolicy(request)
   return Boolean(policy.tools || policy.system || policy.messages)
 }
 
-/** Whether the model takes inline cache markers, and where. */
-export const explicitCache = (request: LLMRequest): Explicit => {
-  const cache = request.model.capabilities?.cache
-  return cache === false ? undefined : cache?.explicit
-}
-
-// Models whose endpoint ignores inline markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band
-// CachedContent) take no explicit cache, so the whole pass is skipped for them. A request policy only places markers
-// on the targets the model takes.
-const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CachePolicyObject => {
-  if (explicit === undefined) return NONE
-  const placed = resolve(AUTO, policy)
-  const targets = explicit === true ? undefined : explicit.targets
-  if (targets === undefined) return placed
-  return {
-    tools: targets.includes("tools") && placed.tools,
-    system: targets.includes("system") && placed.system,
-    messages: targets.includes("messages") ? placed.messages : undefined,
-  }
+// A declared cache format overrides the API's cache policy and its model-ID heuristics. APIs whose wire format
+// ignores inline cache markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band CachedContent)
+// set no policy, so the whole pass is skipped for them.
+const selectPolicy = (request: LLMRequest): CachePolicyObject => {
+  const format = request.model.compatibility?.cacheFormat
+  const placement = internal(request.model.api).cachePolicy
+  if (format === "alibaba") return { ...resolve(QWEN, request.cache), tools: false }
+  if (format === "anthropic") return resolve(AUTO, request.cache)
+  if (placement === undefined || placement === "none") return NONE
+  if (placement === "gateway") return resolve(gatewayPolicy(request.model.id), request.cache)
+  if (placement === "qwen")
+    return resolve(request.model.id.toLowerCase().startsWith("qwen") ? QWEN : NONE, request.cache)
+  return resolve(AUTO, request.cache)
 }

@@ -163,7 +163,8 @@ const registered = Effect.fnUntraced(function* (file?: string, timeout?: number)
   return { info, ...(yield* Effect.promise(() => probeResult(info, timeout))) }
 })
 
-// 50ms cadence bounded by the service's shutdown deadline, for stop escalation.
+// 50ms cadence bounded at ~5s, shared by stop escalation and each ensure
+// discovery window.
 const poll = (timing: EnsureTiming) =>
   Schedule.max([Schedule.spaced(timing.stopPollInterval), Schedule.recurs(timing.stopPollAttempts)])
 

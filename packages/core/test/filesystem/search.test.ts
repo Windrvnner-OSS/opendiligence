@@ -179,7 +179,6 @@ describe("FileSystemSearch", () => {
     Effect.gen(function* () {
       const directory = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-fff-lazy-")))).path
       yield* Effect.promise(() => Bun.write(path.join(directory, "src/existing-alpha.ts"), "alpha"))
-      yield* Effect.promise(() => Bun.write(path.join(directory, "src/nested\\existing-alpha.ts"), "nested"))
       expect(Bun.spawnSync(["git", "init", "-q"], { cwd: directory }).exitCode).toBe(0)
 
       const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
@@ -199,9 +198,6 @@ describe("FileSystemSearch", () => {
           .find({ query: "existing-alpha", type: "file" })
           .pipe(Effect.map((entries) => entries.map((entry) => entry.path)))
         expect(found).toContain(RelativePath.make("src/existing-alpha.ts"))
-        expect(found).toContain(
-          RelativePath.make(path.sep === "\\" ? "src/nested/existing-alpha.ts" : "src/nested\\existing-alpha.ts"),
-        )
       }).pipe(Effect.provide(layer))
     }),
   )

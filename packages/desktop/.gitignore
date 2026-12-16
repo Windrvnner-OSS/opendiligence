@@ -1,13 +1,29 @@
-/target
-/captures
-.DS_Store
-__pycache__/
-*.pyc
-/apps/browser-engine/target
-/apps/office-engine/target
-/apps/office-engine/dist
-# The macOS build's library crates (apps/desktop/scripts/layers.py writes them for a build).
-/apps/desktop/layers/gen/
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
 
-# perf/ pins strobe (bun add -d @hona/strobe); its packages are not checked in.
-perf/node_modules/
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+out/
+
+resources/opencode-cli*
+resources/icons
+resources/*.metainfo.xml

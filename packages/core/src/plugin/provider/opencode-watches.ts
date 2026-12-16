@@ -6,7 +6,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Hash } from "@opencode/util/hash"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
-import { Cause, Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
+import { Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import { ConsoleAccess } from "../../console-access.js"
@@ -197,9 +197,8 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     Effect.forEach(
       Map.groupBy(events, (event) => event.sessionID),
       ([sessionID, batch]) =>
-        // Left unacknowledged, so Console delivers it again.
         wake(member, Session.ID.make(sessionID), batch).pipe(
-          recover((cause) =>
+          Effect.catch((cause) =>
             Effect.logWarning("failed to wake a session for watched events", { sessionID, cause }).pipe(Effect.as([])),
           ),
         ),
@@ -485,14 +484,14 @@ function run(hub: Hub) {
   return Effect.gen(function* () {
     let failures = 0
     while (true) {
-      const outcome = yield* stream(hub).pipe(recover(broken))
+      const outcome = yield* stream(hub)
       if (outcome === "lease") {
         failures = 0
         continue
       }
       if (outcome === "closed") failures = 0
       if (outcome === "refused") {
-        const polled = yield* poll(hub).pipe(recover(broken))
+        const polled = yield* poll(hub)
         if (polled === "websocket") {
           failures = 0
           continue
@@ -504,15 +503,6 @@ function run(hub: Hub) {
     }
   })
 }
-
-const broken = (cause: Cause.Cause<unknown>) =>
-  Effect.logWarning("the event connection failed", { cause }).pipe(Effect.as("failed" as const))
-
-/** Handles any failure or defect with `f`, so the connection outlives a bad wake; interruption still ends it. */
-const recover =
-  <B>(f: (cause: Cause.Cause<unknown>) => Effect.Effect<B>) =>
-  <A, E, R>(self: Effect.Effect<A, E, R>) =>
-    self.pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : f(cause))))
 
 const leader = (hub: Hub) => {
   const member = hub.members[0]
@@ -660,7 +650,7 @@ const settle = Effect.fnUntraced(function* (
           return send(held.events)
         }),
       )
-    }).pipe(recover((cause) => Effect.logWarning("failed to deliver settled watch events", { sessionID, cause })))
+    }).pipe(Effect.catch((cause) => Effect.logWarning("failed to deliver settled watch events", { sessionID, cause })))
   return Effect.fnUntraced(function* (events: ReadonlyArray<WatchEvent>) {
     const now = yield* Clock.currentTimeMillis
     const ready = yield* Effect.forEach(

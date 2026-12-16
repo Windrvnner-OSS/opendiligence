@@ -32,10 +32,10 @@ export default defineApp({
   steps: [
     { checkpoint: "session", until: "1 shell" },
     { click: [73, 28] },
-    { checkpoint: "shell", until: "bun run build", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "shell", until: "bun run build" },
     { click: [8, 19] },
-    { checkpoint: "subagents", until: "show inactive", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "subagents", until: "show inactive" },
     { click: [17, 19] },
-    { checkpoint: "shell-again", until: "bun run build", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { checkpoint: "shell-again", until: "bun run build" },
   ],
 })

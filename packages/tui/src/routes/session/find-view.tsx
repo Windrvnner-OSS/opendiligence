@@ -12,7 +12,7 @@ import {
   type TextBufferRenderable,
   type TextChunk,
 } from "@opentui/core"
-import { useTerminalDimensions } from "../../util/terminal-dimensions"
+import { useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, For, on, onCleanup, Show } from "solid-js"
 import { useCursorStyle } from "../../config"
 import { Keymap } from "../../context/keymap"

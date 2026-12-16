@@ -177,13 +177,12 @@ export const SnowflakeCortexPlugin = define({
     yield* ctx.provider.transform((providers) => {
       const item = providers.get(providerID)
       if (!item) return
-      // `account` and `token` configure the endpoint and key; left in settings, they'd be sent as provider options.
-      const { account: _, token, ...settings } = { ...item.provider.settings, ...configured }
+      const settings = { ...item.provider.settings, ...configured }
       providers.update(providerID, (provider) => {
         provider.settings = {
           ...settings,
           baseURL: endpoint(settings.baseURL, account.value),
-          ...(typeof token === "string" ? { apiKey: token } : {}),
+          ...(typeof settings.token === "string" ? { apiKey: settings.token } : {}),
         }
       })
     })

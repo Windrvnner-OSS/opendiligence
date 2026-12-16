@@ -1,5 +1,3 @@
-import aiHeroExample from "../../../../packages/ai/examples/tools/bash-agent.ts?raw"
-import { extractRegion } from "~/lib/example-region"
 import { anomalyApps, anomalyProducts } from "~/component/site/links"
 import { extensionPages, type ExtensionSlug } from "~/component/site/extension-data"
 import {
@@ -8,7 +6,6 @@ import {
   productAreas,
   allProductPages,
   productPages,
-  aiDocs,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -23,8 +20,6 @@ import { fourthClips } from "~/component/site/videos"
 import { english } from "~/i18n/english"
 import { blocks, codeFence, link, type MarkdownContext } from "~/lib/markdown"
 
-const aiSnippet = extractRegion(aiHeroExample, "hero")
-
 /** A product page as Markdown: the intro, how to get it, its features and its latest releases. */
 export function productMarkdown(slug: PageSlug) {
   return (context: MarkdownContext) => {
@@ -35,8 +30,6 @@ export function productMarkdown(slug: PageSlug) {
     return blocks(
       `# ${product.name}`,
       productDetails[slug].intro,
-      slug === "ai" && codeFence("ts", aiSnippet),
-      slug === "ai" && `Docs: ${link("@opencode/ai", context.route(aiDocs))}`,
       // The clips the page shows: the first three, and a fourth once its footage exists or when it
       // has no clip at all (a row whose clip is still to come).
       ...productDetails[slug].showcase

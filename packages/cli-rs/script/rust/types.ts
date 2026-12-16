@@ -392,15 +392,7 @@ export class Types {
         return wrap(values.every(Number.isInteger) ? "i64" : "f64")
       return wrap("serde_json::Value")
     }
-    // A string that may also be `false` (`"10 minutes" | false`) isn't a Rust String.
-    if (
-      resolved.every(
-        (member) =>
-          member._tag === "String" ||
-          member._tag === "TemplateLiteral" ||
-          (member._tag === "Literal" && typeof member.literal === "string"),
-      )
-    )
+    if (resolved.every((member) => ["Literal", "String", "TemplateLiteral"].includes(member._tag)))
       return wrap("String")
     // A member may itself be a union of objects (`Session.Message.Compaction`, tagged by `status`),
     // as long as all of its objects carry the outer tag.

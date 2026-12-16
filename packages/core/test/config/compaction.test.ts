@@ -1,10 +1,9 @@
 import { TestAI } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
-import { StreamEvent } from "@opencode/ai/effect"
+import { LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
-import { ConfigIntegration } from "@opencode/core/config/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
@@ -21,15 +20,13 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Document, Event, Info } from "@opencode/schema/config"
-import { Integration } from "@opencode/schema/integration"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
-import { languageModel } from "../../../ai/test/lib/model"
 
-const model = languageModel({
+const model = LanguageModel.make({
   id: "test-model",
   provider: "test-provider",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -59,25 +56,6 @@ const it = testEffect(
   ),
 )
 describe("ConfigObservers.compaction", () => {
-  it.effect("a local buffer replaces Console's compaction settings", () =>
-    Effect.gen(function* () {
-      const config = yield* Config.Test
-      const compaction = yield* SessionCompaction.Service
-      yield* config.setEntries([
-        ConfigIntegration.make({
-          integrationID: Integration.ID.make("opencode"),
-          connection: { type: "env", name: "TEST_KEY" },
-          info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({ compaction: { auto: false } }),
-        }),
-        new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ compaction: { buffer: 10_000 } }) }),
-      ])
-      yield* ConfigObservers.compaction.effect(host())
-
-      const outcome = yield* compaction.compact({ reason: "auto", context: nearInput.context })
-      expect(outcome.status).toBe("completed")
-    }),
-  )
-
   it.live("merges settings and reloads changed config", () =>
     Effect.gen(function* () {
       const compaction = yield* SessionCompaction.Service
@@ -184,7 +162,7 @@ const input = (tokens: number) => {
       type: "assistant",
       agent: Agent.defaultID,
       model: { id: "test-model", providerID: "test-provider" },
-      content: [{ type: "text", text: "Done" }],
+      content: [],
       tokens: { input: tokens, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       time: { created: 0, completed: 0 },
     }),

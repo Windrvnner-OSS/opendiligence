@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import { ai, type LanguageModel, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Google } from "../../src/providers/google.js"
@@ -9,7 +10,7 @@ import { XAI } from "../../src/providers/xai.js"
 import { tool } from "../../src/tool.js"
 import { runTools } from "../lib/tool-runtime.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse, responseOf, type TestResponse } from "../lib/response.js"
+import { generateResponse } from "../lib/response.js"
 
 const CODE = "ORCHID-7391"
 const PDF =
@@ -110,7 +111,7 @@ const readPdfRuntime = tool({
   ],
 })
 
-const expectCode = (response: TestResponse) => {
+const expectCode = (response: LLMResponse) => {
   expect(response.finish.reason).toBe("stop")
   expect(response.text.toUpperCase()).toContain(CODE)
 }
@@ -172,7 +173,7 @@ describe("PDF recorded", () => {
             }).pipe(Stream.runCollect),
           )
           expect(events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
-          expect(responseOf(events)?.text.toUpperCase()).toContain(CODE)
+          expect(LLMResponse.text({ events }).toUpperCase()).toContain(CODE)
           return
         }
 

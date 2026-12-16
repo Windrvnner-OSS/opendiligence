@@ -26,14 +26,7 @@ export type { Snapshot, SnapshotHeader }
 /** A program parsed and compiled by `compile`, which `execute` and `program` run as they would its source. */
 export type Script = Language.Script
 
-// Models write TypeScript out of habit, so type-only syntax is erased instead of failing the run.
-const compiler = Language.make({ typescript: true })
-
-/**
- * Warms the interpreter up once per process, so programs a long-lived process runs later stay fast. It takes about
- * 35 ms, touches no runtime or session, and never fails. Run it at startup, off the request path.
- */
-export const warmup: Effect.Effect<void> = Language.warmup
+const compiler = Language.make()
 
 /** Compiles a program without running it, or gives the `Diagnostic` a run of it would fail with first. */
 export const compile = (
@@ -51,7 +44,6 @@ export type {
   ToolCall,
   ToolDescription,
   ToolInvocation,
-  Unlisted,
 } from "./tool-runtime.js"
 /** Signature-construction helpers for host-owned catalog instructions. */
 export { searchSignature, toolExpression } from "./tool-runtime.js"
@@ -145,46 +137,28 @@ export type Session<R = never> = {
   readonly bindings: () => ReadonlyArray<SessionBinding>
 }
 
-type UnlistedResolver = (path: string) => ToolRuntime.Unlisted<any> | undefined
-type UnlistedServices<U> = [U] extends [never]
-  ? never
-  : U extends (path: string) => ToolRuntime.Unlisted<infer R> | undefined
-    ? [unknown] extends [R]
-      ? never
-      : R
-    : never
-
 /** Configuration shared by `CodeMode.make` and `CodeMode.execute`. */
-export type Options<
-  Provided extends Record<string, unknown> = {},
-  Extensions extends ReadonlyArray<Extension> = [],
-  Unlisted extends UnlistedResolver = UnlistedResolver,
-> = {
+export type Options<Provided extends Record<string, unknown> = {}, Extensions extends ReadonlyArray<Extension> = []> = {
   /** Explicit tools exposed to the program as `tools`. */
   tools?: Provided & Tools<Services<Provided>>
-  /** Resolves tools outside the visible tree by canonical dotted path. */
-  readonly unlisted?: Unlisted | undefined
   /** Hooks around every tool and extension call the program makes; see `Hooks`. */
-  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions, Unlisted>>
+  hooks?: ToolRuntime.Hooks<Environment<Provided, Extensions>>
   /** Host functions and values exposed as globals, also importable by Node module name; see `Extension.make`. */
   extensions?: Extensions
   /** Resource limits enforced on each execution. Time counts active time only, across every resume of a run. */
   limits?: ExecutionLimits
 }
 
-/** The Effect environment an execution needs: what the tools, unlisted resolver, and extensions' Effect globals require. */
-export type Environment<
-  Provided extends Record<string, unknown>,
-  Extensions extends ReadonlyArray<Extension>,
-  Unlisted extends UnlistedResolver = UnlistedResolver,
-> = Services<Provided> | Extension.Services<Extensions[number]> | UnlistedServices<Unlisted>
+/** The Effect environment an execution needs: what the tools and the extensions' Effect globals require. */
+export type Environment<Provided extends Record<string, unknown>, Extensions extends ReadonlyArray<Extension>> =
+  | Services<Provided>
+  | Extension.Services<Extensions[number]>
 
 /** Options for one CodeMode execution. */
 export type ExecuteOptions<
   Provided extends Record<string, unknown> = {},
   Extensions extends ReadonlyArray<Extension> = [],
-  Unlisted extends UnlistedResolver = UnlistedResolver,
-> = Options<Provided, Extensions, Unlisted> & {
+> = Options<Provided, Extensions> & {
   /** Source for one program in the supported JavaScript subset. */
   code: string
   /** Read-only JSON values bound in the program's outer global scope (shadowable by top-level declarations). */
@@ -254,11 +228,7 @@ export type Runtime<R = never> = {
    * it can't be resumed here.
    */
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
-  /**
-   * Experimental APIs that may change without compatibility guarantees. A session has a real `globalThis`, saved with
-   * it, whose properties bare names reach, so an extension global of that name can't start one; a one-shot program has
-   * none.
-   */
+  /** Experimental APIs that may change without compatibility guarantees. */
   readonly experimental: {
     readonly session: (bindings?: Readonly<Record<string, DataValue>>, options?: SessionOptions) => Session<R>
     readonly restore: (
@@ -304,23 +274,20 @@ const validateLimit = (name: string, value: number | undefined, minimum: number)
 export const execute = <
   const Provided extends Record<string, unknown>,
   const Extensions extends ReadonlyArray<Extension> = [],
-  Unlisted extends UnlistedResolver = UnlistedResolver,
 >(
-  options: ExecuteOptions<Provided, Extensions, Unlisted>,
-): Effect.Effect<Result, never, Environment<Provided, Extensions, Unlisted>> =>
+  options: ExecuteOptions<Provided, Extensions>,
+): Effect.Effect<Result, never, Environment<Provided, Extensions>> =>
   make(options).execute(options.code, options.bindings)
 
 /** Creates an Effect-native runtime over explicit, schema-described tools and extensions. */
 export function make<
   const Provided extends Record<string, unknown> = {},
   const Extensions extends ReadonlyArray<Extension> = [],
-  Unlisted extends UnlistedResolver = UnlistedResolver,
->(options: Options<Provided, Extensions, Unlisted> = {}): Runtime<Environment<Provided, Extensions, Unlisted>> {
-  type R = Environment<Provided, Extensions, Unlisted>
+>(options: Options<Provided, Extensions> = {}): Runtime<Environment<Provided, Extensions>> {
+  type R = Environment<Provided, Extensions>
   const prepared = ToolRuntime.prepare<R>((options.tools ?? {}) as Tools<Services<Provided>>)
   const limits = resolveExecutionLimits(options.limits)
   const hooks = options.hooks ?? {}
-  const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
   const bound = new Set([...globalNames, "tools", "search"])
   for (const extension of extensions) {
@@ -333,7 +300,7 @@ export function make<
   const runtimes = new Map<string, Language.Runtime<R>>()
   // Captures the Run handle passed synchronously into Language.make's globals(run) during session creation/restore/resume.
   let createdRun: Run | undefined
-  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, globalObject = false) => {
+  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions) => {
     for (const extension of selected) {
       if (!extensions.includes(extension)) {
         throw new TypeError(`Extension "${extension.name}" isn't one this runtime was made with.`)
@@ -341,7 +308,7 @@ export function make<
     }
     // In the runtime's order, so the same extensions picked in any order give the same globals, and resume alike.
     const picked = extensions.filter((extension) => selected.includes(extension))
-    const key = `${globalObject ? "global:" : ""}${picked.map((extension) => extensions.indexOf(extension)).join(",")}`
+    const key = picked.map((extension) => extensions.indexOf(extension)).join(",")
     const known = runtimes.get(key)
     if (known !== undefined) return known
     // The tools' and extensions' environment, which the language runtime can't infer through them.
@@ -349,7 +316,7 @@ export function make<
       globals: (run) => {
         createdRun = run
         return {
-          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls, unlisted),
+          ...ToolRuntime.globals(prepared, hooks, run, limits.maxToolCalls),
           ...Object.fromEntries(
             picked.flatMap((extension) =>
               Object.entries(extension.globals).map(([name, value]) => [
@@ -364,11 +331,8 @@ export function make<
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
-      // Tool arguments are checked separately for JSON compatibility.
-      translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
-      // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
-      globalObject: globalObject ? { name: "globalThis" } : undefined,
-      typescript: true,
+      // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
+      translate: { functions: "drop", promises: "await" },
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made
@@ -395,7 +359,7 @@ export function make<
     experimental: {
       session: (bindings, sessionOptions) => {
         createdRun = undefined
-        const session = runtimeFor(sessionOptions?.extensions, true).experimental.session({
+        const session = runtimeFor(sessionOptions?.extensions).experimental.session({
           bindings,
           runId: sessionOptions?.runId,
           store: sessionOptions?.store,
@@ -408,7 +372,7 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            runtimeFor(restoreOptions?.extensions, true).experimental.restore(state, { store: restoreOptions?.store }),
+            runtimeFor(restoreOptions?.extensions).experimental.restore(state, { store: restoreOptions?.store }),
             (session) => {
               const sessionRun = createdRun
               createdRun = undefined
@@ -421,7 +385,7 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            runtimeFor(restoreOptions?.extensions, true).experimental.resume(state, { store: restoreOptions?.store }),
+            runtimeFor(restoreOptions?.extensions).experimental.resume(state, { store: restoreOptions?.store }),
             (resumed) => {
               const sessionRun = createdRun
               createdRun = undefined

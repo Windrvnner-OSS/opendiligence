@@ -7,7 +7,6 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
-import { session, through } from "../lib/websocket.js"
 
 describe("provider error retention", () => {
   const options = { apiKey: "test", baseURL: "https://provider.test" }
@@ -96,7 +95,7 @@ describe("provider error retention", () => {
         .generate(ai.request({ model: Google.google(options).model("gemini"), prompt: "hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
 
-      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("Invalid google/generate-content stream event")
       expect(error.reason.body).toBe(body)
       expect(error.reason.http?.status).toBe(200)
@@ -113,7 +112,7 @@ describe("provider error retention", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.reason.body).toBe(body)
       expect(error.reason.http).toMatchObject({ status: 200, headers: { "x-provider-trace": "trace-null" } })
       expect(error.reason.http?.url).toStartWith("https://provider.test/")
@@ -126,7 +125,7 @@ describe("provider error retention", () => {
       const error = yield* ai
         .generate(ai.request({ model: Anthropic.anthropic(options).model("claude"), prompt: "hello" }))
         .pipe(Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.reason.body).toBe(body)
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)
@@ -138,12 +137,11 @@ describe("provider error retention", () => {
       const body = '{"type":"error","error":{"code":"rate_limit_exceeded","message":"Slow down","extra":42}}'
       const error = yield* ai
         .generate(ai.request({ model: OpenAI.openai(options).model("gpt"), prompt: "hello" }), {
-          webSocket: session,
+          webSocket: {
+            execute: (exchange) => Effect.succeed({ frames: exchange.fallback(), complete: Effect.void }),
+          },
         })
         .pipe(
-          Effect.provideContext(
-            through({ execute: (exchange) => Effect.succeed({ frames: exchange.fallback(), complete: Effect.void }) }),
-          ),
           Effect.provide(fixedResponse(sseEvents(body), { headers: { "x-provider-trace": "fallback-1" } })),
           Effect.flip,
         )

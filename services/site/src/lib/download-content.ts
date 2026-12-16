@@ -9,7 +9,7 @@ import type { Translate } from "~/i18n"
 import { v1DocsUrl } from "~/lib/docs"
 import { desktopBuilds, desktopInstall, getDownloadHref } from "~/lib/download"
 import { homeFaq } from "~/lib/faq-content"
-import { aiInstalls, sdkInstalls } from "~/lib/install-commands"
+import { sdkInstalls } from "~/lib/install-commands"
 import { blocks, codeFence, link, richToMarkdown, type MarkdownContext } from "~/lib/markdown"
 
 /** The download lists' copy (product pages and /product), for the pages and their Markdown. `route` localizes a site path. */
@@ -92,8 +92,6 @@ export function productDownloads(slug: PageSlug, route: (path: string) => string
         ? { ...none, commands: installs }
         : slug === "sdk"
           ? { ...none, commands: sdkInstalls, more: { label: "Read the SDK docs", href: route(sdkDocs) } }
-          : slug === "ai"
-            ? { ...none, commands: aiInstalls }
           : slug === "mini"
             ? {
                 ...none,
@@ -109,7 +107,7 @@ export function productDownloadMarkdown(slug: PageSlug, context: MarkdownContext
   const content = downloadContent(context.t, context.route)
   const details = productDownloads(slug, context.route)
   return blocks(
-    slug === "terminal" || slug === "ai" ? "## Install" : "## Download",
+    slug === "terminal" ? "## Install" : "## Download",
     details.lead,
     slug === "desktop" &&
       blocks(

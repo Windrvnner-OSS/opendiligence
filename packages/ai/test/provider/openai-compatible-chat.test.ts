@@ -2,23 +2,31 @@ import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
+import {
+  ai,
+  LanguageModel,
+  StreamEvent,
+  Media,
+  Message,
+  ToolCallPart,
+  ToolDefinition,
+  MediaPart,
+} from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
-import { OpenAIChat } from "../../src/protocols/openai-chat.js"
+import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
-import { languageModel } from "../lib/model.js"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
-const model = languageModel({
+const model = LanguageModel.make({
   id: "deepseek-chat",
   provider: "deepseek",
-  api: OpenAIChat.api.with({
+  api: OpenAICompatibleChat.api.with({
     baseURL: "https://api.deepseek.test/v1/",
     query: { "api-version": "2026-01-01" },
     auth: Auth.bearer("test-key"),
@@ -34,10 +42,10 @@ const request = ai.request({
   temperature: 0,
 })
 
-const copilot = languageModel({
+const copilot = LanguageModel.make({
   id: "gemini-3-pro",
   provider: "github-copilot",
-  api: OpenAIChat.api.with({ baseURL: "https://api.githubcopilot.test", metadataKey: "github-copilot" }),
+  api: OpenAICompatibleChat.api.with({ baseURL: "https://api.githubcopilot.test", metadataKey: "github-copilot" }),
 })
 const copilotRequest = ai.request({ model: copilot, prompt: "Read the project." })
 
@@ -60,10 +68,10 @@ describe("OpenAI-compatible Chat route", () => {
       const url = "https://example.com/clip.mp4"
       const prepared = yield* compileRequest(
         ai.request({
-          model: languageModel({
+          model: LanguageModel.make({
             id: "video-model",
             provider: "custom",
-            api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+            api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
           }),
           messages: [
             Message.user([
@@ -153,25 +161,16 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
-  it.effect("places cache breakpoints only when the model declares cache markers", () =>
+  it.effect("places cache breakpoints only when compatibility declares the format", () =>
     Effect.gen(function* () {
       const prepare = (cacheFormat: "anthropic" | "alibaba" | undefined) =>
         compileRequest(
           ai.request({
-            model: languageModel({
+            model: LanguageModel.make({
               id: "claude-sonnet-5",
               provider: "custom",
-              api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
-              capabilities:
-                cacheFormat === undefined
-                  ? undefined
-                  : {
-                      cache: {
-                        explicit: {
-                          targets: cacheFormat === "alibaba" ? ["system", "messages"] : ["tools", "system", "messages"],
-                        },
-                      },
-                    },
+              api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+              compatibility: cacheFormat === undefined ? undefined : { cacheFormat },
             }),
             system: "You are concise.",
             prompt: "Say hello.",
@@ -210,10 +209,10 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("configures the max tokens request field", () =>
     Effect.gen(function* () {
-      const compatible = languageModel({
+      const compatible = LanguageModel.make({
         id: "custom-model",
         provider: "custom",
-        api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+        api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
         compatibility: { maxTokensField: "max_completion_tokens" },
       })
       const prepared = yield* compileRequest(ai.request({ model: compatible, prompt: "Say hello.", maxTokens: 20 }))
@@ -228,7 +227,7 @@ describe("OpenAI-compatible Chat route", () => {
       const prepare = (provider: string, baseURL: string, id: string) =>
         compileRequest(
           ai.request({
-            model: languageModel({ id, provider, api: OpenAIChat.api.with({ baseURL }) }),
+            model: LanguageModel.make({ id, provider, api: OpenAICompatibleChat.api.with({ baseURL }) }),
             prompt: "Use a tool.",
             tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: {} })],
           }),
@@ -321,10 +320,10 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
             ai.request({
-              model: languageModel({
+              model: LanguageModel.make({
                 id: item.model,
                 provider: item.provider,
-                api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+                api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
               }),
               messages: [
                 Message.assistant([ToolCallPart.make({ id: item.id, name: "lookup", input: {} })]),
@@ -357,10 +356,10 @@ describe("OpenAI-compatible Chat route", () => {
 
       yield* Effect.forEach(cases, (item) =>
         Effect.gen(function* () {
-          const selected = languageModel({
+          const selected = LanguageModel.make({
             id: item.id,
             provider: "custom",
-            api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+            api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
             compatibility: "override" in item ? { requireAssistantAfterTool: item.override } : undefined,
           })
           const prepared = yield* compileRequest(
@@ -409,10 +408,10 @@ describe("OpenAI-compatible Chat route", () => {
 
       yield* Effect.forEach(cases, (item) =>
         Effect.gen(function* () {
-          const selected = languageModel({
+          const selected = LanguageModel.make({
             id: item.id,
             provider: item.provider,
-            api: OpenAIChat.api.with({ baseURL: item.baseURL }),
+            api: OpenAICompatibleChat.api.with({ baseURL: item.baseURL }),
             compatibility: "compatibility" in item ? item.compatibility : undefined,
           })
           const prepared = yield* compileRequest(
@@ -593,7 +592,7 @@ describe("OpenAI-compatible Chat route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "Provider", problem: "incomplete-stream" },
+        reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
         message: "OpenAI Chat stream ended without finish_reason",
       })
     }),
@@ -601,10 +600,10 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("infers stop when finish reasons are optional", () =>
     Effect.gen(function* () {
-      const compatible = languageModel({
+      const compatible = LanguageModel.make({
         id: "custom-model",
         provider: "custom",
-        api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+        api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
         compatibility: { requireFinishReason: false },
       })
       const response = yield* ai
@@ -632,7 +631,7 @@ describe("OpenAI-compatible Chat route", () => {
         .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "network_error")))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "Provider" },
+        reason: { _tag: "ProviderInternal" },
         message: "Provider reported a network error (finish_reason: network_error)",
       })
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
@@ -644,7 +643,7 @@ describe("OpenAI-compatible Chat route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "error")))), Effect.flip)
       expect(generic).toMatchObject({
-        reason: { _tag: "Provider" },
+        reason: { _tag: "UnknownProvider" },
         message: "Provider reported an error (finish_reason: error)",
       })
 
@@ -670,7 +669,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.flip,
       )
 
-      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "Provider disconnected" })
+      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "Provider disconnected" })
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
         id: "chatcmpl_error",
         error: { code: 502, message: "Provider disconnected", details: { upstream: "vendor" } },
@@ -863,8 +862,8 @@ describe("OpenAI-compatible Chat route", () => {
         )
 
       expect(error.message).toContain("OpenAI Chat received content after the finish reason")
-      expect(error.reason._tag).toBe("InvalidOutput")
-      if (error.reason._tag !== "InvalidOutput") return
+      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      if (error.reason._tag !== "InvalidProviderOutput") return
       expect(decodeJson(error.reason.body ?? "")).toMatchObject({
         choices: [{ delta: { tool_calls: [{ id: "call_1" }] } }],
       })

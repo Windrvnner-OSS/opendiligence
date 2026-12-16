@@ -16,7 +16,6 @@ import { it } from "../lib/effect.js"
 import { fixedResponse, noHttp } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
-import { session, through } from "../lib/websocket.js"
 
 const model = XAI.xai({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).model("grok-4.6")
 
@@ -26,20 +25,15 @@ const channelDriver = (request: ReturnType<typeof ai.request>) =>
     let driver: WebSocketChannelDriver | undefined
     yield* ai
       .generate(request, {
-        webSocket: session,
+        webSocket: {
+          execute: (exchange) =>
+            Effect.sync(() => {
+              driver = exchange.driver
+              return { frames: exchange.fallback(), complete: Effect.void }
+            }),
+        },
       })
-      .pipe(
-        Effect.provideContext(
-          through({
-            execute: (exchange) =>
-              Effect.sync(() => {
-                driver = exchange.driver
-                return { frames: exchange.fallback(), complete: Effect.void }
-              }),
-          }),
-        ),
-        Effect.provide(fixedResponse(sseEvents({ type: "response.completed", response: { id: "http" } }))),
-      )
+      .pipe(Effect.provide(fixedResponse(sseEvents({ type: "response.completed", response: { id: "http" } }))))
     if (!driver) throw new Error("Expected a WebSocket channel driver")
     return driver
   })
@@ -243,18 +237,15 @@ describe("xAI Responses route", () => {
           type: "api_error",
         },
       })
-      const webSocket = WebSocketTransport.makeDirect(() =>
-        Effect.succeed({ send: () => Effect.void, receive: Stream.make(envelope), close: Effect.void }),
-      )
+      const webSocket = WebSocketTransport.makeDirect({
+        open: () =>
+          Effect.succeed({ sendText: () => Effect.void, messages: Stream.make(envelope), close: Effect.void }),
+      })
       const error = yield* ai
-        .generate(ai.request({ model, prompt: "Hello" }), { webSocket: session })
-        .pipe(
-          Effect.provideContext(through(webSocket)),
-          Effect.provide(AI.layer.pipe(Layer.provide(noHttp))),
-          Effect.flip,
-        )
+        .generate(ai.request({ model, prompt: "Hello" }), { webSocket })
+        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(noHttp))), Effect.flip)
 
-      expect(error.reason._tag).toBe("Provider")
+      expect(error.reason._tag).toBe("ProviderInternal")
       expect(error.message).toContain("Argument not supported: instructions and previous_response_id together")
       expect(error.reason.body).toBe(envelope)
     }),

@@ -194,43 +194,38 @@ function init(container: () => HTMLElement | undefined) {
             }}
           >
             <Kobalte.Portal mount={container()}>
-              {/* One fixed box per layer: Firefox's retained display list can drop sibling fixed boxes from a repaint
-                  on hover, leaving the dialog invisible until something forces a full repaint. */}
+              <Kobalte.Overlay
+                data-component="dialog-overlay"
+                data-floating-overlay
+                data-dialog-backdrop={selectLayerIndex(machine(), attempt)}
+                style={{ "z-index": zIndex() }}
+                onClick={() => dispatch({ type: "backdrop.click", attempt })}
+              />
               <div
-                data-dialog-portal
-                style={{ position: "fixed", inset: "0", "z-index": zIndex(), "pointer-events": "none" }}
+                ref={ref}
+                data-dialog-layer={selectLayerIndex(machine(), attempt)}
+                style={{
+                  position: "fixed",
+                  inset: "0",
+                  "z-index": zIndex(),
+                  display: "flex",
+                  "align-items": "center",
+                  "justify-content": "center",
+                  "pointer-events": "none",
+                }}
               >
-                <Kobalte.Overlay
-                  data-component="dialog-overlay"
-                  data-floating-overlay
-                  data-dialog-backdrop={selectLayerIndex(machine(), attempt)}
-                  onClick={() => dispatch({ type: "backdrop.click", attempt })}
-                />
-                <div
-                  ref={ref}
-                  data-dialog-layer={selectLayerIndex(machine(), attempt)}
-                  style={{
-                    position: "absolute",
-                    inset: "0",
-                    display: "flex",
-                    "align-items": "center",
-                    "justify-content": "center",
-                    "pointer-events": "none",
+                <LayerContext.Provider
+                  value={{
+                    id: effect.id,
+                    attempt,
+                    closing,
+                    setBackdropDismiss: (enabled) => dispatch({ type: "layer.backdrop-dismiss", attempt, enabled }),
+                    setExitDuration: (exitMs) => dispatch({ type: "layer.exit-duration", attempt, exitMs }),
+                    container: container(),
                   }}
                 >
-                  <LayerContext.Provider
-                    value={{
-                      id: effect.id,
-                      attempt,
-                      closing,
-                      setBackdropDismiss: (enabled) => dispatch({ type: "layer.backdrop-dismiss", attempt, enabled }),
-                      setExitDuration: (exitMs) => dispatch({ type: "layer.exit-duration", attempt, exitMs }),
-                      container: container(),
-                    }}
-                  >
-                    {effect.request.element()}
-                  </LayerContext.Provider>
-                </div>
+                  {effect.request.element()}
+                </LayerContext.Provider>
               </div>
             </Kobalte.Portal>
           </Kobalte>

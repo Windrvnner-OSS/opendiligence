@@ -26,8 +26,7 @@
     "commands": [
       {
         "command": "opencode.openTerminal",
-        "title": "Open Terminal",
-        "category": "OpenCode",
+        "title": "Open opencode",
         "icon": {
           "light": "images/button-dark.svg",
           "dark": "images/button-light.svg"
@@ -35,8 +34,7 @@
       },
       {
         "command": "opencode.openNewTerminal",
-        "title": "New OpenCode Terminal",
-        "category": "OpenCode",
+        "title": "Open opencode in new tab",
         "icon": {
           "light": "images/button-dark.svg",
           "dark": "images/button-light.svg"
@@ -44,8 +42,7 @@
       },
       {
         "command": "opencode.addFilepathToTerminal",
-        "title": "Add Filepath to Terminal",
-        "category": "OpenCode"
+        "title": "Add Filepath to Terminal"
       }
     ],
     "menus": {

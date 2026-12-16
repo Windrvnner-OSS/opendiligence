@@ -25,9 +25,7 @@ export const make = (agent: Agent.Info): Instructions.List =>
         if (previous.active === current.active) return undefined
         return current.changed
       },
-      // An agent can lose its instructions while still selected, such as when config defines it without the plugin
-      // that adds them. It hasn't been left, so the model isn't told it has.
-      removed: (previous) => (previous.id === agent.id ? undefined : previous.inactive),
+      removed: (previous) => previous.inactive,
     },
   })
 

@@ -34,17 +34,18 @@ const generate = {
     Transcription.generate({ model: transcription, audio }).pipe(Effect.provide(reply(body))),
 }
 
-/** How a call failed: its reason and the cut-off text callers branch on. */
+/** How a call failed: its reason, and the kind and cut-off text callers branch on. */
 const outcome = (effect: Effect.Effect<unknown, AIError>) =>
   effect.pipe(
     Effect.flip,
     Effect.map((error) => ({
       reason: error.reason._tag,
-      partial: error.partial?.text,
+      kind: error.details.kind,
+      partial: "partial" in error.details ? error.details.partial : undefined,
     })),
   )
 
-const incomplete = { reason: "Provider", partial: undefined }
+const incomplete = { reason: "InvalidProviderOutput", kind: "provider", partial: undefined }
 
 describe("media calls fail on a cut-off or incomplete answer", () => {
   for (const row of [
@@ -52,33 +53,33 @@ describe("media calls fail on a cut-off or incomplete answer", () => {
     {
       modality: "speech",
       body: document(spoken, "MAX_TOKENS"),
-      expected: { reason: "Incomplete", partial: "" },
+      expected: { reason: "AnswerCutOff", kind: "output-limit", partial: "" },
     },
     {
       modality: "speech",
       body: document(spoken, "SAFETY"),
-      expected: { reason: "ContentFilter", partial: undefined },
+      expected: { reason: "ContentPolicy", kind: "content-filter", partial: undefined },
     },
     {
       modality: "speech",
       body: document(undefined, "SAFETY"),
-      expected: { reason: "ContentFilter", partial: undefined },
+      expected: { reason: "ContentPolicy", kind: "content-filter", partial: undefined },
     },
     { modality: "transcription", body: document(heard), expected: incomplete },
     {
       modality: "transcription",
       body: document(heard, "MAX_TOKENS"),
-      expected: { reason: "Incomplete", partial: "Hello" },
+      expected: { reason: "AnswerCutOff", kind: "output-limit", partial: "Hello" },
     },
     {
       modality: "transcription",
       body: document(heard, "PROHIBITED_CONTENT"),
-      expected: { reason: "ContentFilter", partial: undefined },
+      expected: { reason: "ContentPolicy", kind: "content-filter", partial: undefined },
     },
     {
       modality: "transcription",
       body: document(undefined, "SAFETY"),
-      expected: { reason: "ContentFilter", partial: undefined },
+      expected: { reason: "ContentPolicy", kind: "content-filter", partial: undefined },
     },
   ] as const)
     it.effect(`Google ${row.modality} ${row.body}`, () =>
@@ -96,7 +97,7 @@ describe("media calls fail on a cut-off or incomplete answer", () => {
     it.effect(`collecting a ${name} stream without a finish event`, () =>
       Effect.gen(function* () {
         const error = yield* collect().pipe(Effect.flip)
-        expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
+        expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
         expect(error.isRetryable).toBe(true)
       }),
     )

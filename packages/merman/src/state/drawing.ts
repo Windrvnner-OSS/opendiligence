@@ -9,7 +9,6 @@ import {
   mergeDiagramLineGlyph,
 } from "../core/drawing.js"
 import { DIAGRAM_LABEL_PADDING_X, diagramTextWidth } from "../core/text.js"
-import { DiagramLayoutError } from "../diagnostics.js"
 import {
   createStateDiagramLayout,
   expandCompositeBoundsForFeedback,
@@ -216,24 +215,19 @@ export function createStateDiagramDrawing(sourceDiagram: StateDiagram, options: 
   }
   const fallbackDirection = direction === "RL" ? "BT" : "TB"
   const maxWidth = Math.max(1, Math.trunc(options.layoutMaxWidth))
-  const tryDraw = (direction: StateDiagram["direction"]) => {
+  const drawing = (() => {
     try {
       return createStateDiagramDrawingWithDirection(sourceDiagram, options, direction)
     } catch (error) {
-      // Only retry a failed primary layout for canvas size. Rotating a placement
-      // failure can silently overlap composites and hide their transitions.
       if (error instanceof DiagramCanvasSizeError) return undefined
-      if (direction === fallbackDirection && error instanceof DiagramLayoutError) return undefined
       throw error
     }
-  }
-  const drawing = tryDraw(direction)
+  })()
   if (!drawing) return createStateDiagramDrawingWithDirection(sourceDiagram, options, fallbackDirection)
   if (drawing.grid.getTextSize({ trimTop: true, trimBottom: true }).width <= maxWidth) {
     return drawing
   }
-  const fallback = tryDraw(fallbackDirection)
-  if (!fallback) return drawing
+  const fallback = createStateDiagramDrawingWithDirection(sourceDiagram, options, fallbackDirection)
   if (
     fallback.grid.getTextSize({ trimTop: true, trimBottom: true }).width >=
     drawing.grid.getTextSize({ trimTop: true, trimBottom: true }).width
@@ -275,7 +269,7 @@ function createStateDiagramDrawingWithDirection(
     })
     expandCompositeBoundsForInternalTransitions(diagram, compositeBounds, transitionPlans)
     if (!separateExternalBoundsFromComposites(diagram, layout)) break
-    if (attempt === separationAttempts - 1) throw new DiagramLayoutError("State composite separation did not converge")
+    if (attempt === separationAttempts - 1) throw new Error("State composite separation did not converge")
   }
   const connectorPoints = noteBounds.flatMap((bound) => bound.connector?.points ?? [])
   const contentLeft = Math.min(

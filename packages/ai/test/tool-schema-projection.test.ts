@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, SchemaGetter } from "effect"
-import { ai, type LanguageModelCompatibility } from "../src/effect.js"
+import { ai, LanguageModel } from "../src/effect.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as Gemini from "../src/protocols/gemini.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
@@ -10,7 +10,6 @@ import { toDefinitions, tool } from "../src/tool.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
-import { languageModel } from "./lib/model.js"
 
 const Token = Schema.Struct({ token: Schema.String })
 const token = {
@@ -177,7 +176,7 @@ describe("tool schema projections", () => {
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: languageModel({
+            model: LanguageModel.make({
               id: "test-model",
               provider: scenario.provider,
               api: scenario.api.with({ baseURL: scenario.baseURL, auth: Auth.bearer("test") }),
@@ -303,8 +302,10 @@ describe("tool schema projections", () => {
   it.effect("declares every tool schema root as an object", () =>
     Effect.gen(function* () {
       const api = OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") })
-      const make = (options: { id: string; compatibility?: LanguageModelCompatibility }) =>
-        languageModel({ ...options, provider: "openai", api })
+      const make = (options: {
+        id: string
+        compatibility?: Parameters<typeof LanguageModel.make>[0]["compatibility"]
+      }) => LanguageModel.make({ ...options, provider: "openai", api })
       const parameters = (inputSchema: Record<string, unknown>, model = make({ id: "gpt-6-luna" })) =>
         compileRequest(
           ai.request({
@@ -358,8 +359,10 @@ describe("tool schema projections", () => {
   it.effect("selects tool schema handling from the model name unless compatibility is explicit", () =>
     Effect.gen(function* () {
       const api = OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") })
-      const make = (options: { id: string; compatibility?: LanguageModelCompatibility }) =>
-        languageModel({ ...options, provider: "openai", api })
+      const make = (options: {
+        id: string
+        compatibility?: Parameters<typeof LanguageModel.make>[0]["compatibility"]
+      }) => LanguageModel.make({ ...options, provider: "openai", api })
       const original = {
         type: "object",
         required: ["mode", "missing"],
@@ -396,7 +399,7 @@ describe("tool schema projections", () => {
 
   it.effect("applies model compatibility without changing schema semantics", () =>
     Effect.gen(function* () {
-      const model = languageModel({
+      const model = LanguageModel.make({
         id: "kimi-k2",
         provider: "openai",
         api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),

@@ -1,5 +1,5 @@
 import { redirect } from "@solidjs/router"
 
 export async function GET() {
-  return redirect("https://github.com/anomalyco/opencode/issues/new")
+  return redirect("https://discord.gg/h5TNnkFVNy")
 }
