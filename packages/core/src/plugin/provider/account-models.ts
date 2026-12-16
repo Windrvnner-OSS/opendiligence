@@ -6,7 +6,7 @@ import { Integration } from "../../integration.js"
 import { setupModels } from "../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { accountModels, keyBases, accountModelsKey } from "./account-model-discovery.js"
+import { accountModels, accountModelsKey } from "./account-model-discovery.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // A bundled model definition describes the protocol. Only the provider can say which models this key may use.
@@ -17,7 +17,7 @@ export const AccountModelsPlugin = define({
     const http = yield* HttpClient.HttpClient
     const usable = Installation.desktop ? yield* setupModels : undefined
     const integrations = yield* Integration.Service
-    for (const integrationID of Object.keys(keyBases)) {
+    for (const integrationID of Object.keys(Installation.keyBases)) {
       if (usable)
         yield* integrations.transform((editor) =>
           editor.method.update({

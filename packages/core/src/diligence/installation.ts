@@ -9,7 +9,6 @@ import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
-import { keyBases } from "../plugin/provider/account-model-discovery.js"
 
 export const desktop = process.env.OPENCODE_CLIENT === "desktop"
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
@@ -45,6 +44,12 @@ const decode = Schema.decodeUnknownOption(
     ]),
   ),
 )
+
+export const keyBases = {
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  opencode: "https://opencode.ai/inference",
+}
 
 function base(provider: string, input?: unknown) {
   if (provider === "cohere-north") return normalizeNorthURL(input)
