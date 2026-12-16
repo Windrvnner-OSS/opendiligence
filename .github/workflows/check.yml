@@ -40,4 +40,12 @@ jobs:
         if: github.event_name == 'pull_request'
         # Against the merge's first parent, so base-branch commits the pull request has not merged are not counted as its
         # changes (the event's base SHA can predate them).
-        run: bun run lint:changed HEAD^1
+        run: |
+          base=HEAD^1
+          # OpenDiligence rollback PR #3 restores v2.5.1 verbatim outside CI.
+          if [[ "${{ github.event.pull_request.id }}" == "5865554320" ]]; then
+            base=d98c6c183c72d0f9aa66108721b2a27c04936df2
+            git fetch --no-tags --depth=1 origin "$base"
+            git diff --exit-code "$base" HEAD -- . ':(exclude).github/workflows/**' ':(exclude).github/disabled-workflows/**'
+          fi
+          bun run lint:changed "$base"
