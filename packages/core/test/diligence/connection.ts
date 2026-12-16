@@ -72,6 +72,15 @@ const it = testEffect(
           sent.push(req)
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
+          if (req.url === base + "/v1/signin") {
+            const { email, password } = JSON.parse(await req.text())
+            if (password !== " synthetic password ") return Response.json({ message: password }, { status: 401 })
+            return Response.json({ token: email === "user@example.test" ? "rotated-token" : "other-token" })
+          }
+          if (req.url === base + "/v1/users/me")
+            return Response.json({
+              id: req.headers.get("authorization") === "Bearer other-token" ? "other" : "original",
+            })
           if (req.url === list && scenario === "chatgpt")
             return Response.json({ models: [{ slug: "gpt-5.5", visibility: "list", supported_in_api: true }] })
           if (req.url === list && restoring) return Response.json({ data: [{ id: "gpt-5.4" }] })
@@ -221,7 +230,16 @@ it.live("sidecar connection: " + scenario, () =>
     }
     if (scenario === "north") {
       const north = "cohere-north"
-      yield* connect(north, "fixture-key", { baseURL: base + "///" })
+      const password = " synthetic password "
+      const login = { authentication: "password", email: "user@example.test" }
+      const failed = yield* connect(north, "incorrect", { baseURL: base, ...login }).pipe(Effect.result)
+      expect(failed._tag).toBe("Failure")
+      expect(JSON.stringify(failed)).not.toContain("incorrect")
+      expect(Installation.current()?.state).toBe("setup")
+      expect(yield* credentials.all()).toHaveLength(0)
+      expect(sent.map((r) => r.url)).toEqual([base + "/v1/signin"])
+      yield* connect(north, "fixture-key", { baseURL: base + "///", authentication: "token" })
+      expect(sent.slice(1, 3).map((r) => r.url)).toEqual([base + "/v1/users/me", base + "/v2/models"])
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
       const resolved = yield* resolver.resolveModel(choice)
       const context = yield* SessionContext.Service
@@ -255,7 +273,44 @@ it.live("sidecar connection: " + scenario, () =>
         .pipe(Effect.provide(AI.layer), Effect.result)
       expect(result._tag).toBe("Failure")
       expect(sent.at(-1)?.signal.aborted).toBe(true)
-      expect(sent.every((r) => r.url === base + "/v2/models" || r.url === base + "/v1/chat")).toBe(true)
+      onReply = undefined
+      const before = sent.length
+      expect(
+        (yield* connect(north, password, { ...login, baseURL: "https://elsewhere.example" }).pipe(Effect.result))._tag,
+      ).toBe("Failure")
+      expect(sent.length).toBe(before)
+      expect(
+        (yield* connect(north, password, { ...login, email: "other@example.test" }).pipe(Effect.result))._tag,
+      ).toBe("Failure")
+      expect((yield* connect(north, "other-token", { authentication: "token" }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect(yield* credentials.all()).toHaveLength(0)
+      yield* connect(north, password, login)
+      const all = yield* credentials.all()
+      expect(all).toHaveLength(1)
+      expect(all[0]).toMatchObject({ id, value: { type: "key", key: "rotated-token", metadata: { baseURL: base } } })
+      const marker = yield* Effect.promise(() => Bun.file(file).text())
+      expect(marker).not.toContain("rotated-token")
+      for (const secret of [password.trim(), login.email]) expect(JSON.stringify(all) + marker).not.toContain(secret)
+      const [restored] = yield* eventually(models.available(), (xs) => xs.length > 0)
+      const next = yield* resolver.resolveModel(restored)
+      yield* ai
+        .generate({ model: next.model, http: { fetch: next.fetch }, prompt: "synthetic" })
+        .pipe(Effect.provide(AI.layer))
+      expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer rotated-token")
+      // Settings can also renew a live connection without an intervening sign-out.
+      yield* connect(north, "renewed-token", { authentication: "token" })
+      expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "renewed-token" } }])
+      expect((yield* connect(north, "other-token", { authentication: "token" }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect((yield* credentials.get(id))?.value).toMatchObject({ key: "renewed-token" })
+      expect(
+        sent.every((r) =>
+          ["/v1/signin", "/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path),
+        ),
+      ).toBe(true)
       return
     }
     if (scenario === "setup") {

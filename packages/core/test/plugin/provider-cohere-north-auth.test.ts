@@ -85,6 +85,9 @@ it.effect("invalid bases or credentials never reach North and a blank email neve
 
 it.effect("a failed or malformed sign-in stops before identity lookup and cannot expose the exchange", () =>
   Effect.gen(function* () {
+    const echoed = fixture(Response.json({ token: "reflected-password" }), Response.json(user))
+    yield* echoed.run(base, "reflected-password", email).pipe(Effect.flip)
+    expect(echoed.sent).toHaveLength(1)
     const details = [email, password, token, "upstream-detail"].join(" ")
     for (const reply of [
       Response.json({ token, details }, { status: 401 }),

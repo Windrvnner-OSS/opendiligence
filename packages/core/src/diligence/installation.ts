@@ -5,6 +5,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
+import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
@@ -20,6 +21,7 @@ const Connection = Schema.Struct({
   method: Schema.Literals(["key", "oauth"]),
   identity: Schema.NonEmptyString,
   allowFreeModels: Schema.optional(Schema.Boolean),
+  northAccount: Schema.optional(Schema.NonEmptyString),
 })
 export type Connection = typeof Connection.Type
 const id = Schema.String.check(Schema.isUUID())
@@ -109,7 +111,18 @@ export function matches(provider: string, credentialID: string, value: Credentia
   )
 }
 
-export function prepare(provider: string, value: Credential.Value): Connection {
+// Validate deployment authorization before sending *either* sign-in secret.
+export function northBase(input: unknown) {
+  const installation = active()
+  const saved = installation?.connection
+  const url = normalizeNorthURL(input ?? saved?.baseURL)
+  if (!installation || !permits("integration.connect", "cohere-north") || (saved && saved.baseURL !== url))
+    throw new Error(restore)
+  if (!url) throw new Error("Enter an HTTPS deployment base without a version, route or query.")
+  return url
+}
+
+export function prepare(provider: string, value: Credential.Value, northUserID?: string): Connection {
   const installation = active()
   const saved = installation?.connection
   const identityKey = identity(value)
@@ -123,10 +136,15 @@ export function prepare(provider: string, value: Credential.Value): Connection {
   )
     throw new Error(restore)
   if (!baseURL) throw new Error("Enter an HTTPS deployment base without a version, route or query.")
+  // North returns an opaque token. Bind the account returned by /users/me, and pin
+  // the actual token separately so a stale or replaced store entry still fails.
+  const northAccount = northUserID && createHash("sha256").update(northUserID).digest("hex")
+  if (provider === "cohere-north" && !northAccount) throw new Error(restore)
   if (saved) {
-    if (saved.identity !== identityKey || saved.method !== value.type || saved.baseURL !== baseURL)
+    if (saved.method !== value.type || saved.baseURL !== baseURL) throw new Error(restore)
+    if (saved.northAccount ? saved.northAccount !== northAccount : saved.identity !== identityKey)
       throw new Error(restore)
-    return saved
+    return northAccount ? { ...saved, identity: identityKey, northAccount } : saved
   }
   return Connection.make({
     providerID: Connection.fields.providerID.make(provider as Connection["providerID"]),
@@ -135,6 +153,7 @@ export function prepare(provider: string, value: Credential.Value): Connection {
     baseURL,
     identity: identityKey,
     allowFreeModels: provider === "opencode" && value.metadata?.allowFreeModels === true,
+    ...(northAccount && { northAccount }),
   })
 }
 
@@ -143,8 +162,14 @@ export function lock(connection: Connection) {
   const prior = active()
   if (!prior || !file) throw new Error(restore)
   if (prior.connection) {
-    if (JSON.stringify(prior.connection) !== JSON.stringify(connection)) throw new Error(restore)
-    return
+    const saved = prior.connection
+    if (JSON.stringify(saved) === JSON.stringify(connection)) return
+    if (saved.providerID !== "cohere-north" || !connection.northAccount) throw new Error(restore)
+    // A legacy marker can acquire its account binding only with the original token.
+    const allowed = saved.northAccount
+      ? { ...saved, identity: connection.identity }
+      : { ...saved, northAccount: connection.northAccount }
+    if (JSON.stringify(allowed) !== JSON.stringify(connection)) throw new Error(restore)
   }
   const next = { id: prior.id, state: "locked" as const, connection }
   const temp = file + "." + prior.id
@@ -175,6 +200,29 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
   const methods = available.filter((method) => method.type !== "env" && (!saved || method.type === saved.method))
   return methods.map((method) => {
     if (method.type !== "key") return method
+    if (id === "cohere-north") {
+      const choices: Form.Fields = [
+        {
+          type: "string",
+          key: "authentication",
+          title: "How would you like to connect?",
+          required: true,
+          options: [
+            { value: "token", label: "Paste API token" },
+            { value: "password", label: "Sign in with email and password" },
+          ],
+        },
+        {
+          type: "string",
+          key: "email",
+          title: "Email",
+          format: "email",
+          required: true,
+          when: [{ key: "authentication", op: "eq", value: "password" }],
+        },
+      ]
+      return { ...method, form: saved || !method.form ? choices : [...method.form, ...choices] }
+    }
     if (saved) return { type: "key", label: "Restore original key" }
     if (id !== "opencode") return method
     return {

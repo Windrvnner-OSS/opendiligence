@@ -4,6 +4,7 @@ import { Installation } from "./diligence/installation.js"
 import { HttpClient } from "effect/http"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { validateKey } from "./plugin/provider/account-model-discovery.js"
+import { authenticate } from "./plugin/provider/cohere-north-auth.js"
 import { discover } from "./plugin/provider/cohere-north-discovery.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
@@ -397,10 +398,16 @@ const layer = Layer.effect(
       return entries
     }
 
-    const createCredential = Effect.fnUntraced(function* (input: Parameters<Credential.Interface["create"]>[0]) {
+    const createCredential = Effect.fnUntraced(function* (
+      input: Parameters<Credential.Interface["create"]>[0],
+      northUserID?: string,
+    ) {
       if (Installation.desktop) {
         const connection = yield* authorize(
-          Effect.try({ try: () => Installation.prepare(input.integrationID, input.value), catch: (cause) => cause }),
+          Effect.try({
+            try: () => Installation.prepare(input.integrationID, input.value, northUserID),
+            catch: (cause) => cause,
+          }),
         )
         if (input.value.type === "key") {
           const check =
@@ -906,11 +913,32 @@ const layer = Layer.effect(
             .integrations.get(input.integrationID)
             ?.methods.find((method) => method.type === "key")
           if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
-          const answer = input.answer ?? {}
+          const north = Installation.desktop && input.integrationID === "cohere-north"
+          const answer: Form.Answer = north ? { authentication: "token", ...input.answer } : (input.answer ?? {})
           const form = Installation.methods(input.integrationID, [method])[0]
           if (form?.type !== "key") return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
           const invalid = answerError(form.form, answer, "Key")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
+          if (north) {
+            const baseURL = yield* authorize(
+              Effect.try({ try: () => Installation.northBase(answer.baseURL), catch: (cause) => cause }),
+            )
+            // Connect's secret field is transient. Pass only the authenticated token
+            // into the ordinary credential creation path, never the original answer.
+            const { token, userID } = yield* authorize(
+              authenticate(baseURL, input.key, typeof answer.email === "string" ? answer.email : undefined).pipe(
+                Effect.provideService(HttpClient.HttpClient, http),
+              ),
+            )
+            yield* createCredential(
+              {
+                integrationID: input.integrationID,
+                value: Credential.Key.make({ type: "key", key: token, metadata: { baseURL } }),
+              },
+              userID,
+            )
+            return
+          }
           yield* createCredential({
             integrationID: input.integrationID,
             label: input.label,
