@@ -218,7 +218,7 @@ const makeMockKV = (cache: MockCache, failWrite = false) =>
 const buildLayer = (
   state: Ref.Ref<MockState>,
   cache: MockCache,
-  options: ModelsDev.Options = { fetch: false },
+  options: ModelsDev.Options = { background: false },
   failWrite = false,
 ) =>
   // Layer.fresh is required because the ModelsDev implementation is a module-level Layer constant,
@@ -259,6 +259,18 @@ const initialState: MockState = {
   status: 200,
   calls: [],
 }
+
+it.effect("fetch: false blocks manual and forced catalog refresh", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(initialState)
+    yield* Effect.gen(function* () {
+      const service = yield* ModelsDev.Service
+      yield* service.refresh()
+      yield* service.refresh(true)
+    }).pipe(Effect.provide(buildLayer(state, makeCache(), { fetch: false })))
+    expect((yield* Ref.get(state)).calls).toEqual([])
+  }),
+)
 
 describe("ModelsDev Service", () => {
   it.live("get() returns normalized snapshots from KV when a cache entry exists", () =>
@@ -1398,10 +1410,8 @@ describe("ModelsDev Service", () => {
     Effect.gen(function* () {
       const cache = makeCache()
       const state = yield* Ref.make(initialState)
-      const result = yield* provided(
-        state,
-        cache,
-        ModelsDev.Service.use((s) => s.get()),
+      const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: false })),
       )
       expect(result.length).toBeGreaterThan(0)
       const anthropic = result.find((snapshot) => snapshot.info.id === "anthropic")
@@ -1893,7 +1903,7 @@ describe("ModelsDev Service", () => {
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
         yield* svc.refresh(false)
         expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
-      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
+      }).pipe(Effect.provide(buildLayer(state, cache, { background: false }, true)))
 
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
     }),

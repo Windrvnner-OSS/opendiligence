@@ -6,6 +6,7 @@ import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
 import { App } from "./app.js"
+import { Installation } from "./diligence/installation.js"
 import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -876,6 +877,7 @@ export const Options = Schema.Struct({
   url: Schema.optional(Schema.String),
   file: Schema.optional(Schema.String),
   fetch: Schema.optional(Schema.Boolean),
+  background: Schema.optional(Schema.Boolean),
   snapshot: Schema.optional(Schema.Boolean),
 })
 export type Options = typeof Options.Type
@@ -1056,8 +1058,8 @@ export const layer = (options?: Options) =>
       )
 
       const source = options?.url || defaultSource
-      const fetch = options?.fetch ?? true
-      const background = fetch && !process.argv.includes("--get-yargs-completions")
+      const fetch = !Installation.desktop && options?.fetch !== false
+      const background = fetch && options?.background !== false && !process.argv.includes("--get-yargs-completions")
       const scope = yield* Effect.scope
       const useKV = !options?.file
       const userAgent = App.useragent(app)
@@ -1178,6 +1180,8 @@ export const layer = (options?: Options) =>
       })
 
       const populate = Effect.fn("ModelsDev.populate")(function* () {
+        // An old cache or OPENCODE_MODELS_PATH must not replace the desktop's bundled routes.
+        if (Installation.desktop) return yield* bundledSnapshot
         const fromFile = options?.file
           ? yield* fs.readJson(options.file).pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(Catalog)),
@@ -1213,6 +1217,7 @@ export const layer = (options?: Options) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
       const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
+        if (!fetch) return
         yield* lock
           .withPermit(
             Effect.gen(function* () {
