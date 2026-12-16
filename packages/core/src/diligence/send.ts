@@ -1,4 +1,5 @@
 export * as DiligenceSend from "./send.js"
+import { Zstd } from "#zstd"
 import type { LanguageModel } from "@opencode/ai/effect"
 import { Effect, Option, Schema } from "effect"
 import { Integration } from "../integration.js"
@@ -60,7 +61,13 @@ export function guarded(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
       if (request.method !== "POST" || !urls.includes(request.url)) throw new Error(Installation.restore)
-      const data = Option.getOrUndefined(decode(await request.clone().text()))
+      // Inspect a decoded copy and forward the AI transport's original compressed bytes.
+      const encoding = request.headers.get("content-encoding")
+      if (encoding && (encoding !== "zstd" || saved.method !== "oauth")) throw new Error(Installation.restore)
+      const body = encoding
+        ? new TextDecoder().decode(await Zstd.decompress(await request.clone().bytes()))
+        : await request.clone().text()
+      const data = Option.getOrUndefined(decode(body))
       if (data?.model !== model.id) throw new Error("Choose a model available on the saved connection.")
       const token = await Effect.runPromise(current, { signal: request.signal })
       const headers = request.headers

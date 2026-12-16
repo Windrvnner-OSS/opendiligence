@@ -668,10 +668,10 @@ export const layer = Layer.effect(
         ? DiligenceSend.guarded(model, selected, credentialID, integrations, models, send)
         : undefined
       if (Installation.desktop && !guard) return yield* unavailable()
+      // The ChatGPT endpoint rejects uncompressed requests over approximately 1 MiB.
+      const encoding = credential?.type === "oauth" ? ("zstd" as const) : ("none" as const)
       return {
-        model: guard
-          ? { ...model, options: { ...model.options, http: { ...model.options?.http, encoding: "none" as const } } }
-          : model,
+        model: guard ? { ...model, options: { ...model.options, http: { ...model.options?.http, encoding } } } : model,
         ref: Ref.make({
           id: selected.id,
           providerID: selected.providerID,

@@ -4,6 +4,7 @@ import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
 import { expect } from "bun:test"
 import path from "node:path"
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Effect } from "effect"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -70,6 +71,8 @@ const it = testEffect(
           sent.push(req)
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
+          if (req.url === list && scenario === "chatgpt")
+            return Response.json({ models: [{ slug: "gpt-5.5", visibility: "list", supported_in_api: true }] })
           if (req.url === list) return Response.json({ data: [{ id: "gpt-5.5" }, { id: "gpt-5.4" }] })
           if (req.url === zen)
             return Response.json({ data: [{ id: free }, { id: "gpt-5.4" }, { id: "mistral-large-4" }] })
@@ -131,16 +134,56 @@ it.live("sidecar connection: " + scenario, () =>
       ])
     }
     // Exercise the bundled transport's actual wire path. Stop at the recorder with a controlled rejection.
-    const record = (model: Model.Info) =>
+    const record = (model: Model.Info, prompt = "synthetic") =>
       resolver
         .resolveModel(model)
         .pipe(
           Effect.flatMap((resolved) =>
             ai
-              .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "synthetic" })
+              .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt })
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
+    if (scenario === "chatgpt") {
+      const value = Credential.OAuth.make({
+        type: "oauth",
+        methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+        access: "synthetic-token",
+        refresh: "synthetic-refresh",
+        expires: Date.now() + 3600000,
+        metadata: {
+          clientID: "oaiapp_issued",
+          subject: "user-1",
+          accountID: "workspace-1",
+          scopes: ["chatgpt.tokens.use.direct"],
+        },
+      })
+      const saved = Installation.prepare(openai, value)
+      Installation.lock(saved)
+      yield* credentials.create({ id: saved.credentialID, integrationID: openai, value })
+      const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      const resolved = yield* resolver.resolveModel(choice)
+      yield* record(choice, "x".repeat(2 ** 20))
+      const post = sent.at(-1)!
+      expect(post.url).toBe(url)
+      expect(post.headers.get("content-encoding")).toBe("zstd")
+      const json = yield* Effect.promise(async () => zstdDecompressSync(await post.bytes()).toString())
+      expect(json.length).toBeGreaterThan(2 ** 20)
+      expect(JSON.parse(json).model).toBe("gpt-5.5")
+      const altered = yield* Effect.tryPromise(() =>
+        resolved.fetch!(url, { method: "POST", headers: post.headers, body: zstdCompressSync('{"model":"other"}') }),
+      ).pipe(Effect.result)
+      expect(altered._tag).toBe("Failure")
+      expect(sent.filter((r) => r.method === "POST")).toHaveLength(1)
+      yield* credentials.remove(saved.credentialID)
+      const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID: value.methodID })
+      yield* integrations.oauth.cancel({ integrationID: openai, attemptID: attempt.attemptID })
+      const params = new URL(attempt.url).searchParams
+      expect(params.get("client_id")).toBe("oaiapp_issued")
+      expect(params.has("agent_name_hint")).toBe(false)
+      expect(sent.every((r) => r.url === list || r.url === url)).toBe(true)
+      return
+    }
     if (scenario === "anthropic") {
       yield* connect("anthropic")
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
