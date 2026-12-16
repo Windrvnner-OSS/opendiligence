@@ -1,7 +1,7 @@
 export * as Installation from "./installation.js"
 
-import { createHash } from "node:crypto"
-import { readFileSync, renameSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
@@ -172,10 +172,16 @@ export function lock(connection: Connection) {
     if (JSON.stringify(allowed) !== JSON.stringify(connection)) throw new Error(restore)
   }
   const next = { id: prior.id, state: "locked" as const, connection }
-  const temp = file + "." + prior.id
-  writeFileSync(temp, JSON.stringify(next), { mode: 0o600, flag: "wx" })
-  if (!active()) throw new Error(restore)
-  renameSync(temp, file)
+  // A crash can strand the staging file. Never reuse or read one from a previous attempt.
+  const temp = file + "." + randomUUID()
+  try {
+    writeFileSync(temp, JSON.stringify(next), { mode: 0o600, flag: "wx" })
+    if (!active()) throw new Error(restore)
+    renameSync(temp, file)
+  } catch (cause) {
+    rmSync(temp, { force: true })
+    throw cause
+  }
   marker = next
   setFree()
 }

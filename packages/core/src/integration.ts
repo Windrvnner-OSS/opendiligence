@@ -3,6 +3,7 @@ export * as Integration from "./integration.js"
 import { Installation } from "./diligence/installation.js"
 import { HttpClient } from "effect/http"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { EffectFlock } from "@opencode/util/effect-flock"
 import { validateKey } from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
 import { discover } from "./plugin/provider/cohere-north-discovery.js"
@@ -325,6 +326,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient
     const credentials = yield* Credential.Service
+    const flock = yield* EffectFlock.Service
     const bus = yield* Bus.Service
     const processes = yield* AppProcess.Service
     const scope = yield* Scope.Scope
@@ -420,8 +422,12 @@ const layer = Layer.effect(
               : validateKey(input.integrationID, input.value.key)
           yield* authorize(check.pipe(Effect.provideService(HttpClient.HttpClient, http)))
         }
+        // Serialize the marker check and atomic rename across sidecars sharing this installation.
         yield* authorize(
-          Effect.try({ try: () => Installation.lock(connection), catch: () => new Error(Installation.restore) }),
+          Effect.try(() => Installation.lock(connection)).pipe(
+            flock.withLock("diligence-installation"),
+            Effect.mapError(() => new Error(Installation.restore)),
+          ),
         )
         const id = connection.credentialID
         const value =
@@ -1083,5 +1089,5 @@ const answerError = (form: ReadonlyArray<Form.Field> | undefined, answer: Form.A
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Credential.node, Bus.node, AppProcess.node, httpClient],
+  deps: [Credential.node, Bus.node, AppProcess.node, httpClient, EffectFlock.node],
 })

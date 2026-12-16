@@ -238,6 +238,9 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Installation.current()?.state).toBe("setup")
       expect(yield* credentials.all()).toHaveLength(0)
       expect(sent.map((r) => r.url)).toEqual([base + "/v1/signin"])
+      // A previous service may have stopped between writing the staging file and renaming it.
+      const abandoned = file + "." + Installation.current()!.id
+      yield* Effect.promise(() => Bun.write(abandoned, "incomplete"))
       yield* connect(north, "fixture-key", { baseURL: base + "///", authentication: "token" })
       expect(sent.slice(1, 3).map((r) => r.url)).toEqual([base + "/v1/users/me", base + "/v2/models"])
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
@@ -301,6 +304,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer rotated-token")
       // Settings can also renew a live connection without an intervening sign-out.
       yield* connect(north, "renewed-token", { authentication: "token" })
+      expect(yield* Effect.promise(() => Bun.file(abandoned).text())).toBe("incomplete")
       expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "renewed-token" } }])
       expect((yield* connect(north, "other-token", { authentication: "token" }).pipe(Effect.result))._tag).toBe(
         "Failure",
