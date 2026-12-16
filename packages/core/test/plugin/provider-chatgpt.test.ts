@@ -5,8 +5,8 @@ import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { Effect } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { Context, Effect } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
@@ -201,7 +201,7 @@ describe("ChatGPTPlugin", () => {
       )
       const jwksURL = new URL(`http://localhost:${server.port}/jwks`)
       const sign = (nonce: string, audience: string, expires: number, key = keys.privateKey) =>
-        new SignJWT({ nonce })
+        new SignJWT({ nonce, "https://api.openai.com/auth": { chatgpt_account_id: "workspace-1" } })
           .setProtectedHeader({ alg: "RS256", kid: "sign-in" })
           .setIssuer("https://auth.openai.com")
           .setAudience(audience)
@@ -210,7 +210,10 @@ describe("ChatGPTPlugin", () => {
           .sign(key)
       const expires = Math.floor(Date.now() / 1000) + 60
       const valid = yield* Effect.promise(() => sign("expected", "oaiapp_issued", expires))
-      yield* verifyIDToken(valid, "oaiapp_issued", "expected", jwksURL)
+      expect(yield* verifyIDToken(valid, "oaiapp_issued", "expected", jwksURL)).toMatchObject({
+        subject: "user_123",
+        accountID: "workspace-1",
+      })
       const missingSubject = yield* Effect.promise(() =>
         new SignJWT({ nonce: "expected" })
           .setProtectedHeader({ alg: "RS256", kid: "sign-in" })
@@ -260,6 +263,75 @@ describe("ChatGPTPlugin", () => {
       const other = yield* Effect.promise(() => generateKeyPair("RS256"))
       const forged = yield* Effect.promise(() => sign("expected", "oaiapp_issued", expires, other.privateKey))
       expect(yield* Effect.flip(verifyIDToken(forged, "oaiapp_issued", "expected", jwksURL))).toBeInstanceOf(Error)
+    }),
+  )
+
+  it.live("renews the original ChatGPT grant and rejects changed accounts, workspaces and permissions", () =>
+    Effect.gen(function* () {
+      const keys = yield* Effect.promise(() => generateKeyPair("RS256"))
+      const key = yield* Effect.promise(() => exportJWK(keys.publicKey))
+      const metadata = {
+        clientID: "oaiapp_issued",
+        subject: "user-1",
+        accountID: "workspace-1",
+        scopes: ["offline_access", "chatgpt.tokens.use.direct"],
+      }
+      const grant = Credential.OAuth.make({
+        type: "oauth",
+        methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+        access: "old",
+        refresh: "old-refresh",
+        expires: 1,
+        metadata,
+      })
+      const destinations: string[] = []
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            port: 0,
+            async fetch(request) {
+              const path = new URL(request.url).pathname
+              destinations.push(path)
+              if (path === "/jwks") return Response.json({ keys: [{ ...key, alg: "RS256", use: "sig" }] })
+              if (path === "/redirect") return Response.redirect(new URL("/unintended", request.url).href, 307)
+              const form = new URLSearchParams(await request.text())
+              if (form.get("client_id") !== "oaiapp_issued") return new Response(null, { status: 400 })
+              const claims = { chatgpt_account_id: path === "/changed-workspace" ? "workspace-2" : "workspace-1" }
+              const id = await new SignJWT(path === "/no-workspace" ? {} : { "https://api.openai.com/auth": claims })
+                .setProtectedHeader({ alg: "RS256" })
+                .setIssuer("https://auth.openai.com")
+                .setIssuedAt()
+                .setAudience("oaiapp_issued")
+                .setSubject(path === "/changed-account" ? "user-2" : "user-1")
+                .setExpirationTime("2m")
+                .sign(keys.privateKey)
+              return Response.json({
+                id_token: path === "/no-id-token" ? undefined : id,
+                access_token: "rotated",
+                token_type: "Bearer",
+                refresh_token: "rotated-refresh",
+                expires_in: path === "/expired" ? 0 : 3600,
+                scope: path === "/no-sharing" ? "offline_access" : undefined,
+              })
+            },
+          }),
+        ),
+        (server) => Effect.sync(() => server.stop()),
+      )
+      const issue = (path: string) =>
+        refresh(grant, App.make(), new URL(path, server.url).href, new URL("/jwks", server.url))
+      for (const path of ["/same", "/no-id-token"])
+        expect(yield* issue(path)).toMatchObject({ access: "rotated", refresh: "rotated-refresh", metadata })
+      for (const path of [
+        "/changed-account",
+        "/changed-workspace",
+        "/no-workspace",
+        "/no-sharing",
+        "/expired",
+        "/redirect",
+      ])
+        expect(yield* Effect.flip(issue(path))).toBeInstanceOf(Error)
+      expect(destinations).not.toContain("/unintended")
     }),
   )
 
@@ -918,6 +990,38 @@ describe("ChatGPTPlugin", () => {
           .map((model) => model.id)
           .sort(),
       ).toEqual([Model.ID.make("gpt-6-sol"), Model.ID.make("gpt-7")])
+    }),
+  )
+
+  it.effect("an account-bound grant cannot fall back to catalog models when discovery fails", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const credentials = yield* Credential.Service
+      const models = yield* Model.Service
+      yield* providers.transform((editor) => {
+        editor.models.update(Provider.ID.openai, Model.ID.make("gpt-6-sol"), () => {})
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { clientID: "oaiapp_issued", subject: "user-1", accountID: "workspace-1" },
+        }),
+      })
+      const redirects: RequestInit["redirect"][] = []
+      yield* addPlugin(
+        HttpClient.make((request, _, _signal, fiber) => {
+          redirects.push(Context.getOrUndefined(fiber.context, FetchHttpClient.RequestInit)?.redirect)
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 403 })))
+        }),
+      )
+      yield* drain
+      expect(redirects).toEqual(["error"])
+      expect(yield* models.available()).toHaveLength(0)
     }),
   )
 

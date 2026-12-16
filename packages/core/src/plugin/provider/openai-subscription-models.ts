@@ -2,7 +2,7 @@ export * as OpenAISubscriptionModels from "./openai-subscription-models.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Equal, Schema, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
@@ -76,8 +76,8 @@ const Listed = Schema.Struct({
 /**
  * The models the signed-in account itself can use, with the service tiers each one offers there, refreshed like GitHub
  * Copilot's list and shared across Locations. `current` maps each model ID to its tiers ("priority", "ultrafast", ...),
- * and is undefined until the first good load for the active account, so callers fall back to the models.dev list.
- * A failed or empty load keeps the account's last good list.
+ * and is undefined until the first good load for the active account. Only unbound credentials may keep the last
+ * good list or fall back to the plan when a load fails.
  */
 export const live = Effect.fnUntraced(function* (
   ctx: Context,
@@ -105,9 +105,12 @@ export const live = Effect.fnUntraced(function* (
         .get({
           key: `openai-subscription-models:${credential.methodID}:${IntegrationConnection.key(connection)}`,
           ...options,
+          // Never reuse a previous entitlement list after a failed refresh for a bound grant.
+          keep: () => !credential.metadata?.subject,
           load: http
             .execute(input.request(credential).pipe(HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app))))
             .pipe(
+              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
               Effect.flatMap(HttpClientResponse.schemaBodyJson(Listed)),
               Effect.flatMap((body) => {
                 const models = body.models.filter((model) => model.visibility === "list" && model.supported_in_api)
