@@ -216,7 +216,7 @@ fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<Stri
         .gap(20.0)
         .child(col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(field));
     if let Some(e) = error {
-        form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).mt(-16.0));
+        form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).wrap().mt(-16.0));
     }
     form.child(row().w_full().center_y().gap(8.0).child(spacer()).children(leading_action).child(cont))
 }
