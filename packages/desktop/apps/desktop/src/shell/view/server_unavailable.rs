@@ -56,11 +56,11 @@ pub fn panel(p: &Pal, cover: Cover, server: &ServerKey, close: Option<&str>) -> 
 }
 
 /// `SessionStatePanel`'s frame: centred, 24 in from the sides, 168 clear below, 16 up (`h-full px-6 pb-42 -mt-4 ... gap-4`).
-fn frame(key: &str, children: Vec<El>) -> El {
+pub(crate) fn frame(key: &str, children: Vec<El>) -> El {
     col().key(key.to_owned()).grow(1.0).w_full().min_h(0.0).px(24.0).pb(168.0 + 32.0).items_center().justify_center().gap(16.0).children(children)
 }
 
-fn heading(p: &Pal, title: String, description: String) -> El {
+pub(crate) fn heading(p: &Pal, title: String, description: String) -> El {
     col().items_center().gap(8.0)
         .child(text(title).font(TITLE).color(p.text).max_w(448.0).wrap().align(rune::Align::Center))
         .child(text(description).font(BODY).color(p.v1_text_weak).max_w(448.0).wrap().align(rune::Align::Center))
