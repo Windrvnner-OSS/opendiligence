@@ -631,6 +631,7 @@ fn scope(server: &str) -> String {
 /// and in process (`opencode_storage::native::seed`): the newest of Desktop's databases (its
 /// production, Beta and Dev builds).
 pub fn from_beta() -> Option<Vec<Tab>> {
+    if crate::dirs::installed() { return None; }
     let (tabs, info) = opencode_storage::desktop_recent_tabs(&crate::dirs::official())?;
     // Desktop's rows are already in the mixed-server shape; its own sidecar's tabs are this app's.
     let beta = opencode_servers::migration::window::from_beta(&tabs, &info);

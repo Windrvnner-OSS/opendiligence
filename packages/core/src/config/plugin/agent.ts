@@ -1,5 +1,6 @@
 export * as ConfigAgentPlugin from "./agent.js"
 
+import { Installation } from "../../diligence/installation.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
@@ -82,13 +83,13 @@ export const Plugin = define({
           const exists = editor.get(agentID) !== undefined
           editor.update(agentID, (agent) => {
             if (!exists) agent.permissions.push(...permissions)
-            if (item.model !== undefined)
+            if (!Installation.desktop && item.model !== undefined)
               agent.model = {
                 id: item.model.model,
                 providerID: item.model.providerID,
                 ...(item.model.variant === undefined ? {} : { variant: item.model.variant }),
               }
-            if (item.request !== undefined) {
+            if (!Installation.desktop && item.request !== undefined) {
               Object.assign(agent.request.headers, item.request.headers ?? {})
               Object.assign(agent.request.body, item.request.body ?? {})
             }

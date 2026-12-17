@@ -170,7 +170,7 @@ pub fn disable() {
         return;
     }
     let env = shell_env::cached_service_env(isolated);
-    let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
+    let Some(file) = registration_file(false, Some(&env)) else { return };
     let _ = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
         let _guard = STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !super::local_server_disabled() {
@@ -247,8 +247,7 @@ pub(crate) fn head_start_matches(candidate: &Server) -> bool {
         return false;
     }
     let Some(required) = bundled_probe_version() else { return true };
-    let (reuse, isolated) = server_flags();
-    registration_file(reuse, isolated, None)
+    registration_file(server_flags().0, None)
         .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
 }
 
@@ -417,7 +416,7 @@ pub fn shutdown_on_quit(stop_service: bool) {
         return;
     }
     let env = shell_env::cached_service_env(isolated);
-    let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
+    let Some(file) = registration_file(false, Some(&env)) else { return };
     if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::QUIT_TIMING) {
         eprintln!("opencode-rune: failed to stop local background service on quit: {err}");
     }
@@ -654,7 +653,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
     let (reuse, isolated) = server_flags();
-    let file = registration_file(reuse, isolated, None)?;
+    let file = registration_file(reuse, None)?;
     let required = bundled_probe_version();
     let found = service::discover(&file, required.as_deref())?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;
@@ -674,12 +673,12 @@ fn probe_initial() -> Option<ConnectedService> {
 fn server_flags() -> (bool, bool) {
     let packaged = !cfg!(debug_assertions);
     let flag = |k: &str| std::env::var_os(k).is_some_and(|v| v == "1");
-    let reuse = !packaged && flag("OPENCODE_DESKTOP_REUSE_SERVER");
+    let reuse = !packaged && !crate::dirs::installed() && flag("OPENCODE_DESKTOP_REUSE_SERVER");
     let isolated = !packaged && !reuse && flag("OPENCODE_DESKTOP_ISOLATED_SERVER");
     (reuse, isolated)
 }
 
-fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
+fn registration_file(reuse: bool, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
     let var = |k: &str| shell_env::lookup_env(env, k);
     if reuse {
         if let Some(custom) = var("OPENCODE_DESKTOP_REUSE_SERVICE_FILE").filter(|v| !v.is_empty()) {
@@ -687,18 +686,28 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         }
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
-    let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
+    // Only the installation's own namespace: without its marker there is no registration to
+    // probe, adopt or stop, never the standalone CLI's shared one.
+    let state = crate::dirs::installation_data()?;
     let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }
 
 /// BackgroundService.ensure (packages/desktop/src/main/service/background-service.ts:52-156).
 fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
+    // The registration and Core's data live under the marker's ID: without it there is no
+    // service of this installation's own to start.
+    if crate::dirs::installation_id().is_none() {
+        return Err("Restore the OpenDiligence installation settings or reinstall.".into());
+    }
     let (reuse, isolated) = server_flags();
     let mut env = shell_env::service_env(isolated);
     let resolved = cli::resolve(&env, isolated)?;
+    if !resolved.bundled {
+        return Err("Restore the local OpenDiligence service or reinstall.".into());
+    }
     let file =
-        registration_file(reuse, isolated, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
+        registration_file(reuse, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
     if let Some(saved) = shell_env::saved_service_env(&file, &env)
         && !saved.is_empty()
     {

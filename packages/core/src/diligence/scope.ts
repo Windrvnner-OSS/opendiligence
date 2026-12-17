@@ -1,5 +1,6 @@
 export * as Diligence from "./scope.js"
 
+import { Installation } from "./installation.js"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -14,7 +15,7 @@ import { KVTable } from "../kv/sql.js"
 import { SessionTable } from "../session/sql.js"
 
 // Rune sets this on its sidecar before startup. Room config and permissions cannot change it.
-export const desktop = process.env.OPENCODE_CLIENT === "desktop"
+export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
 export type Scope = typeof Project.SavedSelection.Type & { projectId: string; root: string }
 const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
@@ -66,7 +67,12 @@ const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string,
     value === undefined
       ? { folders: [], files: [], revision: key }
       : Schema.decodeUnknownSync(Project.SavedSelection)(value)
-  return { projectId, root, ...selected }
+  // Even a restored copy of an older DB must not rebind old chats or pre-setup queues.
+  const installation = Installation.current()
+  const revision = installation
+    ? JSON.stringify([installation.id, installation.connection?.credentialID, selected.revision])
+    : selected.revision
+  return { projectId, root, ...selected, revision }
 })
 
 // A conversation belongs to exactly one selection, including queued work and restored children.

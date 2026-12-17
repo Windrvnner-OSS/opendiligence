@@ -17,8 +17,13 @@ pub static GOOGLE_AI_PLAN: Icon = Icon {
 /// The icon drawn for a provider or maker id: `provider_icons::named`, except that Anthropic
 /// always wears Claude's spark (the `claude-agent` mark) rather than its `A\` wordmark, so every
 /// Claude model looks the same whichever provider serves it. A deliberate difference from Desktop.
+/// Cohere North wears Cohere's mark.
 pub fn named(id: &str) -> Option<&'static Icon> {
-    let id = if id == "anthropic" { "claude-agent" } else { id };
+    let id = match id {
+        "anthropic" => "claude-agent",
+        "cohere-north" => "cohere",
+        _ => id,
+    };
     provider_icons::named(id)
 }
 

@@ -1,5 +1,13 @@
 export * as Integration from "./integration.js"
 
+import { Installation } from "./diligence/installation.js"
+import { HttpClient } from "effect/http"
+import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { EffectFlock } from "@opencode/util/effect-flock"
+import { SharedCache } from "./shared-cache.js"
+import { accountModels, accountModelsKey } from "./plugin/provider/account-model-discovery.js"
+import { authenticate } from "./plugin/provider/cohere-north-auth.js"
+import { discover, northModelsKey } from "./plugin/provider/cohere-north-discovery.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   Cause,
@@ -169,13 +177,21 @@ type Entry = {
   implementations: Map<MethodID, OAuthImplementation>
 }
 
+type SetupCheck = (
+  provider: string,
+  value: Credential.Value,
+  ids?: ReadonlySet<string>,
+) => Effect.Effect<void, globalThis.Error>
+
 type Data = {
+  checkSetup?: SetupCheck
   integrations: Map<ID, Entry>
   /** Integrations whose provider sends an identity's token instead of a credential of their own; see offered. */
   identities: Set<ID>
 }
 
 export type Editor = {
+  checkSetup: (check: SetupCheck) => void
   list: () => readonly Types.DeepMutable<Ref>[]
   get: (id: ID) => Types.DeepMutable<Ref> | undefined
   update: (id: ID, update: (integration: Types.DeepMutable<Ref>) => void) => void
@@ -317,7 +333,10 @@ type AttemptRef<Pending> = SynchronizedRef.SynchronizedRef<Map<AttemptID, Pendin
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const http = yield* HttpClient.HttpClient
+    const cache = yield* SharedCache.Service
     const credentials = yield* Credential.Service
+    const flock = yield* EffectFlock.Service
     const bus = yield* Bus.Service
     const processes = yield* AppProcess.Service
     const scope = yield* Scope.Scope
@@ -341,6 +360,9 @@ const layer = Layer.effect(
           return current
         }
         return {
+          checkSetup: (check) => {
+            editor.checkSetup = check
+          },
           list: () => Array.from(editor.integrations.values(), (entry) => entry.ref),
           get: (id) => editor.integrations.get(id)?.ref,
           update: (id, update) => {
@@ -391,7 +413,77 @@ const layer = Layer.effect(
       return entries
     }
 
-    const createCredential = Effect.fnUntraced(function* (input: Parameters<Credential.Interface["create"]>[0]) {
+    const createCredential = Effect.fnUntraced(function* (
+      input: Parameters<Credential.Interface["create"]>[0],
+      northUserID?: string,
+    ) {
+      if (Installation.desktop) {
+        const connection = yield* authorize(
+          Effect.try({
+            try: () => Installation.prepare(input.integrationID, input.value, northUserID),
+            catch: (cause) => cause,
+          }),
+        )
+        const id = connection.credentialID
+        // Always validate over the network. Publish only a successful result for the
+        // approved credential, after retiring any previous login's cached lists.
+        let ids: ReadonlySet<string> | undefined
+        let publish = Effect.void
+        if (input.value.type === "key") {
+          const key = input.value.key
+          const remember = (key: string, value: unknown) =>
+            cache.get({ key, force: true, load: Effect.succeed(value) }).pipe(Effect.asVoid)
+          if (input.integrationID === "cohere-north") {
+            const models = yield* authorize(
+              discover(connection.baseURL, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+            )
+            if (!models.length)
+              return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
+            publish = remember(northModelsKey(connection.baseURL, id, key), models)
+          } else {
+            ids = yield* authorize(
+              accountModels(input.integrationID, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+            )
+            publish = remember(accountModelsKey(input.integrationID, id, key), ids)
+          }
+        }
+        if (Installation.current()?.state === "setup") {
+          const check = state.get().checkSetup
+          if (!check) return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
+          yield* authorize(check(input.integrationID, input.value, ids))
+        }
+        // Serialize the marker check and atomic rename across sidecars sharing this installation.
+        yield* authorize(
+          Effect.try(() => Installation.lock(connection)).pipe(
+            flock.withLock("diligence-installation"),
+            Effect.mapError(() => new Error(Installation.restore)),
+          ),
+        )
+        const value =
+          input.value.type === "key"
+            ? Credential.Key.make({
+                type: "key",
+                key: input.value.key,
+                ...(input.integrationID === "cohere-north" ? { metadata: { baseURL: connection.baseURL } } : {}),
+              })
+            : input.value
+        const previous = yield* credentials.get(id)
+        if (previous) Installation.resetLogin()
+        yield* publish
+        if (previous) {
+          const active = (yield* credentials.list(input.integrationID)).at(-1)
+          yield* credentials.update(id, { value })
+          if (active?.id !== id) yield* credentials.activate(id)
+          else
+            yield* bus.publish(
+              Credential.Event.Switched,
+              { integrationID: input.integrationID, credentialID: id },
+              { global: true },
+            )
+          return new Credential.Info({ ...previous, value })
+        }
+        return yield* credentials.create({ id, integrationID: input.integrationID, value, label: input.integrationID })
+      }
       if (input.label !== undefined) return yield* credentials.create(input)
       const name = state.get().integrations.get(input.integrationID)?.ref.name ?? input.integrationID
       const labels = new Set((yield* credentials.list(input.integrationID)).map((credential) => credential.label))
@@ -438,6 +530,10 @@ const layer = Layer.effect(
         label: item.label,
         method: item.value.type,
       })
+      if (Installation.desktop) {
+        const active = saved.at(-1)
+        return active && Installation.matches(active.integrationID, active.id, active.value) ? [credential(active)] : []
+      }
       const credentials = [
         ...shared.flatMap((group) =>
           group.saved
@@ -469,17 +565,19 @@ const layer = Layer.effect(
             (connection) => connection.type === "credential" && connection.experimental?.identity === identity.name,
           ),
       )?.required
-      return Info.make({
-        id: entry.ref.id,
-        name: entry.ref.name,
-        ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
-        methods: offered(data, entry),
-        connections: connections.map((connection) => {
-          const status = statuses.get(statusKey(entry.ref.id, connection))
-          return status ? { ...connection, status } : connection
+      return Installation.project(
+        Info.make({
+          id: entry.ref.id,
+          name: entry.ref.name,
+          ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
+          methods: offered(data, entry),
+          connections: connections.map((connection) => {
+            const status = statuses.get(statusKey(entry.ref.id, connection))
+            return status ? { ...connection, status } : connection
+          }),
+          ...(required ? { experimental: { status: required } } : {}),
         }),
-        ...(required ? { experimental: { status: required } } : {}),
-      })
+      )
     }
 
     // An integration whose provider sends an identity's token offers only the identity's shared sign-in, or nothing for
@@ -672,6 +770,14 @@ const layer = Layer.effect(
       readonly answer?: Form.Answer
       readonly label?: string
     }) {
+      if (
+        Installation.desktop &&
+        (!Installation.active() ||
+          !Installation.permits("integration.connect", input.integrationID) ||
+          Installation.current()?.connection?.method === "key" ||
+          input.methodID !== "chatgpt-token-sharing")
+      )
+        return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
       const method = state.get().integrations.get(input.integrationID)?.implementations.get(input.methodID)
       if (!method) {
         return yield* Effect.die(new Error(`OAuth method not found: ${input.integrationID}/${input.methodID}`))
@@ -792,23 +898,26 @@ const layer = Layer.effect(
       revision: state.revision,
       get: Effect.fn("Integration.get")(function* (id) {
         const entry = state.get().integrations.get(id)
+        if (!Installation.permits("integration.connect", id)) return undefined
         if (!entry) return undefined
         const saved = yield* savedFor(id, entry)
         return project(state.get(), entry, resolveConnections(entry, saved.own, saved.shared))
       }),
       list: Effect.fn("Integration.list")(function* () {
         const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
-        return sortedEntries().map((entry) =>
-          project(
-            state.get(),
-            entry,
-            resolveConnections(
+        return sortedEntries()
+          .filter((entry) => Installation.permits("integration.connect", entry.ref.id))
+          .map((entry) =>
+            project(
+              state.get(),
               entry,
-              saved.get(entry.ref.id) ?? [],
-              sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] })),
+              resolveConnections(
+                entry,
+                saved.get(entry.ref.id) ?? [],
+                sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] })),
+              ),
             ),
-          ),
-        )
+          )
       }),
       connection: {
         active: Effect.fn("Integration.connection.active")(function* (id) {
@@ -817,12 +926,17 @@ const layer = Layer.effect(
           return resolveConnections(entry, saved.own, saved.shared)[0]
         }),
         resolve: Effect.fn("Integration.connection.resolve")(function* (connection) {
+          if (Installation.desktop && (connection.type !== "credential" || !Installation.active())) return undefined
           if (connection.type === "env") {
             const key = process.env[connection.name]
             return key ? Credential.Key.make({ type: "key", key }) : undefined
           }
           const credential = yield* credentials.get(connection.id)
-          if (!credential) return undefined
+          if (
+            !credential ||
+            (Installation.desktop && !Installation.matches(credential.integrationID, credential.id, credential.value))
+          )
+            return undefined
           if (credential.value.type !== "oauth") return credential.value
           const refresh = implementationFor(credential.integrationID, credential.value.methodID)?.refresh
           if (!refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
@@ -835,9 +949,32 @@ const layer = Layer.effect(
             .integrations.get(input.integrationID)
             ?.methods.find((method) => method.type === "key")
           if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
-          const answer = input.answer ?? {}
-          const invalid = answerError(method.form, answer, "Key")
+          const north = Installation.desktop && input.integrationID === "cohere-north"
+          const answer: Form.Answer = north ? { authentication: "token", ...input.answer } : (input.answer ?? {})
+          const form = Installation.methods(input.integrationID, [method])[0]
+          if (form?.type !== "key") return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
+          const invalid = answerError(form.form, answer, "Key")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
+          if (north) {
+            const baseURL = yield* authorize(
+              Effect.try({ try: () => Installation.northBase(answer.baseURL), catch: (cause) => cause }),
+            )
+            // Connect's secret field is transient. Pass only the authenticated token
+            // into the ordinary credential creation path, never the original answer.
+            const { token, userID } = yield* authorize(
+              authenticate(baseURL, input.key, typeof answer.email === "string" ? answer.email : undefined).pipe(
+                Effect.provideService(HttpClient.HttpClient, http),
+              ),
+            )
+            yield* createCredential(
+              {
+                integrationID: input.integrationID,
+                value: Credential.Key.make({ type: "key", key: token, metadata: { baseURL } }),
+              },
+              userID,
+            )
+            return
+          }
           yield* createCredential({
             integrationID: input.integrationID,
             label: input.label,
@@ -872,6 +1009,11 @@ const layer = Layer.effect(
         remove: Effect.fn("Integration.connection.remove")(function* (credentialID) {
           const credential = yield* credentials.get(credentialID)
           const value = credential?.value
+          if (Installation.desktop) {
+            if (!credential || !Installation.matches(credential.integrationID, credentialID, credential.value)) return
+            yield* credentials.remove(credentialID)
+            Installation.resetLogin()
+          }
           const revoke =
             credential && value?.type === "oauth"
               ? implementationFor(credential.integrationID, value.methodID)?.revoke
@@ -885,7 +1027,7 @@ const layer = Layer.effect(
                 }),
               ),
             )
-          yield* credentials.remove(credentialID)
+          if (!Installation.desktop) yield* credentials.remove(credentialID)
         }),
         status: Effect.fn("Integration.connection.status")(function* (input) {
           const key = statusKey(input.integrationID, input.connection)
@@ -977,5 +1119,5 @@ const answerError = (form: ReadonlyArray<Form.Field> | undefined, answer: Form.A
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Credential.node, Bus.node, AppProcess.node],
+  deps: [Credential.node, Bus.node, AppProcess.node, httpClient, EffectFlock.node, SharedCache.node],
 })

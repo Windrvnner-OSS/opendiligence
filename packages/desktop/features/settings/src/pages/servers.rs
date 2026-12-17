@@ -290,6 +290,15 @@ fn servers_page_frame(s: &dyn SettingsHost, p: &Pal, single: bool, add: El, sect
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let servers = inventory::list(s);
+    if super::roles::installed(s) {
+        let header = super::header(p, t!("settings.section.server"), "This installation uses the local OpenDiligence service.");
+        let sections = servers.first().map(|own| {
+            let conn = own_row_frame(p, own, false, false, None, el());
+            let shells = own.availability.pages_connection().is_some().then(|| shell_row(s, p, own, "settings-shell"));
+            servers_single_sections(p, conn, shells)
+        });
+        return page_with(p, "settings-servers-page", header, col().w_full().gap(32.0).children(sections.unwrap_or_default()), true);
+    }
     let open = s.popup().open_at("settings-add-server");
     let add = ghost_menu_button(p, "settings-add-server", t!("dialog.server.add.button"), Some(&ic::PLUS), true, true, open, move |s: &mut H, tx: &mut Tx| {
         let items = s.server_add_menu_items();

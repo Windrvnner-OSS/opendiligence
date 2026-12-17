@@ -370,6 +370,10 @@ const layer = Layer.effect(
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
+            toolChoice:
+              stepLimitReached && !endsTurnTool && loaded.model.ref.providerID === "cohere-north"
+                ? { type: "none" }
+                : undefined,
             messages: stepLimitReached
               ? [
                   ...transcript.messages,

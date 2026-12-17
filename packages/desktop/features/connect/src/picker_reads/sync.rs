@@ -151,7 +151,10 @@ pub fn first(host: &mut dyn ConnectHost, replies: [Option<Value>; 4]) {
 pub fn refresh_lists(host: &mut dyn ConnectHost, lists: &[PickerList]) {
     let active_dir = host.agent_directory_ref().map(Cow::into_owned);
     for &list in lists {
-        step_and_run(host, list, CatalogEvent::Refresh { active_dir: active_dir.as_deref() }, None, None);
+        // A restored tab has an active directory before the first read. Its
+        // project-scoped list cannot stand in for the installation's default.
+        let dir = if list == PickerList::Integrations && cfg!(not(target_arch = "wasm32")) { None } else { active_dir.as_deref() };
+        step_and_run(host, list, CatalogEvent::Refresh { active_dir: dir }, None, None);
     }
 }
 

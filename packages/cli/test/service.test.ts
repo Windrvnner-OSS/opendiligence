@@ -17,6 +17,7 @@ import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, transpilerCache } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
+import { withEnv } from "../../core/test/fixture/env"
 import { testEffect } from "../../core/test/lib/effect"
 
 const it = testEffect(NodeFileSystem.layer)
@@ -187,6 +188,31 @@ test("local channel stores service config with the local service filename", asyn
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+it.live("desktop keeps service settings and passwords separate from the CLI and other installations", () =>
+  withEnv({ OPENCODE_CLIENT: "desktop" }, () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-service-desktop-" })
+      const config = path.join(root, "config")
+      const installation = (id: string) =>
+        Effect.provideService(Global.Service, Global.make({ config, state: path.join(root, id) }))
+      const file = path.join(config, ServiceConfig.filename())
+      const saved = JSON.stringify({ remote: { route: "fixture" }, password: "standalone" })
+      yield* fs.makeDirectory(config)
+      yield* fs.writeFileString(file, saved)
+
+      const first = installation("first")
+      expect(yield* ServiceConfig.read().pipe(first)).toEqual({})
+      yield* ServiceConfig.password("desktop").pipe(first)
+      expect(yield* ServiceConfig.read().pipe(first)).toEqual({ password: "desktop" })
+      expect(yield* ServiceConfig.read().pipe(installation("next"))).toEqual({})
+      expect(yield* fs.readFileString(file)).toBe(saved)
+      const registration = yield* ServiceConfig.registrationFile().pipe(first)
+      expect(yield* fs.exists(registration)).toBe(false)
+    }),
+  ),
+)
 
 test("service config manages environment variables", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-env-"))

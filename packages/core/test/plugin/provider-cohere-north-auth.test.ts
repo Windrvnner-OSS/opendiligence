@@ -1,0 +1,200 @@
+import { authenticate } from "@opencode/core/plugin/provider/cohere-north-auth"
+import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import { expect } from "bun:test"
+import { Effect, Fiber } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { TestClock } from "effect/testing"
+import { it } from "../lib/effect"
+
+const base = "https://north.example/prefix"
+const email = "user@example.invalid"
+const password = "  secret password\t "
+const token = "synthetic-north-token"
+const user = {
+  id: "account-37",
+  email,
+  first_name: "Test",
+  last_name: "User",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+}
+
+function fixture(...replies: (Response | Error | Promise<Response>)[]) {
+  const sent: Request[] = []
+  const handle = Object.assign(
+    async (url: Request | string | URL, init?: RequestInit) => {
+      sent.push(new Request(String(url), init))
+      const reply = replies.shift()
+      if (reply instanceof Error) throw reply
+      if (!reply) throw new Error("unexpected request")
+      return reply
+    },
+    { preconnect: fetch.preconnect },
+  )
+  return {
+    sent,
+    models: discover("https://north.example", token).pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provideService(FetchHttpClient.Fetch, handle),
+    ),
+    run: (url: string, secret: string, address?: string) =>
+      authenticate(url, secret, address).pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, handle),
+      ),
+  }
+}
+
+it.effect("a pasted token only fetches the current user on the selected North deployment", () =>
+  Effect.gen(function* () {
+    for (const [instance, expected] of [
+      ["https://north.example", "https://north.example/api/v1/users/me"],
+      ["https://other.example/tenant", "https://other.example/tenant/api/v1/users/me"],
+    ]) {
+      for (const suffix of ["", "/", "/api", "/api/"]) {
+        const log = fixture(Response.json(user))
+        expect(yield* log.run(instance + suffix, token)).toEqual({ token, userID: user.id })
+        expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
+          ["GET", expected, "Bearer " + token, "error"],
+        ])
+        expect(log.sent[0].headers.get("content-type")).toBe("application/json")
+      }
+    }
+  }),
+)
+
+it.effect("sign-in sends the exact password once, then authenticates with only the returned token", () =>
+  Effect.gen(function* () {
+    const log = fixture(Response.json({ token, id: "untrusted-id", access_token: "other" }), Response.json(user))
+    const url = "https://other.example:8443/tenant/a"
+    expect(yield* log.run(url + "/", password, email)).toEqual({ token, userID: user.id })
+    expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
+      ["POST", url + "/api/v1/signin", null, "error"],
+      ["GET", url + "/api/v1/users/me", "Bearer " + token, "error"],
+    ])
+    expect(log.sent[0].headers.get("content-type")).toBe("application/json")
+    expect(yield* Effect.promise(() => log.sent[0].json())).toEqual({ email, password })
+    expect(log.sent[1].body).toBeNull()
+  }),
+)
+
+it.effect("discovery uses the canonical API base and JSON headers, including for an empty catalog", () =>
+  Effect.gen(function* () {
+    const log = fixture(Response.json({ data: [], next_token: null }))
+    expect(yield* log.models).toEqual([])
+    expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
+      ["GET", "https://north.example/api/v2/models", "Bearer " + token, "error"],
+    ])
+    expect(log.sent[0].headers.get("content-type")).toBe("application/json")
+  }),
+)
+
+it.effect("North distinguishes bad credentials, insufficient permission and missing paths without probing", () =>
+  Effect.gen(function* () {
+    for (const [status, guidance] of [
+      [401, /credential/i],
+      [403, /permission/i],
+      [404, /deployment/i],
+    ] as const) {
+      const log = fixture(...Array.from({ length: 3 }, () => new Response(token, { status })))
+      for (const failure of [
+        Effect.flip(log.run(base, password, email)),
+        Effect.flip(log.run(base, token)),
+        Effect.flip(log.models),
+      ]) {
+        const error = yield* failure
+        expect(error.message).toContain(String(status))
+        expect(error.message).toMatch(guidance)
+        expect(error.message).not.toContain(token)
+      }
+      expect(log.sent).toHaveLength(3)
+    }
+  }),
+)
+
+it.effect("invalid bases or credentials never reach North and a blank email never selects token mode", () =>
+  Effect.gen(function* () {
+    const log = fixture()
+    for (const attempt of [
+      log.run("http://north.example", password, email),
+      log.run("https://@north.example", token),
+      log.run("https://api.cohere.ai..", token),
+      log.run(base + "/control\u0001", token),
+      ...["/api/api/", "/developer", "/developer/api", "/%64eveloper", "/API", "/%61pi", "/x/%ZZ", "/chat/api"].map(
+        (path) => log.run(base + path, password, email),
+      ),
+      log.run(base + "/v1/signin", password, email),
+      log.run(base + "/v1/users/me", token),
+      log.run(base, password, ""),
+      log.run(base, token, "  "),
+      log.run(base, "", email),
+      log.run(base, "  "),
+      log.run(base, "token\r\nother"),
+    ])
+      yield* Effect.flip(attempt)
+    expect(log.sent).toHaveLength(0)
+  }),
+)
+
+it.effect("a failed or malformed sign-in stops before identity lookup and cannot expose the exchange", () =>
+  Effect.gen(function* () {
+    const echoed = fixture(Response.json({ token: "reflected-password" }), Response.json(user))
+    yield* echoed.run(base, "reflected-password", email).pipe(Effect.flip)
+    expect(echoed.sent).toHaveLength(1)
+    const details = [email, password, token, "upstream-detail"].join(" ")
+    for (const reply of [
+      Response.json({ token, details }, { status: 401 }),
+      Response.redirect("https://other.example/", 307),
+      Response.json({ access_token: token, details }),
+      Response.json({ token: " ", details }),
+      Response.json({ token: "bad\nheader", details }),
+      new Response(details),
+      new Error(details),
+    ]) {
+      const log = fixture(reply)
+      const error = yield* log.run(base, password, email).pipe(Effect.flip)
+      expect(log.sent).toHaveLength(1)
+      expect(error).toBeInstanceOf(Error)
+      for (const value of [email, password.trim(), token, "upstream-detail"]) {
+        expect(Bun.inspect(error)).not.toContain(value)
+      }
+    }
+  }),
+)
+
+it.effect("both methods require a successful current-user response with a stable ID and omit error details", () =>
+  Effect.gen(function* () {
+    for (const address of [undefined, email]) {
+      for (const reply of [
+        Response.json(user, { status: 403 }),
+        Response.redirect("https://other.example/", 302),
+        Response.json({ email, user_id: user.id }),
+        Response.json({ ...user, id: " " }),
+        Response.json({ ...user, id: 23 }),
+        new Response(token),
+        new Error(token),
+      ]) {
+        const log = address ? fixture(Response.json({ token }), reply) : fixture(reply)
+        const error = yield* log.run(base, address ? password : token, address).pipe(Effect.flip)
+        expect(log.sent).toHaveLength(address ? 2 : 1)
+        expect(error).toBeInstanceOf(Error)
+        expect(Bun.inspect(error)).not.toContain(token)
+        expect(Bun.inspect(error)).not.toContain(email)
+      }
+    }
+  }),
+)
+
+it.effect("North authentication times out when either request stalls", () =>
+  Effect.gen(function* () {
+    for (const [index, log] of [
+      fixture(new Promise<Response>(() => {})),
+      fixture(Response.json({ token }), new Promise<Response>(() => {})),
+    ].entries()) {
+      const job = yield* log.run(base, password, email).pipe(Effect.flip, Effect.forkChild)
+      yield* TestClock.adjust("30 seconds")
+      expect((yield* Fiber.join(job)).message).toContain("timed out")
+      expect(log.sent).toHaveLength(index + 1)
+    }
+  }),
+)

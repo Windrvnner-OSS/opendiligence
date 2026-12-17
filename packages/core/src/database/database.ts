@@ -1,5 +1,6 @@
 export * as Database from "./database.js"
 
+import { Installation } from "../diligence/installation.js"
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
@@ -70,11 +71,17 @@ export function layer(options: Options = { path: ":memory:" }) {
       const provide = (filename: string) =>
         (filename === ":memory:"
           ? databaseLayer(Semaphore.make(1))
-          : databaseLayer(Effect.succeed(lockFor(filename)), true)
+          : databaseLayer(Effect.succeed(lockFor(filename)), !Installation.desktop)
         ).pipe(Layer.provide(sqliteLayer({ filename })))
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)
-      const file = isAbsolute(filename) ? filename : join((yield* Global.Service).data, filename)
+      const data = yield* Global.Service
+      // Recovery, backups, credentials and queued work must never adopt the previous installation.
+      const file = Installation.desktop
+        ? join(data.data, "opendiligence-" + (Installation.current()?.id ?? "unavailable") + ".db")
+        : isAbsolute(filename)
+          ? filename
+          : join(data.data, filename)
       yield* Effect.promise(() => restrictToOwner(file))
       return provide(file)
     }),

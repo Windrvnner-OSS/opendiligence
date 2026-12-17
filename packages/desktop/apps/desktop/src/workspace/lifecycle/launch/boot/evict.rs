@@ -35,6 +35,8 @@ pub(super) fn on_live_connected(
     // them now on synchronous launches (deferred launches hydrate Tier-1 catalogs below).
     if !deferred() && !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() != "opencode") {
         s.sync_catalogs(None);
+    } else if cfg!(not(target_arch = "wasm32")) && active_srv.is_sidecar() {
+        crate::connect::picker_reads::refresh_lists(s, &[crate::connect::PickerList::Integrations]);
     }
     super::super::onboarding::first_launch(s, tx);
     #[cfg(not(target_arch = "wasm32"))]

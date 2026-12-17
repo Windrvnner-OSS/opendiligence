@@ -88,7 +88,10 @@ fn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap
         env.remove("XDG_STATE_HOME");
     }
     for (k, v) in shell_env {
-        env.insert(k.clone(), v.clone());
+        // The installer launched this window. A login shell must not choose its backend profile.
+        if k != "OPENDILIGENCE_INSTALLATION" {
+            env.insert(k.clone(), v.clone());
+        }
     }
 }
 
@@ -97,7 +100,12 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
-    if isolated && let Some(data) = crate::dirs::data() {
+    if let Some(data) = crate::dirs::installation_data() {
+        // Keep tool outputs, artifacts and cached discovery separate across reinstalls as well.
+        env.insert("XDG_DATA_HOME".into(), data.join("data").to_string_lossy().into_owned());
+        env.insert("XDG_CACHE_HOME".into(), data.join("cache").to_string_lossy().into_owned());
+        env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
+    } else if isolated && let Some(data) = crate::dirs::data() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
 
@@ -175,6 +183,7 @@ pub(super) fn saved_service_env(
     registration: &Path,
     base_env: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
+    if crate::dirs::installed() { return None; }
     let name = registration.file_name()?;
     let config_dir = config_dir_with(|key| lookup_env(Some(base_env), key))?;
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;

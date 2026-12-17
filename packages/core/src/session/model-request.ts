@@ -40,6 +40,7 @@ import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { NorthTools } from "../plugin/provider/cohere-north-tools.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
@@ -556,7 +557,8 @@ export const layer = Layer.effect(
           mediaLimits?.bounds(session.id, model),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
+        // North must receive tools: [] on background calls that cannot execute local tools.
+        toolChoice: kind !== "primary" && model.ref.providerID === "cohere-north" ? { type: "none" } : input.toolChoice,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
@@ -646,7 +648,12 @@ export const layer = Layer.effect(
               }
             : {}),
         },
-        context: transport.context(interceptor),
+        // AI folds tool definitions found in message history into a custom API's tool list.
+        // Name this request's local tools so the North adapter can drop anything else.
+        context:
+          model.ref.providerID === "cohere-north"
+            ? Context.add(transport.context(interceptor), NorthTools.Allowed, new Set(hooked.keys()))
+            : transport.context(interceptor),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot

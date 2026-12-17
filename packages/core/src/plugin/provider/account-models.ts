@@ -1,0 +1,92 @@
+import { define } from "@opencode/plugin/effect/plugin"
+import { Effect } from "effect"
+import { HttpClient } from "effect/http"
+import { Config } from "../../config.js"
+import { ManagedPolicy } from "../../managed-policy.js"
+import { Installation } from "../../diligence/installation.js"
+import { Integration } from "../../integration.js"
+import { setupModels } from "../models-dev.js"
+import { SharedCache } from "../../shared-cache.js"
+import type { PluginInternal } from "../internal.js"
+import { accountModels, accountModelsKey } from "./account-model-discovery.js"
+import { ProviderRefresh } from "./refresh.js"
+
+// A bundled model definition describes the protocol. Only the provider can say which models this key may use.
+export const AccountModelsPlugin = define({
+  id: "opencode.provider.account-models",
+  effect: Effect.fn(function* (ctx) {
+    const cache = yield* SharedCache.Service
+    const http = yield* HttpClient.HttpClient
+    if (Installation.desktop) {
+      const usable = yield* setupModels
+      const config = yield* Config.Service
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) =>
+        editor.checkSetup(
+          Effect.fnUntraced(function* (provider, value, ids) {
+            // Match the proposed account before activation. decision() also checks the
+            // installation, which cannot allow use until the setup grant is consumed.
+            const policies = ManagedPolicy.statements(yield* config.entries())
+            const account = ManagedPolicy.integrationResource(provider, ManagedPolicy.account(value))
+            const denied = [
+              ManagedPolicy.match(policies, "provider.use", provider),
+              ManagedPolicy.match(policies, "integration.use", account),
+            ].find((policy) => policy?.effect === "deny")
+            if (denied) return yield* Effect.fail(new Error(denied.message))
+            // North and ChatGPT validate their own native model lists.
+            if (!ids) return
+            const free = value.metadata?.allowFreeModels === true
+            if (usable(provider, (model) => ids.has(model.id), free)) return
+            const hint =
+              provider === "opencode" && !free
+                ? "Check model access or select “Allow OpenCode free models”."
+                : "Check model access or choose another connection."
+            return yield* Effect.fail(new Error("No usable chat models are available. " + hint))
+          }),
+        ),
+      )
+    }
+    for (const integrationID of Object.keys(Installation.keyBases)) {
+      const active = ctx.integration.connection.active(integrationID)
+      const listed = yield* ProviderRefresh.start({
+        integrationID,
+        active,
+        initial: undefined as
+          | { connection: NonNullable<Effect.Success<typeof active>>; ids: ReadonlySet<string> }
+          | undefined,
+        reload: ctx.provider.reload(),
+        load: Effect.fnUntraced(function* (_, options) {
+          const connection = yield* active
+          if (connection?.type !== "credential" || connection.method !== "key")
+            return { connection, value: undefined, poll: false }
+          const credential = yield* ctx.integration.connection
+            .resolve(connection)
+            .pipe(Effect.orElseSucceed(() => undefined))
+          if (credential?.type !== "key") return { connection, value: undefined }
+          const ids = yield* cache
+            .get({
+              key: accountModelsKey(integrationID, connection.id, credential.key),
+              ...options,
+              keep: () => false,
+              load: accountModels(integrationID, credential.key).pipe(
+                Effect.provideService(HttpClient.HttpClient, http),
+              ),
+            })
+            .pipe(Effect.orElseSucceed(() => undefined))
+          return { connection, value: ids && { connection, ids } }
+        }),
+      })
+      yield* ctx.provider.transform((providers) => {
+        const item = providers.get(integrationID)
+        // ChatGPT sign-in already supplies an account-bound model list.
+        if (!item || item.sourceConnection) return
+        const current = listed.current
+        providers.add({
+          info: item.provider,
+          models: Array.from(item.models.values()).filter((model) => current?.ids.has(model.modelID ?? model.id)),
+          sourceConnection: current?.connection,
+        })
+      })
+    }
+  }),
+} satisfies PluginInternal.InternalPlugin)

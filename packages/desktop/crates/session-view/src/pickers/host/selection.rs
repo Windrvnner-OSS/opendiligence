@@ -67,7 +67,7 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
                         .catalog
                         .agent_models
                         .get(key)
-                        .filter(|m| !pk_ref.models_loaded() || pk_ref.is_model_available(m))
+                        .filter(|m| pk_ref.automatic_model(m))
                         .cloned()
                         .map(|m| pk_ref.with_remembered_speed(m))
                         .or(fallback)

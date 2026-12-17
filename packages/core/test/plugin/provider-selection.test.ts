@@ -1,0 +1,91 @@
+import { expect, test } from "bun:test"
+import path from "node:path"
+import { tmpdir } from "../fixture/tmpdir"
+
+async function launchCore(file: string, scenario: string) {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "test",
+      "--timeout",
+      "25000",
+      "./test/diligence/connection.ts",
+      ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
+    ],
+    {
+      env: {
+        ...process.env,
+        SCENARIO: scenario,
+        OPENCODE_CLIENT: "desktop",
+        OPENDILIGENCE_INSTALLATION: file,
+        OPENAI_API_KEY: "ambient",
+        OPENCODE_DISABLE_FREE_MODELS: "0",
+      },
+      stderr: "pipe",
+    },
+  )
+  const output = await new Response(child.stderr).text()
+  expect(await child.exited, output).toBe(scenario === "north-crash" ? 78 : 0)
+}
+
+// Startup sets the profile before loading Core. Separate processes also exercise real DB recovery.
+test("Rune pins one login across restart and separates reinstalled profiles", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  const install = () => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  const launch = (scenario: string) => launchCore(file, scenario)
+  await install()
+  await launch("setup")
+  await launch("repair")
+  await install()
+  await launch("free-only")
+  await install()
+  await launch("off")
+  await install()
+  await launch("opt-in")
+  await install()
+  await launch("north")
+  const north = await Bun.file(file).json()
+  // A legacy deployment lock must never silently move credentials to a new API base.
+  await Bun.write(
+    file,
+    JSON.stringify({
+      ...north,
+      connection: { ...north.connection, baseURL: "https://north.example/deployment" },
+    }),
+  )
+  await launch("incomplete-north")
+  delete north.connection.northAccount
+  await Bun.write(file, JSON.stringify(north))
+  await launch("incomplete-north")
+  await install()
+  await launch("anthropic")
+  await install()
+  await launch("chatgpt")
+  // Ten cold starts with a migrated SQLite file each, also on Windows CI.
+}, 90000)
+
+async function northProfile(root: string) {
+  const file = path.join(root, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await Bun.write(path.join(root, "Atlas", "a.txt"), "First selection")
+  await Bun.write(path.join(root, "Atlas", "b.txt"), "Second selection")
+  await Bun.write(path.join(root, "Beacon", "c.txt"), "Third selection")
+  return file
+}
+
+test("North continues a chat from OpenCode history across Core process restarts", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "north-sessions")
+  await launchCore(file, "north-restored")
+  // Two sequential cold Core starts, each running a real session coordinator against the same SQLite file.
+}, 60000)
+
+test("North follows the ordinary restart path after Core exits during delivery", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "north-crash")
+  await launchCore(file, "north-recovered")
+  // As above, allow for two cold Core starts with the same SQLite file.
+}, 60000)

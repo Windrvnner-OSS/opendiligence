@@ -496,11 +496,12 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
     let dir = if from_settings { None } else { host.agent_directory().filter(|d| !d.is_empty()) };
     let scope = (!from_settings).then(|| host.picker_scope());
     let auth_host = host.auth_host();
+    let standalone = provider.is_some() && host.is_live() && cfg!(not(target_arch = "wasm32"));
     apply_modal(
         host,
         ModalEvent::OpenDialog(Box::new(Open {
             server,
-            dialog: Dialog::default(),
+            dialog: Dialog { standalone, ..Dialog::default() },
             auth_host,
             dir: dir.clone(),
             scope,

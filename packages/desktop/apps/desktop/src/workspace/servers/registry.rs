@@ -77,6 +77,8 @@ pub fn list(s: &App) -> Vec<Entry> {
         }
         out.push(Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() });
     }
+    // A remote Core server would have independent credentials and routing.
+    if crate::dirs::installed() { return out; }
     for x in crate::servers::list() {
         let name = x.label();
         out.push(Entry { conn: x.into_conn(), name });

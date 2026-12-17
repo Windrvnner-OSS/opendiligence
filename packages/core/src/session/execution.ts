@@ -1,6 +1,8 @@
 export * as SessionExecution from "./execution.js"
 
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Stream } from "effect"
+import { Installation } from "../diligence/installation.js"
+import { Credential } from "@opencode/schema/credential"
 import { Diligence } from "../diligence/scope.js"
 import { Project } from "@opencode/schema/project"
 import { Bus } from "../bus.js"
@@ -260,6 +262,16 @@ export const layer = Layer.effect(
     holder.coordinator = coordinator
 
     if (Diligence.desktop) {
+      yield* bus.subscribe([Credential.Event.Switched]).pipe(
+        Stream.runForEach(({ data }) =>
+          Effect.gen(function* () {
+            const saved = Installation.current()?.connection
+            if (saved?.providerID !== data.integrationID || saved.credentialID === data.credentialID) return
+            for (const id of yield* coordinator.active) yield* stop(id, "user")
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
       yield* bus.subscribe([Project.Event.Updated]).pipe(
         Stream.runForEach(({ data }) =>
           Effect.gen(function* () {

@@ -143,6 +143,9 @@ impl PickerHost for App {
         let selected = self.selection().model;
         let missing_selected = !selected.id.is_empty() && !self.composer_ext.pickers.is_model_available(&selected);
         if self.composer_ext.pickers.catalog.models.is_empty() || missing_selected {
+            if crate::connect::installation::applies(self) && self.composer_ext.pickers.models_loaded() {
+                crate::status_toast::say(self, "Model unavailable", "Refreshing the list. If no models appear, check this login’s model access with the provider.");
+            }
             crate::connect::picker_reads::refresh_if_stale(
                 self,
                 &[
@@ -186,6 +189,7 @@ impl PickerHost for App {
         rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
+        if crate::connect::installation::applies(self) { return None; }
         let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
@@ -230,6 +234,7 @@ impl PickerHost for App {
     }
 
     fn picker_model_actions(&self) -> Vec<ModelAction> {
+        if crate::connect::installation::applies(self) { return vec![ModelAction::Manage]; }
         vec![ModelAction::Connect, ModelAction::Manage]
     }
     fn picker_model_action(&mut self, action: ModelAction, tx: &mut Tx) {
@@ -238,6 +243,7 @@ impl PickerHost for App {
         }
     }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
+        if crate::connect::installation::applies(self) { return false; }
         crate::connect::unpaid::open(self, tx);
         true
     }

@@ -1,3 +1,4 @@
+import { Installation } from "./diligence/installation.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
@@ -278,7 +279,7 @@ const layer = Layer.effect(
             ]
           }),
         )
-        if (disableFree)
+        if (Installation.desktop ? !Installation.free() : disableFree)
           for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
             byProvider.get(providerID)?.forEach((model, id, models) => {
               if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
@@ -298,7 +299,8 @@ const layer = Layer.effect(
           models.forEach((model, id) => {
             if ((model.type ?? "chat") === "chat") return
             models.delete(id)
-            if (model.enabled) other.set(model.type!, [...(other.get(model.type!) ?? []), model])
+            if (model.enabled && !Installation.desktop)
+              other.set(model.type!, [...(other.get(model.type!) ?? []), model])
           }),
         )
         const all = Array.from(byProvider.values())
@@ -364,6 +366,7 @@ const layer = Layer.effect(
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
+        if (Installation.desktop) return value.available.find((model) => supportsText(model) && !isFree(model))
         const configured = enabled(value.data.defaultModel)
         if (configured) return configured
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
@@ -384,6 +387,7 @@ const layer = Layer.effect(
         const value = yield* read()
         const models = value.available.filter(
           (model) =>
+            (!Installation.desktop || !isFree(model)) &&
             model.providerID === providerID &&
             model.status === "active" &&
             model.capabilities.input.some((item) => item.startsWith("text")) &&
@@ -410,6 +414,14 @@ const PREFERRED_FREE = [
   "deepseek-v4.1-flash-free",
   "muse-spark-1.3-contributor-free",
 ]
+
+export function isChat(model: Info) {
+  return (model.type ?? "chat") === "chat"
+}
+
+export function isFree(model: Info) {
+  return model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0)
+}
 
 function preferFree(models: Info[]) {
   const freeOnly = models.every(

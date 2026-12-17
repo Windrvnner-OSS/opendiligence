@@ -241,6 +241,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             cx.time_scale(crate::knobs::time_scale(s));
             crate::stories::page(s, p, st)
         }
+        None if crate::connect::installation::required(s) => crate::connect::installation::view(s, p),
         None if s.window.is_settings() => settings_window::shell(s, cx),
         None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
         None => shell(s, cx, zoom),

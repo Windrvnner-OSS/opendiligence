@@ -1,0 +1,80 @@
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
+import { SharedCache } from "../../shared-cache.js"
+import { Effect, Schema } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { connectionError } from "./cohere-north-auth.js"
+import { normalizeNorthURL } from "./cohere-north-url.js"
+
+export const northModelsKey = (baseURL: string, id: string, key: string) =>
+  `cohere-north:${baseURL}:${id}:${SharedCache.fingerprint(key)}`
+
+export const providerID = Provider.ID.make("cohere-north")
+const Summary = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  display_name: Schema.String,
+  provider: Schema.Struct({ name: Schema.String, instance: Schema.String }),
+  context_length: Schema.optional(Schema.NullOr(Schema.Int)),
+  max_tokens: Schema.optional(Schema.NullOr(Schema.Int)),
+  supported_parameters: Schema.optional(Schema.Array(Schema.String)),
+})
+const Page = Schema.Struct({ data: Schema.Array(Summary), next_token: Schema.optional(Schema.NullOr(Schema.String)) })
+
+export const discover = Effect.fn("North.discover")(
+  function* (input: string, key: string) {
+    const baseURL = normalizeNorthURL(input)
+    if (!baseURL || !key)
+      return yield* Effect.fail(new Error("Enter the North HTTPS deployment base and bearer token."))
+    const request = HttpClientRequest.get(`${baseURL}/v2/models`).pipe(
+      HttpClientRequest.acceptJson,
+      HttpClientRequest.setHeader("Content-Type", "application/json"),
+      HttpClientRequest.bearerToken(key),
+    )
+    const seen = new Set<string>()
+    const all: (typeof Summary.Type)[] = []
+    let cursor: string | null | undefined
+    do {
+      const response = yield* HttpClient.execute(
+        cursor ? HttpClientRequest.setUrlParam(request, "next_token", cursor) : request,
+      ).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
+      )
+      if (response.status !== 200) return yield* Effect.fail(connectionError("model discovery", response.status))
+      const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
+        Effect.mapError(() => new Error("Invalid North model list.")),
+      )
+      all.push(...page.data)
+      cursor = page.next_token
+      if (cursor && seen.has(cursor)) return yield* Effect.fail(new Error("North repeated a model list page."))
+      if (cursor) seen.add(cursor)
+    } while (cursor)
+
+    // ModelSummary.id is unique, but Chat takes the model name and has no provider-instance selector.
+    const names = Object.groupBy(all, (item) => item.name)
+    const ids = Object.groupBy(all, (item) => item.id)
+    const unique = all.filter((item) => names[item.name]?.length === 1 && ids[item.id]?.length === 1)
+    if (all.length && !unique.length)
+      return yield* Effect.fail(new Error("No unambiguous North Chat models are available."))
+    return unique.map((item): Model.Info => {
+      const model = Model.Info.default(providerID, Model.ID.make(item.id))
+      return {
+        ...model,
+        modelID: Model.ID.make(item.name),
+        name: `${item.display_name || item.name} (${item.provider.instance || item.provider.name})`,
+        limit: { context: item.context_length || model.limit.context, output: item.max_tokens || model.limit.output },
+        // strict_tools is the optional strict mode, not a flag for ordinary function calling.
+        capabilities: {
+          tools: true,
+          input: item.supported_parameters?.includes("vision") ? ["text", "image"] : ["text"],
+          output: ["text"],
+        },
+      }
+    })
+  },
+  Effect.timeoutOrElse({
+    duration: "20 seconds",
+    orElse: () => Effect.fail(new Error("North model discovery timed out.")),
+  }),
+)

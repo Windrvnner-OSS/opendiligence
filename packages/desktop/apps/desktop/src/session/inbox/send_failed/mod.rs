@@ -221,6 +221,8 @@ impl SendFailedHost for App {
     }
 
     fn live_writer(&self) -> Option<Queue<Write>> {
+        // A restored outbox sends directly to the writer, outside App::offer.
+        if crate::connect::installation::required(self) { return None; }
         match &*self.source {
             Source::Live { writes: Some(writer), .. } => Some(writer.clone()),
             _ => None,

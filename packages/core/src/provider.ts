@@ -1,5 +1,6 @@
 export * as Provider from "./provider.js"
 
+import { Installation } from "./diligence/installation.js"
 import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
@@ -39,6 +40,8 @@ export interface Package {
 
 export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: string, npm?: Npm.Interface) {
   const specifier = AISDKNative.packageName(input)
+  if (specifier === "@opencode/core/plugin/provider/cohere-north")
+    return yield* importPackage(specifier, specifier, () => import("./plugin/provider/cohere-north.js"))
   const builtin = ProviderPackages.load(specifier)
   if (builtin) return yield* importPackage(specifier, specifier, builtin)
   const resolved = yield* Effect.sync(() => {
@@ -324,6 +327,7 @@ const layer = Layer.effect(
         if (revision !== integrations.revision() || records !== state.get()) continue
         const byID = new Map(connections.map((integration) => [integration.id, integration]))
         const available = Array.from(records.values()).filter((record) => {
+          if (Installation.desktop && !record.sourceConnection) return false
           if (record.provider.activation === "disabled") return false
           const integration = byID.get(record.provider.integrationID ?? Integration.ID.make(record.provider.id))
           // Never combine the previous account's discovered endpoints/models with a new connection.

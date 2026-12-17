@@ -211,9 +211,19 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
     })
 }
 
+/// Built-ins OpenDiligence never starts, in any build: device pairing and remote access are outside
+/// its scope. Their IDs stay reserved ([`builtin_ids`]), so no installed plugin takes one.
+const EXCLUDED: &[&str] = &["pairing"];
+
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
 pub fn builtins() -> Vec<Found> {
+    let mut out = shipped();
+    out.retain(|f| !EXCLUDED.contains(&f.manifest.id.as_str()));
+    out
+}
+
+fn shipped() -> Vec<Found> {
     #[cfg(disk_builtins)]
     {
         opencode_plugin_runtime::sources::scan(Tier::Bundled, disk::root())
@@ -244,6 +254,9 @@ pub fn builtins() -> Vec<Found> {
 /// Looks up a single built-in plugin by manifest `id`, preferring the repository folder in debug
 /// builds and cloning only the matched cached embedded manifest otherwise.
 pub fn builtin_by_id(id: &str) -> Option<Found> {
+    if EXCLUDED.contains(&id) {
+        return None;
+    }
     #[cfg(disk_builtins)]
     {
         read_dir_builtin(disk::root(), id).or_else(|| {

@@ -1,5 +1,6 @@
 export * as SharedCache from "./shared-cache.js"
 
+import { Installation } from "./diligence/installation.js"
 import { Cause, Clock, Context, Duration, Effect, Exit, Fiber, FiberSet, Layer, Option, Schedule } from "effect"
 import { HttpClientError } from "effect/http"
 import { Hash } from "@opencode/util/hash"
@@ -63,6 +64,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const run = yield* FiberSet.makeRuntime<never, unknown, unknown>()
     const entries = new Map<string, Entry>()
+    let login = Installation.desktop ? Installation.loginSignal() : undefined
 
     const start = Effect.fnUntraced(function* <E>(
       key: string,
@@ -86,6 +88,12 @@ const layer = Layer.effect(
     })
 
     const get = Effect.fnUntraced(function* <A, E>(input: Input<A, E>) {
+      // A restored login can have fewer entitlements. Neither a cached nor an in-flight
+      // discovery result from the previous login can authorize its requests.
+      if (login?.aborted) {
+        entries.clear()
+        login = Installation.loginSignal()
+      }
       const now = yield* Clock.currentTimeMillis
       const age = Duration.toMillis(input.interval ?? interval)
       for (const [key, item] of entries) if (!item.loading && now - item.read > item.unread) entries.delete(key)

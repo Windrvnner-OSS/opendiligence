@@ -9,6 +9,27 @@ use serde_json::{Value, json};
 
 use crate::client::{Server, encode_component};
 
+/// Read-only installation data supplied by the local server in integration metadata.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct Installation {
+    pub id: String,
+    #[serde(flatten)]
+    pub state: InstallationState,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum InstallationState {
+    Setup,
+    Locked {
+        #[serde(rename = "baseURL")]
+        base_url: String,
+        #[serde(rename = "allowFreeModels", default)]
+        allow_free_models: bool,
+    },
+    Unavailable { #[serde(rename = "baseURL")] base_url: String, message: Option<String> },
+}
+
 /// One integration as the server lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Integration {
@@ -18,6 +39,7 @@ pub struct Integration {
     pub connections: Vec<Connection>,
     /// `metadata.source`: `"mcp"` for an MCP server's sign-in.
     pub source: Option<String>,
+    pub installation: Option<Box<Installation>>,
     /// Experimental (`experimental.status`): a sign-in the integration needs while it has no
     /// connection to carry the status, such as a company identity nobody has signed in to yet.
     pub status: Option<Box<ConnectionStatus>>,
@@ -215,6 +237,7 @@ pub fn parse_integration(v: &Value) -> Integration {
         methods: v["methods"].as_array().into_iter().flatten().filter_map(parse_method).collect(),
         connections: v["connections"].as_array().into_iter().flatten().map(parse_connection).collect(),
         source: s(&v["metadata"], "source"),
+        installation: v["metadata"].get("installation").and_then(|value| serde_json::from_value(value.clone()).ok()),
         status: connection_status(&v["experimental"]["status"]).map(Box::new),
     }
 }

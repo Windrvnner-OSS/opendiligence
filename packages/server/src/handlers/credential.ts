@@ -1,3 +1,5 @@
+import { Installation } from "@opencode/core/diligence/installation"
+import { InvalidRequestError } from "@opencode/protocol/errors"
 import { Credential } from "@opencode/core/credential"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Integration } from "@opencode/core/integration"
@@ -23,12 +25,17 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
         "credential.list",
         Effect.fnUntraced(function* () {
           const credential = yield* Credential.Service
-          return { data: entries(yield* credential.all()) }
+          return { data: Installation.desktop ? [] : entries(yield* credential.all()) }
         }),
       )
       .handle(
         "credential.create",
         Effect.fnUntraced(function* (ctx) {
+          if (Installation.desktop)
+            return yield* new InvalidRequestError({
+              kind: "integration_policy",
+              message: "Use Connect to authenticate.",
+            })
           yield* requireConnectable(ctx.payload.integrationID).pipe(
             Effect.provide(services),
             // The global config directory always exists.
@@ -49,7 +56,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
         "credential.update",
         Effect.fnUntraced(function* (ctx) {
           const credential = yield* Credential.Service
-          yield* credential.update(ctx.params.credentialID, { label: ctx.payload.label })
+          if (!Installation.desktop) yield* credential.update(ctx.params.credentialID, { label: ctx.payload.label })
           return HttpApiSchema.NoContent.make()
         }),
       )
@@ -57,7 +64,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
         "credential.activate",
         Effect.fnUntraced(function* (ctx) {
           const credential = yield* Credential.Service
-          yield* credential.activate(ctx.params.credentialID)
+          if (!Installation.desktop) yield* credential.activate(ctx.params.credentialID)
           return HttpApiSchema.NoContent.make()
         }),
       )

@@ -669,6 +669,7 @@ impl App {
             return Ok(true);
         }
         match &*self.source {
+            Source::Live { .. } if crate::connect::installation::required(self) => Err(Unsent::ReadOnly),
             Source::Live { allow_send: false, .. } => Err(Unsent::ReadOnly),
             Source::Live { writes: Some(tx), .. } => {
                 // What a write asks the server for, the window has shown already: the server's

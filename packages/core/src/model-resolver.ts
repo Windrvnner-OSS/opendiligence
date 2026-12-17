@@ -1,5 +1,9 @@
 export * as ModelResolver from "./model-resolver.js"
 
+import { Installation } from "./diligence/installation.js"
+import { DiligenceSend } from "./diligence/send.js"
+import { FetchHttpClient } from "effect/http"
+import { httpFetch } from "@opencode/util/effect/app-node-platform"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   ai,
@@ -582,6 +586,8 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const providers = yield* Provider.Service
     const models = yield* Model.Service
+    const send = yield* FetchHttpClient.Fetch
+    const unavailable = () => new Integration.AuthorizationError({ cause: new globalThis.Error(Installation.restore) })
     const integrations = yield* Integration.Service
     const identities = yield* Identity.Service
     const npm = yield* Npm.Service
@@ -632,7 +638,19 @@ export const layer = Layer.effect(
       }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
+      if (
+        Installation.desktop &&
+        (!selected.enabled ||
+          (yield* models.get(selected.providerID, selected.id)) !== selected ||
+          Provider.isAISDK(selected.package))
+      )
+        return yield* unavailable()
       const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
+      if (
+        Installation.desktop &&
+        (!credential || !credentialID || !Installation.matches(selected.providerID, credentialID, credential))
+      )
+        return yield* unavailable()
       // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
       // packages read their own environment, so they keep their settings.
       const keyless =
@@ -646,8 +664,14 @@ export const layer = Layer.effect(
         credential,
         dependencies,
       )
+      const guard = Installation.desktop
+        ? DiligenceSend.guarded(model, selected, credentialID, integrations, models, send)
+        : undefined
+      if (Installation.desktop && !guard) return yield* unavailable()
+      // The ChatGPT endpoint rejects uncompressed requests over approximately 1 MiB.
+      const encoding = credential?.type === "oauth" ? ("zstd" as const) : ("none" as const)
       return {
-        model,
+        model: guard ? { ...model, options: { ...model.options, http: { ...model.options?.http, encoding } } } : model,
         ref: Ref.make({
           id: selected.id,
           providerID: selected.providerID,
@@ -660,12 +684,15 @@ export const layer = Layer.effect(
         compaction: runtimeInfo.settings?.compaction,
         cache: runtimeInfo.settings?.cache,
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
-        transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
+        transport:
+          Installation.desktop || Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
-        fetch: Provider.isAISDK(runtimeInfo.package) ? AISDK.requestFetch(runtimeInfo.settings ?? {}) : undefined,
+        fetch:
+          guard ?? (Provider.isAISDK(runtimeInfo.package) ? AISDK.requestFetch(runtimeInfo.settings ?? {}) : undefined),
       }
     })
     const loadMedia = Effect.fnUntraced(function* <K extends MediaModel["kind"]>(ref: Ref, kind: K) {
+      if (Installation.desktop) return undefined
       const found = (yield* models.available([kind])).find(
         (model) => model.providerID === ref.providerID && model.id === ref.id,
       )
@@ -691,6 +718,7 @@ export const layer = Layer.effect(
     const fallback = Effect.fn("ModelResolver.fallback")(function* () {
       const model = yield* models.default()
       if (model && hasPackage(model)) return model
+      if (Installation.desktop) return undefined
       return (yield* models.available()).find((model) => hasPackage(model) && Model.supportsText(model))
     })
     return Service.of({
@@ -736,5 +764,5 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node, httpFetch],
 })

@@ -571,8 +571,16 @@ fn subagent_description(entry: &SubagentEntry) -> String {
     }
 }
 
+pub(super) fn installed(s: &dyn SettingsHost) -> bool {
+    s.integrations(None).is_some_and(|list| list.iter().any(|i| i.installation.is_some()))
+}
+
 /// Settings > Roles (`SettingsRoles`, `roles.tsx`): subagents section + background tasks section.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    if installed(s) {
+        let header = super::header(p, t!("settings.roles.title"), "Choose the model in each chat. This installation does not use role defaults.");
+        return page_with(p, "settings-roles-page", header, col(), true);
+    }
     let server = &s.settings_pages().server.key;
     let subagents = s.settings_pages().roles.subagents(server);
     let mut body = col().key("settings-roles").w_full().gap(32.0);

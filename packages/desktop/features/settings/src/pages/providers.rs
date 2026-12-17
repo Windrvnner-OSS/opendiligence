@@ -3,7 +3,7 @@
 //! then the popular providers to connect and Show more providers, which opens the connect list.
 
 use opencode_i18n::t;
-use opencode_kit::integration::{ConnectionStatus, Integration};
+use opencode_kit::integration::{ConnectionStatus, InstallationState, Integration};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu as PopupMenu, MenuButton as _, PopupHost};
 use opencode_ui::widgets::{self, DialogSize, Fit, badge, button, dialog_window, sized_modal};
@@ -205,6 +205,8 @@ pub fn confirmation<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
 fn source(i: Option<&Integration>) -> &'static str {
     let Some(i) = i else { return t!("settings.providers.tag.other") };
     match i.connections.iter().find(|c| c.credential) {
+        Some(_) if i.id == "cohere-north" => t!("settings.providers.tag.account"),
+        Some(c) if i.installation.is_some() && i.id == "openai" && c.method == "oauth" => t!("dialog.model.chatgptPlan"),
         Some(c) if c.method == "key" => t!("provider.connect.method.apiKey"),
         Some(_) => t!("settings.providers.tag.account"),
         None if i.connections.iter().any(|c| !c.credential) => t!("settings.providers.tag.environment"),
@@ -274,6 +276,29 @@ fn providers_page_frame(p: &Pal, switcher: Option<El>, connected_rows: Vec<El>, 
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let integrations = s.integrations(None).unwrap_or_default();
+    if let Some(i) = integrations.first()
+        && matches!(i.installation.as_ref().map(|it| &it.state), Some(InstallationState::Locked { .. }))
+    {
+        let header = super::header(p, t!("settings.providers.title"), "To change the provider, deployment or login, reinstall OpenDiligence.");
+        // Keep the installed row visible even when model discovery has no results.
+        let pi = ProviderRow { id: i.id.clone(), name: i.name.clone(), integration: None };
+        let trailing = i.connections.iter().find(|c| c.credential).map(|account| {
+            let again = (account.method == "oauth" || i.id == "cohere-north").then(|| {
+                let id = i.id.clone();
+                button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral)
+                    .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
+                    .build(&kit(p))
+            });
+            let (id, name) = (i.id.clone(), i.name.clone());
+            let sign_out = button(t!("rune.web.signOut"), ButtonVariant::GhostMuted)
+                .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
+                .build(&kit(p));
+            row().gap(8.0).center_y().children(again).child(sign_out)
+        });
+        let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
+        let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
+        return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));
+    }
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
     let provider_rows = s.provider_rows(None);
     let managed = super::models::console_group(s);
@@ -394,13 +419,24 @@ fn sign_in_button<H: SettingsHost + PopupHost + 'static>(p: &Pal, id: &str, stat
 
 #[inline(never)]
 fn connected_row_frame(p: &Pal, pi: &ProviderRow, integration: Option<&Integration>, go_usage: Option<El>, trailing: Option<El>, env_hint: bool) -> El {
+    let title = row().gap(8.0).shrink().min_w(0.0).center_y()
+        .child(text(pi.name.clone()).font(NAME).color(p.text).truncate().help_when_truncated(pi.name.clone()).help_above())
+        .child(badge(p, source(integration)));
+    let copy = match integration.and_then(|i| i.installation.as_ref()).map(|it| &it.state) {
+        Some(InstallationState::Locked { base_url, allow_free_models }) => {
+            let free = (pi.id == "opencode").then(|| {
+                let label = if *allow_free_models { "Free models require manual selection." } else { "Free models are disabled." };
+                crate::about(p, label).wrap()
+            });
+            col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(title)
+                .child(crate::about(p, base_url).truncate().help_when_truncated(base_url.clone()).help_above())
+                .children(free)
+        }
+        _ => title,
+    };
     let lead = row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
         .child(widgets::provider_mark(&pi.id, if p.dark { Color::WHITE } else { Color::BLACK }))
-        .child(
-            row().gap(8.0).shrink().min_w(0.0).center_y()
-                .child(text(pi.name.clone()).font(NAME).color(p.text).truncate().help_when_truncated(pi.name.clone()).help_above())
-                .child(badge(p, source(integration))),
-        );
+        .child(copy);
     let trailing = trailing.or_else(|| env_hint.then(|| {
         text(t!("settings.providers.connected.environmentDescription"))
             .key("settings-provider-env-hint").font(super::NAME_REGULAR).color(p.muted).pr(12.0).group_opacity(0.0, 1.0)
