@@ -89,7 +89,12 @@ const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | St
 export const abandoned = Effect.fn("NorthConversation.abandoned")(function* (db: Binding["db"], sessionID: Session.ID) {
   const { key, row, saved } = yield* get(db, sessionID)
   if (!row) return
-  // A synthetic restart isn't a scheduled retry. Leave ambiguous or legacy records locked.
+  // The retry timer died with the execution. Exclude its prompt before titles
+  // or summaries run, keeping any settled local results for the next submission.
+  if (saved?.rejected) {
+    const { rejected, ...state } = saved
+    return pause(db, key, { ...state, skipped: [...(state.skipped ?? []), ...rejected] }, row.value)
+  }
   const current = saved ?? Option.getOrUndefined(readSending(row.value))
   return current ? pause(db, key, current, row.value) : Effect.void
 })
@@ -212,7 +217,7 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
   // Older failed creates stored the rejected IDs in inputs.
   const skipped = new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
   if (abandoned) for (const id of abandoned) skipped.add(id)
-  const previous = saved && abandoned && !saved.stopped ? { ...saved, pending: [] } : saved
+  const previous = saved && abandoned ? { ...saved, pending: [] } : saved
 
   // Claim before sending. A crash, cancellation or ambiguous transport failure must not replay a write on recovery.
   const start = Effect.fnUntraced(function* (candidate: string[]) {

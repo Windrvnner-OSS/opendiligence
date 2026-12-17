@@ -270,6 +270,9 @@ it.live("sidecar connection: " + scenario, () =>
         yield* restart.resumeSuspendedSessions
         yield* sessions.wait(id)
         yield* sessions.wait(retry)
+        // Title generation can run before the next primary request builds history.
+        yield* (yield* SessionTitle.Service).generate(retry)
+        expect(JSON.stringify(turns)).not.toContain("Retry later")
         expect(yield* sessions.inbox(id)).toHaveLength(1)
         // Even a forced drain of the old queue cannot authorize a replacement.
         yield* sessions.resume(id).pipe(Effect.result)
