@@ -7261,6 +7261,12 @@ pub struct IntegrationGetOutput {
     pub data: IntegrationInfo,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct IntegrationConnectKeyInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// Input of `Client::integration_connect_key`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct IntegrationConnectKeyInput {
@@ -7269,6 +7275,7 @@ pub struct IntegrationConnectKeyInput {
     pub key: String,
     pub answer: Option<FormAnswer>,
     pub label: Option<String>,
+    pub experimental: Option<IntegrationConnectKeyInputExperimental>,
 }
 
 /// Input of `Client::integration_connect_external`.
@@ -7622,6 +7629,43 @@ pub struct IntegrationCommandCancelInput {
 pub struct ExperimentalIntegrationWellknownAddInput {
     pub location: Option<LocationQueryInput>,
     pub url: String,
+}
+
+/// Input of `Client::experimental_integration_model_test`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalIntegrationModelTestInput {
+    pub integration_id: IntegrationID,
+    pub location: Option<LocationQueryInput>,
+    pub model_id: String,
+    pub key: Option<String>,
+    pub answer: Option<FormAnswer>,
+}
+
+literal_enum! {
+ExperimentalIntegrationModelTestOutputDataStatus {
+    Listed => "listed",
+    Verified => "verified",
+    Saved => "saved",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalIntegrationModelTestOutputData {
+    pub status: ExperimentalIntegrationModelTestOutputDataStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalIntegrationModelTestOutput {
+    pub location: LocationPublicRef,
+    pub data: ExperimentalIntegrationModelTestOutputData,
+}
+
+/// Input of `Client::experimental_integration_model_remove`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalIntegrationModelRemoveInput {
+    pub integration_id: IntegrationID,
+    pub location: Option<LocationQueryInput>,
+    pub model_id: String,
 }
 
 /// Input of `Client::mcp_list`.

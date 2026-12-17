@@ -43,7 +43,11 @@ const authorize = <A, R>(effect: Effect.Effect<A, Integration.AuthorizationError
         new InvalidRequestError({
           message:
             error.cause instanceof Error && error.cause.message.trim() ? error.cause.message : "Authentication failed",
-          kind: "integration_authorization",
+          // Tells Connect apart from a refusal: the model list could not be read, so an ID may be entered by hand.
+          kind:
+            error.cause instanceof Integration.DiscoveryUnavailable
+              ? "model_discovery_unavailable"
+              : "integration_authorization",
         }),
     ),
   )
@@ -118,8 +122,40 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
               key: ctx.payload.key,
               answer: ctx.payload.answer,
               label: ctx.payload.label,
+              model: ctx.payload.experimental?.model,
             }),
           )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "integration.model.test",
+        Effect.fnUntraced(function* (ctx) {
+          yield* requireConnectable(ctx.params.integrationID)
+          const service = yield* Integration.Service
+          if (!(yield* service.get(ctx.params.integrationID)))
+            return yield* new IntegrationNotFoundError({
+              integrationID: ctx.params.integrationID,
+              message: `Integration not found: ${ctx.params.integrationID}`,
+            })
+          return yield* response(
+            authorize(
+              service.testModel({
+                integrationID: ctx.params.integrationID,
+                modelID: ctx.payload.modelID,
+                key: ctx.payload.key,
+                answer: ctx.payload.answer,
+              }),
+            ),
+          )
+        }),
+      )
+      .handle(
+        "integration.model.remove",
+        Effect.fnUntraced(function* (ctx) {
+          yield* requireConnectable(ctx.params.integrationID)
+          const service = yield* Integration.Service
+          yield* service.removeModel({ integrationID: ctx.params.integrationID, modelID: ctx.payload.modelID })
           return HttpApiSchema.NoContent.make()
         }),
       )

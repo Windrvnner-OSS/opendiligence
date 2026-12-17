@@ -160,6 +160,10 @@ import type {
   IntegrationCommandCancelOutput,
   ExperimentalIntegrationWellknownAddInput,
   ExperimentalIntegrationWellknownAddOutput,
+  ExperimentalIntegrationModelTestInput,
+  ExperimentalIntegrationModelTestOutput,
+  ExperimentalIntegrationModelRemoveInput,
+  ExperimentalIntegrationModelRemoveOutput,
   McpListInput,
   McpListOutput,
   McpResourceCatalogInput,
@@ -1464,6 +1468,34 @@ export function make(options: ClientOptions) {
               requestOptions,
             ),
         },
+        model: {
+          test: (input: ExperimentalIntegrationModelTestInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalIntegrationModelTestOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/integration/${encodeURIComponent(input.integrationID)}/model/test`,
+                query: { location: input["location"] },
+                body: { modelID: input["modelID"], key: input["key"], answer: input["answer"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          remove: (input: ExperimentalIntegrationModelRemoveInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalIntegrationModelRemoveOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/integration/${encodeURIComponent(input.integrationID)}/model/remove`,
+                query: { location: input["location"] },
+                body: { modelID: input["modelID"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
       },
       mcp: {
         add: (input: ExperimentalMcpAddInput, requestOptions?: RequestOptions) =>
@@ -2566,7 +2598,12 @@ export function make(options: ClientOptions) {
               method: "POST",
               path: `/api/integration/${encodeURIComponent(input.integrationID)}/connect/key`,
               query: { location: input["location"] },
-              body: { key: input["key"], answer: input["answer"], label: input["label"] },
+              body: {
+                key: input["key"],
+                answer: input["answer"],
+                label: input["label"],
+                experimental: input["experimental"],
+              },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

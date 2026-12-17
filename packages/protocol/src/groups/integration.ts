@@ -66,6 +66,14 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
         key: Schema.String,
         answer: Schema.optional(Form.Answer),
         label: Schema.optional(Schema.String),
+        experimental: Schema.optional(
+          Schema.Struct({
+            model: Schema.optional(Schema.String).annotate({
+              description:
+                "Experimental: may change without compatibility guarantees. A model ID that `experimental.integration.model.test` verified for this same key, saved with an installed desktop connection whose model list is unavailable.",
+            }),
+          }),
+        ),
       }),
       success: HttpApiSchema.NoContent,
       error: [IntegrationNotFoundError, InvalidRequestError],
@@ -76,6 +84,46 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
           identifier: "integration.connect.key",
           summary: "Connect with key",
           description: "Run a key authentication method and store the resulting credential.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("integration.model.test", "/api/experimental/integration/:integrationID/model/test", {
+      params: { integrationID: Integration.ID },
+      query: LocationQuery,
+      payload: Schema.Struct({
+        modelID: Schema.String,
+        key: Schema.optional(Schema.String),
+        answer: Schema.optional(Form.Answer),
+      }),
+      success: Location.response(Schema.Struct({ status: Schema.Literals(["listed", "verified", "saved"]) })),
+      error: [IntegrationNotFoundError, InvalidRequestError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.integration.model.test",
+          summary: "Test a model ID",
+          description:
+            "Experimental: may change without compatibility guarantees. Check one model ID typed by hand for an installed desktop connection: with `key` for the login being connected, without for the saved one. A readable model list decides alone. Only when the list is unavailable is one fixed test message sent, once.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("integration.model.remove", "/api/experimental/integration/:integrationID/model/remove", {
+      params: { integrationID: Integration.ID },
+      query: LocationQuery,
+      payload: Schema.Struct({ modelID: Schema.String }),
+      success: HttpApiSchema.NoContent,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.integration.model.remove",
+          summary: "Remove a model ID",
+          description:
+            "Experimental: may change without compatibility guarantees. Remove a model ID saved by hand from the installed desktop connection.",
         }),
       ),
   )

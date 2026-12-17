@@ -964,6 +964,9 @@ pub fn integration_connect_key(input: &IntegrationConnectKeyInput) -> Call<()> {
     if let Some(value) = &input.label {
         call.field("label", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -1101,6 +1104,38 @@ pub fn experimental_integration_wellknown_add(input: &ExperimentalIntegrationWel
         call.query("location", value);
     }
     call.field("url", &input.url);
+    call
+}
+
+/// `POST /api/experimental/integration/:integrationID/model/test` (`model.test`)
+pub fn experimental_integration_model_test(
+    input: &ExperimentalIntegrationModelTestInput,
+) -> Call<ExperimentalIntegrationModelTestOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/integration/{}/model/test", call.param(&input.integration_id));
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("modelID", &input.model_id);
+    if let Some(value) = &input.key {
+        call.field("key", value);
+    }
+    if let Some(value) = &input.answer {
+        call.field("answer", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/integration/:integrationID/model/remove` (`model.remove`)
+pub fn experimental_integration_model_remove(input: &ExperimentalIntegrationModelRemoveInput) -> Call<()> {
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    call.path = format!("/api/experimental/integration/{}/model/remove", call.param(&input.integration_id));
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("modelID", &input.model_id);
     call
 }
 
@@ -3082,6 +3117,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 key: field(input, "key")?,
                 answer: field(input, "answer")?,
                 label: field(input, "label")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),
@@ -3159,6 +3195,24 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_integration_wellknown_add(&ExperimentalIntegrationWellknownAddInput {
                 location: field(input, "location")?,
                 url: field(input, "url")?,
+            })
+            .cast())
+        })()),
+        "experimental.integration.model.test" => Some((|| {
+            Ok(experimental_integration_model_test(&ExperimentalIntegrationModelTestInput {
+                integration_id: field(input, "integrationID")?,
+                location: field(input, "location")?,
+                model_id: field(input, "modelID")?,
+                key: field(input, "key")?,
+                answer: field(input, "answer")?,
+            })
+            .cast())
+        })()),
+        "experimental.integration.model.remove" => Some((|| {
+            Ok(experimental_integration_model_remove(&ExperimentalIntegrationModelRemoveInput {
+                integration_id: field(input, "integrationID")?,
+                location: field(input, "location")?,
+                model_id: field(input, "modelID")?,
             })
             .cast())
         })()),

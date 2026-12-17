@@ -4877,6 +4877,7 @@ export type IntegrationConnectKeyInput = {
   readonly key: string
   readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 
 export type IntegrationConnectKeyOutput = void
@@ -4957,6 +4958,27 @@ export type ExperimentalIntegrationWellknownAddInput = {
 }
 
 export type ExperimentalIntegrationWellknownAddOutput = void
+
+export type ExperimentalIntegrationModelTestInput = {
+  readonly integrationID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly modelID: string
+  readonly key?: string | undefined
+  readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
+}
+
+export type ExperimentalIntegrationModelTestOutput = {
+  location: LocationPublicRef
+  data: { status: "listed" | "verified" | "saved" }
+}
+
+export type ExperimentalIntegrationModelRemoveInput = {
+  readonly integrationID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly modelID: string
+}
+
+export type ExperimentalIntegrationModelRemoveOutput = void
 
 export type McpListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

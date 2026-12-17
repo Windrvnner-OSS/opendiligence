@@ -1731,6 +1731,7 @@ export type IntegrationConnectKeyInput = {
   readonly key: string
   readonly answer?: Form.Answer | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 export type IntegrationConnectKeyOutput = void
 export type IntegrationConnectKeyOperation<E = never> = (
@@ -1870,8 +1871,37 @@ export type ExperimentalIntegrationWellknownAddOperation<E = never> = (
   input: ExperimentalIntegrationWellknownAddInput,
 ) => Effect.Effect<ExperimentalIntegrationWellknownAddOutput, E>
 
+export type ExperimentalIntegrationModelTestInput = {
+  readonly integrationID: Integration.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly modelID: string
+  readonly key?: string | undefined
+  readonly answer?: Form.Answer | undefined
+}
+export type ExperimentalIntegrationModelTestOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly status: "listed" | "verified" | "saved" }
+}
+export type ExperimentalIntegrationModelTestOperation<E = never> = (
+  input: ExperimentalIntegrationModelTestInput,
+) => Effect.Effect<ExperimentalIntegrationModelTestOutput, E>
+
+export type ExperimentalIntegrationModelRemoveInput = {
+  readonly integrationID: Integration.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly modelID: string
+}
+export type ExperimentalIntegrationModelRemoveOutput = void
+export type ExperimentalIntegrationModelRemoveOperation<E = never> = (
+  input: ExperimentalIntegrationModelRemoveInput,
+) => Effect.Effect<ExperimentalIntegrationModelRemoveOutput, E>
+
 export interface ExperimentalIntegrationApi<E = never> {
   readonly wellknown: { readonly add: ExperimentalIntegrationWellknownAddOperation<E> }
+  readonly model: {
+    readonly test: ExperimentalIntegrationModelTestOperation<E>
+    readonly remove: ExperimentalIntegrationModelRemoveOperation<E>
+  }
 }
 
 export type McpListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

@@ -5213,6 +5213,25 @@ declare module "opencode:plugin" {
         }
       }
       integration: {
+        model: {
+          remove: (input: {
+            integrationID: string
+            location?: { directory?: string }
+            modelID: string
+          }) => Promise<void>
+          test: (input: {
+            integrationID: string
+            location?: { directory?: string }
+            modelID: string
+            key?: string | null
+            answer?: FormAnswer | null
+          }) => Promise<{
+            location: LocationPublicRef
+            data: {
+              status: "listed" | "verified" | "saved"
+            }
+          }>
+        }
         wellknown: {
           add: (input: {
             location?: { directory?: string }
@@ -5644,6 +5663,9 @@ declare module "opencode:plugin" {
           key: string
           answer?: FormAnswer | null
           label?: string | null
+          experimental?: {
+            model?: string | null
+          } | null
         }) => Promise<void>
       }
       get: (input: {
