@@ -2,12 +2,13 @@ export * as NorthConversation from "./north-conversation.js"
 
 import { AIError } from "@opencode/ai/effect"
 import type { Session } from "@opencode/schema/session"
-import { and, asc, eq, gt, inArray, lt, ne } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm"
 import { Context, Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import { KVTable } from "../kv/sql.js"
 import { SessionMessage } from "../session/message.js"
 import { SessionMessageTable } from "../session/sql.js"
+import { Installation } from "./installation.js"
 import { Diligence } from "./scope.js"
 
 interface Binding {
@@ -22,6 +23,8 @@ export const Current = Context.Reference<Binding | undefined>("opendiligence/Nor
 })
 
 const keyFor = (sessionID: Session.ID) => "north.session." + sessionID
+const ownerFor = (base: string, account: string, scope?: Diligence.Scope) =>
+  JSON.stringify([base, account, scope?.projectId, scope?.root, scope?.revision])
 const ids = Schema.Array(Schema.String)
 const Sending = Schema.Struct({
   attempt: Schema.String.check(Schema.isUUID()),
@@ -72,31 +75,64 @@ const unbound = (owner: string, skipped: readonly string[]): State => ({
   pending: [],
 })
 
+// Older failed creates stored the rejected IDs in inputs.
+const skippedFor = (saved?: State) => new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
+
 // Retire only the uncertain binding. A reply already saved before a crash
 // keeps its confirmed ID and outstanding results, but also waits for input.
 const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | State, stored: Schema.Json = current) => {
   const state = "attempt" in current ? unbound(current.owner, current.skipped) : current
-  return db
-    .update(KVTable)
-    .set({ value: { ...state, calls: current.calls, stopped: [] } })
-    .where(and(eq(KVTable.key, key), eq(KVTable.value, stored)))
-    .run()
-    .pipe(Effect.orDie, Effect.asVoid)
+  const value = { ...state, calls: current.calls, stopped: [] }
+  const write =
+    stored === null
+      ? db.insert(KVTable).values({ key, value }).onConflictDoNothing()
+      : db
+          .update(KVTable)
+          .set({ value })
+          .where(and(eq(KVTable.key, key), eq(KVTable.value, stored)))
+  return write.run().pipe(Effect.orDie, Effect.asVoid)
 }
 
 // Only the managed server's sweep knows that the previous execution is gone.
 // Return the conditional write for its existing terminal event transaction.
 export const abandoned = Effect.fn("NorthConversation.abandoned")(function* (db: Binding["db"], sessionID: Session.ID) {
   const { key, row, saved } = yield* get(db, sessionID)
-  if (!row) return
-  // The retry timer died with the execution. Exclude its prompt before titles
-  // or summaries run, keeping any settled local results for the next submission.
-  if (saved?.rejected) {
-    const { rejected, ...state } = saved
-    return pause(db, key, { ...state, skipped: [...(state.skipped ?? []), ...rejected] }, row.value)
+  if (row && !saved) {
+    const sending = Option.getOrUndefined(readSending(row.value))
+    return sending ? pause(db, key, sending, row.value) : Effect.void
   }
-  const current = saved ?? Option.getOrUndefined(readSending(row.value))
-  return current ? pause(db, key, current, row.value) : Effect.void
+
+  // Inbox delivery commits before Chat claims the request. Only the unanswered
+  // user messages can be stranded here. Queued work is still in the inbox.
+  const table = SessionMessageTable
+  const boundary = db
+    .select({ seq: sql<number>`coalesce(max(${table.seq}), -1)` })
+    .from(table)
+    .where(and(eq(table.session_id, sessionID), inArray(table.type, ["idle", "assistant"])))
+  const delivered = yield* db
+    .select({ id: table.id })
+    .from(table)
+    .where(and(eq(table.session_id, sessionID), eq(table.type, "user"), gt(table.seq, boundary)))
+    .all()
+    .pipe(
+      Effect.map((rows) => rows.map((row) => row.id)),
+      Effect.orDie,
+    )
+  if (!saved) {
+    if (!delivered.length) return
+    const connection = Installation.current()?.connection
+    const scope = yield* Diligence.scopeFor(db, sessionID)
+    if (!scope || connection?.providerID !== "cohere-north") return Effect.void
+    const owner = ownerFor(connection.baseURL, connection.credentialID, scope)
+    return pause(db, key, unbound(owner, delivered), null)
+  }
+  // The retry timer died with the execution. A confirmed reply, however, can
+  // be saved before Core projects the assistant, so keep its acknowledged inputs.
+  const { rejected, ...state } = saved
+  const skipped = skippedFor(state)
+  for (const id of rejected ?? []) skipped.add(id)
+  for (const id of delivered) if (!state.inputs.includes(id)) skipped.add(id)
+  return pause(db, key, { ...state, skipped: [...skipped] }, row?.value)
 })
 
 // Keep excluded questions out of summaries as well as the Chat request.
@@ -203,7 +239,7 @@ export const afterCompaction = Effect.fn("NorthConversation.afterCompaction")(fu
 export const open = Effect.fn("NorthConversation.open")(function* (session: Binding, base: string) {
   const { db, sessionID } = session
   const scope = Diligence.desktop ? yield* Diligence.check(db, sessionID) : undefined
-  const owner = JSON.stringify([base, session.account, scope?.projectId, scope?.root, scope?.revision])
+  const owner = ownerFor(base, session.account, scope)
   const { key, row, saved } = yield* get(db, sessionID)
   if (row && !saved)
     return yield* unsafe(
@@ -214,8 +250,7 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
 
   // Only a scheduled retry may reuse the rejected input and pending tool results.
   const abandoned = !session.retry && saved?.rejected
-  // Older failed creates stored the rejected IDs in inputs.
-  const skipped = new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
+  const skipped = skippedFor(saved)
   if (abandoned) for (const id of abandoned) skipped.add(id)
   const previous = saved && abandoned ? { ...saved, pending: [] } : saved
 

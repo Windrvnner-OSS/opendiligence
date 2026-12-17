@@ -10,7 +10,7 @@ import { expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { Effect } from "effect"
+import { Deferred, Effect } from "effect"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
@@ -30,6 +30,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -56,6 +57,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       LayerNodePlatform.httpClient,
+      Bus.node,
       BlobStore.node,
       Database.node,
       Model.node,
@@ -248,8 +250,25 @@ it.live("sidecar connection: " + scenario, () =>
         // A startup sweep racing a live request must leave the owner alone.
         onReply = () => Effect.runPromise(restart.resumeSuspendedSessions)
         const opening = yield* ask(chat.id, "Atlas opening")
-        // A different execution is sleeping between a definite rejection and its retry.
         onReply = undefined
+        // Hold two runners after promotion commits and before either can reach North.
+        const bus = yield* Bus.Service
+        for (const title of ["Established", "First"]) {
+          const session = yield* sessions.create({ location, model, title })
+          yield* kv.set(title, session.id)
+          if (title === "Established") yield* ask(session.id, "Opening exchange")
+          const delivered = yield* Deferred.make<void>()
+          const unsubscribe = yield* bus.listen((event) =>
+            event.type === SessionEvent.InboxDelivered.type
+              ? Deferred.succeed(delivered, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+          )
+          yield* sessions.prompt({ sessionID: session.id, text: "Review the credit agreement." })
+          yield* Deferred.await(delivered)
+          yield* unsubscribe
+        }
+        expect(turns).toHaveLength(2)
+        // A different execution is sleeping between a definite rejection and its retry.
         const retry = yield* sessions.create({ location, model, title: "Retry delay" })
         yield* kv.set("retry", retry.id)
         yield* sessions.prompt({ sessionID: retry.id, text: "Retry later" })
@@ -267,9 +286,19 @@ it.live("sidecar connection: " + scenario, () =>
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const retry = Session.ID.make(String(yield* kv.get("retry")))
+        const established = Session.ID.make(String(yield* kv.get("Established")))
+        const first = Session.ID.make(String(yield* kv.get("First")))
+        for (const sessionID of [established, first]) {
+          expect((yield* sessions.context(sessionID)).at(-1)).toMatchObject({
+            type: "user",
+            text: "Review the credit agreement.",
+          })
+        }
         yield* restart.resumeSuspendedSessions
         yield* sessions.wait(id)
         yield* sessions.wait(retry)
+        yield* sessions.wait(first)
+        yield* sessions.wait(established)
         // Title generation can run before the next primary request builds history.
         yield* (yield* SessionTitle.Service).generate(retry)
         expect(JSON.stringify(turns)).not.toContain("Retry later")
@@ -277,14 +306,21 @@ it.live("sidecar connection: " + scenario, () =>
         // Even a forced drain of the old queue cannot authorize a replacement.
         yield* sessions.resume(id).pipe(Effect.result)
         expect(turns).toHaveLength(0)
-        expect(yield* sessions.context(id)).not.toContainEqual(
-          expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
-        )
+        for (const sessionID of [id, first, established]) {
+          expect(yield* sessions.context(sessionID)).not.toContainEqual(
+            expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
+          )
+        }
         const fresh = yield* ask(id, "After crash", undefined, true)
         expect(fresh.input.map((m) => m.content)).toEqual(["Atlas opening", "Answer north-crash-1", "After crash"])
         yield* ask(id, "Continue", fresh.id)
         yield* ask(retry, "After interrupted retry")
         expect(turns).toHaveLength(3)
+        yield* ask(established, "Summarize revenue.", "north-crash-2")
+        const created = yield* ask(first, "Summarize revenue.")
+        // A deliberate resubmission gets a new ID even when its text is identical.
+        yield* ask(first, "Review the credit agreement.", created.id)
+        expect(turns).toHaveLength(6)
         return
       }
       if (scenario === "north-sessions") {
@@ -1000,6 +1036,7 @@ interface NorthRequest {
 
 // The second process can still address the first chat. Unknown references never create conversations.
 const threads = new Set(scenario === "north-restored" ? ["north-sessions-1"] : [])
+if (scenario === "north-recovered") threads.add("north-crash-2")
 const turns: NorthRequest[] = []
 async function chat(req: Request) {
   const body: NorthRequest = JSON.parse(await req.text())
