@@ -531,13 +531,12 @@ it.live("sidecar connection: " + scenario, () =>
         ])
         expect(reads(toolStop.id)).toEqual(once)
 
-        // Stop while a local action is still pending. Its outcome is unknown, so nothing presents it as
-        // settled and the next prompt is refused. Rewinding that prompt by hand removes the action. Rune
-        // does not take back a prompt already answered with a tool call.
+        // Stop while a local action is still pending. Core records it as interrupted, as for any provider,
+        // and the next prompt carries that error to North. Nothing presents it as settled or runs it again.
         const asking = yield* sessions.create({ location, model, title: "Pending question" })
         yield* ask(asking.id, "Pending opening")
         start = turns.length
-        const unsettled = yield* sessions.prompt({ sessionID: asking.id, text: "Ask first" })
+        yield* sessions.prompt({ sessionID: asking.id, text: "Ask first" })
         yield* eventually(
           Effect.sync(() => [...paths.keys()].some((key) => key.startsWith(asking.id))),
           Boolean,
@@ -545,17 +544,17 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* sessions.interrupt(asking.id, { resume: true })).toBeTrue()
         yield* sessions.wait(asking.id)
         expect(turns).toHaveLength(start + 1)
-        yield* sessions.prompt({ sessionID: asking.id, text: "After pending question", resume: false })
-        const refused = yield* sessions.resume(asking.id).pipe(Effect.flip)
-        expect(String(refused)).toContain("A North tool action is unresolved")
-        expect(turns).toHaveLength(start + 1)
-        yield* sessions.revert.stage({ sessionID: asking.id, messageID: unsettled.id, files: false })
-        yield* sessions.revert.commit(asking.id)
-        expect((yield* ask(asking.id, "After rewind")).last).toEqual([
+        const continued = yield* ask(asking.id, "After pending question")
+        expect(continued.made).toHaveLength(1)
+        expect(continued.last).toEqual([
           user("Pending opening"),
           assistant("Answer to Pending opening"),
-          user("After rewind"),
+          user("Ask first"),
+          { role: "assistant", calls: ["ask-1"] },
+          { role: "tool", id: "ask-1", content: expect.stringContaining("Tool execution interrupted") },
+          user("After pending question"),
         ])
+        expect(yield* sessions.inbox(asking.id)).toEqual([])
 
         // A reply that never arrives fails that request only. The chat is not locked.
         const lost = yield* sessions.create({ location, model, title: "Lost reply" })

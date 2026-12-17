@@ -96,19 +96,6 @@ const decodeFailure = Schema.decodeUnknownOption(
 
 const invalid = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 const failed = (message: string) => new AIError({ reason: new AIError.InvalidOutput({ message }) })
-// OpenCode normalizes missing results to an error placeholder before calling the provider.
-const unresolved = Schema.is(
-  Schema.Union([
-    Schema.Literal("Tool result missing"),
-    Schema.Struct({
-      error: Schema.Struct({
-        type: Schema.Literal("aborted"),
-        // User declines are settled errors. Only an interrupted execution is uncertain.
-        message: Schema.String.check(Schema.isStartingWith("Tool execution interrupted")),
-      }),
-    }),
-  ]),
-)
 
 const inlineImage = (media: Media.Asset) => {
   const image = media.kind === "image" && media.inline()
@@ -127,8 +114,6 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
     if (message.role === "tool") {
       for (const part of message.content) {
         if (part.providerExecuted) continue
-        if (part.result.type === "error" && unresolved(part.result.value))
-          return yield* invalid("A North tool action is unresolved. Check its outcome before continuing.")
         if (sent.has(part.id)) return yield* invalid("Invalid or duplicate North tool result.")
         sent.add(part.id)
         const result = part.result

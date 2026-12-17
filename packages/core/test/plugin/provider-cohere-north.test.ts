@@ -909,11 +909,12 @@ testEffect(PluginTestLayer).effect(
     ),
 )
 
-it.effect("a partial tool batch cannot be submitted as settled after interruption", () =>
+it.effect("an interrupted or missing local result continues the chat as an error, as native adapters do", () =>
   Effect.gen(function* () {
     const model = yield* language()
     const log = recording(
       Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: calls }] }),
+      Response.json(answer),
       Response.json(answer),
     )
     const run = (messages: Message.Input[]) =>
@@ -924,22 +925,24 @@ it.effect("a partial tool batch cannot be submitted as settled after interruptio
       id: "call-b",
       name: "double",
       resultType: "error",
-      result: { error: { type: "aborted", message: "Tool execution interrupted" } },
+      result: { error: { type: "aborted", message: "Tool execution interrupted: double" } },
     })
-    for (const results of [[result], [result, aborted]]) {
-      const failure = yield* run([first.message, ...results, prompt("two")]).pipe(Effect.flip)
-      expect(failure.message).toContain("unresolved")
+    // A Stop after one of two results, and a crash before the second, each send the unknown outcome as an error.
+    for (const [index, results, outcome] of [
+      [1, [result], "Tool result missing"],
+      [2, [result, aborted], JSON.stringify({ error: { type: "aborted", message: "Tool execution interrupted: double" } })],
+    ] as const) {
+      const reply = yield* run([prompt("one"), first.message, ...results, prompt("two")])
+      expect(Message.text(reply.message)).toBe("hello")
+      expect(standalone(yield* Effect.promise(() => log.sent[index].json()))).toEqual([
+        question,
+        { role: "assistant", tool_calls: calls },
+        { role: "tool", tool_call_id: "call-a", content: "8" },
+        { role: "tool", tool_call_id: "call-b", content: outcome },
+        question,
+      ])
     }
-    expect(log.sent).toHaveLength(1)
-    // Core also uses 'aborted' for a known decline. That is a settled error.
-    const declined = Message.tool({
-      id: "call-b",
-      name: "double",
-      resultType: "error",
-      result: { error: { type: "aborted", message: "The user declined this tool call" } },
-    })
-    yield* run([first.message, result, declined, prompt("three")])
-    expect(log.sent).toHaveLength(2)
+    expect(log.sent).toHaveLength(3)
   }),
 )
 
