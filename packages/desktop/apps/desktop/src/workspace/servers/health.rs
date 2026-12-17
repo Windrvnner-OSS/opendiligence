@@ -681,7 +681,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     crate::plugin_host::tasks::run_health(move || {
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
-        let current = if discover_sidecar && crate::dirs::installation_id().is_none() {
+        let current = if discover_sidecar && !crate::dirs::installed() {
             opencode_kit::local_service::discover_local_server(&server)
         } else {
             server.clone()

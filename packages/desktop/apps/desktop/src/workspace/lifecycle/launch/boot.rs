@@ -184,7 +184,7 @@ pub fn apply_app_icon() {
 /// Initial server target: `--server` if passed, otherwise `:4096` (plus `service.json` discovery
 /// immediately when `on_ready` won't run, such as `--live --snap`).
 pub fn initial_server() -> Server {
-    if crate::dirs::installation_id().is_some() {
+    if crate::dirs::installed() {
         // Even early catalog and plugin reads must not target a service on the default port.
         return Server::anonymous("");
     }
@@ -370,7 +370,7 @@ static HEAD: std::sync::Mutex<Option<Head>> = std::sync::Mutex::new(None);
 pub fn head_start() {
     // As `App::load` decides a live window, and `spawn_probe_waking` that it discovers its server.
     // Early discovery checks the standalone CLI registration, outside the installation.
-    if crate::dirs::installation_id().is_some()
+    if crate::dirs::installed()
         || crate::servers::has_explicit_server()
         || crate::servers::local_server_disabled()
         || crate::arg("--fixture").is_some()
@@ -559,7 +559,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
                 // Never fall back to unversioned `service.json` discovery when the managed sidecar
                 // fails (which could adopt a dying pre-update daemon). Only probe plain `:4096`
                 // without reading `service.json` when no bundled CLI version is required.
-                if crate::dirs::installation_id().is_none() && crate::servers::sidecar::bundled_probe_version().is_none() {
+                if !crate::dirs::installed() && crate::servers::sidecar::bundled_probe_version().is_none() {
                     let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
                     if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
                         .and_then(|v| v.into_string().ok())
@@ -577,7 +577,9 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
             Some(Err(err)) => (server.clone(), false, Some(err)),
             None if !discover_local => (server.clone(), true, None),
             None => {
-                let (actual, reached) = probe(&server, discover_local, grace, registered_up);
+                // A run without a managed service (headless) still never adopts the
+                // standalone CLI's registration.
+                let (actual, reached) = probe(&server, discover_local && !crate::dirs::installed(), grace, registered_up);
                 (actual, reached, None)
             }
         };

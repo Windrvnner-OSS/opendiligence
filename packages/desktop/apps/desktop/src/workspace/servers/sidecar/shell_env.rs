@@ -183,7 +183,7 @@ pub(super) fn saved_service_env(
     registration: &Path,
     base_env: &BTreeMap<String, String>,
 ) -> Option<BTreeMap<String, String>> {
-    if crate::dirs::installation_id().is_some() { return None; }
+    if crate::dirs::installed() { return None; }
     let name = registration.file_name()?;
     let config_dir = config_dir_with(|key| lookup_env(Some(base_env), key))?;
     let text = std::fs::read_to_string(config_dir.join(name)).ok()?;

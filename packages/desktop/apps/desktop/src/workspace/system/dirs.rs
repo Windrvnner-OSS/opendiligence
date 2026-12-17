@@ -75,6 +75,10 @@ pub fn rooted() -> bool {
     app().is_some_and(AppDirs::is_rooted)
 }
 
+/// Every native build is one OpenDiligence installation, also when its marker is lost or
+/// damaged: then it stays closed instead of using another client's server, registration or data.
+pub(crate) fn installed() -> bool { cfg!(not(target_arch = "wasm32")) }
+
 /// The installer chooses the storage namespace before the first frame. Never
 /// open the previous installation's outbox or drafts when this marker is lost.
 pub(crate) fn installation_id() -> Option<&'static str> {
