@@ -79,7 +79,6 @@ pub(super) fn parts<H: ConnectHost + 'static>(s: &H, p: &Pal, name: &str, destin
         .invalid(failed)
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
         .on_change(|s: &mut H, tx: &mut Tx| edited(s, tx))
-        .on_submit(|s: &mut H, tx: &mut Tx| test(s, tx))
         .build(&kit(p))
         .key("connect-model");
     let sends = match destination {

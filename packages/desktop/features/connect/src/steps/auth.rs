@@ -299,14 +299,21 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
     let console_link = console_link_face(p).on_press(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_URL, tx); });
     let sign_in_btn = sign_in.map(|idx| {
         ui::button(opencode_i18n::t!("provider.connect.console.key.signIn"), ButtonVariant::Ghost)
-            .disabled(submitting)
+            .disabled(submitting || manual::testing(c))
             .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
             .build(&kit(p))
             .key("console-sign-in")
     });
+    // The same manual path as every key step, beside the way back to account sign-in.
+    let (extra, action) =
+        manual::parts::<H>(s, p, &crate::provider_name(s, &provider_id(s)), None).map_or((None, None), |m| (Some(m.body), Some(m.action)));
+    let leading = match (sign_in_btn, action) {
+        (Some(sign_in), Some(action)) => Some(row().center_y().gap(8.0).child(sign_in).child(action)),
+        (sign_in, action) => sign_in.or(action),
+    };
     let form = entry_form(
         s, p, opencode_i18n::t!("provider.connect.console.key.label").into(),
-        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), submitting, true, true, None, sign_in_btn,
+        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), submitting, true, true, extra, leading,
     );
     console_key_frame(p, console_link, form)
 }

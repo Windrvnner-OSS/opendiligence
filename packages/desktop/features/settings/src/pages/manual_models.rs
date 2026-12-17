@@ -157,7 +157,6 @@ pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .selection_style(p.field_selection)
         .on_edit(|s: &mut H| &mut s.settings_pages_mut().manual.input)
         .on_change(|s: &mut H, tx: &mut Tx| dispatch(s, Event::Edited, tx))
-        .on_submit(|s: &mut H, tx: &mut Tx| test(s, tx))
         .build(&kit(p))
         .key("settings-manual-model-input");
     let press = widgets::button("Test model", ButtonVariant::Neutral)
