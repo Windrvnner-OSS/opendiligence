@@ -797,6 +797,7 @@ fn key_login(
         key,
         answer,
         label: None,
+        experimental: None,
     };
     saving("Saving credential...", &format!("Connected to {}", integration.name), || {
         server.run(server.client().integration_connect_key(&input))
