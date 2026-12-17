@@ -49,7 +49,7 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
                 let left = Choice { model: selected.model.clone(), effort: Effort::Chosen };
                 pk.choices.entry(session.clone()).or_default().insert(selected.agent.clone(), left);
             }
-            match pk.choices.get(&session).and_then(|c| c.get(key)).filter(|c| pk.automatic_model(&c.model)).cloned() {
+            match pk.choices.get(&session).and_then(|c| c.get(key)).cloned() {
                 // The model the agent last had here comes back as it was. One a draft
                 // remembered has no effort of its own, also in the session the draft
                 // started (`composer/selection.ts` `remembered`).
