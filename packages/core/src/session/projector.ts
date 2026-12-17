@@ -258,7 +258,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
           // Split parents' envelopes carry no content, so only unsplit parents' inline media moves here.
           data: media ? yield* SessionBlob.externalizeRow(row.data) : row.data,
         }
-        if (source?.skipped?.includes(row.id) || source?.rejected?.includes(row.id)) skipped.push(copy.id)
+        if (source?.skipped?.includes(row.id)) skipped.push(copy.id)
         // A fork owns neither the original session's subagents nor its background jobs, and a summary
         // references the first message it kept, which the fork copied under a new ID.
         if (row.type !== "compaction" || !row.data.metadata) return copy

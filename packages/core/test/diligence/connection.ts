@@ -536,6 +536,17 @@ it.live("sidecar connection: " + scenario, () =>
         expect(
           transcript.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
         ).toHaveLength(2)
+        // A gateway timeout cannot prove that North rejected the results.
+        const gateway = yield* sessions.create({ location, model, title: "Gateway timeout" })
+        steerNext(gateway.id, "Gateway timeout")
+        yield* sessions.prompt({ sessionID: gateway.id, text: "Read pair", resume: false })
+        expect((yield* sessions.resume(gateway.id).pipe(Effect.result))._tag).toBe("Failure")
+        expect(turns.at(-1)!.messages.filter((m) => m.role === "tool")).toEqual(reads)
+        yield* sessions.prompt({ sessionID: gateway.id, text: "After timeout", resume: false })
+        yield* sessions.resume(gateway.id)
+        const recovered = messages(turns.at(-1)!)
+        expect(recovered.filter((m) => m.role === "tool")).toEqual(reads)
+        expect(recovered.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["Read pair", "After timeout"])
         // A rejected continuation retires the steer, but North still needs the completed reads.
         for (const text of ["Switch rejected", "Retry later", "Auth rejected"]) {
           const { id } = yield* sessions.create({ location, model, title: "Rejected tool continuation" })
@@ -550,6 +561,14 @@ it.live("sidecar connection: " + scenario, () =>
           } else expect((yield* sessions.resume(id).pipe(Effect.result))._tag).toBe("Failure")
           expect(turns).toHaveLength(before + 2)
           expect(messages(turns[before + 1], thread)).toEqual([...reads, { role: "user", content: text }])
+          if (text === "Retry later") {
+            yield* title.generate(id)
+            yield* sessions.compact({ sessionID: id })
+            yield* sessions.wait(id)
+            const background = turns.slice(before + 2)
+            expect(background).toHaveLength(2)
+            for (const turn of background) expect(JSON.stringify(turn.messages)).not.toContain(text)
+          }
           if (text === "Auth rejected") {
             yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
             yield* connect("cohere-north", "rotated-token", { authentication: "token" })
@@ -557,9 +576,9 @@ it.live("sidecar connection: " + scenario, () =>
           }
           yield* sessions.prompt({ sessionID: id, text: "New question", resume: false })
           yield* sessions.resume(id)
-          expect(messages(turns[before + 2], thread)).toEqual([...reads, { role: "user", content: "New question" }])
+          expect(messages(turns.at(-1)!, thread)).toEqual([...reads, { role: "user", content: "New question" }])
           yield* ask(id, "Continue", thread)
-          const history = yield* sessions.context(id)
+          const history = yield* sessions.messages({ sessionID: id })
           expect(
             history.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
           ).toHaveLength(2)
@@ -663,7 +682,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 61 : 19)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 66 : 19)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -1094,6 +1113,7 @@ async function chat(req: Request) {
       ],
     })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
+  if (text === "Gateway timeout") return new Response(null, { status: 504 })
   // A lost 200 body is uncertain, whereas a 401 or 422 status alone confirms rejection.
   if (text === "Lost body" || text === "Auth rejected" || (text === "Switch rejected" && body.model === "second-chat"))
     return new Response(

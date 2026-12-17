@@ -280,7 +280,7 @@ const messageEntries = Effect.fnUntraced(function* (
   // and their verbatim tails. The visible Session transcript stays intact.
   const omit =
     typeof boundary === "object" && boundary.ref.providerID === "cohere-north"
-      ? yield* NorthConversation.exclusions(db, sessionID)
+      ? yield* NorthConversation.exclusions(db, sessionID, decoded)
       : undefined
   const entries = compaction ? yield* withRecentText(db, sessionID, decoded, omit) : decoded
   // Re-expansion may cross a native checkpoint whose completion already advanced the instruction

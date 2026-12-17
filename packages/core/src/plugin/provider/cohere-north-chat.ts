@@ -268,6 +268,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     Effect.mapError((error) => {
       const status = error.response?.status
       const cause = error.reason.cause
+      // A gateway can lose the upstream reply after North has accepted the request.
+      if (status === 502 || status === 504) return lost
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout")) return lost
       if (!status || !(cause instanceof AIError)) return failed("North Chat delivery is uncertain.")
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.

@@ -113,11 +113,19 @@ export const abandoned = Effect.fn("NorthConversation.abandoned")(function* (db:
   return current ? pause(db, key, current, row.value) : Effect.void
 })
 
-// Keep excluded questions out of summaries as well as the Chat request.
-export const exclusions = (db: Binding["db"], sessionID: Session.ID) =>
-  get(db, sessionID).pipe(
-    Effect.map(({ saved, row }) => saved ?? (row && Option.getOrUndefined(readExclusions(row.value)))),
-  )
+// Core clears the assistant's retry marker on interruption. Titles and forks never own the retry.
+export const exclusions = Effect.fnUntraced(function* (
+  db: Binding["db"],
+  sessionID: Session.ID,
+  entries?: readonly { message: SessionMessage.Info }[],
+) {
+  const { saved, row } = yield* get(db, sessionID)
+  const state = saved ?? (row && Option.getOrUndefined(readExclusions(row.value)))
+  if (!state?.rejected?.length) return state
+  const last = entries?.findLast(({ message }) => message.type === "assistant")?.message
+  if (last?.type === "assistant" && last.retry) return state
+  return { ...state, skipped: [...(state.skipped ?? []), ...state.rejected] }
+})
 
 // The projector maps only excluded IDs when copying settled messages into a fork.
 export const inherit = (db: Binding["db"], sessionID: Session.ID, owner: string, skipped: string[]) =>
