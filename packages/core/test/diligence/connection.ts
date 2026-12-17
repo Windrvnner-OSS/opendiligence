@@ -292,28 +292,37 @@ it.live("sidecar connection: " + scenario, () =>
         yield* restart.resumeSuspendedSessions
         yield* sessions.wait(id)
         yield* sessions.wait(retry)
+        // Only the known-unsent prompt follows Core's ordinary restart path.
+        expect(yield* sessions.context(bound)).toContainEqual(
+          expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
+        )
+        yield* eventually(
+          Effect.sync(() => turns.length),
+          (count) => count > 0,
+        )
         yield* sessions.wait(bound)
+        expect(messages(turns[0], "north-crash-2")).toEqual([
+          { role: "user", content: "Review the credit agreement." },
+          { role: "user", content: expect.stringContaining("The server restarted") },
+        ])
         // Title generation can run before the next primary request builds history.
         yield* (yield* SessionTitle.Service).generate(retry)
         expect(JSON.stringify(turns)).not.toContain("Retry later")
         expect(yield* sessions.inbox(id)).toHaveLength(1)
         // Even a forced drain of the old queue cannot authorize a replacement.
         yield* sessions.resume(id).pipe(Effect.result)
-        expect(turns).toHaveLength(0)
-        for (const sessionID of [id, bound]) {
-          expect(yield* sessions.context(sessionID)).not.toContainEqual(
-            expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
-          )
-        }
+        expect(turns).toHaveLength(1)
+        expect(yield* sessions.context(id)).not.toContainEqual(
+          expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
+        )
         const fresh = yield* ask(id, "After crash", undefined, true)
         expect(fresh.input.map((m) => m.content)).toEqual(["Atlas opening", "Answer north-crash-1", "After crash"])
         yield* ask(id, "Continue", fresh.id)
         yield* ask(retry, "After interrupted retry")
-        expect(turns).toHaveLength(3)
         yield* ask(bound, "Summarize revenue.", "north-crash-2")
         // A deliberate resubmission gets a new ID even when its text is identical.
         yield* ask(bound, "Review the credit agreement.", "north-crash-2")
-        expect(turns).toHaveLength(5)
+        expect(turns).toHaveLength(6)
         return
       }
       if (scenario === "north-sessions") {

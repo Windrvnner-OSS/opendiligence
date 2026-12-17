@@ -2,7 +2,7 @@ export * as NorthConversation from "./north-conversation.js"
 
 import { AIError } from "@opencode/ai/effect"
 import type { Session } from "@opencode/schema/session"
-import { and, asc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, lt, ne } from "drizzle-orm"
 import { Context, Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import { KVTable } from "../kv/sql.js"
@@ -72,9 +72,6 @@ const unbound = (owner: string, skipped: readonly string[]): State => ({
   pending: [],
 })
 
-// Older failed creates stored the rejected IDs in inputs.
-const skippedFor = (saved?: State) => new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
-
 // Retire only the uncertain binding. A reply already saved before a crash
 // keeps its confirmed ID and outstanding results, but also waits for input.
 const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | State, stored: Schema.Json = current) => {
@@ -92,31 +89,28 @@ const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | St
 export const abandoned = Effect.fn("NorthConversation.abandoned")(function* (db: Binding["db"], sessionID: Session.ID) {
   const { key, row, saved } = yield* get(db, sessionID)
   if (!row) return
-  if (!saved) {
-    const sending = Option.getOrUndefined(readSending(row.value))
-    return sending ? pause(db, key, sending, row.value) : Effect.void
+  // The retry timer died with the execution. Exclude its prompt before titles
+  // or summaries run, keeping any settled local results for the next submission.
+  if (saved?.rejected) {
+    const { rejected, ...state } = saved
+    return pause(db, key, { ...state, skipped: [...(state.skipped ?? []), ...rejected] }, row.value)
   }
-
-  // Inbox delivery commits before Chat claims the request. Only look at the
-  // unanswered user messages. Parked prompts are still in the inbox.
-  const table = SessionMessageTable
-  const boundary = db
-    .select({ seq: sql<number>`coalesce(max(${table.seq}), -1)` })
-    .from(table)
-    .where(and(eq(table.session_id, sessionID), inArray(table.type, ["idle", "assistant"])))
-  const delivered = yield* db
-    .select({ id: table.id })
-    .from(table)
-    .where(and(eq(table.session_id, sessionID), eq(table.type, "user"), gt(table.seq, boundary)))
-    .all()
-    .pipe(Effect.orDie)
-  // Keep acknowledged inputs even if the assistant has not been projected yet.
-  // The retry timer died with this execution, so its rejected input stays excluded.
-  const { rejected, ...state } = saved
-  const skipped = skippedFor(state)
-  for (const id of rejected ?? []) skipped.add(id)
-  for (const { id } of delivered) if (!state.inputs.includes(id)) skipped.add(id)
-  return pause(db, key, { ...state, skipped: [...skipped] }, row.value)
+  // Inbox delivery can commit before Chat claims the send. Let Core resume
+  // that input normally. A saved reply can precede its local assistant message.
+  if (saved && !saved.stopped && !saved.pending.length) {
+    const table = SessionMessageTable
+    const last = yield* db
+      .select({ id: table.id, type: table.type })
+      .from(table)
+      .where(and(eq(table.session_id, sessionID), inArray(table.type, ["user", "assistant", "idle"])))
+      .orderBy(desc(table.seq))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie)
+    if (last?.type === "user" && !saved.inputs.includes(last.id) && !saved.skipped?.includes(last.id)) return
+  }
+  const current = saved ?? Option.getOrUndefined(readSending(row.value))
+  return current ? pause(db, key, current, row.value) : Effect.void
 })
 
 // Keep excluded questions out of summaries as well as the Chat request.
@@ -234,7 +228,8 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
 
   // Only a scheduled retry may reuse the rejected input and pending tool results.
   const abandoned = !session.retry && saved?.rejected
-  const skipped = skippedFor(saved)
+  // Older failed creates stored the rejected IDs in inputs.
+  const skipped = new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
   if (abandoned) for (const id of abandoned) skipped.add(id)
   const previous = saved && abandoned ? { ...saved, pending: [] } : saved
 
