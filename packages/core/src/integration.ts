@@ -197,6 +197,8 @@ type ModelTest = (
   connection: Installation.Connection,
   value: Credential.Key,
   modelID: string,
+  /** The account list already offers the ID: only refuse one this connection cannot use, and send nothing. */
+  listed?: boolean,
 ) => Effect.Effect<void, globalThis.Error>
 
 /** `listed`: the account list already offers it. `verified`: tested, saved when Connect finishes. `saved`: tested and saved. */
@@ -484,15 +486,17 @@ const layer = Layer.effect(
 
     // What the account says it may use. An unreadable list is the one failure that is not an answer: it comes back
     // as `unavailable`, never as a grant, and every refusal still fails. `shared` reads the list the provider plugin
-    // last loaded for a saved login instead of asking again.
+    // loads for a saved login: `cached` is its last answer, `fresh` asks again and leaves the answer there for it.
     const listModels = (
       connection: Installation.Connection,
       key: string,
-      shared = false,
+      shared?: "cached" | "fresh",
     ): Effect.Effect<Listed, globalThis.Error> => {
       const load = <A>(list: Effect.Effect<A, globalThis.Error, HttpClient.HttpClient>) => {
         const direct = list.pipe(Effect.provideService(HttpClient.HttpClient, http))
-        return shared ? cache.get({ key: modelsKey(connection, key), keep: () => false, load: direct }) : direct
+        return shared
+          ? cache.get({ key: modelsKey(connection, key), force: shared === "fresh", keep: () => false, load: direct })
+          : direct
       }
       const listed =
         connection.providerID === "cohere-north"
@@ -1071,15 +1075,18 @@ const layer = Layer.effect(
       return { connection, credential }
     })
 
-    // Providers and clients read saved IDs from the credential, so tell them it changed in place.
-    const saveManual = Effect.fnUntraced(function* (credential: Credential.Info, ids: readonly string[]) {
-      if (credential.value.type !== "key") return
-      yield* credentials.update(credential.id, { value: ManualModels.write(credential.value, ids) })
-      yield* bus.publish(
+    // Providers and clients follow a login through this event: its saved IDs or its account list changed in place.
+    const changed = (credential: Credential.Info) =>
+      bus.publish(
         Credential.Event.Updated,
         { integrationID: credential.integrationID, credentialID: credential.id },
         { global: true },
       )
+
+    const saveManual = Effect.fnUntraced(function* (credential: Credential.Info, ids: readonly string[]) {
+      if (credential.value.type !== "key") return
+      yield* credentials.update(credential.id, { value: ManualModels.write(credential.value, ids) })
+      yield* changed(credential)
     })
 
     const testModel = Effect.fn("Integration.testModel")(function* (input: {
@@ -1116,7 +1123,19 @@ const layer = Layer.effect(
         ))
       // Settings reads the list the provider last loaded for this login, so the picker and this answer agree.
       // Connect has nothing stored yet and asks the provider directly, as setup does.
-      const listed = yield* authorize(listModels(connection, value.key, installed !== undefined))
+      const cached = yield* authorize(listModels(connection, value.key, installed && "cached"))
+      const saved = installed !== undefined && ManualModels.read(value).includes(modelID)
+      // That answer can be minutes old. Before anything is charged the account is asked once more, and when it
+      // answers the provider reloads, so the picker shows what this reply is based on.
+      const listed =
+        installed && !saved && "unavailable" in cached
+          ? yield* authorize(
+              listModels(connection, value.key, "fresh").pipe(
+                Effect.tap((fresh) => ("unavailable" in fresh ? Effect.void : changed(installed.credential))),
+                Effect.tapError(() => changed(installed.credential)),
+              ),
+            )
+          : cached
       const check = state.get().checkSetup
       const test = state.get().modelTests.get(input.integrationID)
       if (!check || !test) return yield* refuse("Connection setup is unavailable.")
@@ -1128,9 +1147,11 @@ const layer = Layer.effect(
             ? listed.models.some((model) => model.id === modelID || model.modelID === modelID)
             : listed.ids.has(modelID)
         if (!offered) return yield* refuse("This connection's model list does not include that model ID.")
+        // A list of bare IDs can name one this app has no chat route for, which the picker never shows.
+        if ("ids" in listed) yield* authorize(test(connection, value, modelID, true))
         return { status: "listed" as const }
       }
-      if (installed && ManualModels.read(value).includes(modelID)) return { status: "saved" as const }
+      if (saved) return { status: "saved" as const }
       if (manual.testing) return yield* refuse("A model test is already running. Wait for it to finish.")
       manual.testing = true
       manual.verified = undefined

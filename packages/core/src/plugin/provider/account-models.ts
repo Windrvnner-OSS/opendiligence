@@ -53,7 +53,7 @@ export const AccountModelsPlugin = define({
         integrationID,
         active,
         initial: undefined as
-          | { connection: NonNullable<Effect.Success<typeof active>>; ids: ReadonlySet<string> }
+          | { connection: NonNullable<Effect.Success<typeof active>>; ids: ReadonlySet<string>; manual: boolean }
           | undefined,
         reload: ctx.provider.reload(),
         load: Effect.fnUntraced(function* (_, options) {
@@ -65,7 +65,7 @@ export const AccountModelsPlugin = define({
             .pipe(Effect.orElseSucceed(() => undefined))
           if (credential?.type !== "key") return { connection, value: undefined }
           const saved = Installation.desktop ? ManualModels.read(credential) : []
-          const ids = yield* cache
+          const listed = yield* cache
             .get({
               key: accountModelsKey(integrationID, connection.id, credential.key),
               ...options,
@@ -84,22 +84,28 @@ export const AccountModelsPlugin = define({
                       keep: (id) => ids.has(id),
                     }),
               ),
-              // Only while the list cannot be read do the IDs tested on this login stand in for it.
-              Effect.catch((error) =>
-                Effect.succeed(
-                  error instanceof DiscoveryUnavailable && saved.length ? new Set(saved) : undefined,
-                ),
-              ),
+              // Any other failure is the account's answer too, a refusal or an empty grant, and ends them all.
+              Effect.catch((error) => {
+                if (error instanceof DiscoveryUnavailable) return Effect.succeed(error)
+                if (!saved.length) return Effect.succeed(undefined)
+                return integrations
+                  .retainModels({ integrationID: Integration.ID.make(integrationID), keep: () => false })
+                  .pipe(Effect.as(undefined))
+              }),
             )
-          return { connection, value: ids && { connection, ids } }
+          // Only while the list cannot be read do the IDs tested on this login stand in for it.
+          const ids = listed instanceof DiscoveryUnavailable ? (saved.length ? new Set(saved) : undefined) : listed
+          return { connection, value: ids && { connection, ids, manual: ids !== listed } }
         }),
       })
       if (Installation.desktop) yield* ProviderRefresh.onUpdate(integrationID, listed.refresh)
       yield* ctx.provider.transform((providers) => {
+        const current = listed.current
+        ManualModels.standing.delete(integrationID)
+        if (current?.manual) ManualModels.standing.add(integrationID)
         const item = providers.get(integrationID)
         // ChatGPT sign-in already supplies an account-bound model list.
         if (!item || item.sourceConnection) return
-        const current = listed.current
         providers.add({
           info: item.provider,
           models: Array.from(item.models.values()).filter((model) => current?.ids.has(model.modelID ?? model.id)),

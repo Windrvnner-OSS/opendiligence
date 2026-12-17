@@ -15,6 +15,8 @@ const Reply = Schema.Struct({
         ),
       ),
       tool_calls: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+      tool_call_id: Schema.optional(Schema.NullOr(Schema.Unknown)),
+      error: Schema.optional(Schema.NullOr(Schema.Unknown)),
     }),
   ),
   error: Schema.optional(Schema.NullOr(Schema.Unknown)),
@@ -47,8 +49,9 @@ export const testModel = Effect.fn("North.testModel")(
     if (response.status !== 200)
       return yield* Effect.fail(new Error(`The model test was rejected (HTTP ${response.status}). Nothing was saved.`))
     const reply = yield* HttpClientResponse.schemaBodyJson(Reply)(response).pipe(Effect.mapError(() => new Error(failed)))
+    // The assistant's own text only. North may leave the role out; a tool result carries the ID of its call.
     const text = reply.messages
-      .filter((message) => message.role !== "tool")
+      .filter((message) => (message.role ?? "assistant") === "assistant" && !message.tool_call_id)
       .flatMap((message) =>
         typeof message.content === "string"
           ? [message.content]
@@ -58,7 +61,7 @@ export const testModel = Effect.fn("North.testModel")(
     if (
       reply.error ||
       reply.finish_reason !== "COMPLETE" ||
-      reply.messages.some((message) => message.tool_calls?.length) ||
+      reply.messages.some((message) => message.error || message.tool_calls?.length) ||
       !text.trim()
     )
       return yield* Effect.fail(new Error(failed))

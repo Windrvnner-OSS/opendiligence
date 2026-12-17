@@ -105,22 +105,24 @@ export const CohereNorthPlugin = define({
               return saved.every(keep) ? Effect.void : integrations.retainModels({ integrationID, keep })
             }),
             // Only while the list cannot be read do the IDs tested on this login stand in for it. Nothing is known
-            // about them beyond the exact ID, which is also what Chat is sent.
-            Effect.catch((error) =>
-              Effect.succeed(
-                error instanceof DiscoveryUnavailable && saved.length
-                  ? saved.map((id): Model.Info => {
-                      const model = Model.Info.default(providerID, Model.ID.make(id))
-                      return {
-                        ...model,
-                        modelID: Model.ID.make(id),
-                        name: id,
-                        capabilities: { tools: true, input: ["text"], output: ["text"] },
-                      }
-                    })
-                  : undefined,
-              ),
-            ),
+            // about them beyond the exact ID, which is also what Chat is sent. Any other failure is the account's
+            // answer too, a refusal or an empty grant, and ends them all.
+            Effect.catch((error) => {
+              if (!saved.length) return Effect.succeed(undefined)
+              if (!(error instanceof DiscoveryUnavailable))
+                return integrations.retainModels({ integrationID, keep: () => false }).pipe(Effect.as(undefined))
+              return Effect.succeed(
+                saved.map((id): Model.Info => {
+                  const model = Model.Info.default(providerID, Model.ID.make(id))
+                  return {
+                    ...model,
+                    modelID: Model.ID.make(id),
+                    name: id,
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                  }
+                }),
+              )
+            }),
           )
         return { connection, value: models && { baseURL, models, connection } }
       }),

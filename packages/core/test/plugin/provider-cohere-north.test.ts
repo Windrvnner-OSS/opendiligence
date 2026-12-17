@@ -181,6 +181,8 @@ it.effect("the North model test sends one fixed hidden request and passes only c
     }
     const message = (content: unknown, extra?: object) =>
       Response.json({ conversation_id: "unused", finish_reason: "COMPLETE", messages: [{ content }], ...extra })
+    const replies = (...messages: object[]) =>
+      Response.json({ conversation_id: "unused", finish_reason: "COMPLETE", messages })
     const passed = yield* run(message([{ type: "text", text: "Ready" }]))
     expect(passed.result._tag).toBe("Success")
     expect(passed.log.sent).toHaveLength(1)
@@ -199,10 +201,15 @@ it.effect("the North model test sends one fixed hidden request and passes only c
       messages: [{ role: "user", content: "Reply OK" }],
       max_tokens: 16,
     })
+    expect((yield* run(replies({ role: "assistant", content: "Ready" }))).result._tag).toBe("Success")
     for (const reply of [
       message("  "),
       message("Rea", { finish_reason: "MAX_TOKENS" }),
       message("Sorry", { error: { error_code: "model_error" } }),
+      // Only the assistant's own text counts: not a failed message, an echo of the request or a tool result.
+      replies({ role: "assistant", content: "Sorry", error: "model_error" }),
+      replies({ role: "user", content: "Reply OK" }, { role: "assistant", content: " " }),
+      replies({ tool_call_id: "c", content: "Result" }, { role: "assistant", content: "" }),
       message([{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }]),
       Response.json({
         conversation_id: "unused",

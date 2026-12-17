@@ -82,7 +82,7 @@ export const AccountModelTestPlugin = define({
     const send = yield* FetchHttpClient.Fetch
     yield* integrations.transform((editor) =>
       Object.keys(Installation.keyBases).forEach((integrationID) =>
-        editor.testModel(Integration.ID.make(integrationID), (connection, value, modelID) => {
+        editor.testModel(Integration.ID.make(integrationID), (connection, value, modelID, listed) => {
           const found = find(integrationID, modelID, connection.allowFreeModels)
           if (!found)
             return Effect.fail(
@@ -90,6 +90,7 @@ export const AccountModelTestPlugin = define({
                 `${modelID} is not a chat model this app supports on this connection. Check the exact ID. Nothing was sent.`,
               ),
             )
+          if (listed) return Effect.void
           return testModel({ connection, value, send, ...found }).pipe(
             Effect.provideService(AI.Service, llm),
             Effect.provideService(Npm.Service, npm),

@@ -72,14 +72,17 @@ test("a manual model ID is tested once, saved to its login and reconciled with t
   await install()
   await launchCore(file, "manual-keys")
   await launchCore(file, "manual-keys-restart")
+  await launchCore(file, "manual-keys-outage")
   await install()
   await launchCore(file, "manual-north")
   await launchCore(file, "manual-north-restart")
   await install()
+  await launchCore(file, "manual-north-refused")
+  await install()
   await launchCore(file, "manual-reinstalled")
   await install()
   await launchCore(file, "manual-denied")
-  // Six cold starts, as above.
+  // Eight cold starts, as above.
 }, 90000)
 
 async function northProfile(root: string) {

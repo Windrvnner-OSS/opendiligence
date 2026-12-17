@@ -19,6 +19,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
+import { Provider } from "@opencode/core/provider"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -42,7 +43,8 @@ const responses = "https://api.openai.com/v1/responses"
 const free = "seaglass-alpha-free"
 const sent: Request[] = []
 // How every model list answers, and how the next inference request is answered.
-let discovery: "ok" | "503" | "404" | "null" | "data-null" | "reset" = scenario.endsWith("restart") ? "503" : "ok"
+let discovery: "ok" | "503" | "404" | "403" | "null" | "data-null" | "reset" | "empty" =
+  scenario.endsWith("restart") || scenario.endsWith("outage") ? "503" : "ok"
 let reply: "ready" | "blank" | "partial" | "tool" | "envelope" | "notice" | "429" | "503" | "redirect" = "ready"
 let listed = ["gpt-5.5", "gpt-5.4"]
 let held: Promise<void> | undefined
@@ -53,12 +55,12 @@ const sse = (...frames: object[]) =>
   })
 
 function models(url: string, token: string | null) {
-  if (token === "Bearer denied") return new Response(null, { status: 403 })
+  if (token === "Bearer denied" || discovery === "403") return new Response(null, { status: 403 })
   if (discovery === "reset") throw new TypeError("Connection reset")
   if (discovery === "503" || discovery === "404") return new Response(null, { status: Number(discovery) })
   if (discovery === "null") return Response.json(null)
   if (discovery === "data-null") return Response.json({ data: null })
-  if (token === "Bearer empty") return Response.json({ data: [], next_token: null })
+  if (token === "Bearer empty" || discovery === "empty") return Response.json({ data: [], next_token: null })
   if (url !== lists.north) return Response.json({ data: listed.map((id) => ({ id })) })
   const provider = { instance: "Local", name: "single_container" }
   return Response.json({
@@ -461,6 +463,13 @@ it.live("manual model IDs: " + scenario, () =>
       )
 
     if (scenario === "manual-keys") {
+      // A readable list answers by itself, but only for a model this app can route: the picker would never show
+      // the other.
+      listed = ["gpt-5.5", "gpt-5.4", "ft:gpt-custom"]
+      expect((yield* failure(test("openai", "ft:gpt-custom", "fixture-key"))).message).toMatch(/not a chat model/i)
+      expect(yield* test("openai", "gpt-5.4", "fixture-key")).toEqual({ status: "listed" })
+      expect(inference()).toHaveLength(0)
+      listed = ["gpt-5.5", "gpt-5.4"]
       discovery = "503"
       const outage = yield* failure(connect("openai"))
       expect(outage.cause).toBeInstanceOf(Integration.DiscoveryUnavailable)
@@ -540,6 +549,13 @@ it.live("manual model IDs: " + scenario, () =>
       yield* eventually(available.available(), (xs) => both(xs).size === 1)
       expect(yield* test("openai", "gpt-5.5")).toEqual({ status: "saved" })
       yield* one(responses)
+      // An ID saved by hand is used where it is picked, never chosen for background work such as titles.
+      expect(yield* test("openai", "gpt-5.6-luna")).toEqual({ status: "saved" })
+      yield* one(responses)
+      yield* eventually(available.available(), (xs) => both(xs).size === 3)
+      expect(yield* available.small(Provider.ID.make("openai"))).toBeUndefined()
+      yield* integrations.removeModel({ integrationID: openai, modelID: "gpt-5.6-luna" })
+      yield* eventually(available.available(), (xs) => both(xs).size === 2)
       expect(sent.every((r) => r.method === "POST" || Object.values(lists).includes(r.url))).toBe(true)
       return
     }
@@ -553,6 +569,9 @@ it.live("manual model IDs: " + scenario, () =>
       // The account list recovers without gpt-5.4. Its denial outlasts the earlier test.
       discovery = "ok"
       listed = ["gpt-5.5"]
+      // Settings asks an unreadable list once more before anything is sent, so the recovered list already decides.
+      expect((yield* failure(test("openai", "gpt-5.2"))).message).toMatch(/does not include/i)
+      expect(inference()).toHaveLength(0)
       yield* connect("openai")
       yield* eventually(manual(openai), (saved) => saved?.length === 1)
       expect(yield* manual(openai)).toEqual(["gpt-5.5"])
@@ -561,11 +580,38 @@ it.live("manual model IDs: " + scenario, () =>
       expect(inference()).toHaveLength(0)
       expect((yield* failure(test("openai", "gpt-5.4"))).message).toMatch(/does not include/i)
       expect(yield* test("openai", "gpt-5.5")).toEqual({ status: "listed" })
-      // A later outage does not bring the denied ID back.
-      discovery = "503"
-      yield* failure(test("openai", "ft:gpt-custom"))
       expect(yield* manual(openai)).toEqual(["gpt-5.5"])
       expect(inference()).toHaveLength(0)
+      return
+    }
+
+    if (scenario === "manual-keys-outage") {
+      // A later outage does not bring back the ID the recovered list left out.
+      const ids = (xs: readonly Model.Info[]) => new Set(xs.map((model) => String(model.modelID ?? model.id)))
+      expect(ids(yield* eventually(available.available(), (xs) => xs.length > 0))).toEqual(new Set(["gpt-5.5"]))
+      // The list answers again with an empty grant. That is binding: nothing is sent, and what was saved by hand
+      // ends with it instead of returning at the next outage.
+      discovery = "empty"
+      yield* failure(test("openai", "gpt-5.4"))
+      expect(inference()).toHaveLength(0)
+      yield* eventually(manual(openai), (saved) => !saved?.length)
+      yield* rows(0)
+      return
+    }
+
+    if (scenario === "manual-north-refused") {
+      discovery = "503"
+      const answer = { baseURL: base }
+      expect(yield* test("cohere-north", "Team/Trial:V2", "fixture-key", answer)).toEqual({ status: "verified" })
+      yield* connect("cohere-north", "fixture-key", answer, "Team/Trial:V2")
+      yield* rows(1)
+      expect(inference()).toHaveLength(1)
+      // The login is refused where the list was only unreadable before: the saved ID ends with the refusal.
+      discovery = "403"
+      yield* failure(test("cohere-north", "Second:Tuned"))
+      expect(inference()).toHaveLength(1)
+      yield* eventually(manual(north), (saved) => !saved?.length)
+      yield* rows(0)
       return
     }
     throw new Error("Unknown scenario " + scenario)

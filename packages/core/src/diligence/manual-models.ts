@@ -7,6 +7,10 @@ import { Credential } from "@opencode/schema/credential"
 // belongs to the process, not to a Location. A newer test or a sign-out discards it, and Connect consumes it.
 export const pending = { testing: false, verified: undefined as string | undefined }
 
+// Providers whose rows are IDs added by hand, standing in for an account list that cannot be read. They were
+// approved for the chats that pick them, so automatic work such as a title's small model leaves them alone.
+export const standing = new Set<string>()
+
 const decode = Schema.decodeUnknownOption(Schema.Array(Schema.NonEmptyString))
 
 /**

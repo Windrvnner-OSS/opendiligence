@@ -1,4 +1,5 @@
 import { Installation } from "./diligence/installation.js"
+import { ManualModels } from "./diligence/manual-models.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
@@ -383,6 +384,8 @@ const layer = Layer.effect(
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
+        // An ID added by hand is used by the chats that pick it, never chosen for them.
+        if (Installation.desktop && ManualModels.standing.has(providerID)) return undefined
         const value = yield* read()
         const models = value.available.filter(
           (model) =>
