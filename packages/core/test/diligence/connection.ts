@@ -21,6 +21,7 @@ import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
+import { NorthConversation } from "@opencode/core/diligence/north-conversation"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -56,6 +57,7 @@ const it = testEffect(
     LayerNode.group([
       LayerNodePlatform.httpClient,
       BlobStore.node,
+      Database.node,
       Model.node,
       ModelResolver.node,
       Integration.node,
@@ -246,6 +248,12 @@ it.live("sidecar connection: " + scenario, () =>
         // A startup sweep racing a live request must leave the owner alone.
         onReply = () => Effect.runPromise(restart.resumeSuspendedSessions)
         const opening = yield* ask(chat.id, "Atlas opening")
+        // A different execution is sleeping between a definite rejection and its retry.
+        onReply = undefined
+        const retry = yield* sessions.create({ location, model, title: "Retry delay" })
+        yield* kv.set("retry", retry.id)
+        yield* sessions.prompt({ sessionID: retry.id, text: "Retry later" })
+        yield* eventually(kv.get("north.session." + retry.id), (v) => !!v && typeof v === "object" && "rejected" in v)
         // Exit inside the transport with the real claim committed and no interruption cleanup.
         onReply = async () => {
           await Effect.runPromise(
@@ -258,8 +266,10 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-recovered") {
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
+        const retry = Session.ID.make(String(yield* kv.get("retry")))
         yield* restart.resumeSuspendedSessions
         yield* sessions.wait(id)
+        yield* sessions.wait(retry)
         expect(yield* sessions.inbox(id)).toHaveLength(1)
         // Even a forced drain of the old queue cannot authorize a replacement.
         yield* sessions.resume(id).pipe(Effect.result)
@@ -270,7 +280,8 @@ it.live("sidecar connection: " + scenario, () =>
         const fresh = yield* ask(id, "After crash", undefined, true)
         expect(fresh.input.map((m) => m.content)).toEqual(["Atlas opening", "Answer north-crash-1", "After crash"])
         yield* ask(id, "Continue", fresh.id)
-        expect(turns).toHaveLength(2)
+        yield* ask(retry, "After interrupted retry")
+        expect(turns).toHaveLength(3)
         return
       }
       if (scenario === "north-sessions") {
@@ -488,6 +499,18 @@ it.live("sidecar connection: " + scenario, () =>
         const crash = Session.ID.make(String(yield* kv.get("crash")))
         yield* sessions.prompt({ sessionID: crash, text: "After crash", resume: false })
         expect((yield* sessions.resume(crash).pipe(Effect.result))._tag).toBe("Failure")
+        // A mixed claim cannot prove whether an outstanding action settled.
+        const mixed = {
+          attempt: crypto.randomUUID(),
+          owner: "unknown",
+          skipped: [],
+          calls: ["a"],
+          pending: [{ id: "a", name: "read" }],
+        }
+        yield* kv.set("north.session." + crash, mixed)
+        const sweep = yield* NorthConversation.abandoned((yield* Database.Service).db, crash)
+        if (sweep) yield* sweep
+        expect(yield* kv.get("north.session." + crash)).toEqual(mixed)
         const stopped = Session.ID.make(String(yield* kv.get("stopped")))
         yield* sessions.prompt({ sessionID: stopped, text: "Edited after Stop", resume: false })
         expect(turns).toHaveLength(0)
@@ -998,11 +1021,16 @@ async function chat(req: Request) {
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
   // A lost 200 body is uncertain, whereas a 422 status alone confirms rejection.
   if (text === "Lost body" || (text === "Switch rejected" && body.model === "second-chat"))
-    return new Response(new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }), {
-      status: text === "Lost body" ? 200 : 422,
-    })
+    return new Response(
+      new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
+      {
+        status: text === "Lost body" ? 200 : 422,
+      },
+    )
   if (text === "Retry once" && turns.at(-2)?.messages.at(-1)?.content !== text)
     return Response.json({ is_retryable: true, details: { retry_after_seconds: 0 } }, { status: 429 })
+  if (text === "Retry later")
+    return Response.json({ is_retryable: true, details: { retry_after_seconds: 60 } }, { status: 503 })
   if (text === "Switch rejected")
     return Response.json(
       {

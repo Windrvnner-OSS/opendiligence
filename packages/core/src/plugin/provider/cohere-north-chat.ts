@@ -133,7 +133,7 @@ const history = Effect.fnUntraced(function* (
     if (message.role === "tool") {
       for (const part of message.content) {
         if (part.providerExecuted || (previous && !pending.has(part.id))) continue
-        if (part.running || (part.result.type === "error" && unresolved(part.result.value)))
+        if (part.result.type === "error" && unresolved(part.result.value))
           return yield* invalid("A North tool action is unresolved. Check its outcome before continuing.")
         if (sent.has(part.id) || (previous && part.name !== pending.get(part.id)))
           return yield* invalid("Invalid or duplicate North tool result.")

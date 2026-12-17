@@ -24,7 +24,7 @@ export const Current = Context.Reference<Binding | undefined>("opendiligence/Nor
 const keyFor = (sessionID: Session.ID) => "north.session." + sessionID
 const ids = Schema.Array(Schema.String)
 const Sending = Schema.Struct({
-  attempt: Schema.NonEmptyString,
+  attempt: Schema.String.check(Schema.isUUID()),
   owner: Schema.NonEmptyString,
   skipped: ids,
   calls: ids,
@@ -46,7 +46,8 @@ const State = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
 })
 export type State = typeof State.Type
-const isState = Schema.is(State)
+const decode = Schema.decodeUnknownOption(State, { onExcessProperty: "error" })
+const readSending = Schema.decodeUnknownOption(Sending, { onExcessProperty: "error" })
 const unsafe = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 
 export const release = (db: Binding["db"], sessionID: Session.ID) =>
@@ -59,9 +60,7 @@ export const release = (db: Binding["db"], sessionID: Session.ID) =>
 const get = Effect.fnUntraced(function* (db: Binding["db"], sessionID: Session.ID) {
   const key = keyFor(sessionID)
   const row = yield* db.select().from(KVTable).where(eq(KVTable.key, key)).get().pipe(Effect.orDie)
-  // Keep the stored key order for conditional SQLite JSON writes.
-  const value: unknown = row?.value
-  return { key, row, saved: isState(value) ? value : undefined }
+  return { key, row, saved: row && Option.getOrUndefined(decode(row.value)) }
 })
 
 const unbound = (owner: string, skipped: readonly string[]): State => ({
@@ -75,12 +74,12 @@ const unbound = (owner: string, skipped: readonly string[]): State => ({
 
 // Retire only the uncertain binding. A reply already saved before a crash
 // keeps its confirmed ID and outstanding results, but also waits for input.
-const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | State) => {
+const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | State, stored: Schema.Json = current) => {
   const state = "attempt" in current ? unbound(current.owner, current.skipped) : current
   return db
     .update(KVTable)
     .set({ value: { ...state, calls: current.calls, stopped: [] } })
-    .where(and(eq(KVTable.key, key), eq(KVTable.value, current)))
+    .where(and(eq(KVTable.key, key), eq(KVTable.value, stored)))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)
 }
@@ -89,10 +88,10 @@ const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | St
 // Return the conditional write for its existing terminal event transaction.
 export const abandoned = Effect.fn("NorthConversation.abandoned")(function* (db: Binding["db"], sessionID: Session.ID) {
   const { key, row, saved } = yield* get(db, sessionID)
-  if (!row || saved?.rejected) return
-  if (Schema.is(Sending)(row.value)) return pause(db, key, row.value)
-  // Leave already paused, invalid and legacy claims untouched.
-  return saved && !saved.stopped ? pause(db, key, saved) : Effect.void
+  if (!row) return
+  // A synthetic restart isn't a scheduled retry. Leave ambiguous or legacy records locked.
+  const current = saved ?? Option.getOrUndefined(readSending(row.value))
+  return current ? pause(db, key, current, row.value) : Effect.void
 })
 
 // Keep excluded questions out of summaries as well as the Chat request.
@@ -213,7 +212,7 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
   // Older failed creates stored the rejected IDs in inputs.
   const skipped = new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
   if (abandoned) for (const id of abandoned) skipped.add(id)
-  const previous = saved && abandoned ? { ...saved, pending: [] } : saved
+  const previous = saved && abandoned && !saved.stopped ? { ...saved, pending: [] } : saved
 
   // Claim before sending. A crash, cancellation or ambiguous transport failure must not replay a write on recovery.
   const start = Effect.fnUntraced(function* (candidate: string[]) {
