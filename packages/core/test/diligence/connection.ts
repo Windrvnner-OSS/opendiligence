@@ -10,7 +10,8 @@ import { expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { Deferred, Effect } from "effect"
+import { Effect, Schema } from "effect"
+import { Document, Info } from "@opencode/schema/config"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
@@ -21,7 +22,6 @@ import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
-import { NorthConversation } from "@opencode/core/diligence/north-conversation"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -30,7 +30,6 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
-import { SessionEvent } from "@opencode/core/session/event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -47,7 +46,7 @@ const stateful = ["north-sessions", "north-restored", "north-crash", "north-reco
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
-let onReply: (() => Promise<void>) | undefined
+let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
@@ -88,7 +87,15 @@ const it = testEffect(
                   { action: "provider.use", resource: "cohere-north", effect: "deny" },
                 ]),
               ]
-            : [],
+            : stateful
+              ? // The last step of a limited agent runs without tool definitions.
+                [
+                  new Document({
+                    type: "document",
+                    info: Schema.decodeUnknownSync(Info)({ agents: { capped: { steps: 2 } } }),
+                  }),
+                ]
+              : [],
         ),
       ),
       ...(stateful
@@ -196,6 +203,7 @@ it.live("sidecar connection: " + scenario, () =>
       integrations.connection.key({ integrationID: Integration.ID.make(id), key, answer })
     if (stateful) {
       const projects = yield* Project.Service
+      const bus = yield* Bus.Service
       const atlas = yield* projects.resolve(location.directory)
       if (scenario === "north-sessions" || scenario === "north-crash") {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
@@ -204,32 +212,51 @@ it.live("sidecar connection: " + scenario, () =>
       const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
       const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
       const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
-      const ask = Effect.fnUntraced(function* (
-        sessionID: Session.ID,
-        text: string,
-        thread?: string,
-        copyHistory = false,
-      ) {
+      // Count what Core's executor actually settled, never what a request repeats as history.
+      const paths = new Map<string, string>()
+      const executed = new Map<string, Record<string, number>>()
+      const tool = Schema.decodeUnknownSync(
+        Schema.Struct({
+          sessionID: Schema.String,
+          id: Schema.String,
+          input: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+        }),
+      )
+      yield* bus.listen((event) =>
+        Effect.sync(() => {
+          if (!["session.tool.called", "session.tool.success", "session.tool.failed"].includes(event.type)) return
+          const call = tool(event.data)
+          if (event.type === "session.tool.called")
+            return void paths.set(call.sessionID + call.id, String(call.input?.path))
+          const counts = executed.get(call.sessionID) ?? {}
+          const file = paths.get(call.sessionID + call.id) ?? "unknown"
+          executed.set(call.sessionID, { ...counts, [file]: (counts[file] ?? 0) + 1 })
+        }),
+      )
+      const reads = (sessionID: Session.ID) => executed.get(sessionID) ?? {}
+      const once = { "a.txt": 1, "b.txt": 1 }
+      const user = (content: string) => ({ role: "user", content })
+      const assistant = (content: string) => ({ role: "assistant", content })
+      const pair = [
+        { role: "assistant", calls: ["read-a", "read-b"] },
+        { role: "tool", id: "read-a", content: expect.stringContaining("First selection") },
+        { role: "tool", id: "read-b", content: expect.stringContaining("Second selection") },
+      ]
+      const results = "Results 1: First selection | 1: Second selection"
+      // Send one prompt and return every request Core made before going idle again.
+      const ask = Effect.fnUntraced(function* (sessionID: Session.ID, text: string) {
         const before = turns.length
         const prompt = yield* sessions.prompt({ sessionID, text, resume: false })
         yield* sessions.resume(sessionID)
-        const turn = turns[before]
-        const input = messages(turn, thread)
-        expect(turn.tools.length).toBeGreaterThan(0)
-        expect(turn.messages[0].role).toBe("system")
-        if (copyHistory) {
-          expect(input[0]).toEqual({ role: "user", content: "Atlas opening" })
-          expect(input.at(-1)).toEqual({ role: "user", content: text })
-        } else expect(input).toEqual([{ role: "user", content: text }])
-        return { prompt, turn, input, id: thread ?? scenario + "-" + (before + 1), extra: turns.slice(before + 1) }
+        const made = turns.slice(before)
+        expect(made.length).toBeGreaterThan(0)
+        return { prompt, turn: made[0], made, last: window(made.at(-1)!) }
       })
-      const original = "north-sessions-1"
-      const reject = Effect.fnUntraced(function* (sessionID: Session.ID, text = "Switch rejected") {
+      const reject = Effect.fnUntraced(function* (sessionID: Session.ID, text: string) {
         const before = turns.length
         const prompt = yield* sessions.prompt({ sessionID, text, resume: false })
         expect((yield* sessions.resume(sessionID).pipe(Effect.result))._tag).toBe("Failure")
-        expect(turns).toHaveLength(before + 1)
-        return { prompt, turn: turns[before] }
+        return { prompt, made: turns.slice(before) }
       })
       // Admit a native steer while the transport still holds the preceding reply.
       const steerNext = (sessionID: Session.ID, text: string) => {
@@ -238,152 +265,139 @@ it.live("sidecar connection: " + scenario, () =>
           return Effect.runPromise(sessions.prompt({ sessionID, text, delivery: "steer" }).pipe(Effect.asVoid))
         }
       }
-      const steerDuring = Effect.fnUntraced(function* (sessionID: Session.ID, prompt: string, steer: string) {
-        steerNext(sessionID, steer)
-        const active = yield* ask(sessionID, prompt, original)
-        expect(active.extra).toHaveLength(1)
-        expect(messages(active.extra[0], original)).toEqual([{ role: "user", content: steer }])
-        expect(yield* sessions.inbox(sessionID)).toEqual([])
-        return active.turn
-      })
+      // Hold the reply to the request that ends with this text until the test releases it.
+      const hold = (text: string) => {
+        const held = Promise.withResolvers<void>()
+        const arrived = Promise.withResolvers<void>()
+        onReply = async (body) => {
+          const final = body?.messages.at(-1)
+          if (text === "tool results" ? final?.role !== "tool" : plain(final?.content) !== text) return
+          arrived.resolve()
+          await held.promise
+        }
+        return { arrived: Effect.promise(() => arrived.promise), release: held.resolve }
+      }
+      const requests = (count: number) =>
+        eventually(
+          Effect.sync(() => turns.length),
+          (n) => n >= count,
+        )
+      // A record the retired tracker could have left behind. Nothing reads or removes it.
+      const legacy = { owner: "legacy", id: "north-legacy-thread", inputs: ["old"], calls: ["old"], pending: [] }
+
       if (scenario === "north-crash") {
-        const restart = yield* SessionRestart.Service
         const chat = yield* sessions.create({ location, model, title: "Atlas" })
         yield* kv.set("atlas", chat.id)
-        // A startup sweep racing a live request must leave the owner alone.
-        onReply = () => Effect.runPromise(restart.resumeSuspendedSessions)
-        const opening = yield* ask(chat.id, "Atlas opening")
-        onReply = undefined
-        // Hold another runner after the user message commits, before Chat claims it.
-        const bound = yield* sessions.create({ location, model, title: "Established" })
-        yield* kv.set("bound", bound.id)
-        yield* ask(bound.id, "Opening exchange")
-        const bus = yield* Bus.Service
-        const delivered = yield* Deferred.make<void>()
-        const unsubscribe = yield* bus.listen((event) =>
-          event.type === SessionEvent.InboxDelivered.type
-            ? Deferred.succeed(delivered, undefined).pipe(Effect.andThen(Effect.never))
-            : Effect.void,
-        )
-        yield* sessions.prompt({ sessionID: bound.id, text: "Review the credit agreement." })
-        yield* Deferred.await(delivered)
-        yield* unsubscribe
-        expect(turns).toHaveLength(2)
-        // A different execution is sleeping between a definite rejection and its retry.
-        const retry = yield* sessions.create({ location, model, title: "Retry delay" })
-        yield* kv.set("retry", retry.id)
-        yield* sessions.prompt({ sessionID: retry.id, text: "Retry later" })
-        yield* eventually(kv.get("north.session." + retry.id), (v) => !!v && typeof v === "object" && "rejected" in v)
-        // Exit inside the transport with the real claim committed and no interruption cleanup.
+        yield* kv.set("north.session." + chat.id, legacy)
+        yield* ask(chat.id, "Atlas opening")
+        const read = yield* ask(chat.id, "Read pair")
+        expect(read.made).toHaveLength(2)
+        expect(reads(chat.id)).toEqual(once)
+        // Exit inside the transport with one more item parked in the native queue.
         onReply = async () => {
           await Effect.runPromise(
             sessions.prompt({ sessionID: chat.id, text: "Queued before exit", delivery: "queue", resume: false }),
           )
           process.exit(78)
         }
-        yield* ask(chat.id, "Unanswered", opening.id)
+        yield* ask(chat.id, "Unanswered")
       }
       if (scenario === "north-recovered") {
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
-        const retry = Session.ID.make(String(yield* kv.get("retry")))
-        const bound = Session.ID.make(String(yield* kv.get("bound")))
-        expect((yield* sessions.context(bound)).at(-1)).toMatchObject({
-          type: "user",
-          text: "Review the credit agreement.",
-        })
         yield* restart.resumeSuspendedSessions
+        yield* requests(2)
         yield* sessions.wait(id)
-        yield* sessions.wait(retry)
-        // Only the known-unsent prompt follows Core's ordinary restart path.
-        expect(yield* sessions.context(bound)).toContainEqual(
-          expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
-        )
-        yield* eventually(
-          Effect.sync(() => turns.length),
-          (count) => count > 0,
-        )
-        yield* sessions.wait(bound)
-        expect(messages(turns[0], "north-crash-2")).toEqual([
-          { role: "user", content: "Review the credit agreement." },
-          { role: "user", content: expect.stringContaining("The server restarted") },
+        // Core's ordinary restart path, as with a built-in provider on dev: the unanswered prompt
+        // resumes behind the restart notice, then the parked item delivers. Nothing waits for North.
+        const resumed = [
+          user("Atlas opening"),
+          assistant("Answer to Atlas opening"),
+          user("Read pair"),
+          ...pair,
+          assistant(results),
+          user("Unanswered"),
+          user(expect.stringContaining("The server restarted")),
+        ]
+        expect(window(turns[0])).toEqual(resumed)
+        expect(window(turns[1])).toEqual([
+          ...resumed,
+          assistant(expect.stringContaining("Answer to The server restarted")),
+          user("Queued before exit"),
         ])
-        // Title generation can run before the next primary request builds history.
-        yield* (yield* SessionTitle.Service).generate(retry)
-        expect(JSON.stringify(turns)).not.toContain("Retry later")
-        expect(yield* sessions.inbox(id)).toHaveLength(1)
-        // Even a forced drain of the old queue cannot authorize a replacement.
-        yield* sessions.resume(id).pipe(Effect.result)
-        expect(turns).toHaveLength(1)
-        expect(yield* sessions.context(id)).not.toContainEqual(
-          expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
-        )
-        const fresh = yield* ask(id, "After crash", undefined, true)
-        expect(fresh.input.map((m) => m.content)).toEqual(["Atlas opening", "Answer north-crash-1", "After crash"])
-        yield* ask(id, "Continue", fresh.id)
-        yield* ask(retry, "After interrupted retry")
-        yield* ask(bound, "Summarize revenue.", "north-crash-2")
-        // A deliberate resubmission gets a new ID even when its text is identical.
-        yield* ask(bound, "Review the credit agreement.", "north-crash-2")
-        expect(turns).toHaveLength(6)
-        return
+        expect(turns).toHaveLength(2)
+        expect(yield* sessions.inbox(id)).toEqual([])
+        const next = yield* ask(id, "After crash")
+        expect(next.made).toHaveLength(1)
+        expect(next.last.slice(-2)).toEqual([assistant("Answer to Queued before exit"), user("After crash")])
+        // The reads settled before the crash recur as history only.
+        expect(next.last.filter((m) => m.role === "tool")).toHaveLength(2)
+        expect(reads(id)).toEqual({})
+        expect(yield* kv.get("north.session." + id)).toEqual(legacy)
       }
       if (scenario === "north-sessions") {
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
-        expect((yield* ask(lead.id, "Atlas opening")).turn.model).toBe("chat")
-        yield* ask(lead.id, "Same words", original)
-        yield* ask(lead.id, "Same words", original)
+        yield* kv.set("north.session." + lead.id, legacy)
+        yield* kv.set(JSON.stringify(["north.thread", base, legacy.id]), lead.id)
+        const opening = yield* ask(lead.id, "Remember Atlas-17.")
+        expect(opening.made).toHaveLength(1)
+        expect(opening.turn.model).toBe("chat")
+        expect(opening.turn.messages[0].role).toBe("system")
+        expect(opening.turn.tools.map((t) => t.function.name)).toContain("read")
+        expect(opening.last).toEqual([user("Remember Atlas-17.")])
+
+        // Identical text is two inputs. Nothing deduplicates by content.
+        const repeat = yield* sessions.create({ location, model, title: "Repeated" })
+        yield* ask(repeat.id, "Same words")
+        expect((yield* ask(repeat.id, "Same words")).last).toEqual([
+          user("Same words"),
+          assistant("Answer to Same words"),
+          user("Same words"),
+        ])
+
+        // A later tool round in the same chat settles when North issues new call IDs.
+        const rounds = yield* sessions.create({ location, model, title: "Rounds" })
+        yield* ask(rounds.id, "Read pair")
+        const again = yield* ask(rounds.id, "Read again")
+        expect(again.made).toHaveLength(2)
+        expect(again.last).toEqual([
+          user("Read pair"),
+          ...pair,
+          assistant(results),
+          user("Read again"),
+          { role: "assistant", calls: ["read-a-2"] },
+          { role: "tool", id: "read-a-2", content: expect.stringContaining("First selection") },
+        ])
+        expect(reads(rounds.id)).toEqual({ "a.txt": 2, "b.txt": 1 })
+        // A reply that repeats a call ID already in the window is refused before anything runs.
+        const before = turns.length
+        yield* sessions.prompt({ sessionID: rounds.id, text: "Reuse call", resume: false })
+        expect(String(yield* sessions.resume(rounds.id).pipe(Effect.flip))).toContain("Duplicate North tool call ID")
+        expect(turns).toHaveLength(before + 1)
+        expect(reads(rounds.id)).toEqual({ "a.txt": 2, "b.txt": 1 })
+        expect((yield* ask(rounds.id, "After reuse")).made).toHaveLength(1)
+
+        // A fork starts from the parent's prepared window. A rewind removes the turn it discards.
+        const inherited = [user("Remember Atlas-17."), assistant("I will remember Atlas-17.")]
         const branch = yield* sessions.fork({ sessionID: lead.id })
-        const fork = yield* ask(branch.id, "Branch", undefined, true)
-        expect(fork.input.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
-          "Atlas opening",
-          "Same words",
-          "Same words",
-          "Branch",
+        expect((yield* ask(branch.id, "Branch")).last).toEqual([...inherited, user("Branch")])
+        const tail = yield* ask(branch.id, "Discard tail")
+        yield* sessions.revert.stage({ sessionID: branch.id, messageID: tail.prompt.id, files: false })
+        const kept = [...inherited, user("Branch"), assistant("Answer to Branch")]
+        expect((yield* ask(branch.id, "Replace tail")).last).toEqual([...kept, user("Replace tail")])
+        yield* sessions.switchModel({ sessionID: branch.id, model: second })
+        const switched = yield* ask(branch.id, "Model switch")
+        expect(switched.turn.model).toBe("second-chat")
+        expect(switched.last).toEqual([
+          ...kept,
+          user("Replace tail"),
+          assistant("Answer to Replace tail"),
+          user("Model switch"),
         ])
-        const sibling = yield* sessions.fork({ sessionID: lead.id })
-        const refused = yield* reject(sibling.id)
-        const inherited = fork.input.slice(0, -1)
-        expect(messages(refused.turn)).toEqual([...inherited, { role: "user", content: "Switch rejected" }])
-        const corrected = yield* ask(sibling.id, "Corrected fork", undefined, true)
-        expect(corrected.input).toEqual([...inherited, { role: "user", content: "Corrected fork" }])
-        const retry = yield* ask(sibling.id, "Retry once", corrected.id)
-        expect(retry.extra).toHaveLength(1)
-        expect(messages(retry.extra[0], corrected.id)).toEqual(retry.input)
-        const crash = yield* sessions.create({ location, model, title: "Legacy unresolved request" })
-        yield* kv.set("crash", crash.id)
-        yield* kv.set("north.session." + crash.id, { attempt: "legacy", previous: null })
-        yield* kv.set("uncertain", branch.id)
-        const attempts = turns.length
-        yield* sessions.prompt({ sessionID: branch.id, text: "Lost reply", resume: false })
-        expect((yield* sessions.resume(branch.id).pipe(Effect.result))._tag).toBe("Failure")
-        expect(turns).toHaveLength(attempts + 1)
-        expect(messages(turns[attempts], fork.id)).toEqual([{ role: "user", content: "Lost reply" }])
-        const afterLoss = yield* sessions.fork({ sessionID: branch.id })
-        const recoveredFork = yield* ask(afterLoss.id, "Independent question", undefined, true)
-        expect(recoveredFork.input.map((m) => m.content)).not.toContain("Lost reply")
-        const dropped = yield* sessions.create({ location, title: "Interrupted first answer" })
-        const beforeLoss = turns.length
-        yield* sessions.prompt({ sessionID: dropped.id, text: "Lost body", resume: false })
-        expect((yield* sessions.resume(dropped.id).pipe(Effect.result))._tag).toBe("Failure")
-        expect(turns).toHaveLength(beforeLoss + 1)
-        const edit = yield* ask(dropped.id, "Edited after loss")
-        yield* ask(dropped.id, "Next question", edit.id)
-        yield* (yield* SessionTitle.Service).generate(dropped.id)
-        expect(JSON.stringify(turns.at(-1)!.messages)).not.toContain("Lost body")
-        const read = yield* ask(lead.id, "Read pair", original)
-        expect(read.extra).toHaveLength(1)
-        const reads = messages(read.extra[0], original)
-        expect(reads).toEqual([
-          { role: "tool", tool_call_id: "read-a", content: expect.stringContaining("First selection") },
-          { role: "tool", tool_call_id: "read-b", content: expect.stringContaining("Second selection") },
-        ])
-        const title = yield* SessionTitle.Service
-        yield* title.generate(lead.id)
-        const background = turns.at(-1)!
-        expect(messages(background)[0].content).toContain("Atlas opening")
-        expect(background.tools).toEqual([])
+        yield* kv.set("branch", branch.id)
+
+        // A denied file is a settled error from Core. Both results return under their call IDs.
         const other = yield* sessions.create({
           location,
           model,
@@ -391,304 +405,374 @@ it.live("sidecar connection: " + scenario, () =>
           permissions: [{ action: "read", resource: "b.txt", effect: "deny" }],
         })
         const denied = yield* ask(other.id, "Read pair")
-        expect(denied.extra).toHaveLength(1)
-        const results = messages(denied.extra[0], denied.id)
-        expect(results.map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
-        expect(results[0].content).toContain("First selection")
-        expect(results[1].content).not.toContain("Second selection")
-        const child = yield* sessions.create({ parentID: lead.id, model, agent: Agent.ID.make("general") })
+        expect(denied.made).toHaveLength(2)
+        expect(denied.last).toEqual([
+          user("Read pair"),
+          pair[0],
+          pair[1],
+          { role: "tool", id: "read-b", content: expect.not.stringContaining("Second selection") },
+        ])
+        expect(reads(other.id)).toEqual(once)
+
+        // A reviewer gets only its own input. Its report reaches the parent as one synthetic input.
+        const parent = yield* sessions.create({ location, model, title: "Reviewed" })
+        yield* ask(parent.id, "Parent opening")
+        const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
         const review = yield* ask(child.id, "Child read")
-        expect(messages(review.extra[0], review.id).map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
-        // The coordinator delivers the completed review as a synthetic input to the parent.
-        yield* sessions.wait(lead.id)
-        expect(messages(turns.at(-1)!, original)).toEqual([
-          { role: "user", content: expect.stringContaining("Answer " + review.id) },
+        expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
+        expect(review.last).toEqual([user("Child read"), ...pair])
+        expect(reads(child.id)).toEqual(once)
+        yield* sessions.wait(parent.id)
+        expect(window(turns.at(-1)!)).toEqual([
+          user("Parent opening"),
+          assistant("Answer to Parent opening"),
+          user(expect.stringContaining(results)),
         ])
-        yield* sessions.switchModel({ sessionID: lead.id, model: second })
-        expect((yield* ask(lead.id, "Model switch", original)).turn.model).toBe("second-chat")
-        yield* sessions.switchModel({ sessionID: other.id, model: second })
-        const switched = yield* reject(other.id)
-        expect(switched.turn.model).toBe("second-chat")
-        expect(messages(switched.turn, denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
-        yield* sessions.switchModel({ sessionID: other.id, model })
-        yield* reject(other.id, "Auth rejected")
-        yield* ask(other.id, "Return to first", denied.id)
-        const rejected = yield* reject(other.id)
-        yield* sessions.revert.stage({ sessionID: other.id, messageID: rejected.prompt.id, files: false })
-        yield* ask(other.id, "Corrected question", denied.id)
-        const stop = Effect.fnUntraced(function* (sessionID: Session.ID, text: string, queue = false, results = false) {
-          const held = Promise.withResolvers<void>()
-          const before = turns.length
-          const target = before + (results ? 2 : 1)
-          onReply = () => (turns.length === target ? held.promise : Promise.resolve())
-          const prompt = yield* sessions.prompt({ sessionID, text })
-          yield* eventually(
-            Effect.sync(() => turns.length),
-            (n) => n === target,
-          )
-          // Protect forks during an uncertain write without embedding the prior binding.
-          expect(Object.keys((yield* kv.get("north.session." + sessionID))!).sort()).toEqual([
-            "attempt",
-            "calls",
-            "owner",
-            "skipped",
-          ])
-          if (queue) yield* sessions.prompt({ sessionID, text: "Already queued", delivery: "queue", resume: false })
-          expect(yield* sessions.interrupt(sessionID, { resume: true })).toBeTrue()
-          yield* sessions.wait(sessionID)
-          onReply = undefined
-          expect(turns).toHaveLength(target)
-          return { prompt, release: held.resolve, turn: turns[target - 1] }
-        })
-        // Rune takes an unanswered prompt back into the composer after Stop.
-        const stopped = yield* stop(other.id, "Stop during send")
-        messages(stopped.turn, denied.id)
-        stopped.release()
-        yield* sessions.revert.stage({ sessionID: other.id, messageID: stopped.prompt.id, files: false })
-        yield* sessions.revert.commit(other.id)
-        yield* kv.set("stopped", other.id)
-        const fresh = yield* sessions.create({ location, model, title: "Interrupted first request" })
-        const first = yield* stop(fresh.id, "Read pair")
-        const edited = yield* ask(fresh.id, "Edited first")
-        first.release() // A late TOOL_CALL cannot run or replace the new binding.
-        yield* ask(fresh.id, "After late reply", edited.id)
-        expect(
-          (yield* sessions.context(fresh.id)).some(
-            (m) => m.type === "assistant" && m.content.some((p) => p.type === "tool"),
-          ),
-        ).toBeFalse()
-        const interrupted = yield* stop(fresh.id, "Unanswered", true)
-        messages(interrupted.turn, edited.id)
-        interrupted.release()
-        const count = turns.length
-        yield* sessions.resume(fresh.id).pipe(Effect.result)
-        expect(turns).toHaveLength(count)
-        const different = yield* sessions.prompt({ sessionID: fresh.id, text: "Different question", resume: false })
-        yield* sessions.resume(fresh.id)
-        expect(
-          messages(turns[count])
-            .filter((m) => m.role === "user")
-            .map((m) => m.content),
-        ).toEqual(["Edited first", "After late reply", "Different question"])
-        // Neither a native fork nor a later edit may bring an interrupted prompt back.
-        const copy = yield* sessions.fork({ sessionID: fresh.id })
-        yield* sessions.prompt({ sessionID: copy.id, text: "Copy", resume: false })
-        yield* sessions.resume(copy.id)
-        const copied = messages(turns.at(-1)!)
-        expect(copied.map((m) => m.content)).not.toContain("Unanswered")
-        expect(copied.map((m) => m.content)).toContain("Different question")
-        yield* sessions.revert.stage({ sessionID: fresh.id, messageID: different.id, files: false })
-        yield* sessions.prompt({ sessionID: fresh.id, text: "Revision", resume: false })
-        yield* sessions.resume(fresh.id)
-        expect(messages(turns.at(-1)!).map((m) => m.content)).not.toContain("Unanswered")
-        const beforeSummary = yield* stop(fresh.id, "Omit from summary")
-        beforeSummary.release()
-        yield* sessions.compact({ sessionID: fresh.id })
+        expect(reads(parent.id)).toEqual({})
+
+        // The last allowed step sends no definitions. The settled reads stay visible as history.
+        const capped = yield* sessions.create({ location, model, title: "Step limit", agent: Agent.ID.make("capped") })
+        const limited = yield* ask(capped.id, "Read pair")
+        expect(limited.made).toHaveLength(2)
+        expect(limited.made[0].tools.map((t) => t.function.name)).toContain("read")
+        expect(limited.made[1].tools).toEqual([])
+        expect(limited.last.slice(0, 4)).toEqual([user("Read pair"), ...pair])
+        expect(reads(capped.id)).toEqual(once)
+
+        // Queued while busy: the item waits for the running turn, as on dev.
+        const busy = yield* sessions.create({ location, model, title: "Busy" })
+        let start = turns.length
+        const running = hold("Hold busy")
+        yield* sessions.prompt({ sessionID: busy.id, text: "Hold busy" })
+        yield* running.arrived
+        yield* sessions.prompt({ sessionID: busy.id, text: "Queued while busy", delivery: "queue" })
+        running.release()
+        yield* requests(start + 2)
+        yield* sessions.wait(busy.id)
+        onReply = undefined
+        expect(turns.slice(start).map(window)).toEqual([
+          [user("Hold busy")],
+          [user("Hold busy"), assistant("Answer to Hold busy"), user("Queued while busy")],
+        ])
+
+        // Queued before Stop stays parked. The next explicit prompt runs first, then the parked item.
+        const stopped = yield* sessions.create({ location, model, title: "Stop" })
+        start = turns.length
+        const stopping = hold("Hold stop")
+        yield* sessions.prompt({ sessionID: stopped.id, text: "Hold stop" })
+        yield* stopping.arrived
+        yield* sessions.prompt({ sessionID: stopped.id, text: "Queued before Stop", delivery: "queue", resume: false })
+        expect(yield* sessions.interrupt(stopped.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(stopped.id)
+        stopping.release()
+        onReply = undefined
+        expect(turns).toHaveLength(start + 1)
+        expect(yield* sessions.inbox(stopped.id)).toHaveLength(1)
+        yield* sessions.prompt({ sessionID: stopped.id, text: "After Stop" })
+        yield* requests(start + 3)
+        yield* sessions.wait(stopped.id)
+        expect(turns.slice(start + 1).map(window)).toEqual([
+          [user("Hold stop"), user("After Stop")],
+          [user("Hold stop"), user("After Stop"), assistant("Answer to After Stop"), user("Queued before Stop")],
+        ])
+        expect(yield* sessions.inbox(stopped.id)).toEqual([])
+
+        // A fresh prompt queued after Stop is ordinary input. No North rule skips it.
+        const fresh = yield* sessions.create({ location, model, title: "Fresh queue" })
+        start = turns.length
+        const first = hold("Read pair")
+        yield* sessions.prompt({ sessionID: fresh.id, text: "Read pair" })
+        yield* first.arrived
+        expect(yield* sessions.interrupt(fresh.id, { resume: true })).toBeTrue()
         yield* sessions.wait(fresh.id)
-        expect(turns.at(-1)!.tools).toEqual([])
-        expect(JSON.stringify(turns.at(-1)!.messages)).not.toContain("Omit from summary")
-        yield* sessions.prompt({ sessionID: fresh.id, text: "Parked until recovery", delivery: "queue", resume: false })
-        const failedCreate = yield* reject(fresh.id)
-        const checkpoint = messages(failedCreate.turn)[0]
-        expect(checkpoint.content).toContain("Atlas checkpoint")
-        const after422 = turns.length
-        yield* sessions.resume(fresh.id).pipe(Effect.result)
-        expect(turns).toHaveLength(after422)
-        yield* sessions.prompt({ sessionID: fresh.id, text: "After summary", resume: false })
-        yield* sessions.resume(fresh.id)
-        expect(messages(turns.at(-1)!)).toEqual([checkpoint, { role: "user", content: "After summary" }])
-        expect(checkpoint.content).not.toContain("Omit from summary")
-        // Stop during submission of completed local results. Don't rerun the reads.
-        const toolSession = yield* sessions.create({ location, model, title: "Tool history" })
-        const toolStop = yield* stop(toolSession.id, "Read pair", true, true)
-        toolStop.release()
-        const written = toolStop.turn.messages.filter((m) => m.role === "tool")
-        expect(written).toHaveLength(2)
-        expect(yield* sessions.inbox(toolSession.id)).toHaveLength(1)
-        const resumeAt = turns.length
-        yield* sessions.prompt({ sessionID: toolSession.id, text: "After results", resume: false })
-        yield* sessions.resume(toolSession.id)
-        const replacement = messages(turns[resumeAt])
-        expect(replacement.filter((m) => m.role === "tool")).toEqual(written)
-        expect(replacement.at(-1)?.content).toBe("After results")
-        // The native queue may run normally only after the explicit replacement.
-        expect(messages(turns[resumeAt + 1], scenario + "-" + (resumeAt + 1))).toEqual([
-          { role: "user", content: "Already queued" },
+        first.release() // The late TOOL_CALL reply has no execution to join.
+        onReply = undefined
+        yield* sessions.prompt({ sessionID: fresh.id, text: "Fresh queued", delivery: "queue" })
+        yield* requests(start + 2)
+        yield* sessions.wait(fresh.id)
+        expect(turns.slice(start + 1).map(window)).toEqual([[user("Read pair"), user("Fresh queued")]])
+        expect(reads(fresh.id)).toEqual({})
+        // Rune returns an unanswered prompt to the composer through a rewind.
+        const retaken = hold("Stop during send")
+        const unanswered = yield* sessions.prompt({ sessionID: fresh.id, text: "Stop during send" })
+        yield* retaken.arrived
+        expect(yield* sessions.interrupt(fresh.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(fresh.id)
+        retaken.release()
+        onReply = undefined
+        yield* sessions.revert.stage({ sessionID: fresh.id, messageID: unanswered.id, files: false })
+        yield* sessions.revert.commit(fresh.id)
+        expect((yield* ask(fresh.id, "Edited after Stop")).last).toEqual([
+          user("Read pair"),
+          user("Fresh queued"),
+          assistant("Answer to Fresh queued"),
+          user("Edited after Stop"),
         ])
-        // Lose the response to submitted tool results. Carry the two settled reads as history only.
-        const lostResults = yield* sessions.create({ location, model, title: "Lost tool continuation" })
-        const start = turns.length
-        onReply = async () => {
-          if (turns.at(-1)?.messages.at(-1)?.role === "tool") throw new Error("Connection reset")
-        }
-        yield* sessions.prompt({ sessionID: lostResults.id, text: "Read pair", resume: false })
-        expect((yield* sessions.resume(lostResults.id).pipe(Effect.result))._tag).toBe("Failure")
+
+        // Stop while the completed results are in flight. They return as history and never run again.
+        const toolStop = yield* sessions.create({ location, model, title: "Tool history" })
+        start = turns.length
+        const submitting = hold("tool results")
+        yield* sessions.prompt({ sessionID: toolStop.id, text: "Read pair" })
+        yield* submitting.arrived
+        yield* sessions.prompt({ sessionID: toolStop.id, text: "Already queued", delivery: "queue", resume: false })
+        expect(yield* sessions.interrupt(toolStop.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(toolStop.id)
+        submitting.release()
         onReply = undefined
         expect(turns).toHaveLength(start + 2)
-        const submitted = messages(turns[start + 1], scenario + "-" + (start + 1))
-        expect(submitted.map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
-        yield* sessions.prompt({ sessionID: lostResults.id, text: "After lost results", resume: false })
-        yield* sessions.resume(lostResults.id)
-        const history = messages(turns[start + 2])
-        expect(history.filter((m) => m.role === "tool")).toEqual(submitted)
-        expect(history.at(-1)?.content).toBe("After lost results")
-        const transcript = yield* sessions.context(lostResults.id)
-        expect(
-          transcript.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
-        ).toHaveLength(2)
-        // A gateway timeout cannot prove that North rejected the results.
-        const gateway = yield* sessions.create({ location, model, title: "Gateway timeout" })
-        steerNext(gateway.id, "Gateway timeout")
-        yield* sessions.prompt({ sessionID: gateway.id, text: "Read pair", resume: false })
-        expect((yield* sessions.resume(gateway.id).pipe(Effect.result))._tag).toBe("Failure")
-        expect(turns.at(-1)!.messages.filter((m) => m.role === "tool")).toEqual(reads)
-        yield* sessions.prompt({ sessionID: gateway.id, text: "After timeout", resume: false })
-        yield* sessions.resume(gateway.id)
-        const recovered = messages(turns.at(-1)!)
-        expect(recovered.filter((m) => m.role === "tool")).toEqual(reads)
-        expect(recovered.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["Read pair", "After timeout"])
-        // A rejected continuation retires the steer, but North still needs the completed reads.
-        for (const text of ["Switch rejected", "Retry later", "Auth rejected"]) {
-          const { id } = yield* sessions.create({ location, model, title: "Rejected tool continuation" })
+        yield* sessions.prompt({ sessionID: toolStop.id, text: "After results" })
+        yield* requests(start + 4)
+        yield* sessions.wait(toolStop.id)
+        const settled = [user("Read pair"), ...pair, user("After results")]
+        expect(turns.slice(start + 2).map(window)).toEqual([
+          settled,
+          [...settled, assistant("Answer to After results"), user("Already queued")],
+        ])
+        expect(reads(toolStop.id)).toEqual(once)
+
+        // Stop while a local action is still pending. Its outcome is unknown, so nothing presents it as
+        // settled and the next prompt is refused. Rewinding that prompt by hand removes the action. Rune
+        // does not take back a prompt already answered with a tool call.
+        const asking = yield* sessions.create({ location, model, title: "Pending question" })
+        yield* ask(asking.id, "Pending opening")
+        start = turns.length
+        const unsettled = yield* sessions.prompt({ sessionID: asking.id, text: "Ask first" })
+        yield* eventually(
+          Effect.sync(() => [...paths.keys()].some((key) => key.startsWith(asking.id))),
+          Boolean,
+        )
+        expect(yield* sessions.interrupt(asking.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(asking.id)
+        expect(turns).toHaveLength(start + 1)
+        yield* sessions.prompt({ sessionID: asking.id, text: "After pending question", resume: false })
+        const refused = yield* sessions.resume(asking.id).pipe(Effect.flip)
+        expect(String(refused)).toContain("A North tool action is unresolved")
+        expect(turns).toHaveLength(start + 1)
+        yield* sessions.revert.stage({ sessionID: asking.id, messageID: unsettled.id, files: false })
+        yield* sessions.revert.commit(asking.id)
+        expect((yield* ask(asking.id, "After rewind")).last).toEqual([
+          user("Pending opening"),
+          assistant("Answer to Pending opening"),
+          user("After rewind"),
+        ])
+
+        // A reply that never arrives fails that request only. The chat is not locked.
+        const lost = yield* sessions.create({ location, model, title: "Lost reply" })
+        for (const text of ["Lost reply", "Lost body"]) expect((yield* reject(lost.id, text)).made).toHaveLength(1)
+        expect((yield* ask(lost.id, "After loss")).last).toEqual([
+          user("Lost reply"),
+          user("Lost body"),
+          user("After loss"),
+        ])
+        yield* kv.set("lost", lost.id)
+
+        // Rejections after two completed reads. Each case starts a separate chat.
+        const title = yield* SessionTitle.Service
+        for (const [text, steer, requestsMade] of [
+          ["Auth rejected", true, 2],
+          ["Forbidden", true, 2],
+          ["Read pair then forbidden", false, 2],
+          ["Switch rejected", true, 2],
+          ["Read pair then unprocessable", false, 2],
+          ["Retry once", true, 3],
+          ["Bad gateway", true, 2],
+          ["Gateway timeout", true, 2],
+          ["Retry later", true, 2],
+        ] as const) {
+          const { id } = yield* sessions.create({ location, model, title: text })
           const before = turns.length
-          const thread = scenario + "-" + (before + 1)
-          steerNext(id, text)
-          yield* sessions.prompt({ sessionID: id, text: "Read pair", resume: text === "Retry later" })
+          const opened = steer ? "Read pair" : text
+          const continuation = [user(opened), ...pair, ...(steer ? [user(text)] : [])]
+          if (steer) steerNext(id, text)
+          yield* sessions.prompt({ sessionID: id, text: opened, resume: text === "Retry later" })
           if (text === "Retry later") {
+            // Cancel the retry Core scheduled for the 503, as Stop does.
             yield* eventually(sessions.messages({ sessionID: id }), (ms) =>
               ms.some((m) => m.type === "assistant" && m.retry),
             )
             expect(yield* sessions.interrupt(id, { resume: true })).toBeTrue()
             yield* sessions.wait(id)
-          } else expect((yield* sessions.resume(id).pipe(Effect.result))._tag).toBe("Failure")
-          expect(turns).toHaveLength(before + 2)
-          expect(messages(turns[before + 1], thread)).toEqual([...reads, { role: "user", content: text }])
+          } else if (text === "Retry once") yield* sessions.resume(id)
+          else expect((yield* sessions.resume(id).pipe(Effect.result))._tag).toBe("Failure")
+          onReply = undefined
+          const made = turns.slice(before)
+          expect(made).toHaveLength(requestsMade)
+          expect(window(made[0])).toEqual([user(opened)])
+          // A retry repeats the same prepared window.
+          for (const turn of made.slice(1)) expect(window(turn)).toEqual(continuation)
           if (text === "Retry later") {
+            // Titles and summaries use Core's transcript like any other provider.
             yield* title.generate(id)
             yield* sessions.compact({ sessionID: id })
             yield* sessions.wait(id)
-            const background = turns.slice(before + 2)
+            const background = turns.slice(before + requestsMade)
             expect(background).toHaveLength(2)
-            for (const turn of background) expect(JSON.stringify(turn.messages)).not.toContain(text)
+            for (const turn of background) expect(turn.tools).toEqual([])
           }
           if (text === "Auth rejected") {
             yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
             yield* connect("cohere-north", "rotated-token", { authentication: "token" })
             yield* eventually(models.available(), (xs) => xs.length === 2)
           }
-          yield* sessions.prompt({ sessionID: id, text: "New question", resume: false })
-          yield* sessions.resume(id)
-          expect(messages(turns.at(-1)!, thread)).toEqual([...reads, { role: "user", content: "New question" }])
-          yield* ask(id, "Continue", thread)
-          const history = yield* sessions.messages({ sessionID: id })
-          expect(
-            history.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
-          ).toHaveLength(2)
+          const next = yield* ask(id, "New question")
+          expect(next.made).toHaveLength(1)
+          if (text === "Auth rejected") expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer rotated-token")
+          if (text === "Retry later") {
+            // Manual compaction replaced the prefix. The summary appears once, never the raw turns again.
+            expect(next.last.filter((m) => m.role === "tool")).toEqual([])
+            expect(JSON.stringify(next.last).split("Atlas checkpoint")).toHaveLength(2)
+            expect(next.last.at(-1)).toEqual(user("New question"))
+          } else
+            expect(next.last).toEqual([
+              ...continuation,
+              ...(text === "Retry once" ? [assistant("Answer to Retry once")] : []),
+              user("New question"),
+            ])
+          expect((yield* ask(id, "Continue")).last.slice(-2)).toEqual([
+            assistant("Answer to New question"),
+            user("Continue"),
+          ])
+          expect(reads(id)).toEqual(once)
         }
-        // Both replies lack text. The next question runs in a new Core process.
-        yield* steerDuring(lead.id, "Image only", "Document only")
-      } else {
-        // A restarted runner must not replay a write whose response was lost.
-        const uncertain = Session.ID.make(String(yield* kv.get("uncertain")))
-        expect((yield* sessions.resume(uncertain).pipe(Effect.result))._tag).toBe("Failure")
-        const crash = Session.ID.make(String(yield* kv.get("crash")))
-        yield* sessions.prompt({ sessionID: crash, text: "After crash", resume: false })
-        expect((yield* sessions.resume(crash).pipe(Effect.result))._tag).toBe("Failure")
-        // A mixed claim cannot prove whether an outstanding action settled.
-        const mixed = {
-          attempt: crypto.randomUUID(),
-          owner: "unknown",
-          skipped: [],
-          calls: ["a"],
-          pending: [{ id: "a", name: "read" }],
-        }
-        yield* kv.set("north.session." + crash, mixed)
-        const sweep = yield* NorthConversation.abandoned((yield* Database.Service).db, crash)
-        if (sweep) yield* sweep
-        expect(yield* kv.get("north.session." + crash)).toEqual(mixed)
-        const stopped = Session.ID.make(String(yield* kv.get("stopped")))
-        yield* sessions.prompt({ sessionID: stopped, text: "Edited after Stop", resume: false })
-        expect(turns).toHaveLength(0)
-        yield* sessions.resume(stopped)
-        const recovered = messages(turns[0])
-        expect(recovered.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
-          "Read pair",
-          "Return to first",
-          "Corrected question",
-          "Edited after Stop",
+
+        // Replies without text become honest notices. The next question runs in a new Core process.
+        steerNext(lead.id, "Document only")
+        const noticed = yield* ask(lead.id, "Image only")
+        expect(noticed.made).toHaveLength(2)
+        expect(noticed.last).toEqual([
+          ...inherited,
+          user("Image only"),
+          assistant(expect.stringMatching(/image.*display/i)),
+          user("Document only"),
         ])
-        const results = recovered.filter((m) => m.role === "tool")
-        expect(results.map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
-        expect(results[0].content).toContain("First selection")
-        expect(results[1].content).not.toContain("Second selection")
-        yield* ask(stopped, "Recovered follow-up", "north-restored-1")
-        const replacement = yield* ask(uncertain, "Different after loss", undefined, true)
-        expect(replacement.input.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
-          "Atlas opening",
-          "Same words",
-          "Same words",
-          "Branch",
-          "Different after loss",
-        ])
-        yield* ask(uncertain, "Continue after loss", replacement.id)
+        yield* title.generate(lead.id)
+        const background = turns.at(-1)!
+        expect(background.tools).toEqual([])
+        expect(JSON.stringify(background.messages)).toContain("Remember Atlas-17.")
+        expect(yield* kv.get("north.session." + lead.id)).toEqual(legacy)
+      }
+      if (scenario === "north-restored") {
+        // This process has a new recorder. Only OpenCode's own history can answer.
         const id = Session.ID.make(String(yield* kv.get("atlas")))
-        const restored = yield* steerDuring(id, "Same words", "Steer after restart")
-        expect(restored.model).toBe("second-chat")
+        const notices = [
+          user("Image only"),
+          assistant(expect.stringMatching(/image.*display/i)),
+          user("Document only"),
+          assistant(expect.stringMatching(/document.*display/i)),
+        ]
+        const known = [user("Remember Atlas-17."), assistant("I will remember Atlas-17."), ...notices]
+        const follow = yield* ask(id, "Which marker?")
+        expect(follow.made).toHaveLength(1)
+        expect(follow.last).toEqual([...known, user("Which marker?")])
+        const compare = yield* ask(id, "Compare revenue in a.txt and b.txt.")
+        expect(compare.made).toHaveLength(2)
+        const compared = [
+          ...known,
+          user("Which marker?"),
+          assistant("Atlas-17."),
+          user("Compare revenue in a.txt and b.txt."),
+        ]
+        expect(window(compare.made[0])).toEqual(compared)
+        expect(compare.last).toEqual([...compared, ...pair])
+        // North's database IDs never leave the reply. Only its tool_call_id comes back.
+        expect(JSON.stringify(compare.made[1])).not.toContain("database-")
+        expect(reads(id)).toEqual(once)
+        const further = yield* ask(id, "What is the difference?")
+        expect(further.made).toHaveLength(1)
+        expect(further.last).toEqual([...compared, ...pair, assistant(results), user("What is the difference?")])
+        expect(reads(id)).toEqual(once)
+        expect(yield* kv.get("north.session." + id)).toEqual(legacy)
+        expect(yield* kv.get(JSON.stringify(["north.thread", base, legacy.id]))).toEqual(id)
+
+        // A lost reply from the previous process left no lock behind.
+        const lost = Session.ID.make(String(yield* kv.get("lost")))
+        expect((yield* ask(lost, "After restart")).last.slice(-2)).toEqual([
+          assistant("Answer to After loss"),
+          user("After restart"),
+        ])
+        const branch = Session.ID.make(String(yield* kv.get("branch")))
+        const restored = yield* ask(branch, "Restored branch")
+        expect(restored.turn.model).toBe("second-chat")
+        expect(restored.last.map((m) => m.content)).not.toContain("Discard tail")
+
+        // Manual compaction: one summary request without tools, then the summary once in place of the prefix.
         yield* connect("cohere-north", "renewed-token", { authentication: "token" })
         yield* eventually(models.available(), (xs) => xs.length === 2)
-        const tail = yield* ask(id, "Discard tail", original)
-        yield* sessions.revert.stage({ sessionID: id, messageID: tail.prompt.id, files: false })
-        const revised = yield* ask(id, "Replace tail", undefined, true)
-        expect(revised.input.map((m) => m.content)).not.toContain("Discard tail")
-        yield* ask(id, "After rewind", revised.id)
+        let start = turns.length
         yield* sessions.compact({ sessionID: id })
         yield* sessions.wait(id)
-        const summary = turns.at(-1)!
-        expect(messages(summary).some((m) => m.content === "After rewind")).toBe(true)
+        expect(turns).toHaveLength(start + 1)
+        const summary = turns[start]
         expect(summary.tools).toEqual([])
+        expect(window(summary).filter((m) => m.role === "tool")).toHaveLength(2)
+        expect(reads(id)).toEqual(once)
         expect(yield* sessions.context(id)).toContainEqual(
           expect.objectContaining({ type: "compaction", summary: expect.stringContaining("Atlas checkpoint") }),
         )
+        const after = yield* ask(id, "After compaction")
+        expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer renewed-token")
+        expect(after.last.at(-1)).toEqual(user("After compaction"))
+        expect(after.last.filter((m) => m.role === "tool")).toEqual([])
+        expect(JSON.stringify(after.last).split("Atlas checkpoint")).toHaveLength(2)
+        expect(JSON.stringify(after.last)).not.toContain("Remember Atlas-17.")
+
+        // A second project sees only its own input and its own tools.
         const beacon = yield* sessions.create({
           location: { directory: AbsolutePath.make(path.join(path.dirname(file), "Beacon")) },
           model,
           title: "Beacon",
         })
         const parallel = yield* ask(beacon.id, "Beacon opening")
-        yield* ask(id, "After compaction", revised.id)
+        expect(parallel.last).toEqual([user("Beacon opening")])
+        expect(parallel.turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
+        start = turns.length
+        yield* ask(beacon.id, "Beacon follow-up")
+        // This input is admitted just before automatic compaction replaces the local transcript.
+        const auto = yield* ask(beacon.id, "After auto compaction")
+        expect(yield* sessions.context(beacon.id)).toContainEqual(
+          expect.objectContaining({ type: "compaction", reason: "auto", status: "completed" }),
+        )
+        // One summary request without tools, whichever side of the new input Core places it.
+        expect(turns.slice(start).filter((turn) => !turn.tools.length)).toHaveLength(1)
+        expect(turns.slice(start)).toHaveLength(3)
+        expect(JSON.stringify(auto.last).split("Atlas checkpoint")).toHaveLength(2)
+        expect(JSON.stringify(auto.last).split("After auto compaction")).toHaveLength(2)
+        expect(auto.last.filter((m) => m.content === "Beacon opening")).toEqual([])
+
+        // Withdrawing the selection mid-request ends that chat at the existing scope boundary.
+        const scoped = yield* sessions.create({ location, model, title: "Scope" })
+        yield* ask(scoped.id, "Scoped opening")
         onReply = () =>
           Effect.runPromise(
             projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }).pipe(Effect.asVoid),
           )
-        yield* sessions.prompt({ sessionID: id, text: "Late Atlas", resume: false })
-        expect((yield* sessions.resume(id).pipe(Effect.exit))._tag).toBe("Failure")
+        yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
+        expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
-        expect(messages(turns.at(-1)!, revised.id)).toEqual([{ role: "user", content: "Late Atlas" }])
-        expect((yield* sessions.prompt({ sessionID: id, text: "Stale" }).pipe(Effect.result))._tag).toBe("Failure")
-        const fresh = yield* sessions.create({ location, model, title: "New selection" })
-        const current = yield* ask(fresh.id, "New Atlas")
-        expect(current.turn.tools.map((t) => t.function.name)).toEqual(["question"])
-        yield* ask(fresh.id, "Fresh follow-up", current.id)
-        const beforeAuto = yield* reject(beacon.id)
-        messages(beforeAuto.turn, parallel.id)
-        yield* ask(beacon.id, "Beacon follow-up", parallel.id)
-        // This input is admitted just before automatic compaction replaces the local transcript.
-        yield* sessions.prompt({ sessionID: beacon.id, text: "After auto compaction", resume: false })
-        yield* sessions.resume(beacon.id)
-        expect(yield* sessions.context(beacon.id)).toContainEqual(
-          expect.objectContaining({ type: "compaction", reason: "auto", status: "completed" }),
+        expect((yield* sessions.prompt({ sessionID: scoped.id, text: "Stale" }).pipe(Effect.result))._tag).toBe(
+          "Failure",
         )
-        const checkpoint = turns.at(-2)!
-        expect(checkpoint.tools).toEqual([])
-        expect(JSON.stringify(checkpoint.messages)).not.toContain("Switch rejected")
-        expect(checkpoint).not.toHaveProperty("conversation")
-        expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
+        expect((yield* sessions.prompt({ sessionID: id, text: "Stale" }).pipe(Effect.result))._tag).toBe("Failure")
+        const current = yield* sessions.create({ location, model, title: "New selection" })
+        const narrowed = yield* ask(current.id, "New Atlas")
+        expect(narrowed.turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        expect(narrowed.last).toEqual([user("New Atlas")])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 66 : 19)
+      // Every request stands alone, including retries, titles and summaries.
+      expect(violations).toEqual([])
+      expect(turns.length).toBeGreaterThan(0)
       for (const body of turns) {
-        expect(body).toMatchObject({ stream: false })
+        expect(body).toMatchObject({ stream: false, visibility: "hidden" })
+        expect(body).not.toHaveProperty("conversation")
+        expect(body).not.toHaveProperty("conversation_id")
+        expect(body).not.toHaveProperty("stateless")
+        // No scenario changes instructions mid-chat, so each request carries them once, first.
+        expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
+        expect(Array.isArray(body.tools)).toBe(true)
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
-        for (const key of ["agent", "stateless", "file_ids"]) expect(body).not.toHaveProperty(key)
+        for (const key of ["agent", "file_ids"]) expect(body).not.toHaveProperty(key)
       }
       expect(sent.every((r) => ["/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path))).toBe(
         true,
@@ -1084,51 +1168,68 @@ it.live("sidecar connection: " + scenario, () =>
 
 interface NorthRequest {
   model: string
-  conversation?: { id: string }
   tools: { type: string; function: { name: string } }[]
-  messages: { role: string; content: string; tool_call_id?: string }[]
+  messages: {
+    role: string
+    content?: string | { type: string; text?: string }[]
+    tool_call_id?: string
+    tool_calls?: { tool_call_id: string }[]
+  }[]
 }
 
-// The second process can still address the first chat. Unknown references never create conversations.
-const threads = new Set(scenario === "north-restored" ? ["north-sessions-1"] : [])
-if (scenario === "north-recovered") threads.add("north-crash-2")
 const turns: NorthRequest[] = []
+const violations: string[] = []
+const plain = (content: NorthRequest["messages"][number]["content"]) =>
+  typeof content === "string" ? content : (content ?? []).map((part) => part.text ?? "").join("")
+
+// What one request carries after the instructions, without North's field names.
+function window(turn: NorthRequest) {
+  return turn.messages
+    .filter((message) => message.role !== "system")
+    .map((message) => ({
+      role: message.role,
+      ...(message.tool_call_id ? { id: message.tool_call_id } : {}),
+      ...(message.tool_calls ? { calls: message.tool_calls.map((call) => call.tool_call_id) } : {}),
+      ...(message.content === undefined ? {} : { content: plain(message.content) }),
+    }))
+}
+
+// A North deployment with no memory. It returns a new ID each time, refuses any reference to an earlier
+// request, and can answer only from the messages in the request it is given.
 async function chat(req: Request) {
   const body: NorthRequest = JSON.parse(await req.text())
   turns.push(body)
-  const conversation_id = body.conversation?.id ?? scenario + "-" + turns.length
-  await onReply?.()
-  if (body.conversation && !threads.has(conversation_id)) return new Response(null, { status: 404 })
-  threads.add(conversation_id)
-  const text = body.messages.at(-1)?.content
-  if (text === "Document only" || text === "Image only")
-    return Response.json({
-      conversation_id,
-      finish_reason: "COMPLETE",
-      messages: [
-        {
-          content:
-            text === "Document only"
-              ? [{ type: "document", document: { data: { title: "Example" } } }]
-              : [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }],
-        },
-      ],
-    })
+  await onReply?.(body)
+  const references = ["conversation", "conversation_id", "stateless"].filter((key) => key in body)
+  if (references.length) {
+    violations.push("request " + turns.length + " sent " + references.join(", "))
+    return Response.json({ message: "Unexpected " + references.join(", ") }, { status: 400 })
+  }
+  const conversation_id = "ignored-" + scenario + "-" + turns.length
+  const reply = (message: object, finish_reason = "COMPLETE", usage?: object) =>
+    Response.json({ conversation_id, finish_reason, messages: [{ role: "assistant", ...message }], usage })
+  const final = body.messages.at(-1)
+  const asked = body.messages.filter((message) => message.role === "user").map((message) => plain(message.content))
+  const text = final?.role === "tool" ? asked.at(-1) + " results" : plain(final?.content)
+  if (text === "Document only")
+    return reply({ content: [{ type: "document", document: { data: { title: "Example" } } }] })
+  if (text === "Image only")
+    return reply({ content: [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }] })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
-  if (text === "Gateway timeout") return new Response(null, { status: 504 })
-  // A lost 200 body is uncertain, whereas a 401 or 422 status alone confirms rejection.
-  if (text === "Lost body" || text === "Auth rejected" || (text === "Switch rejected" && body.model === "second-chat"))
+  // A lost 200 body is uncertain, whereas a 401 status alone confirms rejection.
+  if (text === "Lost body" || text === "Auth rejected")
     return new Response(
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
-      {
-        status: text === "Lost body" ? 200 : text === "Auth rejected" ? 401 : 422,
-      },
+      { status: text === "Lost body" ? 200 : 401 },
     )
-  if (text === "Retry once" && turns.at(-2)?.messages.at(-1)?.content !== text)
+  if (text === "Forbidden" || text === "Read pair then forbidden results") return new Response(null, { status: 403 })
+  if (text === "Bad gateway") return new Response(null, { status: 502 })
+  if (text === "Gateway timeout") return new Response(null, { status: 504 })
+  if (text === "Retry once" && turns.filter((turn) => plain(turn.messages.at(-1)?.content) === text).length === 1)
     return Response.json({ is_retryable: true, details: { retry_after_seconds: 0 } }, { status: 429 })
   if (text === "Retry later")
     return Response.json({ is_retryable: true, details: { retry_after_seconds: 60 } }, { status: 503 })
-  if (text === "Switch rejected")
+  if (text === "Switch rejected" || text === "Read pair then unprocessable results")
     return Response.json(
       {
         error_type: "invalid_request_error",
@@ -1141,27 +1242,69 @@ async function chat(req: Request) {
       },
       { status: 422 },
     )
-  if (text === "Read pair" || text === "Child read") {
-    const tool_calls = ["a", "b"].map((name) => ({
-      id: "database-" + name,
-      tool_call_id: "read-" + name,
-      state: "pending",
-      function: { name: "read", arguments: JSON.stringify({ path: name + ".txt" }) },
-    }))
-    return Response.json({ conversation_id, finish_reason: "TOOL_CALL", messages: [{ tool_calls }] })
+  if (final?.role === "tool") {
+    const settled = body.messages.slice(body.messages.findLastIndex((message) => message.role !== "tool") + 1)
+    return reply({
+      content: "Results " + settled.map((message) => plain(message.content).split("\n").at(-1)).join(" | "),
+    })
   }
-  const content = body.tools.length ? "Answer " + conversation_id : "## Objective\n- Atlas checkpoint"
-  const usage = text === "Beacon follow-up" ? { tokens: { input_tokens: 51_000, output_tokens: 2 } } : undefined
-  return Response.json({ conversation_id, finish_reason: "COMPLETE", messages: [{ content }], usage })
-}
-
-function messages(turn: NorthRequest, thread?: string) {
-  if (thread) {
-    expect(turn.conversation).toEqual({ id: thread })
-    expect(turn).not.toHaveProperty("visibility")
-  } else {
-    expect(turn).toMatchObject({ visibility: "hidden" })
-    expect(turn).not.toHaveProperty("conversation")
-  }
-  return turn.messages.filter((message) => message.role !== "system")
+  if (!body.tools.length) return reply({ content: "## Objective\n- Atlas checkpoint" })
+  if (["Read pair", "Child read", "Compare revenue in a.txt and b.txt."].includes(text) || /^Read pair then/.test(text))
+    return reply(
+      {
+        tool_calls: ["a", "b"].map((name) => ({
+          id: "database-" + name,
+          tool_call_id: "read-" + name,
+          state: "pending",
+          function: { name: "read", arguments: JSON.stringify({ path: name + ".txt" }) },
+        })),
+      },
+      "TOOL_CALL",
+    )
+  if (text === "Ask first")
+    return reply(
+      {
+        tool_calls: [
+          {
+            id: "database-ask",
+            tool_call_id: "ask-1",
+            state: "pending",
+            function: {
+              name: "question",
+              arguments: JSON.stringify({
+                questions: [
+                  { question: "Which file?", header: "File", options: [{ label: "a.txt", description: "First" }] },
+                ],
+              }),
+            },
+          },
+        ],
+      },
+      "TOOL_CALL",
+    )
+  if (text === "Read again" || text === "Reuse call")
+    return reply(
+      {
+        tool_calls: [
+          {
+            id: "database-again",
+            tool_call_id: text === "Read again" ? "read-a-2" : "read-a",
+            state: "pending",
+            function: { name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+          },
+        ],
+      },
+      "TOOL_CALL",
+    )
+  const marker = /^Remember (.+)\.$/.exec(text)?.[1]
+  if (marker) return reply({ content: "I will remember " + marker + "." })
+  if (text === "Which marker?")
+    return reply({
+      content: (asked.map((item) => /^Remember (.+)\.$/.exec(item)?.[1]).find(Boolean) ?? "Unknown") + ".",
+    })
+  return reply(
+    { content: "Answer to " + text },
+    "COMPLETE",
+    text === "Beacon follow-up" ? { tokens: { input_tokens: 51_000, output_tokens: 2 } } : undefined,
+  )
 }

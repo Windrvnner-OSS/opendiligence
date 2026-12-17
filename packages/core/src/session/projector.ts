@@ -5,8 +5,6 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQ
 import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
 import path from "path"
 import { Config } from "../config.js"
-import { NorthConversation } from "../diligence/north-conversation.js"
-import { Installation } from "../diligence/installation.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
@@ -220,8 +218,6 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     yield* InstructionEntry.initialize(db, event.data.sessionID, event.data.instructionEntries, event.created)
 
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
-  const source = Installation.north() ? yield* NorthConversation.exclusions(db, event.data.parentID) : undefined
-  const skipped: string[] = []
   // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
   const media = yield* SessionBlob.ForkMedia
   let cursor = -1
@@ -258,7 +254,6 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
           // Split parents' envelopes carry no content, so only unsplit parents' inline media moves here.
           data: media ? yield* SessionBlob.externalizeRow(row.data) : row.data,
         }
-        if (source?.skipped?.includes(row.id)) skipped.push(copy.id)
         // A fork owns neither the original session's subagents nor its background jobs, and a summary
         // references the first message it kept, which the fork copied under a new ID.
         if (row.type !== "compaction" || !row.data.metadata) return copy
@@ -344,7 +339,6 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   }
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
   yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
-  if (source && skipped.length) yield* NorthConversation.inherit(db, event.data.sessionID, source.owner, skipped)
   if (event.data.instructions) {
     // The parent's state through the copied history keeps the fork's prompt identical to the parent's, so it reuses the
     // parent's prompt cache. Before the parent's last compaction that state is gone; the newest values then supersede
@@ -1059,7 +1053,6 @@ function projectSession(
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
-        if (Installation.north()) yield* NorthConversation.release(db, event.data.sessionID)
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
         yield* repl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
@@ -1109,8 +1102,6 @@ function projectSession(
           id: event.data.inboxID,
           sessionID: event.data.sessionID,
         })
-        if (Installation.north() && (input.type === "user" || input.type === "synthetic"))
-          yield* NorthConversation.inbox(db, event.data.sessionID, input.id, "delivered")
         const time = { created: DateTime.makeUnsafe(event.created) }
         if (input.type === "user")
           yield* insertMessage(db, event, {
@@ -1142,8 +1133,6 @@ function projectSession(
           item: event.data.item,
           timeCreated: event.created,
         })
-        if (Installation.north() && event.data.item.type === "user" && event.data.item.delivery === "steer")
-          yield* NorthConversation.inbox(db, event.data.sessionID, event.data.inboxID, "submitted")
         yield* touch(db, event)
       })
     case SessionEvent.InboxCancelled.type:
@@ -1239,7 +1228,6 @@ function projectSession(
           revert: null,
           time_updated: event.created,
         })
-        if (Installation.north()) yield* NorthConversation.rewind(db, event.data.sessionID)
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)

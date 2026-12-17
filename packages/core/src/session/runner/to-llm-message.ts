@@ -385,9 +385,6 @@ function toLLMMessage(
     case "skill":
       return [Message.make({ id: message.id, role: "user", content: message.text })]
     case "system":
-      // North sends chronological instruction changes once, keyed like other durable inputs.
-      if (model.providerID === "cohere-north")
-        return [Message.make({ id: message.id, role: "system", content: message.text })]
       return [Message.system(message.text)]
     case "shell":
       // Background shell results enter context once, through their completion inbox item.

@@ -1,6 +1,5 @@
 export * as SessionRunnerLLM from "./llm.js"
 
-import { NorthConversation } from "../../diligence/north-conversation.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
@@ -356,18 +355,13 @@ const layer = Layer.effect(
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
-        const messages =
-          loaded.model.ref.providerID === "cohere-north"
-            ? yield* NorthConversation.afterCompaction(db, sessionID, loaded.messages)
-            : loaded.messages
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
           tools: loaded.tools,
           initial: loaded.initial,
-          messages,
-          attachmentPaths:
-            messages === loaded.messages ? loaded.attachmentPaths : yield* context.attachmentPaths(messages),
+          messages: loaded.messages,
+          attachmentPaths: loaded.attachmentPaths,
         })
         const prepared = yield* context.request
           .primary({
@@ -376,7 +370,6 @@ const layer = Layer.effect(
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,
-            retry: retryAttempt !== undefined,
             toolChoice:
               stepLimitReached && !endsTurnTool && loaded.model.ref.providerID === "cohere-north"
                 ? { type: "none" }
@@ -468,9 +461,7 @@ const layer = Layer.effect(
             // The Session is about to go idle, which leaves the background summary time to finish.
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
-                (loaded.model.ref.providerID === "cohere-north"
-                  ? SessionHistory.load(db, sessionID, loaded.model)
-                  : store.context(sessionID)).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
                 { idle: outcome.cache },
               )
             return outcome.needsContinuation

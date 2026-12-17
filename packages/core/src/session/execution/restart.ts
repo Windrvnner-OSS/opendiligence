@@ -10,8 +10,6 @@ import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
-import { Installation } from "../../diligence/installation.js"
-import { NorthConversation } from "../../diligence/north-conversation.js"
 import { Environments } from "../../environments.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
@@ -162,23 +160,16 @@ export const layer = (options?: Options) =>
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)
-        if (attempts === undefined) return RESUME_EXHAUSTED
-        const interrupted = Installation.north() ? yield* NorthConversation.abandoned(db, sessionID) : undefined
-        if (interrupted && (yield* execution.isActive(sessionID))) return false
-        if (interrupted || attempts > maxAttempts) {
+        if (attempts === undefined) return false
+        if (attempts > maxAttempts) {
           // Terminalize instead: the release hook clears the claim and resets the
           // counter atomically with the terminal event.
-          const error = interrupted
-            ? { type: "aborted" as const, message: "North was interrupted. Submit a new question to continue." }
-            : RESUME_EXHAUSTED
           yield* bus.publish(
             SessionEvent.Execution.Failed,
-            { sessionID, error },
-            {
-              commit: (seq) => Effect.andThen(interrupted ?? Effect.void, store.release(sessionID, seq)),
-            },
+            { sessionID, error: RESUME_EXHAUSTED },
+            { commit: (seq) => store.release(sessionID, seq) },
           )
-          return error
+          return false
         }
         yield* bus.publish(SessionEvent.Synthetic, {
           sessionID,
@@ -1063,16 +1054,14 @@ export const layer = (options?: Options) =>
           return "held" as const
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
-        const resume = yield* prepareResume(recovery.childSessionID)
-        if (!resume) return "none" as const
-        if (resume !== true) {
+        if (!(yield* prepareResume(recovery.childSessionID))) {
           yield* deliverSubagentSafe(
             notices,
             background.notificationID,
             recovery,
             {
               status: "error",
-              error: resume.message,
+              error: RESUME_EXHAUSTED.message,
             },
             child,
           )
@@ -1493,7 +1482,7 @@ export const layer = (options?: Options) =>
                 if (!keptAgentChild(session)) yield* store.release(sessionID)
                 return false
               }
-              return (yield* prepareResume(sessionID)) === true
+              return yield* prepareResume(sessionID)
             }),
           )
           yield* Effect.forEach(

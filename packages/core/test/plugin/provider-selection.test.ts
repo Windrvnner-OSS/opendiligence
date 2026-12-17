@@ -74,7 +74,7 @@ async function northProfile(root: string) {
   return file
 }
 
-test("North resumes only the primary chat across Core process restarts", async () => {
+test("North continues a chat from OpenCode history across Core process restarts", async () => {
   await using dir = await tmpdir()
   const file = await northProfile(dir.path)
   await launchCore(file, "north-sessions")
@@ -82,7 +82,7 @@ test("North resumes only the primary chat across Core process restarts", async (
   // Two sequential cold Core starts, each running a real session coordinator against the same SQLite file.
 }, 60000)
 
-test("North waits for a new prompt in the same chat after Core exits during delivery", async () => {
+test("North follows the ordinary restart path after Core exits during delivery", async () => {
   await using dir = await tmpdir()
   const file = await northProfile(dir.path)
   await launchCore(file, "north-crash")

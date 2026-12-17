@@ -85,7 +85,6 @@ export const active = () => {
   const disk = read()
   return disk && JSON.stringify(disk) === JSON.stringify(marker) ? disk : undefined
 }
-export const north = () => marker?.connection?.providerID === "cohere-north"
 export const free = () => marker?.connection?.providerID === "opencode" && marker.connection.allowFreeModels === true
 function setFree() {
   if (free()) delete process.env.OPENCODE_DISABLE_FREE_MODELS

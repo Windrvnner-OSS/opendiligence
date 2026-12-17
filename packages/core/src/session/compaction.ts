@@ -473,9 +473,7 @@ export const layer = Layer.effect(
         !Equal.equals(session.model, context.session.model)
       )
         return
-      const messages = yield* context.model.ref.providerID === "cohere-north"
-        ? SessionHistory.load(db, session.id, context.model)
-        : store.context(session.id)
+      const messages = yield* store.context(session.id)
       const current = { ...context, session, messages }
       if ((yield* idleAnchor(current)) !== window.id) return
       yield* startSummary(current, window, true)

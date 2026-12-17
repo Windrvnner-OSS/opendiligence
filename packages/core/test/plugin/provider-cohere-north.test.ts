@@ -1,13 +1,21 @@
-import { Global } from "@opencode/util/global"
 import { ModelRetry } from "@opencode/core/model-retry"
-import { Database } from "@opencode/core/database/database"
-import { Session } from "@opencode/schema/session"
-import { NorthConversation } from "@opencode/core/diligence/north-conversation"
+import { NorthTools } from "@opencode/core/plugin/provider/cohere-north-tools"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
 import { it, testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { PluginTestLayer } from "./fixture"
-import { AI, ai, type LLMRequestInput, Message, tool } from "@opencode/ai/effect"
+import { AI, ai, type LLMRequestInput, Message, tool, ToolDefinition } from "@opencode/ai/effect"
+import { Agent } from "@opencode/schema/agent"
+import { Money } from "@opencode/schema/money"
+import { Session } from "@opencode/schema/session"
+import { Location } from "@opencode/core/location"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Project } from "@opencode/core/project"
+import { AbsolutePath } from "@opencode/core/schema"
+import { SessionHookMessage } from "@opencode/core/session/hook-message"
+import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { SessionModelTransport } from "@opencode/core/session/model-transport"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -20,7 +28,7 @@ import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { normalizeNorthURL } from "@opencode/core/plugin/provider/cohere-north-url"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 
 test("Connect includes Cohere North", () => {
@@ -205,61 +213,51 @@ const double = tool({
   execute: ({ value }) => Effect.succeed(String(value * 2)),
 })
 
-const sessionTest = testEffect(Database.layer().pipe(Layer.provide(Global.layerWith({}))))
-const primary = (db: Database.Interface["db"]) => ({
-  db,
-  sessionID: Session.ID.create(),
-  account: "test",
-  allowed: new Set(["double"]),
-})
 const prompt = (id: string) => Message.make({ id, role: "user", content: "calculate" })
+const question = { role: "user", content: "calculate" }
+// No request refers to another. North retains each one as its own hidden conversation.
+const standalone = (body: unknown) => {
+  expect(body).toMatchObject({ stream: false, visibility: "hidden" })
+  for (const key of ["conversation", "conversation_id", "stateless"]) expect(body).not.toHaveProperty(key)
+  return Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(body).messages
+}
 
-sessionTest.effect(
+it.effect(
   "round trips multiple calls through local tool execution by tool_call_id, never database or conversation IDs",
   () =>
     Effect.gen(function* () {
       const model = yield* language()
       const log = recording(
         Response.json({
-          conversation_id: "unused",
+          conversation_id: "first-reply",
           finish_reason: "TOOL_CALL",
           messages: [{ tool_calls: calls.map((c, i) => ({ ...c, id: "database-" + i })) }],
         }),
         Response.json(answer),
       )
-      const database = yield* Database.Service
       const result = yield* ai
         .collect(ai.loop({ model, messages: [prompt("first")], tools: [double] }))
-        .pipe(
-          Effect.provide(AI.layer),
-          Effect.provide(log.http),
-          Effect.provideService(NorthConversation.Current, primary(database.db)),
-        )
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       expect(Message.text(result.message)).toBe("hello")
       expect(log.sent.map((r) => r.url)).toEqual([
         "https://north.example/deployment/api/v1/chat",
         "https://north.example/deployment/api/v1/chat",
       ])
+      // The continuation is the whole exchange so far: the question, both calls, then both results.
       const body = yield* Effect.promise(() => log.sent[1].json())
       expect(body).toEqual({
         model: "command-r-plus",
         stream: false,
-        conversation: { id: "unused" },
-        tools: [
-          {
-            type: "function",
-            function: {
-              name: "double",
-              description: "Double a number.",
-              parameters: expect.objectContaining({ type: "object" }),
-            },
-          },
-        ],
+        visibility: "hidden",
+        tools: [local],
         messages: [
+          question,
+          { role: "assistant", tool_calls: calls },
           { role: "tool", tool_call_id: "call-a", content: "8" },
           { role: "tool", tool_call_id: "call-b", content: "18" },
         ],
       })
+      expect(JSON.stringify(body)).not.toMatch(/database-|first-reply/)
     }),
 )
 
@@ -511,59 +509,64 @@ it.effect("does not dispatch blocked, rejected, eliciting or already resolved ca
   }),
 )
 
-sessionTest.effect(
-  "mixed results in either order bind before execution, submit only local output once and reject reuse",
-  () =>
-    Effect.gen(function* () {
-      const model = yield* language()
-      const database = yield* Database.Service
-      for (const reverse of [false, true]) {
-        const session = primary(database.db)
-        const conversation_id = reverse ? "other" : "first"
-        const messages = [{ tool_calls: [remote, { ...calls[0], state: "approved" }] }, returned]
-        const log = recording(
-          Response.json({
-            conversation_id,
-            finish_reason: "TOOL_CALL",
-            messages: reverse ? messages.reverse() : messages,
+it.effect("mixed results in either order run only the local call, once, and a reused call ID is refused", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const reverse of [false, true]) {
+      const messages = [{ tool_calls: [remote, { ...calls[0], state: "approved" }] }, returned]
+      const log = recording(
+        Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: reverse ? messages.reverse() : messages }),
+        Response.json(answer),
+        Response.json({ ...answer, messages: [{ tool_calls: [calls[0]] }] }),
+      )
+      let executions = 0
+      const counted = tool({
+        name: "double",
+        description: "Double a number.",
+        input: Schema.Struct({ value: Schema.Number }),
+        output: Schema.String,
+        execute: ({ value }) =>
+          Effect.sync(() => {
+            executions++
+            return String(2 * value)
           }),
-          Response.json({ ...answer, conversation_id }),
-          Response.json({ ...answer, conversation_id, messages: [{ tool_calls: [calls[0]] }] }),
-        )
-        let executions = 0
-        const counted = tool({
-          name: "double",
-          description: "Double a number.",
-          input: Schema.Struct({ value: Schema.Number }),
-          output: Schema.String,
-          execute: ({ value }) =>
-            Effect.sync(() => {
-              executions++
-              return String(2 * value)
-            }),
-        })
-        const run = (id: string) =>
-          ai
-            .collect(ai.loop({ model, messages: [prompt(id)], tools: [counted, lookup], native: approved }))
-            .pipe(
-              Effect.provide(AI.layer),
-              Effect.provide(log.http),
-              Effect.provideService(NorthConversation.Current, session),
-            )
-        const response = yield* run("one")
-        expect(Message.text(response.message)).toBe("hello")
-        expect(yield* Effect.promise(() => log.sent[1].json())).toEqual({
-          conversation: { id: conversation_id },
-          stream: false,
-          model: "command-r-plus",
-          tools: [local, hosted],
-          messages: [{ role: "tool", tool_call_id: "call-a", content: "8" }],
-        })
-        yield* run("two").pipe(Effect.flip)
-        expect(executions).toBe(1)
-        expect(log.sent).toHaveLength(3)
-      }
-    }),
+      })
+      const run = (messages: Message.Input[]) =>
+        ai
+          .collect(ai.loop({ model, messages, tools: [counted, lookup], native: approved }))
+          .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const response = yield* run([prompt("one")])
+      expect(Message.text(response.message)).toBe("hello")
+      const settled = [
+        question,
+        { role: "assistant", tool_calls: [calls[0]] },
+        { role: "tool", tool_call_id: "call-a", content: "8" },
+      ]
+      expect(yield* Effect.promise(() => log.sent[1].json())).toEqual({
+        stream: false,
+        visibility: "hidden",
+        model: "command-r-plus",
+        tools: [local, hosted],
+        messages: settled,
+      })
+      // The settled call returns as history. North cannot ask for that ID again, and history runs nothing.
+      const failure = yield* run([
+        prompt("one"),
+        Message.assistant({ type: "tool-call", id: "call-a", name: "double", input: { value: 4 } }),
+        Message.tool({ id: "call-a", name: "double", result: "8" }),
+        response.message,
+        prompt("two"),
+      ]).pipe(Effect.flip)
+      expect(failure.message).toContain("Duplicate North tool call ID")
+      expect(executions).toBe(1)
+      expect(log.sent).toHaveLength(3)
+      expect(standalone(yield* Effect.promise(() => log.sent[2].json()))).toEqual([
+        ...settled,
+        { role: "assistant", content: "hello" },
+        question,
+      ])
+    }
+  }),
 )
 
 it.effect("rejects colliding, ambiguous and unavailable selections before sending", () =>
@@ -616,13 +619,32 @@ it.effect(
     }),
 )
 
-for (const [kind, messages, first, finish_reason = "COMPLETE"] of [
-  ["document", documentOnly, false],
-  ["document", documentOnly, true],
-  ["document", documentOnly, false, "STOP_SEQUENCE"],
-  ["null", [{ content: null }], false],
-  ["empty", [{ content: "" }], false],
-  ["image", [{ content: [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }] }], false],
+it.effect("history that gives one call two results is refused before anything is sent", () =>
+  Effect.gen(function* () {
+    const log = recording()
+    const repeated = yield* ai
+      .generate({
+        model: yield* language(),
+        messages: [
+          Message.user("one"),
+          Message.assistant({ type: "tool-call", id: "call-a", name: "double", input: { value: 4 } }),
+          Message.tool({ id: "call-a", name: "double", result: "8" }),
+          Message.tool({ id: "call-a", name: "double", result: "9" }),
+        ],
+        tools: [double],
+      })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+    expect(repeated.message).toContain("Invalid or duplicate North tool result")
+    expect(log.sent).toHaveLength(0)
+  }),
+)
+
+for (const [kind, messages, finish_reason = "COMPLETE"] of [
+  ["document", documentOnly],
+  ["document", documentOnly, "STOP_SEQUENCE"],
+  ["null", [{ content: null }]],
+  ["empty", [{ content: "" }]],
+  ["image", [{ content: [{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }] }]],
   [
     "artifact",
     [
@@ -635,53 +657,36 @@ for (const [kind, messages, first, finish_reason = "COMPLETE"] of [
         ],
       },
     ],
-    false,
   ],
-  ["thinking", [{ content: [{ type: "thinking", thinking: "undisclosed" }] }], false],
+  ["thinking", [{ content: [{ type: "thinking", thinking: "undisclosed" }] }]],
 ] as const) {
-  sessionTest.effect(
-    `${kind}-only ${finish_reason} on a ${first ? "new" : "bound"} North chat permits a follow-up`,
-    () =>
-      Effect.gen(function* () {
-        const model = yield* language()
-        const database = yield* Database.Service
-        const session = primary(database.db)
-        const conversation_id = first ? "new" : "bound"
-        const reply = { ...answer, conversation_id }
-        const log = recording(
-          ...(first ? [] : [Response.json(reply)]),
-          Response.json({ ...reply, messages, finish_reason }),
-          Response.json(reply),
-        )
-        const run = (...ids: string[]) =>
-          ai
-            .generate({
-              model,
-              messages: ids.map((id) => Message.make({ id, role: "user", content: id })),
-              tools: [double],
-              stop: finish_reason === "STOP_SEQUENCE" ? ["delimiter"] : undefined,
-            })
-            .pipe(
-              Effect.provide(AI.layer),
-              Effect.provide(log.http),
-              Effect.provideService(NorthConversation.Current, session),
-            )
-        const history = first ? [] : ["opening"]
-        if (!first) yield* run(...history)
-        const completed = yield* run(...history, kind).pipe(Effect.result)
-        const follow = yield* run(...history, kind, "follow-up")
-        expect(log.sent).toHaveLength(first ? 2 : 3)
-        expect(yield* Effect.promise(() => log.sent.at(-1)!.json())).toMatchObject({
-          conversation: { id: conversation_id },
-          messages: [{ role: "user", content: "follow-up" }],
-        })
-        expect(Message.text(follow.message)).toBe("hello")
-        const notice = yield* Effect.fromResult(completed)
-        expect(Message.text(notice.message)).toMatch(kind === "document" ? /document.*display/i : /display/i)
-        expect(Message.text(notice.message)).not.toMatch(/undisclosed|example\.invalid/)
-        expect(Message.toolCalls(notice.message)).toEqual([])
-        expect(notice.finish.reason).toBe("stop")
-      }),
+  it.effect(`${kind}-only ${finish_reason} becomes a notice that a follow-up carries as history`, () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      const log = recording(Response.json({ ...answer, messages, finish_reason }), Response.json(answer))
+      const run = (messages: Message.Input[]) =>
+        ai
+          .generate({
+            model,
+            messages,
+            tools: [double],
+            stop: finish_reason === "STOP_SEQUENCE" ? ["delimiter"] : undefined,
+          })
+          .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const notice = yield* run([Message.user(kind)])
+      expect(Message.text(notice.message)).toMatch(kind === "document" ? /document.*display/i : /display/i)
+      expect(Message.text(notice.message)).not.toMatch(/undisclosed|example\.invalid/)
+      expect(Message.toolCalls(notice.message)).toEqual([])
+      expect(notice.finish.reason).toBe("stop")
+      const follow = yield* run([Message.user(kind), notice.message, Message.user("follow-up")])
+      expect(Message.text(follow.message)).toBe("hello")
+      const body = yield* Effect.promise(() => log.sent[1].json())
+      expect(standalone(body)).toEqual([
+        { role: "user", content: kind },
+        { role: "assistant", content: Message.text(notice.message) },
+        { role: "user", content: "follow-up" },
+      ])
+    }),
   )
 }
 
@@ -693,85 +698,73 @@ for (const [name, response, message] of [
   ],
   ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, /TIMEOUT/],
   ["lost response", new Error("connection lost"), /delivery is uncertain/i],
+  ["bad gateway", new Response(null, { status: 502 }), /delivery is uncertain/i],
+  ["gateway timeout", new Response(null, { status: 504 }), /delivery is uncertain/i],
 ] as const) {
-  sessionTest.effect(`North ${name} is surfaced without tool execution, retry or replay`, () =>
+  it.effect(`North ${name} fails that request without tool execution or retry and blocks nothing after it`, () =>
     Effect.gen(function* () {
       const model = yield* language()
-      const database = yield* Database.Service
-      const session = primary(database.db)
       const log = recording(
+        response instanceof Error || response instanceof Response
+          ? response
+          : Response.json({ ...answer, ...response }),
         Response.json(answer),
-        response instanceof Error ? response : Response.json({ ...answer, ...response }),
       )
       let executions = 0
       const counted = { ...double, execute: () => Effect.sync(() => String(++executions)) }
       const run = (...ids: string[]) =>
         ai
           .collect(ai.loop({ model, messages: ids.map(prompt), tools: [counted] }))
-          .pipe(
-            Effect.provide(AI.layer),
-            Effect.provide(log.http),
-            Effect.provideService(NorthConversation.Current, session),
-          )
-      yield* run("msg_one")
-      const failure = yield* run("msg_one", "two").pipe(Effect.flip)
+          .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const failure = yield* run("one").pipe(Effect.flip)
       expect(failure.message).toMatch(message)
       expect(failure.isRetryable).toBeFalse()
-      // A subsequent suspended execution must not unlock a known invalid reply.
-      if (name !== "lost response") {
-        const recover = yield* NorthConversation.abandoned(database.db, session.sessionID)
-        if (recover) yield* recover
-        yield* NorthConversation.inbox(database.db, session.sessionID, "three", "submitted")
-      }
-      const blocked = yield* run("msg_one", "two", "three").pipe(Effect.flip)
-      expect(blocked.message).toContain(name === "lost response" ? "Submit a new question" : "delivery is uncertain")
       expect(executions).toBe(0)
+      expect(log.sent).toHaveLength(1)
+      // The adapter keeps no record of the failure. The next request is whatever Core prepares.
+      yield* run("one", "two")
       expect(log.sent).toHaveLength(2)
+      const body = yield* Effect.promise(() => log.sent[1].json())
+      expect(standalone(body)).toEqual([question, question])
     }),
   )
 }
 
-sessionTest.effect("a missing, changed or reused thread and ambiguous delivery cannot trigger a replay", () =>
+it.effect("each reply must carry a conversation ID, which is never compared, stored or sent", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const database = yield* Database.Service
-    for (const [index, bad] of [
-      Response.json({ ...answer, conversation_id: "" }),
-      Response.json(answer),
-      new Error("timeout"),
-      Response.json({ ...answer, messages: documentOnly }),
-    ].entries()) {
-      const session = primary(database.db)
-      const conversation_id = "unique-" + index
-      const log = recording(Response.json({ ...answer, conversation_id }), bad)
-      const run = (id: string) =>
-        ai
-          .generate({ model, messages: [prompt(id)] })
-          .pipe(
-            Effect.provide(AI.layer),
-            Effect.provide(log.http),
-            Effect.provideService(NorthConversation.Current, session),
-          )
-      yield* run("one")
-      const failure = yield* run("two").pipe(Effect.flip)
+    for (const conversation_id of ["", " padded ", undefined]) {
+      const log = recording(Response.json({ ...answer, conversation_id }))
+      const failure = yield* ai
+        .generate({ model, messages: [prompt("one")] })
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(failure.message).toContain("Invalid North Chat response")
       expect(failure.isRetryable).toBeFalse()
-      yield* run("two").pipe(Effect.flip)
-      expect(log.sent).toHaveLength(2)
     }
-    const log = recording(Response.json(answer), Response.json(answer))
-    const run = ai
-      .generate({ model, messages: [prompt("one")] })
-      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
-    yield* run.pipe(Effect.provideService(NorthConversation.Current, primary(database.db)))
-    yield* run.pipe(Effect.provideService(NorthConversation.Current, primary(database.db)), Effect.flip)
-    expect(log.sent).toHaveLength(2)
+    // A changed ID, and one that another chat already received, are both unremarkable.
+    const log = recording(
+      ...["north-id-1", "north-id-2", "north-id-1"].map((conversation_id) =>
+        Response.json({ ...answer, conversation_id }),
+      ),
+    )
+    for (const messages of [
+      [prompt("one")],
+      [prompt("one"), Message.assistant("hello"), prompt("two")],
+      [prompt("another chat")],
+    ])
+      yield* ai.generate({ model, messages }).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(log.sent).toHaveLength(3)
+    for (const request of log.sent) {
+      const text = yield* Effect.promise(() => request.text())
+      standalone(JSON.parse(text))
+      expect(text).not.toContain("north-id-")
+    }
   }),
 )
 
-sessionTest.effect("only documented retryable rejections release the same input for automatic retry", () =>
+it.effect("only documented retryable rejections are retried, and a retry repeats the same request", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const database = yield* Database.Service
     for (const [status, retryable] of [
       [401, false],
       [403, false],
@@ -783,108 +776,148 @@ sessionTest.effect("only documented retryable rejections release the same input 
       [503, true],
       [503, false],
     ] as const) {
-      const session = primary(database.db)
       const policy = yield* ModelRetry.policy
       const log = recording(
         Response.json({ is_retryable: retryable, details: { retry_after_seconds: 5 } }, { status }),
-        Response.json({ ...answer, conversation_id: session.sessionID }),
+        Response.json(answer),
       )
-      const run = (retry = false) =>
-        ai
-          .generate({ model, messages: [prompt("first")] })
-          .pipe(
-            Effect.provide(AI.layer),
-            Effect.provide(log.http),
-            Effect.provideService(NorthConversation.Current, { ...session, retry }),
-          )
-      const cause = yield* run().pipe(Effect.flip)
+      const run = ai
+        .generate({ model, messages: [prompt("first")], tools: [double] })
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const cause = yield* run.pipe(Effect.flip)
       expect(cause.status).toBe(status)
       const decision = yield* policy({ cause, retry: cause.isRetryable })
       if (decision?.retry) {
         expect(decision.delay).toBeGreaterThanOrEqual(5000)
-        yield* run(true)
+        yield* run
       }
       expect(log.sent).toHaveLength(retryable ? 2 : 1)
+      const bodies = yield* Effect.promise(() => Promise.all(log.sent.map((request) => request.json())))
+      for (const body of bodies) expect(body).toEqual(bodies[0])
     }
   }),
 )
 
 for (const status of [422, 429]) {
-  sessionTest.effect(
-    `HTTP ${status} does not silently replay a failed question or change the thread on the next prompt`,
-    () =>
-      Effect.gen(function* () {
-        const model = yield* language()
-        const database = yield* Database.Service
-        const session = primary(database.db)
-        const log = recording(
-          Response.json(answer),
-          Response.json(
-            { is_retryable: status === 429, message: "private detail", request_id: "private id" },
-            { status },
-          ),
-          Response.json(answer),
-        )
-        const run = (...ids: string[]) =>
-          ai
-            .generate({ model, messages: ids.map(prompt) })
-            .pipe(
-              Effect.provide(AI.layer),
-              Effect.provide(log.http),
-              Effect.provideService(NorthConversation.Current, session),
-            )
-        yield* run("one")
-        const failure = yield* run("one", "two").pipe(Effect.flip)
-        if (status === 422) {
-          expect(failure.status).toBe(422)
-          expect(failure.isRetryable).toBeFalse()
-          expect(failure.message).toMatch(/422.*selected model.*request format/i)
-          expect(JSON.stringify(failure)).not.toContain("private")
-        }
-        expect(log.sent).toHaveLength(2)
-        yield* run("one", "two", "three")
-        expect(log.sent).toHaveLength(3)
-        expect(yield* Effect.promise(() => log.sent[2].json())).toMatchObject({
-          conversation: { id: "unused" },
-          messages: [{ role: "user", content: "calculate" }],
-        })
-      }),
+  it.effect(`HTTP ${status} reveals no private detail and the next request is whatever Core prepares`, () =>
+    Effect.gen(function* () {
+      const model = yield* language()
+      const log = recording(
+        Response.json(
+          { is_retryable: status === 429, message: "private detail", request_id: "private id" },
+          { status },
+        ),
+        Response.json(answer),
+      )
+      const run = (...texts: string[]) =>
+        ai
+          .generate({ model, messages: texts.map((text) => Message.user(text)) })
+          .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const failure = yield* run("one", "two").pipe(Effect.flip)
+      expect(failure.status).toBe(status)
+      expect(failure.isRetryable).toBe(status === 429)
+      if (status === 422) expect(failure.message).toMatch(/422.*selected model.*request format/i)
+      expect(JSON.stringify(failure)).not.toContain("private")
+      yield* run("one", "two", "three")
+      expect(log.sent).toHaveLength(2)
+      const body = yield* Effect.promise(() => log.sent[1].json())
+      expect(standalone(body)).toEqual(["one", "two", "three"].map((content) => ({ role: "user", content })))
+    }),
   )
 }
-sessionTest.effect("history cannot grant local or hosted access after withdrawal", () =>
+
+it.effect("history cannot grant local or hosted access after withdrawal", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const database = yield* Database.Service
-    const session = { ...primary(database.db), allowed: new Set<string>() }
-    const log = recording(Response.json(answer))
+    // AI folds a tool definition found in history into the adapter's tool list.
     const history = Message.tools({ add: [lookup, { name: "read", inputSchema: {}, description: "withdrawn" }] })
-    yield* ai
-      .generate({ model, messages: [history, prompt("test")] })
-      .pipe(
-        Effect.provide(AI.layer),
-        Effect.provide(log.http),
-        Effect.provideService(NorthConversation.Current, session),
-      )
-    expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [] })
+    for (const [allowed, tools, expected] of [
+      [new Set<string>(), [], []],
+      [new Set(["double"]), [double], [local]],
+    ] as const) {
+      const log = recording(Response.json(answer))
+      yield* ai
+        .generate({ model, messages: [history, prompt("test")], tools })
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.provideService(NorthTools.Allowed, allowed))
+      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: expected })
+    }
   }),
 )
 
-sessionTest.effect("a partial tool batch cannot be submitted as settled after interruption", () =>
+testEffect(PluginTestLayer).effect(
+  "Core names the tools a North request may offer, so a definition a hook puts into history is not advertised",
+  () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      // Only a message hook can place a tool definition in history. AI then folds it into the adapter's tool list.
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages.unshift(
+            SessionHookMessage.toHook(
+              Message.make(Message.tools({ add: [{ name: "read", inputSchema: {}, description: "withdrawn" }] })),
+            ),
+          )
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session: Session.Info.make({
+          id: Session.ID.make("ses_north_tools"),
+          projectID: Project.ID.global,
+          cost: Money.USD.zero,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+          location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+        }),
+        agent: Agent.ID.make("build"),
+        model: SessionRunnerModel.resolved(yield* language(), {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          cost: [],
+          limit: { context: 16_000, output: 4_000 },
+        }),
+        system: [],
+        messages: [Message.user("hi")],
+        tools: {
+          definitions: [
+            new ToolDefinition({ name: "double", description: "Double a number.", inputSchema: { type: "object" } }),
+          ],
+          execute: () => Effect.die("unused tool execution"),
+        },
+      })
+      // The injected definition did reach the request, so only the named tools keep it from North.
+      expect(
+        prepared.request.messages.some(
+          (message) => message.role === "system" && message.tools?.add.some((entry) => entry.name === "read"),
+        ),
+      ).toBe(true)
+      const log = recording(Response.json(answer))
+      yield* ai.generate(prepared.request).pipe(
+        // The plugin layer already holds an AI layer bound to the default client, so build this one apart from it.
+        Effect.provide(AI.layer.pipe(Layer.provide(log.http)), { local: true }),
+        Effect.provideContext(prepared.context ?? Context.empty()),
+      )
+      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [local] })
+    }).pipe(
+      Effect.provideService(
+        SessionModelTransport.Service,
+        SessionModelTransport.Service.of({
+          context: () => Context.empty(),
+          close: () => Effect.void,
+          closeAll: Effect.void,
+        }),
+      ),
+    ),
+)
+
+it.effect("a partial tool batch cannot be submitted as settled after interruption", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const session = primary((yield* Database.Service).db)
     const log = recording(
       Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: calls }] }),
       Response.json(answer),
     )
     const run = (messages: Message.Input[]) =>
-      ai
-        .generate({ model, messages, tools: [double] })
-        .pipe(
-          Effect.provide(AI.layer),
-          Effect.provide(log.http),
-          Effect.provideService(NorthConversation.Current, session),
-        )
+      ai.generate({ model, messages, tools: [double] }).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
     const first = yield* run([prompt("one")])
     const result = Message.tool({ id: "call-a", name: "double", result: "8" })
     const aborted = Message.tool({
@@ -907,36 +940,6 @@ sessionTest.effect("a partial tool batch cannot be submitted as settled after in
     })
     yield* run([first.message, result, declined, prompt("three")])
     expect(log.sent).toHaveLength(2)
-  }),
-)
-
-sessionTest.effect("overlapping attempts cannot create a second thread or replay after cancellation", () =>
-  Effect.gen(function* () {
-    const model = yield* language()
-    const database = yield* Database.Service
-    const session = primary(database.db)
-    const started = yield* Deferred.make<void>()
-    let attempts = 0
-    const client = HttpClient.make(() =>
-      Effect.gen(function* () {
-        attempts++
-        yield* Deferred.succeed(started, undefined)
-        return yield* Effect.never
-      }),
-    )
-    const run = ai
-      .generate({ model, messages: [prompt("first")] })
-      .pipe(
-        Effect.provide(AI.layer),
-        Effect.provideService(HttpClient.HttpClient, client),
-        Effect.provideService(NorthConversation.Current, session),
-      )
-    const fiber = yield* run.pipe(Effect.forkChild)
-    yield* Deferred.await(started)
-    yield* run.pipe(Effect.flip)
-    yield* Fiber.interrupt(fiber)
-    yield* run.pipe(Effect.flip)
-    expect(attempts).toBe(1)
   }),
 )
 

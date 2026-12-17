@@ -21,11 +21,6 @@ const model = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.
 const build = Agent.defaultID
 
 describe("toLLMMessages", () => {
-  test("North can distinguish a stored instruction update from a new one", () => {
-    const update = SessionMessage.System.make({ id: id("update"), type: "system", text: "Changed", time: { created } })
-    expect(toLLMMessages([update], { ...model, providerID: Provider.ID.make("cohere-north") })[0].id).toBe(update.id)
-  })
-
   test("background user shells enter model context only through their completion notification", () => {
     const shell = SessionMessage.Shell.make({
       id: id("background-shell"),

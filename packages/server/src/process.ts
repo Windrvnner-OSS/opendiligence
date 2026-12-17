@@ -3,7 +3,6 @@ export * as ServerProcess from "./process"
 import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
 import { Bus } from "@opencode/core/bus"
-import { Installation } from "@opencode/core/diligence/installation"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
@@ -301,11 +300,9 @@ function unavailable(status: Status.State) {
  * graceful restarts and unclean deaths alike — no shutdown hook participates.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (context: Context.Context<SessionRestart.Service>) {
-  const restart = Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
+  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
     Effect.provideContext(context),
     withoutParentSpan,
+    Effect.forkScoped,
   )
-  // A new turn must not take and release an abandoned North claim before the sweep sees it.
-  if (Installation.north()) return yield* restart
-  yield* Effect.forkScoped(restart)
 })

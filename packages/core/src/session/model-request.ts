@@ -1,6 +1,5 @@
 export * as SessionModelRequest from "./model-request.js"
 
-import { NorthConversation } from "../diligence/north-conversation.js"
 import { Diligence } from "../diligence/scope.js"
 import { Database } from "../database/database.js"
 import {
@@ -41,6 +40,7 @@ import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { NorthTools } from "../plugin/provider/cohere-north-tools.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
@@ -95,7 +95,6 @@ export interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
-  readonly retry?: boolean
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
   readonly toolChoice?: LLMRequestInput["toolChoice"]
@@ -635,8 +634,6 @@ export const layer = Layer.effect(
             }
           : undefined
 
-      const context = transport.context(interceptor)
-      const north = model.ref.providerID === "cohere-north" && kind === "primary"
       return {
         event: system === shaped.system ? shaped : { ...shaped, system },
         request,
@@ -651,15 +648,12 @@ export const layer = Layer.effect(
               }
             : {}),
         },
-        context: north
-          ? Context.add(context, NorthConversation.Current, {
-              db: Option.getOrThrow(database).db,
-              sessionID: session.id,
-              account: model.credentialID ?? "",
-              allowed: new Set(hooked.keys()),
-              retry: input.retry,
-            })
-          : context,
+        // AI folds tool definitions found in message history into a custom API's tool list.
+        // Name this request's local tools so the North adapter can drop anything else.
+        context:
+          model.ref.providerID === "cohere-north"
+            ? Context.add(transport.context(interceptor), NorthTools.Allowed, new Set(hooked.keys()))
+            : transport.context(interceptor),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot
