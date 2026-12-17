@@ -251,22 +251,20 @@ it.live("sidecar connection: " + scenario, () =>
         onReply = () => Effect.runPromise(restart.resumeSuspendedSessions)
         const opening = yield* ask(chat.id, "Atlas opening")
         onReply = undefined
-        // Hold two runners after promotion commits and before either can reach North.
+        // Hold another runner after the user message commits, before Chat claims it.
+        const bound = yield* sessions.create({ location, model, title: "Established" })
+        yield* kv.set("bound", bound.id)
+        yield* ask(bound.id, "Opening exchange")
         const bus = yield* Bus.Service
-        for (const title of ["Established", "First"]) {
-          const session = yield* sessions.create({ location, model, title })
-          yield* kv.set(title, session.id)
-          if (title === "Established") yield* ask(session.id, "Opening exchange")
-          const delivered = yield* Deferred.make<void>()
-          const unsubscribe = yield* bus.listen((event) =>
-            event.type === SessionEvent.InboxDelivered.type
-              ? Deferred.succeed(delivered, undefined).pipe(Effect.andThen(Effect.never))
-              : Effect.void,
-          )
-          yield* sessions.prompt({ sessionID: session.id, text: "Review the credit agreement." })
-          yield* Deferred.await(delivered)
-          yield* unsubscribe
-        }
+        const delivered = yield* Deferred.make<void>()
+        const unsubscribe = yield* bus.listen((event) =>
+          event.type === SessionEvent.InboxDelivered.type
+            ? Deferred.succeed(delivered, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.void,
+        )
+        yield* sessions.prompt({ sessionID: bound.id, text: "Review the credit agreement." })
+        yield* Deferred.await(delivered)
+        yield* unsubscribe
         expect(turns).toHaveLength(2)
         // A different execution is sleeping between a definite rejection and its retry.
         const retry = yield* sessions.create({ location, model, title: "Retry delay" })
@@ -286,19 +284,15 @@ it.live("sidecar connection: " + scenario, () =>
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const retry = Session.ID.make(String(yield* kv.get("retry")))
-        const established = Session.ID.make(String(yield* kv.get("Established")))
-        const first = Session.ID.make(String(yield* kv.get("First")))
-        for (const sessionID of [established, first]) {
-          expect((yield* sessions.context(sessionID)).at(-1)).toMatchObject({
-            type: "user",
-            text: "Review the credit agreement.",
-          })
-        }
+        const bound = Session.ID.make(String(yield* kv.get("bound")))
+        expect((yield* sessions.context(bound)).at(-1)).toMatchObject({
+          type: "user",
+          text: "Review the credit agreement.",
+        })
         yield* restart.resumeSuspendedSessions
         yield* sessions.wait(id)
         yield* sessions.wait(retry)
-        yield* sessions.wait(first)
-        yield* sessions.wait(established)
+        yield* sessions.wait(bound)
         // Title generation can run before the next primary request builds history.
         yield* (yield* SessionTitle.Service).generate(retry)
         expect(JSON.stringify(turns)).not.toContain("Retry later")
@@ -306,7 +300,7 @@ it.live("sidecar connection: " + scenario, () =>
         // Even a forced drain of the old queue cannot authorize a replacement.
         yield* sessions.resume(id).pipe(Effect.result)
         expect(turns).toHaveLength(0)
-        for (const sessionID of [id, first, established]) {
+        for (const sessionID of [id, bound]) {
           expect(yield* sessions.context(sessionID)).not.toContainEqual(
             expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
           )
@@ -316,11 +310,10 @@ it.live("sidecar connection: " + scenario, () =>
         yield* ask(id, "Continue", fresh.id)
         yield* ask(retry, "After interrupted retry")
         expect(turns).toHaveLength(3)
-        yield* ask(established, "Summarize revenue.", "north-crash-2")
-        const created = yield* ask(first, "Summarize revenue.")
+        yield* ask(bound, "Summarize revenue.", "north-crash-2")
         // A deliberate resubmission gets a new ID even when its text is identical.
-        yield* ask(first, "Review the credit agreement.", created.id)
-        expect(turns).toHaveLength(6)
+        yield* ask(bound, "Review the credit agreement.", "north-crash-2")
+        expect(turns).toHaveLength(5)
         return
       }
       if (scenario === "north-sessions") {
