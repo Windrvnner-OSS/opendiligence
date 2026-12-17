@@ -555,7 +555,9 @@ it.live("sidecar connection: " + scenario, () =>
           steerNext(id, text)
           yield* sessions.prompt({ sessionID: id, text: "Read pair", resume: text === "Retry later" })
           if (text === "Retry later") {
-            yield* eventually(kv.get("north.session." + id), (v) => !!v && typeof v === "object" && "rejected" in v)
+            yield* eventually(sessions.messages({ sessionID: id }), (ms) =>
+              ms.some((m) => m.type === "assistant" && m.retry),
+            )
             expect(yield* sessions.interrupt(id, { resume: true })).toBeTrue()
             yield* sessions.wait(id)
           } else expect((yield* sessions.resume(id).pipe(Effect.result))._tag).toBe("Failure")
