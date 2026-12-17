@@ -713,12 +713,18 @@ for (const [name, response, message] of [
             Effect.provide(log.http),
             Effect.provideService(NorthConversation.Current, session),
           )
-      yield* run("one")
-      const failure = yield* run("one", "two").pipe(Effect.flip)
+      yield* run("msg_one")
+      const failure = yield* run("msg_one", "two").pipe(Effect.flip)
       expect(failure.message).toMatch(message)
       expect(failure.isRetryable).toBeFalse()
-      const blocked = yield* run("one", "two", "three").pipe(Effect.flip)
-      expect(blocked.message).toContain("delivery is uncertain")
+      // A subsequent suspended execution must not unlock a known invalid reply.
+      if (name !== "lost response") {
+        const recover = yield* NorthConversation.abandoned(database.db, session.sessionID)
+        if (recover) yield* recover
+        yield* NorthConversation.inbox(database.db, session.sessionID, "three", "submitted")
+      }
+      const blocked = yield* run("msg_one", "two", "three").pipe(Effect.flip)
+      expect(blocked.message).toContain(name === "lost response" ? "Submit a new question" : "delivery is uncertain")
       expect(executions).toBe(0)
       expect(log.sent).toHaveLength(2)
     }),
@@ -860,6 +866,47 @@ sessionTest.effect("history cannot grant local or hosted access after withdrawal
         Effect.provideService(NorthConversation.Current, session),
       )
     expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [] })
+  }),
+)
+
+sessionTest.effect("a partial tool batch cannot be submitted as settled after interruption", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const session = primary((yield* Database.Service).db)
+    const log = recording(
+      Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: calls }] }),
+      Response.json(answer),
+    )
+    const run = (messages: Message.Input[]) =>
+      ai
+        .generate({ model, messages, tools: [double] })
+        .pipe(
+          Effect.provide(AI.layer),
+          Effect.provide(log.http),
+          Effect.provideService(NorthConversation.Current, session),
+        )
+    const first = yield* run([prompt("one")])
+    const result = Message.tool({ id: "call-a", name: "double", result: "8" })
+    const aborted = Message.tool({
+      id: "call-b",
+      name: "double",
+      resultType: "error",
+      result: { error: { type: "aborted", message: "Tool execution interrupted" } },
+    })
+    for (const results of [[result], [result, aborted]]) {
+      const failure = yield* run([first.message, ...results, prompt("two")]).pipe(Effect.flip)
+      expect(failure.message).toContain("unresolved")
+    }
+    expect(log.sent).toHaveLength(1)
+    // Core also uses 'aborted' for a known decline. That is a settled error.
+    const declined = Message.tool({
+      id: "call-b",
+      name: "double",
+      resultType: "error",
+      result: { error: { type: "aborted", message: "The user declined this tool call" } },
+    })
+    yield* run([first.message, result, declined, prompt("three")])
+    expect(log.sent).toHaveLength(2)
   }),
 )
 

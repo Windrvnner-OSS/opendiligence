@@ -1,6 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { Diligence } from "../diligence/scope.js"
+import { NorthConversation } from "../diligence/north-conversation.js"
 import { isDeepStrictEqual } from "node:util"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
@@ -146,7 +147,11 @@ export const layer = Layer.effect(
       )
       const session = yield* store.get(sessionID)
       if (!session) return
-      const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
+      const skipped =
+        session.model?.providerID === "cohere-north"
+          ? (yield* NorthConversation.exclusions(db, session.id))?.skipped
+          : undefined
+      const firstUser = yield* SessionHistory.firstUserMessage(db, session.id, skipped)
       if (!firstUser) return
       const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
       const text = currentTitle
@@ -155,6 +160,7 @@ export const layer = Layer.effect(
               const original = `Original request:\n${TextBoundary.head(firstUser.text, MAX_FIRST_MESSAGE_LENGTH)}`
               const recent = messages
                 .flatMap((message) => {
+                  if (skipped?.includes(message.id)) return []
                   if (message.type === "user" && message.id !== firstUser.id) return [`User: ${message.text.trim()}`]
                   if (message.type !== "assistant") return []
                   const text = message.content

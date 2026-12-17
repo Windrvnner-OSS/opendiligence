@@ -9,8 +9,8 @@ import {
   Provider,
   StreamEvent,
 } from "@opencode/ai/effect"
-import { Effect, Option, Schema, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Cause, Effect, Exit, Option, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { NorthConversation } from "../../diligence/north-conversation.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
@@ -95,6 +95,19 @@ const decodeFailure = Schema.decodeUnknownOption(
 
 const invalid = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 const failed = (message: string) => new AIError({ reason: new AIError.InvalidOutput({ message }) })
+// OpenCode normalizes missing results to an error placeholder before calling the provider.
+const unresolved = Schema.is(
+  Schema.Union([
+    Schema.Literal("Tool result missing"),
+    Schema.Struct({
+      error: Schema.Struct({
+        type: Schema.Literal("aborted"),
+        // User declines are settled errors. Only an interrupted execution is uncertain.
+        message: Schema.String.check(Schema.isStartingWith("Tool execution interrupted")),
+      }),
+    }),
+  ]),
+)
 
 const inlineImage = (media: Media.Asset) => {
   const image = media.kind === "image" && media.inline()
@@ -120,6 +133,8 @@ const history = Effect.fnUntraced(function* (
     if (message.role === "tool") {
       for (const part of message.content) {
         if (part.providerExecuted || (previous && !pending.has(part.id))) continue
+        if (part.running || (part.result.type === "error" && unresolved(part.result.value)))
+          return yield* invalid("A North tool action is unresolved. Check its outcome before continuing.")
         if (sent.has(part.id) || (previous && part.name !== pending.get(part.id)))
           return yield* invalid("Invalid or duplicate North tool result.")
         sent.add(part.id)
@@ -177,6 +192,7 @@ const history = Effect.fnUntraced(function* (
       content: content.length === 1 && content[0].type === "text" ? content[0].text : content,
     })
   }
+  if (previous && pending.size !== sent.size) return yield* invalid("A North tool result is missing.")
   if ((previous && messages.length === instructions) || (!previous && skipped?.size && !attempted.length))
     return yield* invalid("No new input for this North conversation.")
   return { messages, inputs: [...inputs], sent, attempted }
@@ -219,7 +235,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   const previous = thread?.previous
   const input = yield* history(request, previous, thread?.skipped)
   if (thread?.stopped && !input.attempted.some((id) => thread.stopped?.includes(id)))
-    return yield* invalid("Submit a new question to continue after Stop.")
+    return yield* invalid("Submit a new question to continue after an interruption.")
   const body = {
     stream: false,
     ...(previous?.id ? { conversation: { id: previous.id } } : { visibility: "hidden" }),
@@ -234,8 +250,16 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     seed: request.seed,
     stop_sequences: request.stop,
   }
-  const attempt = thread && (yield* thread.start(input.attempted))
-  const interrupted = Effect.onInterrupt(() => attempt?.interrupt ?? Effect.void)
+  const lost = failed("North Chat delivery is uncertain. Submit a new question to continue.")
+  const attempt =
+    thread &&
+    (yield* Effect.acquireRelease(thread.start(input.attempted), (claim, exit) => {
+      if (Exit.isSuccess(exit)) return Effect.void
+      const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+      if (error === lost || Cause.hasInterruptsOnly(exit.cause)) return claim.interrupt
+      if (error instanceof AIError && error.status && error.status >= 400) return claim.rejected(error.isRetryable)
+      return claim.block
+    }))
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(context.apiKey),
     HttpClientRequest.bodyJsonUnsafe(body),
@@ -244,8 +268,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     Effect.mapError((error) => {
       const status = error.response?.status
       const cause = error.reason.cause
-      if (!status || !(cause instanceof AIError))
-        return failed("North Chat delivery is uncertain. The request may have reached North.")
+      if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout")) return lost
+      if (!status || !(cause instanceof AIError)) return failed("North Chat delivery is uncertain.")
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
@@ -280,16 +304,13 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
         return new AIError({ reason: new AIError.Provider({ http, message, retryAfterMs, problem: "internal" }) })
       return new AIError({ reason: new AIError.InvalidRequest({ http, message }) })
     }),
-    Effect.tapError((error) => {
-      if (!attempt || !error.status || error.status < 400) return Effect.void
-      return attempt.rejected(error.isRetryable)
-    }),
-    interrupted,
   )
   if (response.status !== 200) return yield* failed("North Chat returned an unexpected status.")
-  const reply = yield* HttpClientResponse.schemaBodyJson(Reply)(response).pipe(
+  // A broken response stream is a transport loss. A delivered but invalid
+  // document, embedded error or mismatched ID must still fail closed.
+  const bodyText = yield* response.text.pipe(Effect.mapError(() => lost))
+  const reply = yield* Schema.decodeEffect(Schema.fromJsonString(Reply))(bodyText).pipe(
     Effect.mapError(() => failed("Invalid North Chat response.")),
-    interrupted,
   )
   const raw = reply.finish_reason
   if (reply.error || reply.messages.some((m) => m.error)) return yield* failed("North Chat reported an error.")
@@ -359,7 +380,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     // An undisplayable completion still acknowledges the input. Use the normal checked save below.
     const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
     const empty = reply.messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
-    if (!stopped || (!omitted && !empty) || (previous && previous.pending.length !== input.sent.size))
+    if (!stopped || (!omitted && !empty))
       return yield* failed("North returned no supported assistant answer or pending local call.")
     text(
       omitted
@@ -396,7 +417,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
 const language = Api.make({
   name: "cohere-north",
   kind: "language",
-  stream: (request, context) => Stream.unwrap(chat(request, context).pipe(Effect.map(Stream.fromIterable))),
+  stream: (request, context) =>
+    Stream.unwrap(chat(request, context).pipe(Effect.scoped, Effect.map(Stream.fromIterable))),
 })
 export const model: (id: string, settings: Readonly<Record<string, unknown>>) => LanguageModel = Provider.entrypoint(
   Provider.make({ id: "cohere-north", requireBaseURL: true, apis: { language } }),

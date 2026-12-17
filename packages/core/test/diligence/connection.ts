@@ -31,6 +31,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { organizationPolicy } from "../fixture/policy"
 import { tempLocationLayer } from "../fixture/location"
@@ -40,7 +41,7 @@ import { eventually } from "../lib/eventually"
 
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
-const stateful = scenario === "north-sessions" || scenario === "north-restored"
+const stateful = ["north-sessions", "north-restored", "north-crash", "north-recovered"].includes(scenario)
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
@@ -62,6 +63,7 @@ const it = testEffect(
       PluginSupervisor.node,
       Credential.node,
       Session.node,
+      SessionRestart.node,
       SessionTitle.node,
       Project.node,
       SessionRunnerModel.node,
@@ -191,7 +193,7 @@ it.live("sidecar connection: " + scenario, () =>
     if (stateful) {
       const projects = yield* Project.Service
       const atlas = yield* projects.resolve(location.directory)
-      if (scenario === "north-sessions") {
+      if (scenario === "north-sessions" || scenario === "north-crash") {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
       }
@@ -237,6 +239,40 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* sessions.inbox(sessionID)).toEqual([])
         return active.turn
       })
+      if (scenario === "north-crash") {
+        const restart = yield* SessionRestart.Service
+        const chat = yield* sessions.create({ location, model, title: "Atlas" })
+        yield* kv.set("atlas", chat.id)
+        // A startup sweep racing a live request must leave the owner alone.
+        onReply = () => Effect.runPromise(restart.resumeSuspendedSessions)
+        const opening = yield* ask(chat.id, "Atlas opening")
+        // Exit inside the transport with the real claim committed and no interruption cleanup.
+        onReply = async () => {
+          await Effect.runPromise(
+            sessions.prompt({ sessionID: chat.id, text: "Queued before exit", delivery: "queue", resume: false }),
+          )
+          process.exit(78)
+        }
+        yield* ask(chat.id, "Unanswered", opening.id)
+      }
+      if (scenario === "north-recovered") {
+        const restart = yield* SessionRestart.Service
+        const id = Session.ID.make(String(yield* kv.get("atlas")))
+        yield* restart.resumeSuspendedSessions
+        yield* sessions.wait(id)
+        expect(yield* sessions.inbox(id)).toHaveLength(1)
+        // Even a forced drain of the old queue cannot authorize a replacement.
+        yield* sessions.resume(id).pipe(Effect.result)
+        expect(turns).toHaveLength(0)
+        expect(yield* sessions.context(id)).not.toContainEqual(
+          expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
+        )
+        const fresh = yield* ask(id, "After crash", undefined, true)
+        expect(fresh.input.map((m) => m.content)).toEqual(["Atlas opening", "Answer north-crash-1", "After crash"])
+        yield* ask(id, "Continue", fresh.id)
+        expect(turns).toHaveLength(2)
+        return
+      }
       if (scenario === "north-sessions") {
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -272,6 +308,15 @@ it.live("sidecar connection: " + scenario, () =>
         const afterLoss = yield* sessions.fork({ sessionID: branch.id })
         const recoveredFork = yield* ask(afterLoss.id, "Independent question", undefined, true)
         expect(recoveredFork.input.map((m) => m.content)).not.toContain("Lost reply")
+        const dropped = yield* sessions.create({ location, model, title: "Interrupted first answer" })
+        const beforeLoss = turns.length
+        yield* sessions.prompt({ sessionID: dropped.id, text: "Lost body", resume: false })
+        expect((yield* sessions.resume(dropped.id).pipe(Effect.result))._tag).toBe("Failure")
+        expect(turns).toHaveLength(beforeLoss + 1)
+        const edit = yield* ask(dropped.id, "Edited after loss")
+        yield* ask(dropped.id, "Next question", edit.id)
+        yield* (yield* SessionTitle.Service).generate(dropped.id)
+        expect(JSON.stringify(turns.at(-1)!.messages)).not.toContain("Lost body")
         const read = yield* ask(lead.id, "Read pair", original)
         expect(read.extra).toHaveLength(1)
         expect(messages(read.extra[0], original)).toEqual([
@@ -327,6 +372,7 @@ it.live("sidecar connection: " + scenario, () =>
           // Protect forks during an uncertain write without embedding the prior binding.
           expect(Object.keys((yield* kv.get("north.session." + sessionID))!).sort()).toEqual([
             "attempt",
+            "calls",
             "owner",
             "skipped",
           ])
@@ -412,6 +458,27 @@ it.live("sidecar connection: " + scenario, () =>
         expect(messages(turns[resumeAt + 1], scenario + "-" + (resumeAt + 1))).toEqual([
           { role: "user", content: "Already queued" },
         ])
+        // Lose the response to submitted tool results. Carry the two settled reads as history only.
+        const lostResults = yield* sessions.create({ location, model, title: "Lost tool continuation" })
+        const start = turns.length
+        onReply = async () => {
+          if (turns.at(-1)?.messages.at(-1)?.role === "tool") throw new Error("Connection reset")
+        }
+        yield* sessions.prompt({ sessionID: lostResults.id, text: "Read pair", resume: false })
+        expect((yield* sessions.resume(lostResults.id).pipe(Effect.result))._tag).toBe("Failure")
+        onReply = undefined
+        expect(turns).toHaveLength(start + 2)
+        const submitted = messages(turns[start + 1], scenario + "-" + (start + 1))
+        expect(submitted.map((m) => m.tool_call_id)).toEqual(["read-a", "read-b"])
+        yield* sessions.prompt({ sessionID: lostResults.id, text: "After lost results", resume: false })
+        yield* sessions.resume(lostResults.id)
+        const history = messages(turns[start + 2])
+        expect(history.filter((m) => m.role === "tool")).toEqual(submitted)
+        expect(history.at(-1)?.content).toBe("After lost results")
+        const transcript = yield* sessions.context(lostResults.id)
+        expect(
+          transcript.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
+        ).toHaveLength(2)
         // Both replies lack text. The next question runs in a new Core process.
         yield* steerDuring(lead.id, "Image only", "Document only")
       } else {
@@ -437,6 +504,15 @@ it.live("sidecar connection: " + scenario, () =>
         expect(results[0].content).toContain("First selection")
         expect(results[1].content).not.toContain("Second selection")
         yield* ask(stopped, "Recovered follow-up", "north-restored-1")
+        const replacement = yield* ask(uncertain, "Different after loss", undefined, true)
+        expect(replacement.input.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+          "Atlas opening",
+          "Same words",
+          "Same words",
+          "Branch",
+          "Different after loss",
+        ])
+        yield* ask(uncertain, "Continue after loss", replacement.id)
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         const restored = yield* steerDuring(id, "Same words", "Steer after restart")
         expect(restored.model).toBe("second-chat")
@@ -490,7 +566,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 41 : 17)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 48 : 19)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -920,6 +996,8 @@ async function chat(req: Request) {
       ],
     })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
+  if (text === "Lost body")
+    return new Response(new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }))
   if (text === "Retry once" && turns.at(-2)?.messages.at(-1)?.content !== text)
     return Response.json({ is_retryable: true, details: { retry_after_seconds: 0 } }, { status: 429 })
   if (text === "Switch rejected")

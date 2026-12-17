@@ -25,7 +25,7 @@ async function launchCore(file: string, scenario: string) {
     },
   )
   const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(0)
+  expect(await child.exited, output).toBe(scenario === "north-crash" ? 78 : 0)
 }
 
 // Startup sets the profile before loading Core. Separate processes also exercise real DB recovery.
@@ -65,14 +65,27 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   // Ten cold starts with a migrated SQLite file each, also on Windows CI.
 }, 90000)
 
+async function northProfile(root: string) {
+  const file = path.join(root, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await Bun.write(path.join(root, "Atlas", "a.txt"), "First selection")
+  await Bun.write(path.join(root, "Atlas", "b.txt"), "Second selection")
+  await Bun.write(path.join(root, "Beacon", "c.txt"), "Third selection")
+  return file
+}
+
 test("North resumes only the primary chat across Core process restarts", async () => {
   await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await Bun.write(path.join(dir.path, "Atlas", "a.txt"), "First selection")
-  await Bun.write(path.join(dir.path, "Atlas", "b.txt"), "Second selection")
-  await Bun.write(path.join(dir.path, "Beacon", "c.txt"), "Third selection")
+  const file = await northProfile(dir.path)
   await launchCore(file, "north-sessions")
   await launchCore(file, "north-restored")
   // Two sequential cold Core starts, each running a real session coordinator against the same SQLite file.
+}, 60000)
+
+test("North waits for a new prompt in the same chat after Core exits during delivery", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "north-crash")
+  await launchCore(file, "north-recovered")
+  // As above, allow for two cold Core starts with the same SQLite file.
 }, 60000)

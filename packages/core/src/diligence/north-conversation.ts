@@ -21,16 +21,18 @@ export const Current = Context.Reference<Binding | undefined>("opendiligence/Nor
   defaultValue: () => undefined,
 })
 
-export const Stopping = Context.Reference<() => boolean>("opendiligence/NorthStopping", {
-  defaultValue: () => () => false,
-})
-
 const keyFor = (sessionID: Session.ID) => "north.session." + sessionID
 const ids = Schema.Array(Schema.String)
+const Sending = Schema.Struct({
+  attempt: Schema.NonEmptyString,
+  owner: Schema.NonEmptyString,
+  skipped: ids,
+  calls: ids,
+})
 const Exclusions = Schema.Struct({
   owner: Schema.String,
   skipped: Schema.optional(ids),
-  // Present only after explicit Stop. Lists prompts submitted since that interruption.
+  // Present after interruption. Lists only prompts submitted since then.
   stopped: Schema.optional(ids),
   rejected: Schema.optional(ids),
 })
@@ -44,7 +46,7 @@ const State = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
 })
 export type State = typeof State.Type
-const decode = Schema.decodeUnknownOption(State)
+const isState = Schema.is(State)
 const unsafe = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 
 export const release = (db: Binding["db"], sessionID: Session.ID) =>
@@ -57,7 +59,9 @@ export const release = (db: Binding["db"], sessionID: Session.ID) =>
 const get = Effect.fnUntraced(function* (db: Binding["db"], sessionID: Session.ID) {
   const key = keyFor(sessionID)
   const row = yield* db.select().from(KVTable).where(eq(KVTable.key, key)).get().pipe(Effect.orDie)
-  return { key, row, saved: row && Option.getOrUndefined(decode(row.value)) }
+  // Keep the stored key order for conditional SQLite JSON writes.
+  const value: unknown = row?.value
+  return { key, row, saved: isState(value) ? value : undefined }
 })
 
 const unbound = (owner: string, skipped: readonly string[]): State => ({
@@ -67,6 +71,28 @@ const unbound = (owner: string, skipped: readonly string[]): State => ({
   skipped,
   calls: [],
   pending: [],
+})
+
+// Retire only the uncertain binding. A reply already saved before a crash
+// keeps its confirmed ID and outstanding results, but also waits for input.
+const pause = (db: Binding["db"], key: string, current: typeof Sending.Type | State) => {
+  const state = "attempt" in current ? unbound(current.owner, current.skipped) : current
+  return db
+    .update(KVTable)
+    .set({ value: { ...state, calls: current.calls, stopped: [] } })
+    .where(and(eq(KVTable.key, key), eq(KVTable.value, current)))
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
+}
+
+// Only the managed server's sweep knows that the previous execution is gone.
+// Return the conditional write for its existing terminal event transaction.
+export const abandoned = Effect.fn("NorthConversation.abandoned")(function* (db: Binding["db"], sessionID: Session.ID) {
+  const { key, row, saved } = yield* get(db, sessionID)
+  if (!row || saved?.rejected) return
+  if (Schema.is(Sending)(row.value)) return pause(db, key, row.value)
+  // Leave already paused, invalid and legacy claims untouched.
+  return saved && !saved.stopped ? pause(db, key, saved) : Effect.void
 })
 
 // Keep excluded questions out of summaries as well as the Chat request.
@@ -190,7 +216,6 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
   const previous = saved && abandoned ? { ...saved, pending: [] } : saved
 
   // Claim before sending. A crash, cancellation or ambiguous transport failure must not replay a write on recovery.
-  const stopping = yield* Stopping
   const start = Effect.fnUntraced(function* (candidate: string[]) {
     // A compacted prefix is rendered as a user message even on a new thread.
     const table = SessionMessageTable
@@ -211,7 +236,12 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
         : undefined
     const attempted = checkpoint ? candidate.slice(1) : candidate
     // A fork or summary can be created even while a response is missing.
-    const sending = { attempt: crypto.randomUUID(), owner, skipped: [...skipped, ...attempted] }
+    const sending = {
+      attempt: crypto.randomUUID(),
+      owner,
+      skipped: [...skipped, ...attempted],
+      calls: previous?.calls ?? [],
+    }
     const claimed = row
       ? yield* db
           .update(KVTable)
@@ -229,17 +259,6 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
           .pipe(Effect.orDie)
     if (!claimed) return yield* unsafe("The North conversation has changed. Check the latest reply.")
     const claim = and(eq(KVTable.key, key), eq(KVTable.value, sending))
-    const interrupt = Effect.gen(function* () {
-      if (!stopping()) return
-      // Retire this attempt only. Leave the old thread reserved and keep the
-      // completed calls as history, never as pending work.
-      const value: State = {
-        ...unbound(owner, sending.skipped),
-        calls: previous?.calls ?? [],
-        stopped: [],
-      }
-      yield* db.update(KVTable).set({ value }).where(claim).run().pipe(Effect.orDie)
-    })
     const rejected = (retryable: boolean) =>
       db
         .update(KVTable)
@@ -247,7 +266,7 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
           value: {
             owner,
             id: previous?.id ?? null,
-            calls: previous?.calls ?? [],
+            calls: sending.calls,
             inputs: previous?.inputs ?? [],
             pending: retryable ? (previous?.pending ?? []) : [],
             skipped: retryable ? [...skipped] : sending.skipped,
@@ -277,7 +296,14 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
       const saved = yield* db.update(KVTable).set({ value }).where(claim).returning().get().pipe(Effect.orDie)
       if (!saved) return yield* unsafe("This North conversation is no longer current.")
     })
-    return { interrupt, rejected, save }
+    // A delivered invalid reply must never look like an in-flight send to a later sweep.
+    const block = db
+      .update(KVTable)
+      .set({ value: { owner, skipped: sending.skipped } })
+      .where(claim)
+      .run()
+      .pipe(Effect.orDie, Effect.asVoid)
+    return { interrupt: pause(db, key, sending), block, rejected, save }
   })
   return { previous: previous?.id ? previous : undefined, skipped, stopped: saved?.stopped, calls: saved?.calls, start }
 })
