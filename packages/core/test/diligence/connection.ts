@@ -370,12 +370,19 @@ it.live("sidecar connection: " + scenario, () =>
           { role: "tool", id: "read-a-2", content: expect.stringContaining("First selection") },
         ])
         expect(reads(rounds.id)).toEqual({ "a.txt": 2, "b.txt": 1 })
-        // A reply that repeats a call ID already in the window is refused before anything runs.
-        const before = turns.length
-        yield* sessions.prompt({ sessionID: rounds.id, text: "Reuse call", resume: false })
-        expect(String(yield* sessions.resume(rounds.id).pipe(Effect.flip))).toContain("Duplicate North tool call ID")
-        expect(turns).toHaveLength(before + 1)
-        expect(reads(rounds.id)).toEqual({ "a.txt": 2, "b.txt": 1 })
+        // A new hidden conversation can reuse a call ID from the window. That is a new call: it runs once under
+        // a fresh ID, and every later request pairs each call with exactly one result.
+        const reused = yield* ask(rounds.id, "Reuse call")
+        expect(reused.made).toHaveLength(2)
+        expect(reads(rounds.id)).toEqual({ "a.txt": 3, "b.txt": 1 })
+        const answered = reused.last.flatMap((message) => ("id" in message ? [message.id] : []))
+        expect(new Set(answered).size).toBe(answered.length)
+        expect(reused.last.slice(-3)).toEqual([
+          user("Reuse call"),
+          { role: "assistant", calls: [answered.at(-1)] },
+          { role: "tool", id: answered.at(-1), content: expect.stringContaining("First selection") },
+        ])
+        expect(answered.at(-1)).not.toBe("read-a")
         expect((yield* ask(rounds.id, "After reuse")).made).toHaveLength(1)
 
         // A fork starts from the parent's prepared window. A rewind removes the turn it discards.

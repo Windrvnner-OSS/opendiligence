@@ -290,8 +290,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
       return yield* failed("Invalid or duplicate North tool result.")
     results.add(message.tool_call_id)
   }
-  // A call ID already answered in this request's history cannot be issued again.
-  const ids = new Set(input.sent)
+  // Within one reply an ID names exactly one call.
+  const ids = new Set<string>()
   const pending: string[] = []
   const labels = { document: "a document", image_url: "an image", artifact: "an artifact", thinking: "content" }
   let omitted: keyof typeof labels | undefined
@@ -324,7 +324,10 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
           return yield* failed("Invalid North local tool call.")
         if (raw === "MAX_TOKENS") continue
         pending.push(id)
-        events.push(StreamEvent.toolCallText({ id, name, input: call.function.arguments ?? "{}" }))
+        // Each request is a new hidden conversation, so a reply can reuse an ID from the history it was sent. That is
+        // a new call. As in the Gemini adapter, a fresh ID keeps each call paired with one result in later requests.
+        const fresh = input.sent.has(id) ? `call_${crypto.randomUUID().replaceAll("-", "")}` : id
+        events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
       }
     }
   }

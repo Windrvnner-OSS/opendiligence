@@ -509,7 +509,7 @@ it.effect("does not dispatch blocked, rejected, eliciting or already resolved ca
   }),
 )
 
-it.effect("mixed results in either order run only the local call, once, and a reused call ID is refused", () =>
+it.effect("mixed results in either order run only the local call, once, and a reused call ID is a new call", () =>
   Effect.gen(function* () {
     const model = yield* language()
     for (const reverse of [false, true]) {
@@ -517,7 +517,8 @@ it.effect("mixed results in either order run only the local call, once, and a re
       const log = recording(
         Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: reverse ? messages.reverse() : messages }),
         Response.json(answer),
-        Response.json({ ...answer, messages: [{ tool_calls: [calls[0]] }] }),
+        Response.json({ ...answer, finish_reason: "TOOL_CALL", messages: [{ tool_calls: [calls[0]] }] }),
+        Response.json(answer),
       )
       let executions = 0
       const counted = tool({
@@ -549,21 +550,32 @@ it.effect("mixed results in either order run only the local call, once, and a re
         tools: [local, hosted],
         messages: settled,
       })
-      // The settled call returns as history. North cannot ask for that ID again, and history runs nothing.
-      const failure = yield* run([
+      // Each request is a new hidden conversation, so North may issue an ID the history already holds. History
+      // runs nothing; the new call runs once under a fresh ID, so every later request pairs each call with one result.
+      const again = yield* run([
         prompt("one"),
         Message.assistant({ type: "tool-call", id: "call-a", name: "double", input: { value: 4 } }),
         Message.tool({ id: "call-a", name: "double", result: "8" }),
         response.message,
         prompt("two"),
-      ]).pipe(Effect.flip)
-      expect(failure.message).toContain("Duplicate North tool call ID")
-      expect(executions).toBe(1)
-      expect(log.sent).toHaveLength(3)
+      ])
+      expect(Message.text(again.message)).toBe("hello")
+      expect(executions).toBe(2)
+      expect(log.sent).toHaveLength(4)
       expect(standalone(yield* Effect.promise(() => log.sent[2].json()))).toEqual([
         ...settled,
         { role: "assistant", content: "hello" },
         question,
+      ])
+      const next = standalone(yield* Effect.promise(() => log.sent[3].json()))
+      const fresh = Schema.decodeUnknownSync(Schema.Struct({ tool_call_id: Schema.String }))(next.at(-1)).tool_call_id
+      expect(fresh).not.toBe("call-a")
+      expect(next).toEqual([
+        ...settled,
+        { role: "assistant", content: "hello" },
+        question,
+        { role: "assistant", tool_calls: [{ ...calls[0], tool_call_id: fresh }] },
+        { role: "tool", tool_call_id: fresh, content: "8" },
       ])
     }
   }),
@@ -609,6 +621,8 @@ it.effect(
         { messages: documentOnly, finish_reason: undefined },
         { messages: [] },
         { messages: [{ tool_calls: [{ ...calls[0], function: { name: "unavailable" } }] }] },
+        { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
+        { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
       ]) {
         const log = recording(Response.json({ ...answer, ...reply }))
         yield* ai
