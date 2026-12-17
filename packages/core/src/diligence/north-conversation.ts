@@ -226,19 +226,18 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
   if (saved && saved.owner !== owner)
     return yield* unsafe("This North conversation belongs to another connection or project.")
 
-  // Only a scheduled retry may reuse the rejected input and pending tool results.
+  // Only a scheduled retry may reuse a rejected question. Completed results remain due until accepted.
   const abandoned = !session.retry && saved?.rejected
   // Older failed creates stored the rejected IDs in inputs.
   const skipped = new Set(saved?.skipped ?? (saved?.id ? [] : saved?.inputs))
   if (abandoned) for (const id of abandoned) skipped.add(id)
-  const previous = saved && abandoned ? { ...saved, pending: [] } : saved
 
   // Claim before sending. A crash, cancellation or ambiguous transport failure must not replay a write on recovery.
   const start = Effect.fnUntraced(function* (candidate: string[]) {
     // A compacted prefix is rendered as a user message even on a new thread.
     const table = SessionMessageTable
     const checkpoint =
-      !previous?.id && candidate.length > 1
+      !saved?.id && candidate.length > 1
         ? yield* db
             .select({ id: table.id })
             .from(table)
@@ -258,7 +257,7 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
       attempt: crypto.randomUUID(),
       owner,
       skipped: [...skipped, ...attempted],
-      calls: previous?.calls ?? [],
+      calls: saved?.calls ?? [],
     }
     const claimed = row
       ? yield* db
@@ -283,10 +282,10 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
         .set({
           value: {
             owner,
-            id: previous?.id ?? null,
+            id: saved?.id ?? null,
             calls: sending.calls,
-            inputs: previous?.inputs ?? [],
-            pending: retryable ? (previous?.pending ?? []) : [],
+            inputs: saved?.inputs ?? [],
+            pending: saved?.pending ?? [],
             skipped: retryable ? [...skipped] : sending.skipped,
             ...(saved?.stopped ? { stopped: saved.stopped } : {}),
             ...(retryable ? { rejected: attempted } : {}),
@@ -297,9 +296,9 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
         .pipe(Effect.orDie)
     const save = Effect.fnUntraced(function* (next: Omit<State, "owner">) {
       if (scope) yield* Diligence.check(db, sessionID)
-      if (previous?.id && previous.id !== next.id)
+      if (saved?.id && saved.id !== next.id)
         return yield* unsafe("North returned a different conversation. Delivery is uncertain.")
-      if (!previous?.id) {
+      if (!saved?.id) {
         // A create response must never attach a second chat to an already assigned remote thread.
         const bound = yield* db
           .insert(KVTable)
@@ -311,8 +310,8 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
         if (!bound) return yield* unsafe("North returned an already assigned conversation.")
       }
       const value = { owner, ...(skipped.size && { skipped: [...skipped] }), ...next }
-      const saved = yield* db.update(KVTable).set({ value }).where(claim).returning().get().pipe(Effect.orDie)
-      if (!saved) return yield* unsafe("This North conversation is no longer current.")
+      const updated = yield* db.update(KVTable).set({ value }).where(claim).returning().get().pipe(Effect.orDie)
+      if (!updated) return yield* unsafe("This North conversation is no longer current.")
     })
     // A delivered invalid reply must never look like an in-flight send to a later sweep.
     const block = db
@@ -323,5 +322,5 @@ export const open = Effect.fn("NorthConversation.open")(function* (session: Bind
       .pipe(Effect.orDie, Effect.asVoid)
     return { interrupt: pause(db, key, sending), block, rejected, save }
   })
-  return { previous: previous?.id ? previous : undefined, skipped, stopped: saved?.stopped, calls: saved?.calls, start }
+  return { previous: saved?.id ? saved : undefined, skipped, stopped: saved?.stopped, calls: saved?.calls, start }
 })

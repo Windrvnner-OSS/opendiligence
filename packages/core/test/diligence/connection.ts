@@ -232,11 +232,14 @@ it.live("sidecar connection: " + scenario, () =>
         return { prompt, turn: turns[before] }
       })
       // Admit a native steer while the transport still holds the preceding reply.
-      const steerDuring = Effect.fnUntraced(function* (sessionID: Session.ID, prompt: string, steer: string) {
+      const steerNext = (sessionID: Session.ID, text: string) => {
         onReply = () => {
           onReply = undefined
-          return Effect.runPromise(sessions.prompt({ sessionID, text: steer, delivery: "steer" }).pipe(Effect.asVoid))
+          return Effect.runPromise(sessions.prompt({ sessionID, text, delivery: "steer" }).pipe(Effect.asVoid))
         }
+      }
+      const steerDuring = Effect.fnUntraced(function* (sessionID: Session.ID, prompt: string, steer: string) {
+        steerNext(sessionID, steer)
         const active = yield* ask(sessionID, prompt, original)
         expect(active.extra).toHaveLength(1)
         expect(messages(active.extra[0], original)).toEqual([{ role: "user", content: steer }])
@@ -371,7 +374,8 @@ it.live("sidecar connection: " + scenario, () =>
         expect(JSON.stringify(turns.at(-1)!.messages)).not.toContain("Lost body")
         const read = yield* ask(lead.id, "Read pair", original)
         expect(read.extra).toHaveLength(1)
-        expect(messages(read.extra[0], original)).toEqual([
+        const reads = messages(read.extra[0], original)
+        expect(reads).toEqual([
           { role: "tool", tool_call_id: "read-a", content: expect.stringContaining("First selection") },
           { role: "tool", tool_call_id: "read-b", content: expect.stringContaining("Second selection") },
         ])
@@ -532,6 +536,34 @@ it.live("sidecar connection: " + scenario, () =>
         expect(
           transcript.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
         ).toHaveLength(2)
+        // A rejected continuation retires the steer, but North still needs the completed reads.
+        for (const text of ["Switch rejected", "Retry later", "Auth rejected"]) {
+          const { id } = yield* sessions.create({ location, model, title: "Rejected tool continuation" })
+          const before = turns.length
+          const thread = scenario + "-" + (before + 1)
+          steerNext(id, text)
+          yield* sessions.prompt({ sessionID: id, text: "Read pair", resume: text === "Retry later" })
+          if (text === "Retry later") {
+            yield* eventually(kv.get("north.session." + id), (v) => !!v && typeof v === "object" && "rejected" in v)
+            expect(yield* sessions.interrupt(id, { resume: true })).toBeTrue()
+            yield* sessions.wait(id)
+          } else expect((yield* sessions.resume(id).pipe(Effect.result))._tag).toBe("Failure")
+          expect(turns).toHaveLength(before + 2)
+          expect(messages(turns[before + 1], thread)).toEqual([...reads, { role: "user", content: text }])
+          if (text === "Auth rejected") {
+            yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
+            yield* connect("cohere-north", "rotated-token", { authentication: "token" })
+            yield* eventually(models.available(), (xs) => xs.length === 2)
+          }
+          yield* sessions.prompt({ sessionID: id, text: "New question", resume: false })
+          yield* sessions.resume(id)
+          expect(messages(turns[before + 2], thread)).toEqual([...reads, { role: "user", content: "New question" }])
+          yield* ask(id, "Continue", thread)
+          const history = yield* sessions.context(id)
+          expect(
+            history.flatMap((m) => (m.type === "assistant" ? m.content.filter((p) => p.type === "tool") : [])),
+          ).toHaveLength(2)
+        }
         // Both replies lack text. The next question runs in a new Core process.
         yield* steerDuring(lead.id, "Image only", "Document only")
       } else {
@@ -631,7 +663,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 49 : 19)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 61 : 19)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
