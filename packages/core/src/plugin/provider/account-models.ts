@@ -83,7 +83,7 @@ export const AccountModelsPlugin = define({
         const current = listed.current
         providers.add({
           info: item.provider,
-          models: Array.from(item.models.values()).filter((model) => current?.ids.has(model.id)),
+          models: Array.from(item.models.values()).filter((model) => current?.ids.has(model.modelID ?? model.id)),
           sourceConnection: current?.connection,
         })
       })

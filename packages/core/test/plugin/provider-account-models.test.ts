@@ -32,6 +32,11 @@ it.effect("only models listed for this API key can be selected, including after 
         provider.integrationID = integrationID
       })
       for (const id of ["listed", "excluded"]) editor.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+      // A speed has its own picker ID and sends the provider's model ID.
+      for (const id of ["listed", "excluded"])
+        editor.models.update(Provider.ID.openai, Model.ID.make(`${id}-fast`), (model) => {
+          model.modelID = Model.ID.make(id)
+        })
     })
     const release = yield* Deferred.make<void>()
     const requests: HttpClientRequest.HttpClientRequest[] = []
@@ -60,14 +65,17 @@ it.effect("only models listed for this API key can be selected, including after 
       url: "https://api.openai.com/v1/models",
       headers: { authorization: "Bearer synthetic" },
     })
-    expect((yield* models.available()).map((model) => model.id)).toEqual([Model.ID.make("listed")])
+    expect((yield* models.available()).map((model) => model.id).toSorted()).toEqual([
+      Model.ID.make("listed"),
+      Model.ID.make("listed-fast"),
+    ])
     expect((yield* providers.snapshot()).available[0]?.sourceConnection?.type).toBe("credential")
     yield* TestClock.adjust(SharedCache.interval)
     yield* drain
     expect(yield* models.available()).toHaveLength(0)
     yield* TestClock.adjust(SharedCache.interval)
     yield* drain
-    expect(yield* models.available()).toHaveLength(1)
+    expect(yield* models.available()).toHaveLength(2)
     yield* credentials.remove(saved.id)
     expect(yield* models.available()).toHaveLength(0)
   }),

@@ -1047,7 +1047,11 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* integrations.get(Integration.ID.make(north)))?.methods).toMatchObject([
         {
           type: "key",
-          form: [{ key: "baseURL", hidden: true, required: false, default: base }, { key: "authentication" }, { key: "email" }],
+          form: [
+            { key: "baseURL", hidden: true, required: false, default: base },
+            { key: "authentication" },
+            { key: "email" },
+          ],
         },
       ])
       yield* connect(north, "renewed-token", { baseURL: base, authentication: "token" })
@@ -1159,7 +1163,8 @@ it.live("sidecar connection: " + scenario, () =>
     yield* connect("openai")
     const restored = yield* eventually(models.available(), (xs) => xs.length > 0)
     expect(sent.slice(beforeRestore).map((r) => r.url)).toEqual([list])
-    expect(restored.map((model) => model.id)).toEqual([Model.ID.make("gpt-5.4")])
+    // The key now lists only gpt-5.4. Its service tiers send that model too.
+    expect(new Set(restored.map((model) => model.modelID ?? model.id))).toEqual(new Set([Model.ID.make("gpt-5.4")]))
     const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())
     expect(locked).not.toContain("fixture-key")
