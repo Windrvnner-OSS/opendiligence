@@ -1,10 +1,11 @@
 export * as Installation from "./installation.js"
 
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import { Array, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
+import { Hash } from "@opencode/util/hash"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
@@ -97,7 +98,7 @@ export function permits(action: ConfigPolicy.Action, resource: string) {
 }
 
 function identity(value: Credential.Value) {
-  if (value.type === "key" && value.key.trim()) return createHash("sha256").update(value.key).digest("hex")
+  if (value.type === "key" && value.key.trim()) return Hash.sha256(value.key)
   if (value.type !== "oauth" || value.methodID !== "chatgpt-token-sharing") return
   if (
     !value.access ||
@@ -151,7 +152,7 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
   if (!baseURL) throw new Error("Enter an HTTPS deployment base without a version, route or query.")
   // North returns an opaque token. Bind the account returned by /users/me, and pin
   // the actual token separately so a stale or replaced store entry still fails.
-  const northAccount = northUserID && createHash("sha256").update(northUserID).digest("hex")
+  const northAccount = northUserID && Hash.sha256(northUserID)
   if (saved) {
     if (saved.method !== value.type || saved.baseURL !== baseURL) throw new Error(restore)
     if (saved.providerID === "cohere-north") {
