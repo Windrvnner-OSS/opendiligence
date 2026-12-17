@@ -1,6 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { Diligence } from "../diligence/scope.js"
+import { Installation } from "../diligence/installation.js"
 import { NorthConversation } from "../diligence/north-conversation.js"
 import { isDeepStrictEqual } from "node:util"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
@@ -147,10 +148,7 @@ export const layer = Layer.effect(
       )
       const session = yield* store.get(sessionID)
       if (!session) return
-      const skipped =
-        session.model?.providerID === "cohere-north"
-          ? (yield* NorthConversation.exclusions(db, session.id))?.skipped
-          : undefined
+      const skipped = Installation.north() ? (yield* NorthConversation.exclusions(db, session.id))?.skipped : undefined
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id, skipped)
       if (!firstUser) return
       const currentTitle = session.title && !isUntitled(session) ? session.title : undefined

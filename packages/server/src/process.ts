@@ -306,6 +306,6 @@ const installRestartContinuity = Effect.fnUntraced(function* (context: Context.C
     withoutParentSpan,
   )
   // A new turn must not take and release an abandoned North claim before the sweep sees it.
-  if (Installation.current()?.connection?.providerID === "cohere-north") return yield* restart
+  if (Installation.north()) return yield* restart
   yield* Effect.forkScoped(restart)
 })

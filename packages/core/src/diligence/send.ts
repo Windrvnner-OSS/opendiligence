@@ -100,7 +100,10 @@ export function guarded(
         await response.body?.cancel()
         return Response.json({ error: { message: Installation.restore } }, { status, headers: headersOut })
       }
-      return new Response((await response.text()).replaceAll(token, "[redacted]"), { status, headers: headersOut })
+      // A broken diagnostic body must not turn a definite North rejection into uncertain delivery.
+      const detail = response.text()
+      const message = saved.providerID === "cohere-north" ? await detail.catch(() => "") : await detail
+      return new Response(message.replaceAll(token, "[redacted]"), { status, headers: headersOut })
     },
     { preconnect: send.preconnect },
   )

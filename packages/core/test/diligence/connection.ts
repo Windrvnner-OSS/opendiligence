@@ -308,7 +308,7 @@ it.live("sidecar connection: " + scenario, () =>
         const afterLoss = yield* sessions.fork({ sessionID: branch.id })
         const recoveredFork = yield* ask(afterLoss.id, "Independent question", undefined, true)
         expect(recoveredFork.input.map((m) => m.content)).not.toContain("Lost reply")
-        const dropped = yield* sessions.create({ location, model, title: "Interrupted first answer" })
+        const dropped = yield* sessions.create({ location, title: "Interrupted first answer" })
         const beforeLoss = turns.length
         yield* sessions.prompt({ sessionID: dropped.id, text: "Lost body", resume: false })
         expect((yield* sessions.resume(dropped.id).pipe(Effect.result))._tag).toBe("Failure")
@@ -996,8 +996,11 @@ async function chat(req: Request) {
       ],
     })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
-  if (text === "Lost body")
-    return new Response(new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }))
+  // A lost 200 body is uncertain, whereas a 422 status alone confirms rejection.
+  if (text === "Lost body" || (text === "Switch rejected" && body.model === "second-chat"))
+    return new Response(new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }), {
+      status: text === "Lost body" ? 200 : 422,
+    })
   if (text === "Retry once" && turns.at(-2)?.messages.at(-1)?.content !== text)
     return Response.json({ is_retryable: true, details: { retry_after_seconds: 0 } }, { status: 429 })
   if (text === "Switch rejected")

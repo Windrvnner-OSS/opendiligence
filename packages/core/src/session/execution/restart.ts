@@ -163,10 +163,7 @@ export const layer = (options?: Options) =>
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)
         if (attempts === undefined) return RESUME_EXHAUSTED
-        const interrupted =
-          Installation.current()?.connection?.providerID === "cohere-north"
-            ? yield* NorthConversation.abandoned(db, sessionID)
-            : undefined
+        const interrupted = Installation.north() ? yield* NorthConversation.abandoned(db, sessionID) : undefined
         if (interrupted && (yield* execution.isActive(sessionID))) return false
         if (interrupted || attempts > maxAttempts) {
           // Terminalize instead: the release hook clears the claim and resets the
