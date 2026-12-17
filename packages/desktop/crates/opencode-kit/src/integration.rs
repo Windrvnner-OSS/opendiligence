@@ -26,8 +26,34 @@ pub enum InstallationState {
         base_url: String,
         #[serde(rename = "allowFreeModels", default)]
         allow_free_models: bool,
+        /// Model IDs the user added by hand to this connection, as the server saved them.
+        #[serde(rename = "manualModels", default)]
+        manual_models: Vec<String>,
     },
     Unavailable { #[serde(rename = "baseURL")] base_url: String, message: Option<String> },
+}
+
+/// Why `connect/key` refused a key. `manual` is the server saying that the provider's model list
+/// could not be read (`kind: "model_discovery_unavailable"`), which is when a model ID may be
+/// typed by hand and tested instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyRefusal {
+    pub message: String,
+    pub manual: bool,
+}
+
+/// What a model test does, shown beside every control that starts one. The press is the consent.
+pub const MODEL_TEST_NOTICE: &str = "Sends a short test message. Your provider may charge for it. No deal data is sent.";
+
+/// How the server answered a model test (`experimental.integration.model.test`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelTest {
+    /// The connection's model list offers the ID: nothing was sent.
+    Listed,
+    /// The model replied. Connect saves the ID with the key.
+    Verified,
+    /// The model replied and the ID is saved on the installed connection.
+    Saved,
 }
 
 /// One integration as the server lists it.
@@ -363,6 +389,14 @@ pub fn with_location_query(path: &str, dir: Option<&str>) -> String {
     format!("{path}{sep}location%5Bdirectory%5D={}", encode_component(dir))
 }
 
+/// What the server said (`{ message }`), else the failure as the transport reports it.
+fn said(e: crate::wire_error::WireError) -> String {
+    match e.kind {
+        crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
+        _ => e.to_string(),
+    }
+}
+
 impl Server {
     /// A request whose failure says what the server said (`{ message }`), else its status.
     pub fn call(&self, method: &'static str, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -374,10 +408,7 @@ impl Server {
         // A DELETE here never carries a body.
         let body = body.filter(|_| method != "DELETE").map(|b| b.to_string().into_bytes());
         let answer = self.exchange(method, path, body.as_deref(), Some(timeout), &[]).and_then(|a| a.json(method, path));
-        answer.map(|(v, ..)| v).map_err(|e| match e.kind {
-            crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
-            _ => e.to_string(),
-        })
+        answer.map(|(v, ..)| v).map_err(said)
     }
 
     /// Sends a plugin API request (`Server:RequestAsync`, `Server:RpcAsync`, `Server:PairAsync`)
@@ -470,11 +501,43 @@ impl Server {
         format!("/api/integration/{}/connect/{tail}{}", encode_component(id), location_query(dir))
     }
 
-    /// Saves an API key (`connect/key`), with the method form's answer.
-    pub fn connect_key(&self, id: &str, dir: Option<&str>, key: &str, answer: Option<&Value>) -> Result<(), String> {
+    /// Saves an API key (`connect/key`), with the method form's answer and, while the provider's
+    /// model list is unavailable, a model ID that [`Self::test_model`] verified for this key.
+    pub fn connect_key(&self, id: &str, dir: Option<&str>, key: &str, answer: Option<&Value>, model: Option<&str>) -> Result<(), KeyRefusal> {
         let mut body = json!({ "key": key });
         if let Some(a) = answer { body["answer"] = a.clone(); }
-        self.call("POST", &Self::connect_path(id, "key", dir), Some(body)).map(|_| ())
+        if let Some(m) = model { body["experimental"] = json!({ "model": m }); }
+        let path = Self::connect_path(id, "key", dir);
+        let sent = self.exchange("POST", &path, Some(body.to_string().as_bytes()), Some(Duration::from_secs(30)), &[]);
+        let manual = sent.as_ref().is_ok_and(|a| {
+            a.status == 400 && crate::json::from_slice::<Value>(&a.body).is_ok_and(|v| v["kind"] == "model_discovery_unavailable")
+        });
+        sent.and_then(|a| a.json("POST", &path)).map(|_| ()).map_err(|e| KeyRefusal { message: said(e), manual })
+    }
+
+    fn model_path(id: &str, tail: &str, dir: Option<&str>) -> String {
+        format!("/api/experimental/integration/{}/model/{tail}{}", encode_component(id), location_query(dir))
+    }
+
+    /// Tests one model ID typed by hand (`experimental.integration.model.test`): with `key`, for a
+    /// connection Connect is still setting up; without, for the installed one. At most one short
+    /// message goes to the provider, which may take as long as a model's reply.
+    pub fn test_model(&self, id: &str, dir: Option<&str>, model: &str, key: Option<&str>, answer: Option<&Value>) -> Result<ModelTest, String> {
+        let mut body = json!({ "modelID": model });
+        if let Some(k) = key { body["key"] = k.into(); }
+        if let Some(a) = answer { body["answer"] = a.clone(); }
+        let v = self.call_within("POST", &Self::model_path(id, "test", dir), Some(body), Duration::from_secs(120))?;
+        match v["data"]["status"].as_str() {
+            Some("listed") => Ok(ModelTest::Listed),
+            Some("verified") => Ok(ModelTest::Verified),
+            Some("saved") => Ok(ModelTest::Saved),
+            _ => Err("The server did not say how the model test ended.".into()),
+        }
+    }
+
+    /// Removes a model ID saved by hand from the installed connection (`experimental.integration.model.remove`).
+    pub fn remove_model(&self, id: &str, dir: Option<&str>, model: &str) -> Result<(), String> {
+        self.call("POST", &Self::model_path(id, "remove", dir), Some(json!({ "modelID": model }))).map(|_| ())
     }
 
     /// Records an external login (`connect/external`), which the server checks itself.

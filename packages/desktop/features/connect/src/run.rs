@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::integration::{AttemptStatus, Method, MethodKind};
+use opencode_kit::integration::{AttemptStatus, KeyRefusal, Method, MethodKind};
 use rune::Tx;
 use rune::machine::Attempt;
 use serde_json::Value;
@@ -67,7 +67,7 @@ pub struct PasteOauthRequest {
     pub value: String,
 }
 
-/// Boxed payload for [`ConnectRequest::SubmitEntry`].
+/// Boxed payload for [`ConnectRequest::SubmitEntry`] and [`ConnectRequest::TestModel`].
 #[derive(Clone, Debug)]
 pub struct SubmitEntryRequest {
     pub session: u32,
@@ -77,6 +77,8 @@ pub struct SubmitEntryRequest {
     pub signin: Signin,
     pub value: String,
     pub answer: Option<Value>,
+    /// The model ID typed by hand: the one to test, or the verified one to save with the key.
+    pub model: Option<Box<str>>,
 }
 
 /// Off-thread server work executed by [`execute_request`].
@@ -108,6 +110,7 @@ pub enum ConnectRequest {
         attempt_id: String,
     },
     SubmitEntry(Box<SubmitEntryRequest>),
+    TestModel(Box<SubmitEntryRequest>),
     AccountActivate {
         session: u32,
         attempt: u32,
@@ -267,13 +270,18 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             ConnectReply::None
         }
         ConnectRequest::SubmitEntry(req) => {
-            let SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer } = *req;
+            let SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model } = *req;
             let code = matches!(signin, Signin::Code { .. });
             let result = match &signin {
-                Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value),
-                _ => srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref()),
+                Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value).map_err(|message| KeyRefusal { message, manual: false }),
+                _ => srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref(), model.as_deref()),
             };
             dialog_result(session, provider, submit_result_event(attempt, code, result))
+        }
+        ConnectRequest::TestModel(req) => {
+            let SubmitEntryRequest { session, provider, dir, attempt, value, answer, model, .. } = *req;
+            let result = srv.test_model(&provider, dir.as_deref(), model.as_deref().unwrap_or_default(), Some(&value), answer.as_ref());
+            dialog_result(session, provider, Answer::ModelTested { attempt, result })
         }
         ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account } => {
             let result = srv.credential_activate(&account);
@@ -516,14 +524,22 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 spawn_server(host, ConnectRequest::CancelSignIn { provider, dir, command, attempt_id });
             }
         }
-        SignIn::Submit { attempt, signin, value, answer } => {
+        SignIn::Submit { attempt, signin, value, answer, model } => {
             let code = matches!(signin, Signin::Code { .. });
             let answer = answer.map(Value::Object);
             if !host.can_write() {
-                defer_dialog(host, session, provider, submit_result_event(attempt, code, Err(read_only())));
+                defer_dialog(host, session, provider, submit_result_event(attempt, code, Err(KeyRefusal { message: read_only(), manual: false })));
                 return;
             }
-            spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer })));
+            spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model })));
+        }
+        SignIn::TestModel { attempt, signin, value, model, answer } => {
+            if !host.can_write() {
+                defer_dialog(host, session, provider, Answer::ModelTested { attempt, result: Err(read_only()) });
+                return;
+            }
+            let answer = answer.map(Value::Object);
+            spawn_server(host, ConnectRequest::TestModel(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model: Some(model) })));
         }
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;
@@ -627,11 +643,11 @@ fn start_failed_event(attempt: u32, console: bool, kind: MethodKind, error: Stri
     }
 }
 
-fn submit_result_event(attempt: u32, code: bool, result: Result<(), String>) -> Answer {
+fn submit_result_event(attempt: u32, code: bool, result: Result<(), KeyRefusal>) -> Answer {
     match result {
         Ok(()) => Answer::SubmitSucceeded { attempt },
-        Err(e) if e.is_empty() && code => Answer::SubmitFailed { attempt, error: opencode_i18n::t!("provider.connect.oauth.code.invalid").into() },
-        Err(error) => Answer::SubmitFailed { attempt, error },
+        Err(e) if e.message.is_empty() && code => Answer::SubmitFailed { attempt, error: opencode_i18n::t!("provider.connect.oauth.code.invalid").into(), manual: false },
+        Err(e) => Answer::SubmitFailed { attempt, error: e.message, manual: e.manual },
     }
 }
 

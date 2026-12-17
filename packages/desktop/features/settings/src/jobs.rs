@@ -9,6 +9,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
 use rune::Tx;
+use rune::machine::Attempt;
 use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
@@ -18,6 +19,7 @@ use crate::pages::project::access::{self, Access};
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
+use crate::pages::manual_models;
 use crate::pages::secrets;
 use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
@@ -94,6 +96,17 @@ pub enum SettingsRequest {
         server: ServerKey,
         credential: String,
         label: String,
+    },
+    /// Has the server test one model ID typed by hand on the installed connection, and save it.
+    TestModel {
+        integration: String,
+        attempt: Attempt,
+        model: String,
+    },
+    RemoveModel {
+        integration: String,
+        attempt: Attempt,
+        model: String,
     },
     LoadServerShells {
         key: ServerKey,
@@ -230,6 +243,8 @@ pub enum SettingsReply {
         description: String,
         result: Result<(), String>,
     },
+    /// A manual model ID's test or removal answered (`pages::manual_models`).
+    ManualModel(manual_models::Event),
     ServerShellsLoaded {
         key: ServerKey,
         list: Option<Vec<(String, String, bool)>>,
@@ -410,6 +425,12 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             t!("settings.providers.account.switched.title", provider = provider),
             t!("settings.providers.account.switched.description", account = label),
         ),
+        SettingsRequest::TestModel { integration, attempt, model } => {
+            SettingsReply::ManualModel(manual_models::Event::Tested { attempt, result: srv.test_model(&integration, None, &model, None, None) })
+        }
+        SettingsRequest::RemoveModel { integration, attempt, model } => {
+            SettingsReply::ManualModel(manual_models::Event::Removed { attempt, result: srv.remove_model(&integration, None, &model) })
+        }
         SettingsRequest::RemoveAccount { server, credential, provider, label, last } => {
             let (title, description) = if last {
                 (
@@ -638,6 +659,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             host.sync_catalogs(None);
         }
+        SettingsReply::ManualModel(event) => manual_models::dispatch(host, event, tx),
         SettingsReply::ServerShellsLoaded { key, list, current } => {
             tx.instant();
             let st = host.settings_pages_mut().servers.shells.entry(key).or_default();

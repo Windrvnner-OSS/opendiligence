@@ -377,6 +377,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if !s.settings().model_roles() && !super::roles::installed(s) {
         sections.push(super::roles::title_model_section(s, p));
     }
+    if !searching {
+        sections.extend(super::manual_models::section(s, p));
+    }
     if split.groups.is_empty() && split.free.is_none() {
         sections.push(models_empty_state(p, searching, &s.settings_pages().search.text));
     } else {

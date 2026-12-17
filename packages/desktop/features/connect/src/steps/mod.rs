@@ -6,6 +6,7 @@
 pub(crate) mod accounts;
 mod auth;
 mod form;
+mod manual;
 pub mod models;
 
 use opencode_ui::focus::FocusExt;

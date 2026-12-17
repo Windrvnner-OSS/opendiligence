@@ -423,7 +423,7 @@ fn connected_row_frame(p: &Pal, pi: &ProviderRow, integration: Option<&Integrati
         .child(text(pi.name.clone()).font(NAME).color(p.text).truncate().help_when_truncated(pi.name.clone()).help_above())
         .child(badge(p, source(integration)));
     let copy = match integration.and_then(|i| i.installation.as_ref()).map(|it| &it.state) {
-        Some(InstallationState::Locked { base_url, allow_free_models }) => {
+        Some(InstallationState::Locked { base_url, allow_free_models, .. }) => {
             let free = (pi.id == "opencode").then(|| {
                 let label = if *allow_free_models { "Free models require manual selection." } else { "Free models are disabled." };
                 crate::about(p, label).wrap()

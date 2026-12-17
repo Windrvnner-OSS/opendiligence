@@ -8,7 +8,7 @@ use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
-use super::{current, input, open_url, provider_id, step_text};
+use super::{current, input, manual, open_url, provider_id, step_text};
 use crate::machine::{self as conn, Event as Input, State as Conn};
 use crate::ui::{self, BODY, BODY_MED, LABEL};
 use crate::{AuthHost, ConnectHost};
@@ -35,6 +35,10 @@ fn entry_error(c: &Conn, code: bool) -> Option<String> {
 }
 
 fn submit_entry(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    // Continue waits for a model test that is out, and the typed key stays for it.
+    if manual::testing(current(host)) {
+        return;
+    }
     let Some(open) = host.connect_mut().dialog_mut() else { return };
     let value = open.entry.text.clone();
     if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
@@ -179,9 +183,11 @@ fn entry_form<H: ConnectHost + 'static>(
     submitting: bool,
     secure: bool,
     console: bool,
+    extra: Option<El>,
     leading_action: Option<El>,
 ) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
+    let testing = manual::testing(current(s));
     let field = TextInput::new(&open.entry)
         .large()
         .spellcheck(false)
@@ -192,12 +198,13 @@ fn entry_form<H: ConnectHost + 'static>(
         .selection_style(p.field_selection)
         .invalid(error.is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
+        .on_change(|s: &mut H, tx: &mut Tx| manual::edited(s, tx))
         .on_submit(|s: &mut H, tx: &mut Tx| submit_entry(s, tx));
     let field = if secure { field.secure() } else { field };
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let field = field.build(&kit(p)).key("connect-entry");
     let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
-        .disabled(submitting)
+        .disabled(submitting || testing)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
         .key("connect-submit")
@@ -205,11 +212,11 @@ fn entry_form<H: ConnectHost + 'static>(
     if console {
         cont = cont.px(12.0);
     }
-    build_entry_form_layout(p, label, field, error, leading_action, cont)
+    build_entry_form_layout(p, label, field, error, extra, leading_action, cont)
 }
 
 #[inline(never)]
-fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<String>, leading_action: Option<El>, cont: El) -> El {
+fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<String>, extra: Option<El>, leading_action: Option<El>, cont: El) -> El {
     let mut form = col()
         .key("connect-entry-form")
         .w_full()
@@ -218,7 +225,7 @@ fn build_entry_form_layout(p: &Pal, label: String, field: El, error: Option<Stri
     if let Some(e) = error {
         form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).wrap().mt(-16.0));
     }
-    form.child(row().w_full().center_y().gap(8.0).child(spacer()).children(leading_action).child(cont))
+    form.children(extra).child(row().w_full().center_y().gap(8.0).child(spacer()).children(leading_action).child(cont))
 }
 
 #[inline(never)]
@@ -254,13 +261,16 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(placeholder.to_owned()),
             _ => entry_error(c, false),
         };
-        let form = entry_form(s, p, label.into(), placeholder, error, conn::submitting(c), true, false, None);
+        let (extra, action) = manual::parts::<H>(s, p, &crate::provider_name(s, &id), Some(&url)).map_or((None, None), |m| (Some(m.body), Some(m.action)));
+        let form = entry_form(s, p, label.into(), placeholder, error, conn::submitting(c), true, false, extra, action);
         return key_step_frame(p, description, form);
     }
     let name = crate::provider_name(s, &id);
+    // The server's refusal names where an API key provider's test goes; the dialog does not hold it.
+    let (extra, action) = manual::parts::<H>(s, p, &name, None).map_or((None, None), |m| (Some(m.body), Some(m.action)));
     let form = entry_form(
         s, p, opencode_i18n::t!("provider.connect.apiKey.label", provider = name),
-        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
+        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, extra, action,
     );
     key_step_frame(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name), form)
 }
@@ -296,7 +306,7 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
     });
     let form = entry_form(
         s, p, opencode_i18n::t!("provider.connect.console.key.label").into(),
-        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), submitting, true, true, sign_in_btn,
+        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), submitting, true, true, None, sign_in_btn,
     );
     console_key_frame(p, console_link, form)
 }
@@ -382,7 +392,7 @@ pub(super) fn code<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let browser_btn = matches!(conn::signin(c), Some(conn::Signin::Code { .. })).then(|| open_browser::<H>(p));
     let form = entry_form(
         s, p, opencode_i18n::t!("provider.connect.oauth.code.label", method = method),
-        opencode_i18n::t!("provider.connect.oauth.code.placeholder"), entry_error(c, true), conn::submitting(c), false, false, browser_btn,
+        opencode_i18n::t!("provider.connect.oauth.code.placeholder"), entry_error(c, true), conn::submitting(c), false, false, None, browser_btn,
     );
     code_step_frame(p, &name, auth_notice::<H>(c, p), form)
 }

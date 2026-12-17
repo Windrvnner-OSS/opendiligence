@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use opencode_kit::integration::{Authorization, Integration, Method, MethodKind};
+use opencode_kit::integration::{Authorization, Integration, Method, MethodKind, ModelTest};
 
 use crate::form::{self, Answer};
 
@@ -60,6 +60,20 @@ impl EntryError {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<EntryError>() == 16);
 
+/// A model ID typed by hand, offered once the server said the provider's model list could not be
+/// read for the typed key. The key and the ID stay in the dialog's editors, never here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Manual {
+    /// The offer to type an ID, beside the server's refusal.
+    Offered,
+    /// The ID field is open; holds what stopped the last test.
+    Editing(Option<EntryError>),
+    /// One test of this ID is out. Nothing else is sent until it answers.
+    Testing(Box<str>),
+    /// This ID passed for the typed key: Continue saves the key with it.
+    Ready(Box<str>, ModelTest),
+}
+
 /// `ProviderPaste` (`providers/connect/machine.ts`). The editor owns the transient URL; queued
 /// status polls need the attempt ID but must not retain a copy of the URL the user pasted.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +118,9 @@ pub enum State {
     Form(Sel, form::Form),
     Starting(Sel),
     Entering(Sel, Signin, Option<EntryError>),
+    /// The key step while the provider's model list is unavailable. The text is the server's own
+    /// words for it, which name the provider and where a test of a typed model ID would go.
+    Manual(Sel, Signin, Box<str>, Manual),
     Submitting(Sel, Signin),
     Waiting(Sel, Signin),
     Refreshing(Sel, Signin),
@@ -130,6 +147,12 @@ pub enum Event {
     Form(form::Input),
     FormBrowserOpened { attempt: u32, browser: u32, opened: bool },
     EntrySubmitted(String),
+    ManualOpened,
+    /// The key or the model ID was edited: a test that is out, and a result for the old text, are dropped.
+    ManualEdited,
+    /// Test model was pressed, with the key and the model ID as typed.
+    ModelTest { key: String, model: String },
+    ModelTested { attempt: u32, result: Result<ModelTest, String> },
     PasteToggle(bool),
     PasteEdited,
     PasteSubmit(String),
@@ -142,7 +165,8 @@ pub enum Event {
     BrowserOpened { attempt_id: String, opened: bool },
     Polled { attempt: u32, outcome: Outcome },
     SubmitSucceeded { attempt: u32 },
-    SubmitFailed { attempt: u32, error: String },
+    /// `manual`: the server could not read the model list, so an ID may be typed by hand.
+    SubmitFailed { attempt: u32, error: String, manual: bool },
     RefreshSucceeded { attempt: u32 },
     RefreshFailed { attempt: u32, error: String },
     Retry,
@@ -162,6 +186,7 @@ impl Event {
             | Self::StartFailed { attempt, .. }
             | Self::Polled { attempt, .. }
             | Self::PasteResult { attempt, .. }
+            | Self::ModelTested { attempt, .. }
             | Self::SubmitSucceeded { attempt }
             | Self::SubmitFailed { attempt, .. }
             | Self::RefreshSucceeded { attempt }
@@ -180,7 +205,10 @@ pub enum Effect {
     Poll { attempt: u32, signin: Signin, delay: bool },
     PollStop,
     Cancel { command: bool, attempt_id: String },
-    Submit { attempt: u32, signin: Signin, value: String, answer: Option<Answer> },
+    /// `model`: the ID a test verified for this key, saved with it while the model list is unavailable.
+    Submit { attempt: u32, signin: Signin, value: String, answer: Option<Answer>, model: Option<Box<str>> },
+    /// Asks the server to test one model ID for the typed key: at most one short message to the provider.
+    TestModel { attempt: u32, signin: Signin, value: String, model: Box<str>, answer: Option<Answer> },
     Paste { attempt: u32, attempt_id: String, value: String },
     Refresh { attempt: u32, method: Method },
     /// Reloads the catalogs without reporting back, for a credential saved after the dialog moved on.
@@ -282,20 +310,13 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         },
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
-            Event::EntrySubmitted(value) => {
-                // The password travels only in this submit effect. Whitespace is significant.
-                let value = if s.north_password() { value } else { value.trim().to_owned() };
-                if value.is_empty() {
-                    return (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]);
-                }
-                let attempt = s.attempt + 1;
-                let effect = Effect::Submit { attempt, signin: signin.clone(), value, answer: s.answer.clone() };
-                (State::Submitting(s.at(attempt), signin.clone()), vec![effect])
-            }
+            Event::EntrySubmitted(value) => submit(s, signin, value, None),
             _ => same(state, vec![]),
         },
+        State::Manual(s, signin, why, manual) => manual_step(s, signin, why, manual, event),
         State::Submitting(s, signin) => match event {
             Event::SubmitSucceeded { .. } => refresh(s, signin.clone()),
+            Event::SubmitFailed { error, manual: true, .. } => (State::Manual(s.clone(), signin.clone(), error.into(), Manual::Offered), vec![]),
             Event::SubmitFailed { error, .. } => (State::Entering(s.clone(), signin.clone(), Some(EntryError::rejected(error))), vec![]),
             _ => same(state, vec![]),
         },
@@ -373,6 +394,7 @@ pub fn sel(state: &State) -> Option<&Sel> {
         State::Form(s, _)
         | State::Starting(s)
         | State::Entering(s, ..)
+        | State::Manual(s, ..)
         | State::Submitting(s, _)
         | State::Waiting(s, _)
         | State::Refreshing(s, _)
@@ -384,7 +406,9 @@ pub fn sel(state: &State) -> Option<&Sel> {
 
 pub fn signin(state: &State) -> Option<&Signin> {
     match state {
-        State::Entering(_, s, _) | State::Submitting(_, s) | State::Waiting(_, s) | State::Refreshing(_, s) | State::Connected(_, s) => Some(s),
+        State::Entering(_, s, _) | State::Manual(_, s, ..) | State::Submitting(_, s) | State::Waiting(_, s) | State::Refreshing(_, s) | State::Connected(_, s) => {
+            Some(s)
+        }
         _ => None,
     }
 }
@@ -442,6 +466,45 @@ fn form_step(s: &Sel, f: &form::Form, input: form::Input) -> Transition {
             let effects = open.into_iter().map(|o| Effect::FormOpenBrowser { attempt: s.attempt, browser: o.attempt, url: o.url }).collect();
             (State::Form(s.clone(), *next), effects)
         }
+    }
+}
+
+/// Sends the typed key or code, with the model ID a test verified for it, if any.
+fn submit(s: &Sel, signin: &Signin, value: String, model: Option<Box<str>>) -> Transition {
+    // The password travels only in this submit effect. Whitespace is significant.
+    let value = if s.north_password() { value } else { value.trim().to_owned() };
+    if value.is_empty() {
+        return (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]);
+    }
+    let attempt = s.attempt + 1;
+    let effect = Effect::Submit { attempt, signin: signin.clone(), value, answer: s.answer.clone(), model };
+    (State::Submitting(s.at(attempt), signin.clone()), vec![effect])
+}
+
+fn manual_step(s: &Sel, signin: &Signin, why: &str, manual: &Manual, event: Event) -> Transition {
+    let at = |s: Sel, next: Manual| State::Manual(s, signin.clone(), why.into(), next);
+    let stay = |next: Manual| (at(s.clone(), next), vec![]);
+    match (manual, event) {
+        (Manual::Offered, Event::ManualOpened) => stay(Manual::Editing(None)),
+        // The new attempt makes the answer of a test that is still out stale.
+        (Manual::Testing(_) | Manual::Ready(..), Event::ManualEdited) => (at(s.at(s.attempt + 1), Manual::Editing(None)), vec![]),
+        (Manual::Editing(_), Event::ModelTest { key, model }) => {
+            let key = if s.north_password() { key } else { key.trim().to_owned() };
+            // Only the outside is trimmed: the ID goes to the provider exactly as typed.
+            let model: Box<str> = model.trim().into();
+            if key.is_empty() || model.is_empty() {
+                return stay(Manual::Editing(Some(EntryError::Required)));
+            }
+            let attempt = s.attempt + 1;
+            let effect = Effect::TestModel { attempt, signin: signin.clone(), value: key, model: model.clone(), answer: s.answer.clone() };
+            (at(s.at(attempt), Manual::Testing(model)), vec![effect])
+        }
+        (Manual::Testing(model), Event::ModelTested { result: Ok(how), .. }) => stay(Manual::Ready(model.clone(), how)),
+        (Manual::Testing(_), Event::ModelTested { result: Err(error), .. }) => stay(Manual::Editing(Some(EntryError::rejected(error)))),
+        // Continue sends the key again: with the ID that passed, else as a plain retry of the model list.
+        (Manual::Ready(model, _), Event::EntrySubmitted(value)) => submit(s, signin, value, Some(model.clone())),
+        (Manual::Offered | Manual::Editing(_), Event::EntrySubmitted(value)) => submit(s, signin, value, None),
+        _ => stay(manual.clone()),
     }
 }
 

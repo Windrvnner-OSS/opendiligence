@@ -9,6 +9,7 @@ pub mod experimental;
 pub mod extensions;
 pub mod general;
 pub mod go_usage;
+pub mod manual_models;
 pub mod models;
 pub mod notifications;
 pub mod plugin_update;
@@ -54,6 +55,8 @@ pub struct State {
     pub roles: roles::State,
     /// Per-server write-only environment secrets (`opencode#68325`).
     pub secrets: secrets::State,
+    /// Models' manual model IDs for the installed connection.
+    pub manual: manual_models::Entry,
     /// Active drag-to-toggle paint state on Settings > Models (`opencode#67754`).
     pub models_paint: opencode_ui::model_paint::PaintTracker,
 
@@ -101,6 +104,7 @@ impl State {
     /// Takes focus out of every field on the pages.
     pub fn blur_fields(&mut self) {
         self.search.focused = false;
+        self.manual.input.focused = false;
         self.accounts.blur();
         self.find.query.focused = false;
         self.fonts.blur();
