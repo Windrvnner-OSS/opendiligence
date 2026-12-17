@@ -376,13 +376,14 @@ it.live("sidecar connection: " + scenario, () =>
         expect(reused.made).toHaveLength(2)
         expect(reads(rounds.id)).toEqual({ "a.txt": 3, "b.txt": 1 })
         const answered = reused.last.flatMap((message) => ("id" in message ? [message.id] : []))
+        const reissued = answered.at(-1)!
         expect(new Set(answered).size).toBe(answered.length)
         expect(reused.last.slice(-3)).toEqual([
           user("Reuse call"),
-          { role: "assistant", calls: [answered.at(-1)] },
-          { role: "tool", id: answered.at(-1), content: expect.stringContaining("First selection") },
+          { role: "assistant", calls: [reissued] },
+          { role: "tool", id: reissued, content: expect.stringContaining("First selection") },
         ])
-        expect(answered.at(-1)).not.toBe("read-a")
+        expect(reissued).not.toBe("read-a")
         expect((yield* ask(rounds.id, "After reuse")).made).toHaveLength(1)
 
         // A fork starts from the parent's prepared window. A rewind removes the turn it discards.
@@ -798,7 +799,6 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* credentials.all()).toHaveLength(0)
       expect(yield* kv.get("prior-session")).toBeUndefined()
       expect(sent).toHaveLength(0)
-      expect(process.env.OPENCODE_DISABLE_FREE_MODELS).toBe("1")
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.methods).toMatchObject([
         { type: "key", form: [{ default: false }] },
       ])
@@ -932,7 +932,6 @@ it.live("sidecar connection: " + scenario, () =>
       const choices = yield* eventually(models.available(), (xs) => xs.length > 0)
       expect(sent.filter((r) => r.url === zen)).toHaveLength(1)
       expect(choices.some(Model.isFree)).toBe(opted)
-      expect(process.env.OPENCODE_DISABLE_FREE_MODELS).toBe(opted ? undefined : "1")
       expect(Model.isFree((yield* resolver.fallback())!)).toBe(false)
       const ref = Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make(free) })
       expect(Boolean(yield* resolver.resolve(ref))).toBe(opted)

@@ -1,7 +1,13 @@
 import { AccountModelsPlugin } from "./provider/account-models.js"
 import { CohereNorthPlugin } from "./provider/cohere-north.js"
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
-import { CerebrasPlugin, KiloPlugin, LLMGatewayPlugin, NvidiaPlugin, ZenmuxPlugin } from "./provider/attribution.js"
+import {
+  CerebrasPlugin,
+  KiloPlugin,
+  LLMGatewayPlugin,
+  NvidiaPlugin,
+  ZenmuxPlugin,
+} from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
 import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"

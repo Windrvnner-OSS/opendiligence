@@ -86,11 +86,6 @@ export const active = () => {
   return disk && JSON.stringify(disk) === JSON.stringify(marker) ? disk : undefined
 }
 export const free = () => marker?.connection?.providerID === "opencode" && marker.connection.allowFreeModels === true
-function setFree() {
-  if (free()) delete process.env.OPENCODE_DISABLE_FREE_MODELS
-  else process.env.OPENCODE_DISABLE_FREE_MODELS = "1"
-}
-if (desktop) setFree()
 
 export function permits(action: ConfigPolicy.Action, resource: string) {
   if (!desktop) return true
@@ -201,7 +196,6 @@ export function lock(connection: Connection) {
     throw cause
   }
   marker = next
-  setFree()
 }
 
 export function project(info: Integration.Info): Integration.Info {
