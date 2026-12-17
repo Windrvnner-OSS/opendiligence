@@ -325,7 +325,7 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
         if (raw === "MAX_TOKENS") continue
         pending.push(id)
         // Each request is a new hidden conversation, so a reply can reuse an ID from the history it was sent. That is
-        // a new call. As in the Gemini adapter, a fresh ID keeps each call paired with one result in later requests.
+        // a new call. Like the IDs the Gemini adapter generates, a fresh ID keeps each call paired with one result.
         const fresh = input.sent.has(id) ? `call_${crypto.randomUUID().replaceAll("-", "")}` : id
         events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
       }

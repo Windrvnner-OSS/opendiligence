@@ -31,7 +31,8 @@ export const CohereNorthPlugin = define({
             {
               key: "baseURL",
               title: "North instance URL",
-              description: "Enter the HTTPS deployment URL, including any prefix. A final /api is optional.",
+              description:
+                "Enter the HTTPS deployment URL, including any prefix. A final /api is optional. Do not use the /developer page or an operation URL such as /v1/chat.",
               type: "string",
               format: "uri",
               pattern: "^https://\\S+$",
