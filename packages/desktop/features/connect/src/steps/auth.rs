@@ -237,13 +237,16 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
     if id == "cohere-north" {
-        let Some(url) = conn::sel(c).and_then(north_deployment).filter(|url| url.ends_with("/api")) else {
+        let Some(entered) = conn::sel(c).and_then(north_deployment) else {
             return step_text(p, "Cannot verify the North API address. Reopen Connect and check the deployment URL.".into());
         };
+        // Core validates the deployment before it sends either secret; this only names the API address it uses.
+        let instance = entered.trim_end_matches('/');
+        let instance = instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/');
+        let url = format!("{instance}/api");
         let (label, placeholder, description) = if conn::sel(c).is_some_and(conn::Sel::north_password) {
             ("Password", "Enter your North password", format!("Your email and password will be sent to {url}"))
         } else {
-            let instance = url.trim_end_matches("/api");
             let hint = format!("Copy the value under “Retrieve your token” at {instance}/developer\nYour API token will be sent to {url}");
             ("API token", "Paste your North API token", hint)
         };

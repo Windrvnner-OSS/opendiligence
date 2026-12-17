@@ -30,7 +30,6 @@ pub enum Choice {
 pub enum FieldError {
     Required,
     Number,
-    NorthUrl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +96,7 @@ pub fn create(fields: &[Field]) -> State {
 }
 
 /// The next state (none when the input changed nothing) and the browser open it asks for.
-pub fn transition(form: &Form, input: Input, integration: Option<&str>) -> (Option<State>, Option<OpenBrowser>) {
+pub fn transition(form: &Form, input: Input) -> (Option<State>, Option<OpenBrowser>) {
     let step = &form.step;
     let set = |kind: Kind| Some(State::Active(Box::new(Form { step: Step { kind, ..step.clone() }, ..form.clone() })));
     match (&step.kind, input) {
@@ -172,10 +171,6 @@ pub fn transition(form: &Form, input: Input, integration: Option<&str>) -> (Opti
                 return (Some(next(form, None)), None);
             }
             match step.field.kind {
-                FieldKind::String if integration == Some("cohere-north") && step.field.key == "baseURL" => match north_url(trimmed) {
-                    Some(url) => (Some(next(form, Some(Value::String(url)))), None),
-                    None => (set(Kind::Text { text: text.clone(), error: Some(FieldError::NorthUrl) }), None),
-                },
                 FieldKind::String => (Some(next(form, Some(Value::String(trimmed.to_owned())))), None),
                 _ => match trimmed.parse::<f64>().ok().filter(|n| n.is_finite() && (step.field.kind != FieldKind::Integer || n.fract() == 0.0)) {
                     Some(n) => (Some(next(form, serde_json::Number::from_f64(n).map(Value::Number))), None),
@@ -185,50 +180,6 @@ pub fn transition(form: &Form, input: Input, integration: Option<&str>) -> (Opti
         }
         (Kind::Text { .. }, _) => (None, None),
     }
-}
-
-/// Mirror Core's normalizeNorthURL before asking for a secret. The confirmed answer
-/// is also the value sent to Core, which independently validates the installation.
-fn north_url(value: &str) -> Option<String> {
-    let (scheme, rest) = value.split_once("://")?;
-    let host = rest.split('/').next()?;
-    if !scheme.eq_ignore_ascii_case("https")
-        || host.is_empty()
-        || host.contains('@')
-        || value.contains(['\\', '?', '#'])
-        || value.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return None;
-    }
-    let url = url::Url::parse(value).ok()?;
-    if matches!(url.host_str()?.trim_end_matches('.'), "api.cohere.ai" | "api.cohere.com") {
-        return None;
-    }
-    // Inspect the original path before a URL parser can resolve dot segments.
-    let path = rest[host.len()..].trim_end_matches('/');
-    if !path.split('%').skip(1).all(|s| s.as_bytes().get(..2).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))) {
-        return None;
-    }
-    let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy().to_ascii_lowercase();
-    if decoded.contains('\\') || decoded.matches('/').count() != path.matches('/').count() {
-        return None;
-    }
-    let mut previous = "";
-    for part in decoded.split('/').filter(|part| !part.is_empty()) {
-        if matches!(part, "." | ".." | "v1" | "v2" | "developer") || (part == "api" && previous == "api") {
-            return None;
-        }
-        previous = part;
-    }
-    if previous == "api" && !path.ends_with("/api") {
-        return None;
-    }
-    let deployment = decoded.strip_suffix("/api").unwrap_or(&decoded).trim_end_matches('/');
-    if ["/chat", "/models", "/responses", "/chat/completions"].iter().any(|suffix| deployment.ends_with(suffix)) {
-        return None;
-    }
-    let base = url.as_str().trim_end_matches('/');
-    Some(if base.ends_with("/api") { base.to_owned() } else { format!("{base}/api") })
 }
 
 impl Form {

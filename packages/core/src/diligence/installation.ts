@@ -233,7 +233,15 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
     if (id !== "opencode") return method
     return {
       ...method,
-      form: [{ type: "boolean", key: "allowFreeModels", title: "Allow OpenCode free models", default: false }],
+      form: [
+        {
+          type: "boolean",
+          key: "allowFreeModels",
+          title: "Allow OpenCode free models",
+          description: "Free models require manual selection. Changing this choice requires a reinstall.",
+          default: false,
+        },
+      ],
     }
   })
 }

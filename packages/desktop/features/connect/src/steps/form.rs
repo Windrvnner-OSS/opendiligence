@@ -56,16 +56,6 @@ fn sync_field(host: &mut dyn ConnectHost, input: fn(String) -> form::Input, tx: 
 
 pub(super) fn view<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let Conn::Form(_, f) = current(s) else { return col() };
-    if f.step.field.kind == FieldKind::Boolean && f.step.field.key == "allowFreeModels" {
-        let checked = f.selected().as_deref() == Some("true");
-        let option = Checkbox::new(checked).label(f.title())
-            .description("Free models require manual selection. Changing this choice requires a reinstall.");
-        return col().w_full().gap(20.0).px(8.0)
-            .child(option.on_toggle_tx(move |s: &mut H, tx: &mut Tx| {
-                form_input(s, form::Input::ChoiceSelected((!checked).to_string()), tx);
-            }).build(&kit(p)))
-            .child(ui::step_actions().child(cont::<H>(p, true)));
-    }
     let controls = match &f.step.kind {
         form::Kind::External { url, browser } => external::<H>(p, f, url, browser),
         form::Kind::Multiselect { picked, custom } => multiselect(s, p, f, picked, custom),
@@ -86,12 +76,9 @@ fn build_form_layout(p: &Pal, f: &form::Form, controls: El) -> El {
 }
 
 fn form_error_el(p: &Pal, f: &form::Form) -> Option<El> {
-    let words = match f.error()? {
-        FieldError::Required => t!("provider.connect.form.required"),
-        FieldError::Number => t!("provider.connect.form.number"),
-        FieldError::NorthUrl => "Use your HTTPS North instance URL. Remove /developer, duplicate /api, operation paths, credentials and queries.",
-    };
-    Some(text(words).key("connect-form-error").role("alert").font(BODY).color(p.danger).wrap())
+    let err = f.error()?;
+    let words = if err == FieldError::Required { t!("provider.connect.form.required") } else { t!("provider.connect.form.number") };
+    Some(text(words).key("connect-form-error").role("alert").font(BODY).color(p.danger))
 }
 
 fn cont<H: ConnectHost + 'static>(p: &Pal, enabled: bool) -> El {

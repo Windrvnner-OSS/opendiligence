@@ -434,8 +434,7 @@ fn select(catalog: Rc<Catalog>, index: usize, attempt: u32, answer: Option<Answe
 }
 
 fn form_step(s: &Sel, f: &form::Form, input: form::Input) -> Transition {
-    let integration = s.catalog.integration.as_ref().map(|i| i.id.as_str());
-    let (next, open) = form::transition(f, input, integration);
+    let (next, open) = form::transition(f, input);
     match next {
         None => (State::Form(s.clone(), f.clone()), vec![]),
         Some(form::State::Completed(answer)) => select(s.catalog.clone(), s.method, s.attempt + 1, Some(answer)),

@@ -1827,13 +1827,11 @@ dependencies = [
  "opencode-kernel",
  "opencode-kit",
  "opencode-ui",
- "percent-encoding",
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
  "rustc-hash",
  "serde_json",
- "url",
 ]
 
 [[package]]
