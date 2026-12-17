@@ -317,13 +317,20 @@ testEffect(PluginTestLayer).effect(
       const integrationID = Integration.ID.make("cohere-north")
       yield* CohereNorthPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(Effect.provide(log.http))
       expect((yield* integrations.get(integrationID))?.methods).toMatchObject([
-        { type: "key", form: [{ key: "baseURL", required: true }] },
+        {
+          type: "key",
+          form: [
+            { key: "baseURL", required: true },
+            { key: "authentication", options: [{ value: "token" }, { value: "password" }] },
+            { key: "email", when: [{ key: "authentication", op: "eq", value: "password" }] },
+          ],
+        },
       ])
       expect(yield* models.available()).toHaveLength(0)
       yield* integrations.connection.key({
         integrationID,
         key: "synthetic",
-        answer: { baseURL: "https://alt.example/deployment/" },
+        answer: { baseURL: "https://alt.example/deployment/", authentication: "token" },
       })
       const [first] = yield* eventually(models.available(), (items) => items.length === 1)
       const resolved = yield* ModelResolver.Service.use((resolver) => resolver.resolveModel(first)).pipe(

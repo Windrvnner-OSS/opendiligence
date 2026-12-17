@@ -1042,8 +1042,15 @@ it.live("sidecar connection: " + scenario, () =>
         .generate({ model: next.model, http: { fetch: next.fetch }, prompt: "synthetic" })
         .pipe(Effect.provide(AI.layer))
       expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer rotated-token")
-      // Settings can also renew a live connection without an intervening sign-out.
-      yield* connect(north, "renewed-token", { authentication: "token" })
+      // Settings can also renew a live connection without an intervening sign-out. Connect answers the pinned
+      // deployment from its hidden default.
+      expect((yield* integrations.get(Integration.ID.make(north)))?.methods).toMatchObject([
+        {
+          type: "key",
+          form: [{ key: "baseURL", hidden: true, required: false, default: base }, { key: "authentication" }, { key: "email" }],
+        },
+      ])
+      yield* connect(north, "renewed-token", { baseURL: base, authentication: "token" })
       expect(yield* Effect.promise(() => Bun.file(abandoned).text())).toBe("incomplete")
       expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "renewed-token" } }])
       expect((yield* connect(north, "other-token", { authentication: "token" }).pipe(Effect.result))._tag).toBe(

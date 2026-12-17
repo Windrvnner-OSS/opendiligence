@@ -37,6 +37,24 @@ export const CohereNorthPlugin = define({
               pattern: "^https://\\S+$",
               required: true,
             },
+            {
+              type: "string",
+              key: "authentication",
+              title: "How would you like to connect?",
+              required: true,
+              options: [
+                { value: "token", label: "Paste API token" },
+                { value: "password", label: "Email and password (requires basic authentication)" },
+              ],
+            },
+            {
+              type: "string",
+              key: "email",
+              title: "Email",
+              format: "email",
+              required: true,
+              when: [{ key: "authentication", op: "eq", value: "password" }],
+            },
           ],
         },
       })

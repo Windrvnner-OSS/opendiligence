@@ -3,9 +3,8 @@ export * as Installation from "./installation.js"
 import { createHash, randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
-import { Option, Schema } from "effect"
+import { Array, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
-import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
@@ -218,29 +217,18 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
   const methods = available.filter((method) => method.type !== "env" && (!saved || method.type === saved.method))
   return methods.map((method) => {
     if (method.type !== "key") return method
-    if (id === "cohere-north") {
-      const choices: Form.Fields = [
-        {
-          type: "string",
-          key: "authentication",
-          title: "How would you like to connect?",
-          required: true,
-          options: [
-            { value: "token", label: "Paste API token" },
-            { value: "password", label: "Email and password (requires basic authentication)" },
-          ],
-        },
-        {
-          type: "string",
-          key: "email",
-          title: "Email",
-          format: "email",
-          required: true,
-          when: [{ key: "authentication", op: "eq", value: "password" }],
-        },
-      ]
-      return { ...method, form: saved || !method.form ? choices : [...method.form, ...choices] }
-    }
+    // A North login can be renewed for the same account. The deployment stays pinned.
+    if (saved && id === "cohere-north")
+      return {
+        ...method,
+        form:
+          method.form &&
+          Array.map(method.form, (field) =>
+            field.key === "baseURL" && field.type === "string"
+              ? { ...field, hidden: true, required: false, default: saved.baseURL }
+              : field,
+          ),
+      }
     if (saved) return { type: "key", label: "Restore original key" }
     if (id !== "opencode") return method
     return {
