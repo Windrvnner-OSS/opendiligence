@@ -295,8 +295,8 @@ impl App {
             if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
                 crate::status_toast::say(
                     self,
-                    "Choose an available model",
-                    "Select a model for this connection. If none are listed, check your login and model access with the provider.",
+                    opencode_i18n::t!("prompt.toast.modelAgentRequired.title"),
+                    opencode_i18n::t!("prompt.toast.modelAgentRequired.description"),
                 );
                 return;
             }

@@ -14,14 +14,17 @@ pub static GOOGLE_AI_PLAN: Icon = Icon {
     body: r#"<path d="M37 20.034C27.8809 20.5837 20.5808 27.8809 20.0326 37H19.966C19.4163 27.8809 12.1177 20.5837 3 20.034V19.9674C12.1191 19.4163 19.4163 12.1191 19.966 3H20.0326C20.5822 12.1191 27.8809 19.4163 37 19.9674V20.034Z" fill="currentColor"/>"#,
 };
 
-/// Resolve provider marks without changing the provider IDs used for model selection.
-/// Every Claude model wears Claude's spark, whichever provider serves it.
+/// The icon drawn for a provider or maker id: `provider_icons::named`, except that Anthropic
+/// always wears Claude's spark (the `claude-agent` mark) rather than its `A\` wordmark, so every
+/// Claude model looks the same whichever provider serves it. A deliberate difference from Desktop.
+/// Cohere North wears Cohere's mark.
 pub fn named(id: &str) -> Option<&'static Icon> {
-    provider_icons::named(match id {
+    let id = match id {
         "anthropic" => "claude-agent",
         "cohere-north" => "cohere",
         _ => id,
-    })
+    };
+    provider_icons::named(id)
 }
 
 /// Infers the downstream model maker's `provider_icons` id from `model_id` (case-insensitive

@@ -290,7 +290,7 @@ fn servers_page_frame(s: &dyn SettingsHost, p: &Pal, single: bool, add: El, sect
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let servers = inventory::list(s);
-    if s.integrations(None).is_some_and(|list| list.iter().any(|i| i.installation.is_some())) {
+    if super::roles::installed(s) {
         let header = super::header(p, t!("settings.section.server"), "This installation uses the local OpenDiligence service.");
         let sections = servers.first().map(|own| {
             let conn = own_row_frame(p, own, false, false, None, el());
