@@ -44,9 +44,6 @@ export function guarded(
     String(model.id) !== (selected.modelID ?? selected.id)
   )
     return
-  const login = Installation.loginSignal()
-  const urls = destinations(saved, model)
-  if (!urls.length) return
   const current = Effect.gen(function* () {
     const latest = yield* models.get(selected.providerID, selected.id)
     if (!latest?.enabled || (latest.modelID ?? latest.id) !== String(model.id)) return
@@ -57,6 +54,41 @@ export function guarded(
     if (value.type === "key") return value.key
     if (value.type === "oauth" && (!value.expires || value.expires > Date.now())) return value.access
   })
+  return pinned(saved, model, (signal) => Effect.runPromise(current, { signal }), send)
+}
+
+/**
+ * The fetch for one Test model request on a connection that may not be saved yet. It applies the same destination,
+ * body and credential checks as `guarded` and hands out its key once, so nothing can send a second request with it.
+ */
+export function probe(
+  candidate: Installation.Connection,
+  model: LanguageModel,
+  key: string,
+  send: typeof globalThis.fetch,
+) {
+  let spent = false
+  return pinned(
+    candidate,
+    model,
+    async () => {
+      if (spent) return
+      spent = true
+      return key
+    },
+    send,
+  )
+}
+
+function pinned(
+  saved: Installation.Connection,
+  model: LanguageModel,
+  authorized: (signal: AbortSignal) => Promise<string | undefined>,
+  send: typeof globalThis.fetch,
+) {
+  const login = Installation.loginSignal()
+  const urls = destinations(saved, model)
+  if (!urls.length) return
   const guarded: typeof globalThis.fetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -69,7 +101,7 @@ export function guarded(
         : await request.clone().text()
       const data = Option.getOrUndefined(decode(body))
       if (data?.model !== model.id) throw new Error("Choose a model available on the saved connection.")
-      const token = await Effect.runPromise(current, { signal: request.signal })
+      const token = await authorized(request.signal)
       const headers = request.headers
       const auth = headers.get("authorization")
       const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")

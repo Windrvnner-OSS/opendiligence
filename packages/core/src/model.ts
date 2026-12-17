@@ -66,6 +66,19 @@ export type Info = Model.Info
 /** Effective provider and model settings used only while constructing a runtime model. */
 export type RuntimeInfo = Omit<Info, "settings"> & { readonly settings?: Provider.Settings }
 
+/** A model definition with its provider's package, compatibility, settings, headers and body applied. */
+export const withProvider = (model: Info, provider: Provider.Info | undefined) =>
+  ({
+    ...model,
+    ...(provider?.canonical === undefined ? {} : { canonical: provider.canonical }),
+    package: model.package ?? provider?.package,
+    compatibility:
+      provider?.compatibility === undefined ? model.compatibility : { ...provider.compatibility, ...model.compatibility },
+    settings: Provider.mergeOverlay(Provider.modelSettings(provider?.settings), Provider.modelSettings(model.settings)),
+    headers: Provider.mergeHeaders(provider?.headers, model.headers),
+    body: Provider.mergeOverlay(provider?.body, model.body),
+  }) satisfies Info
+
 export type MutableInfo = DeepMutable<Info>
 
 export { Event } from "@opencode/schema/model"
@@ -257,21 +270,7 @@ const layer = Layer.effect(
                 Array.from(models, ([id, model]) => {
                   const reusable = merged.get(model)
                   if (reusable && reusable.provider === provider) return [id, reusable.model]
-                  const value = {
-                    ...model,
-                    ...(provider?.canonical === undefined ? {} : { canonical: provider.canonical }),
-                    package: model.package ?? provider?.package,
-                    compatibility:
-                      provider?.compatibility === undefined
-                        ? model.compatibility
-                        : { ...provider.compatibility, ...model.compatibility },
-                    settings: Provider.mergeOverlay(
-                      Provider.modelSettings(provider?.settings),
-                      Provider.modelSettings(model.settings),
-                    ),
-                    headers: Provider.mergeHeaders(provider?.headers, model.headers),
-                    body: Provider.mergeOverlay(provider?.body, model.body),
-                  } satisfies Info
+                  const value = withProvider(model, provider)
                   merged.set(model, { provider, model: value })
                   return [id, value]
                 }),

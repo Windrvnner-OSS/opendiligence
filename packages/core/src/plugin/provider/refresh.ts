@@ -63,6 +63,17 @@ export const onSwitch = <E, R>(integrationID: string, effect: Effect.Effect<unkn
     )
   })
 
+/** Runs `effect` each time a credential of `integrationID` changes in place, until the scope closes. */
+export const onUpdate = <E, R>(integrationID: string, effect: Effect.Effect<unknown, E, R>) =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    yield* bus.subscribe(Credential.Event.Updated).pipe(
+      Stream.filter((event) => event.data.integrationID === integrationID),
+      Stream.runForEach(() => effect),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+  })
+
 /** Runs `reload` when `load` reports that the derived state changed. */
 export const reloadIfChanged = <E, R>(load: Effect.Effect<boolean, E, R>, reload: Effect.Effect<void>) =>
   load.pipe(Effect.flatMap((changed) => (changed ? reload : Effect.void)))

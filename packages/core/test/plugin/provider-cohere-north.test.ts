@@ -24,12 +24,15 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { DesktopProviders } from "@opencode/core/plugin/provider"
 import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
+import { DiscoveryUnavailable } from "@opencode/core/plugin/provider/account-model-discovery"
 import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import { testModel } from "@opencode/core/plugin/provider/cohere-north-test"
 import { normalizeNorthURL } from "@opencode/core/plugin/provider/cohere-north-url"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
+import { TestClock } from "effect/testing"
 
 test("Connect includes Cohere North", () => {
   expect(DesktopProviders.some((plugin) => plugin.id === "opencode.provider.cohere-north")).toBe(true)
@@ -134,6 +137,102 @@ it.effect("rejects invalid credentials, repeated cursors and ambiguous Chat name
       expect(error.message).not.toContain("synthetic")
       expect(log.sent.length).toBeLessThanOrEqual(2)
     }
+  }),
+)
+
+it.effect("a North list that cannot be read is unavailable, unlike a refusal or a list that cannot be trusted", () =>
+  Effect.gen(function* () {
+    const failed = (...replies: (Response | Error)[]) =>
+      discover("https://north.example", "synthetic").pipe(Effect.provide(recording(...replies).http), Effect.flip)
+    for (const reply of [
+      new Response(null, { status: 503 }),
+      new Response(null, { status: 404 }),
+      Response.json(null),
+      Response.json({ data: null }),
+      new TypeError("Connection reset"),
+    ])
+      expect(yield* failed(reply)).toBeInstanceOf(DiscoveryUnavailable)
+    const page = { data: [], next_token: "same" }
+    for (const replies of [
+      [new Response(null, { status: 401 })],
+      [new Response(null, { status: 403 })],
+      [Response.json(page), Response.json(page)],
+      [Response.json({ data: [listed, { ...listed, id: "other" }] })],
+    ])
+      expect(yield* failed(...replies)).not.toBeInstanceOf(DiscoveryUnavailable)
+    // A valid empty list is an answer, not an outage.
+    expect(
+      yield* discover("https://north.example", "synthetic").pipe(
+        Effect.provide(recording(Response.json({ data: [], next_token: null })).http),
+      ),
+    ).toEqual([])
+  }),
+)
+
+it.effect("the North model test sends one fixed hidden request and passes only completed, nonblank text", () =>
+  Effect.gen(function* () {
+    const run = (reply: Response | Error) => {
+      const log = recording(reply)
+      return testModel("https://north.example/prefix/api", "synthetic", "Team/Trial:V2").pipe(
+        Effect.provide(log.http),
+        Effect.result,
+        Effect.map((result) => ({ result, log })),
+      )
+    }
+    const message = (content: unknown, extra?: object) =>
+      Response.json({ conversation_id: "unused", finish_reason: "COMPLETE", messages: [{ content }], ...extra })
+    const passed = yield* run(message([{ type: "text", text: "Ready" }]))
+    expect(passed.result._tag).toBe("Success")
+    expect(passed.log.sent).toHaveLength(1)
+    const request = passed.log.sent[0]
+    expect([request.method, request.url, request.redirect]).toEqual([
+      "POST",
+      "https://north.example/prefix/api/v1/chat",
+      "error",
+    ])
+    expect(request.headers.get("authorization")).toBe("Bearer synthetic")
+    expect(yield* Effect.promise(() => request.json())).toEqual({
+      stream: false,
+      visibility: "hidden",
+      model: "Team/Trial:V2",
+      tools: [],
+      messages: [{ role: "user", content: "Reply OK" }],
+      max_tokens: 16,
+    })
+    for (const reply of [
+      message("  "),
+      message("Rea", { finish_reason: "MAX_TOKENS" }),
+      message("Sorry", { error: { error_code: "model_error" } }),
+      message([{ type: "image_url", image_url: { url: "https://example.invalid/omitted" } }]),
+      Response.json({
+        conversation_id: "unused",
+        finish_reason: "TOOL_CALL",
+        messages: [{ content: "Calling", tool_calls: [{ tool_call_id: "c", function: { name: "read" } }] }],
+      }),
+      Response.json({ is_retryable: true }, { status: 429 }),
+      Response.json({ is_retryable: true, message: "synthetic" }, { status: 503 }),
+      new Response(null, { status: 307, headers: { location: "https://elsewhere.example" } }),
+      Response.json({ message: "synthetic" }, { status: 401 }),
+      new Response("not json"),
+      new TypeError("Connection reset"),
+    ]) {
+      const { result, log } = yield* run(reply)
+      expect(result._tag).toBe("Failure")
+      if (result._tag === "Failure") expect(result.failure.message).not.toContain("synthetic")
+      // Never a second request, whatever the rejection says about retrying.
+      expect(log.sent).toHaveLength(1)
+    }
+    const never = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.never),
+    )
+    const waiting = yield* testModel("https://north.example/api", "synthetic", "chat").pipe(
+      Effect.provide(never),
+      Effect.flip,
+      Effect.forkChild({ startImmediately: true }),
+    )
+    yield* TestClock.adjust("30 seconds")
+    expect((yield* Fiber.join(waiting)).message).toMatch(/timed out/i)
   }),
 )
 

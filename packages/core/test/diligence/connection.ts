@@ -47,6 +47,10 @@ const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
+// A Test model click while the North list is down: its requests are recorded apart from every chat.
+let outage = false
+let probing: "Ready" | "" | undefined
+const probes: unknown[] = []
 const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
@@ -114,6 +118,15 @@ const it = testEffect(
         LayerNodePlatform.fetchLayer(async (input, init) => {
           const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
           sent.push(req)
+          if (req.url === base + "/v1/chat" && probing !== undefined) {
+            probes.push(await req.json())
+            return Response.json({
+              conversation_id: "ignored-test",
+              finish_reason: "COMPLETE",
+              messages: [{ role: "assistant", content: probing }],
+            })
+          }
+          if (req.url === base + "/v2/models" && outage) return new Response(null, { status: 503 })
           if (req.url === base + "/v1/chat" && stateful) return chat(req)
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
@@ -619,6 +632,32 @@ it.live("sidecar connection: " + scenario, () =>
           }
           if (text === "Auth rejected") {
             yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
+            // The list is down while this chat is open. A failed and a passed model test each send one hidden
+            // request with no tools, project or chat, and neither becomes part of any chat.
+            outage = true
+            const renewal = { key: "rotated-token", answer: { authentication: "token" } }
+            const north = Integration.ID.make("cohere-north")
+            expect((yield* connect("cohere-north", renewal.key, renewal.answer).pipe(Effect.result))._tag).toBe("Failure")
+            for (const [content, outcome] of [
+              ["", "Failure"],
+              ["Ready", "Success"],
+            ] as const) {
+              probing = content
+              const tested = integrations.testModel({ integrationID: north, modelID: "Tuned:V2", ...renewal })
+              expect((yield* tested.pipe(Effect.result))._tag).toBe(outcome)
+            }
+            probing = undefined
+            outage = false
+            const fixed = {
+              stream: false,
+              visibility: "hidden",
+              model: "Tuned:V2",
+              tools: [],
+              messages: [{ role: "user", content: "Reply OK" }],
+              max_tokens: 16,
+            }
+            expect(probes).toEqual([fixed, fixed])
+            expect(turns).toHaveLength(before + requestsMade)
             yield* connect("cohere-north", "rotated-token", { authentication: "token" })
             yield* eventually(models.available(), (xs) => xs.length === 2)
           }
@@ -866,6 +905,12 @@ it.live("sidecar connection: " + scenario, () =>
       const saved = Installation.current()!.connection!
       const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
       expect(sent.filter((r) => r.url === list)).toHaveLength(3)
+      // A sign-in's models come from its account list alone. Nothing is tested and no API key stands in.
+      const untested = yield* integrations.testModel({ integrationID: openai, modelID: "gpt-5.4" }).pipe(Effect.result)
+      expect(untested._tag).toBe("Failure")
+      if (untested._tag === "Failure") expect(untested.failure.message).toMatch(/account list/i)
+      expect(sent.filter((r) => r.url === list)).toHaveLength(3)
+      expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
       const resolved = yield* resolver.resolveModel(choice)
       yield* record(choice, "x".repeat(2 ** 20))
       const post = sent.at(-1)!

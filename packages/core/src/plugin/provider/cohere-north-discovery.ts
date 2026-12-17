@@ -3,6 +3,7 @@ import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { DiscoveryUnavailable, unavailableStatus } from "./account-model-discovery.js"
 import { connectionError } from "./cohere-north-auth.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
@@ -39,11 +40,18 @@ export const discover = Effect.fn("North.discover")(
         cursor ? HttpClientRequest.setUrlParam(request, "next_token", cursor) : request,
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
+        Effect.mapError(
+          () => new DiscoveryUnavailable("Cannot reach Cohere North. Check the HTTPS deployment base."),
+        ),
       )
-      if (response.status !== 200) return yield* Effect.fail(connectionError("model discovery", response.status))
+      if (response.status !== 200) {
+        const error = connectionError("model discovery", response.status)
+        return yield* Effect.fail(
+          unavailableStatus(response.status) ? new DiscoveryUnavailable(error.message) : error,
+        )
+      }
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
-        Effect.mapError(() => new Error("Invalid North model list.")),
+        Effect.mapError(() => new DiscoveryUnavailable("Invalid North model list.")),
       )
       all.push(...page.data)
       cursor = page.next_token
@@ -75,6 +83,6 @@ export const discover = Effect.fn("North.discover")(
   },
   Effect.timeoutOrElse({
     duration: "20 seconds",
-    orElse: () => Effect.fail(new Error("North model discovery timed out.")),
+    orElse: () => Effect.fail(new DiscoveryUnavailable("North model discovery timed out.")),
   }),
 )

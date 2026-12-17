@@ -6,6 +6,15 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 export const accountModelsKey = (provider: string, id: string, key: string) =>
   `account-models:${provider}:${id}:${SharedCache.fingerprint(key)}`
 
+/**
+ * The list could not be read at all: the provider was unreachable, timed out, answered with an outage status or sent
+ * something that is not a list. Unlike a refusal or a valid empty list, it says nothing about what the login may use.
+ */
+export class DiscoveryUnavailable extends Error {}
+
+/** Statuses that report an outage or a missing list route, never a decision about the login. */
+export const unavailableStatus = (status: number) => [404, 408, 429].includes(status) || status >= 500
+
 const Page = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
   has_more: Schema.optional(Schema.Boolean),
@@ -33,14 +42,18 @@ export const accountModels = Effect.fn("AccountModels.list")(
         cursor ? HttpClientRequest.setUrlParam(request, "after_id", cursor) : request,
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError(() => new Error("Could not reach this provider. Check the connection and try again.")),
+        Effect.mapError(
+          () => new DiscoveryUnavailable("Could not reach this provider. Check the connection and try again."),
+        ),
       )
-      if (response.status !== 200)
+      if (response.status !== 200) {
+        const message = `Could not list models (HTTP ${response.status}). Check the API key and its model access.`
         return yield* Effect.fail(
-          new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
+          unavailableStatus(response.status) ? new DiscoveryUnavailable(message) : new Error(message),
         )
+      }
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
-        Effect.mapError(() => new Error("Invalid model list.")),
+        Effect.mapError(() => new DiscoveryUnavailable("Invalid model list.")),
       )
       const before = ids.size
       page.data.forEach((model) => ids.add(model.id))
@@ -53,5 +66,5 @@ export const accountModels = Effect.fn("AccountModels.list")(
     return ids
   },
   Effect.timeout("15 seconds"),
-  Effect.catchTag("TimeoutError", () => Effect.fail(new Error("Model discovery timed out."))),
+  Effect.catchTag("TimeoutError", () => Effect.fail(new DiscoveryUnavailable("Model discovery timed out."))),
 )

@@ -1,11 +1,16 @@
 export * as Integration from "./integration.js"
 
 import { Installation } from "./diligence/installation.js"
+import { ManualModels } from "./diligence/manual-models.js"
 import { HttpClient } from "effect/http"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { SharedCache } from "./shared-cache.js"
-import { accountModels, accountModelsKey } from "./plugin/provider/account-model-discovery.js"
+import {
+  accountModels,
+  accountModelsKey,
+  DiscoveryUnavailable,
+} from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
 import { discover, northModelsKey } from "./plugin/provider/cohere-north-discovery.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -167,6 +172,7 @@ export class AttemptNotFoundError extends Schema.TaggedError<AttemptNotFoundErro
 export type Error = CodeRequiredError | AuthorizationError | AttemptNotFoundError
 
 export { Event } from "@opencode/schema/integration"
+export { DiscoveryUnavailable }
 
 export const Ref = Integration.Ref
 export type Ref = Integration.Ref
@@ -183,8 +189,27 @@ type SetupCheck = (
   ids?: ReadonlySet<string>,
 ) => Effect.Effect<void, globalThis.Error>
 
+/**
+ * Sends the one fixed test message for `modelID` on a proposed or saved connection, through the provider's own route.
+ * It fails unless the model may be used there and answers with completed text. It never retries.
+ */
+type ModelTest = (
+  connection: Installation.Connection,
+  value: Credential.Key,
+  modelID: string,
+) => Effect.Effect<void, globalThis.Error>
+
+/** `listed`: the account list already offers it. `verified`: tested, saved when Connect finishes. `saved`: tested and saved. */
+export type ModelTestResult = { readonly status: "listed" | "verified" | "saved" }
+
+type Listed =
+  | { readonly models: Effect.Success<ReturnType<typeof discover>> }
+  | { readonly ids: ReadonlySet<string> }
+  | { readonly unavailable: DiscoveryUnavailable }
+
 type Data = {
   checkSetup?: SetupCheck
+  modelTests: Map<ID, ModelTest>
   integrations: Map<ID, Entry>
   /** Integrations whose provider sends an identity's token instead of a credential of their own; see offered. */
   identities: Set<ID>
@@ -192,6 +217,8 @@ type Data = {
 
 export type Editor = {
   checkSetup: (check: SetupCheck) => void
+  /** Registers how a desktop connection verifies one model ID typed by hand while its account list is unavailable. */
+  testModel: (integrationID: ID, test: ModelTest) => void
   list: () => readonly Types.DeepMutable<Ref>[]
   get: (id: ID) => Types.DeepMutable<Ref> | undefined
   update: (id: ID, update: (integration: Types.DeepMutable<Ref>) => void) => void
@@ -231,6 +258,8 @@ export interface Interface extends State.Transformable<Editor> {
       readonly answer?: Form.Answer
       /** User-facing label for the stored credential. */
       readonly label?: string
+      /** A model ID that `testModel` verified for this same login, saved when its account list is unavailable. */
+      readonly model?: string
     }) => Effect.Effect<void, AuthorizationError>
     /** Runs an external method and stores a reference configured by its form answers. */
     readonly external: (input: {
@@ -254,6 +283,25 @@ export interface Interface extends State.Transformable<Editor> {
       readonly status: IntegrationConnection.Status | undefined
     }) => Effect.Effect<void>
   }
+  /**
+   * Checks one exact model ID typed by hand for the installed desktop connection. A typed ID never grants access by
+   * itself. With `key` this checks the login Connect is about to save; without, the saved one. A readable account
+   * list decides alone. Only when the list is unavailable does this send one fixed test message, once, and only a
+   * completed text reply passes.
+   */
+  readonly testModel: (input: {
+    readonly integrationID: ID
+    readonly modelID: string
+    readonly key?: string
+    readonly answer?: Form.Answer
+  }) => Effect.Effect<ModelTestResult, AuthorizationError>
+  /** Removes a model ID saved by hand. A row the account list offers stays. */
+  readonly removeModel: (input: { readonly integrationID: ID; readonly modelID: string }) => Effect.Effect<void>
+  /** Drops the model IDs saved by hand that a healthy account list does not offer. */
+  readonly retainModels: (input: {
+    readonly integrationID: ID
+    readonly keep: (modelID: string) => boolean
+  }) => Effect.Effect<void>
   readonly oauth: {
     /** Starts a stateful OAuth attempt. */
     readonly connect: (input: {
@@ -348,7 +396,11 @@ const layer = Layer.effect(
       `${integrationID}:${IntegrationConnection.key(connection)}`
     const state = State.create<Data, Editor>({
       name: "integration",
-      initial: () => ({ integrations: new Map<ID, Entry>(), identities: new Set<ID>() }),
+      initial: () => ({
+        integrations: new Map<ID, Entry>(),
+        identities: new Set<ID>(),
+        modelTests: new Map<ID, ModelTest>(),
+      }),
       editor: (editor) => {
         const ensure = (id: ID): Entry => {
           const current = editor.integrations.get(id) ?? {
@@ -362,6 +414,9 @@ const layer = Layer.effect(
         return {
           checkSetup: (check) => {
             editor.checkSetup = check
+          },
+          testModel: (integrationID, test) => {
+            editor.modelTests.set(integrationID, test)
           },
           list: () => Array.from(editor.integrations.values(), (entry) => entry.ref),
           get: (id) => editor.integrations.get(id)?.ref,
@@ -413,9 +468,47 @@ const layer = Layer.effect(
       return entries
     }
 
+    const manual = ManualModels.pending
+    const verification = (connection: Installation.Connection, modelID: string) =>
+      JSON.stringify([
+        connection.providerID,
+        connection.baseURL,
+        connection.providerID === "cohere-north" ? connection.northAccount : connection.identity,
+        modelID,
+      ])
+
+    const modelsKey = (connection: Installation.Connection, key: string) =>
+      connection.providerID === "cohere-north"
+        ? northModelsKey(connection.baseURL, connection.credentialID, key)
+        : accountModelsKey(connection.providerID, connection.credentialID, key)
+
+    // What the account says it may use. An unreadable list is the one failure that is not an answer: it comes back
+    // as `unavailable`, never as a grant, and every refusal still fails. `shared` reads the list the provider plugin
+    // last loaded for a saved login instead of asking again.
+    const listModels = (
+      connection: Installation.Connection,
+      key: string,
+      shared = false,
+    ): Effect.Effect<Listed, globalThis.Error> => {
+      const load = <A>(list: Effect.Effect<A, globalThis.Error, HttpClient.HttpClient>) => {
+        const direct = list.pipe(Effect.provideService(HttpClient.HttpClient, http))
+        return shared ? cache.get({ key: modelsKey(connection, key), keep: () => false, load: direct }) : direct
+      }
+      const listed =
+        connection.providerID === "cohere-north"
+          ? load(discover(connection.baseURL, key)).pipe(Effect.map((models): Listed => ({ models })))
+          : load(accountModels(connection.providerID, key)).pipe(Effect.map((ids): Listed => ({ ids })))
+      return listed.pipe(
+        Effect.catch((error) =>
+          error instanceof DiscoveryUnavailable ? Effect.succeed({ unavailable: error }) : Effect.fail(error),
+        ),
+      )
+    }
+
     const createCredential = Effect.fnUntraced(function* (
       input: Parameters<Credential.Interface["create"]>[0],
       northUserID?: string,
+      model?: string,
     ) {
       if (Installation.desktop) {
         const connection = yield* authorize(
@@ -429,21 +522,42 @@ const layer = Layer.effect(
         // approved credential, after retiring any previous login's cached lists.
         let ids: ReadonlySet<string> | undefined
         let publish = Effect.void
+        let saved: readonly string[] = []
         if (input.value.type === "key") {
           const key = input.value.key
           const remember = (key: string, value: unknown) =>
             cache.get({ key, force: true, load: Effect.succeed(value) }).pipe(Effect.asVoid)
-          if (input.integrationID === "cohere-north") {
-            const models = yield* authorize(
-              discover(connection.baseURL, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
-            )
-            if (!models.length)
+          // IDs this same login saved by hand stay with it through a renewal.
+          const kept = ManualModels.read((yield* credentials.get(id))?.value)
+          const listed = yield* authorize(listModels(connection, key))
+          if ("unavailable" in listed) {
+            const check = state.get().checkSetup
+            if (!check) return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
+            // A policy refusal is never presented as an outage.
+            yield* authorize(check(input.integrationID, input.value))
+            const requested = model?.trim()
+            if (requested && manual.verified !== verification(connection, requested))
+              return yield* new AuthorizationError({
+                cause: new Error("Test this model ID on this login before connecting."),
+              })
+            saved = requested ? [...kept, requested] : kept
+            // Without an ID that was tested on this login, the outage still fails setup. The cause tells Connect
+            // that entering one by hand is possible, and names where its test would go.
+            if (!saved.length)
+              return yield* new AuthorizationError({
+                cause: new DiscoveryUnavailable(
+                  `${listed.unavailable.message} The model list for ${state.get().integrations.get(input.integrationID)?.ref.name ?? input.integrationID} at ${connection.baseURL} is unavailable. You can enter a model ID manually.`,
+                ),
+              })
+            if (input.integrationID !== "cohere-north") ids = new Set(saved)
+          } else if ("models" in listed) {
+            if (!listed.models.length)
               return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
-            publish = remember(northModelsKey(connection.baseURL, id, key), models)
+            saved = kept.filter((id) => listed.models.some((model) => model.id === id || model.modelID === id))
+            publish = remember(northModelsKey(connection.baseURL, id, key), listed.models)
           } else {
-            ids = yield* authorize(
-              accountModels(input.integrationID, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
-            )
+            ids = listed.ids
+            saved = kept.filter((id) => listed.ids.has(id))
             publish = remember(accountModelsKey(input.integrationID, id, key), ids)
           }
         }
@@ -461,12 +575,16 @@ const layer = Layer.effect(
         )
         const value =
           input.value.type === "key"
-            ? Credential.Key.make({
-                type: "key",
-                key: input.value.key,
-                ...(input.integrationID === "cohere-north" ? { metadata: { baseURL: connection.baseURL } } : {}),
-              })
+            ? ManualModels.write(
+                Credential.Key.make({
+                  type: "key",
+                  key: input.value.key,
+                  ...(input.integrationID === "cohere-north" ? { metadata: { baseURL: connection.baseURL } } : {}),
+                }),
+                saved,
+              )
             : input.value
+        manual.verified = undefined
         const previous = yield* credentials.get(id)
         if (previous) Installation.resetLogin()
         yield* publish
@@ -556,7 +674,19 @@ const layer = Layer.effect(
       return [...credentials, ...env]
     }
 
-    const project = (data: Data, entry: Entry, connections: IntegrationConnection.Info[]): Info => {
+    // The IDs saved by hand on the installed login, for Settings. Nothing for a login the installation does not match.
+    const savedManual = (saved: readonly Credential.Info[]) => {
+      const active = saved.at(-1)
+      if (!Installation.desktop || !active) return
+      if (Installation.matches(active.integrationID, active.id, active.value)) return ManualModels.read(active.value)
+    }
+
+    const project = (
+      data: Data,
+      entry: Entry,
+      connections: IntegrationConnection.Info[],
+      manualModels?: readonly string[],
+    ): Info => {
       // A shared sign-in's credentials are listed with the identity's name, so none listed means nobody signed in.
       const required = sharedSignIns(entry).find(
         (identity) =>
@@ -577,6 +707,7 @@ const layer = Layer.effect(
           }),
           ...(required ? { experimental: { status: required } } : {}),
         }),
+        manualModels,
       )
     }
 
@@ -892,6 +1023,136 @@ const layer = Layer.effect(
       return CommandAttempt.make({ attemptID, time })
     })
 
+    // Validates a key method's form and, for North, signs in. Connect and its model test read the same entry this way.
+    const enteredKey = Effect.fnUntraced(function* (input: {
+      readonly integrationID: ID
+      readonly key: string
+      readonly answer?: Form.Answer
+    }) {
+      const method = state
+        .get()
+        .integrations.get(input.integrationID)
+        ?.methods.find((method) => method.type === "key")
+      if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
+      const north = Installation.desktop && input.integrationID === "cohere-north"
+      const answer: Form.Answer = north ? { authentication: "token", ...input.answer } : (input.answer ?? {})
+      const form = Installation.methods(input.integrationID, [method])[0]
+      if (form?.type !== "key") return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
+      const invalid = answerError(form.form, answer, "Key")
+      if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
+      if (!north)
+        return {
+          userID: undefined,
+          value: Credential.Key.make({
+            type: "key",
+            key: input.key,
+            ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
+          }),
+        }
+      const baseURL = yield* authorize(
+        Effect.try({ try: () => Installation.northBase(answer.baseURL), catch: (cause) => cause }),
+      )
+      // Connect's secret field is transient. Pass only the authenticated token
+      // into the ordinary credential creation path, never the original answer.
+      const { token, userID } = yield* authorize(
+        authenticate(baseURL, input.key, typeof answer.email === "string" ? answer.email : undefined).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        ),
+      )
+      return { userID, value: Credential.Key.make({ type: "key", key: token, metadata: { baseURL } }) }
+    })
+
+    // The installed login as stored, or nothing when it is signed out or no longer the one the installation pinned.
+    const installedCredential = Effect.fnUntraced(function* (integrationID: ID) {
+      const connection = Installation.active()?.connection
+      if (connection?.providerID !== integrationID) return
+      const credential = yield* credentials.get(connection.credentialID)
+      if (!credential || !Installation.matches(credential.integrationID, credential.id, credential.value)) return
+      return { connection, credential }
+    })
+
+    // Providers and clients read saved IDs from the credential, so tell them it changed in place.
+    const saveManual = Effect.fnUntraced(function* (credential: Credential.Info, ids: readonly string[]) {
+      if (credential.value.type !== "key") return
+      yield* credentials.update(credential.id, { value: ManualModels.write(credential.value, ids) })
+      yield* bus.publish(
+        Credential.Event.Updated,
+        { integrationID: credential.integrationID, credentialID: credential.id },
+        { global: true },
+      )
+    })
+
+    const testModel = Effect.fn("Integration.testModel")(function* (input: {
+      readonly integrationID: ID
+      readonly modelID: string
+      readonly key?: string
+      readonly answer?: Form.Answer
+    }) {
+      const refuse = (message: string) => new AuthorizationError({ cause: new Error(message) })
+      const modelID = input.modelID.trim()
+      if (!Installation.desktop) return yield* refuse("Model IDs can be added only to an installed connection.")
+      if (!modelID) return yield* refuse("Enter a model ID.")
+      const login = Installation.loginSignal()
+      const installed = input.key === undefined ? yield* installedCredential(input.integrationID) : undefined
+      if (input.key === undefined && !installed) return yield* refuse(Installation.restore)
+      // A sign-in is granted its models by its account list alone. No test and no API key stands in for that list.
+      if (installed && installed.credential.value.type !== "key")
+        return yield* refuse(
+          "This sign-in uses only the models on its account list. A model that is missing can be used once the account list recovers.",
+        )
+      const entered =
+        input.key === undefined
+          ? undefined
+          : yield* enteredKey({ integrationID: input.integrationID, key: input.key, answer: input.answer })
+      const value = entered?.value ?? installed?.credential.value
+      if (value?.type !== "key") return yield* refuse(Installation.restore)
+      const connection =
+        installed?.connection ??
+        (yield* authorize(
+          Effect.try({
+            try: () => Installation.prepare(input.integrationID, value, entered?.userID),
+            catch: (cause) => cause,
+          }),
+        ))
+      // Settings reads the list the provider last loaded for this login, so the picker and this answer agree.
+      // Connect has nothing stored yet and asks the provider directly, as setup does.
+      const listed = yield* authorize(listModels(connection, value.key, installed !== undefined))
+      const check = state.get().checkSetup
+      const test = state.get().modelTests.get(input.integrationID)
+      if (!check || !test) return yield* refuse("Connection setup is unavailable.")
+      yield* authorize(check(input.integrationID, value))
+      if (!("unavailable" in listed)) {
+        // A readable list is the account's answer. It is reused as it is and nothing is sent.
+        const offered =
+          "models" in listed
+            ? listed.models.some((model) => model.id === modelID || model.modelID === modelID)
+            : listed.ids.has(modelID)
+        if (!offered) return yield* refuse("This connection's model list does not include that model ID.")
+        return { status: "listed" as const }
+      }
+      if (installed && ManualModels.read(value).includes(modelID)) return { status: "saved" as const }
+      if (manual.testing) return yield* refuse("A model test is already running. Wait for it to finish.")
+      manual.testing = true
+      manual.verified = undefined
+      yield* authorize(test(connection, value, modelID)).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            manual.testing = false
+          }),
+        ),
+      )
+      // A reply that outlived its login or its installation grants nothing.
+      if (login.aborted || !Installation.active()) return yield* refuse(Installation.restore)
+      if (!installed) {
+        manual.verified = verification(connection, modelID)
+        return { status: "verified" as const }
+      }
+      const current = yield* installedCredential(input.integrationID)
+      if (!current || current.credential.id !== installed.credential.id) return yield* refuse(Installation.restore)
+      yield* saveManual(current.credential, [...ManualModels.read(current.credential.value), modelID])
+      return { status: "saved" as const }
+    })
+
     return Service.of({
       transform: state.transform,
       reload: state.reload,
@@ -901,7 +1162,12 @@ const layer = Layer.effect(
         if (!Installation.permits("integration.connect", id)) return undefined
         if (!entry) return undefined
         const saved = yield* savedFor(id, entry)
-        return project(state.get(), entry, resolveConnections(entry, saved.own, saved.shared))
+        return project(
+          state.get(),
+          entry,
+          resolveConnections(entry, saved.own, saved.shared),
+          savedManual(saved.own),
+        )
       }),
       list: Effect.fn("Integration.list")(function* () {
         const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
@@ -916,6 +1182,7 @@ const layer = Layer.effect(
                 saved.get(entry.ref.id) ?? [],
                 sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] })),
               ),
+              savedManual(saved.get(entry.ref.id) ?? []),
             ),
           )
       }),
@@ -944,46 +1211,16 @@ const layer = Layer.effect(
           return yield* authorize(credentials.refresh(credential.id, { stale: Credential.expiring, refresh }))
         }),
         key: Effect.fn("Integration.connection.key")(function* (input) {
-          const method = state
-            .get()
-            .integrations.get(input.integrationID)
-            ?.methods.find((method) => method.type === "key")
-          if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
-          const north = Installation.desktop && input.integrationID === "cohere-north"
-          const answer: Form.Answer = north ? { authentication: "token", ...input.answer } : (input.answer ?? {})
-          const form = Installation.methods(input.integrationID, [method])[0]
-          if (form?.type !== "key") return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
-          const invalid = answerError(form.form, answer, "Key")
-          if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
-          if (north) {
-            const baseURL = yield* authorize(
-              Effect.try({ try: () => Installation.northBase(answer.baseURL), catch: (cause) => cause }),
-            )
-            // Connect's secret field is transient. Pass only the authenticated token
-            // into the ordinary credential creation path, never the original answer.
-            const { token, userID } = yield* authorize(
-              authenticate(baseURL, input.key, typeof answer.email === "string" ? answer.email : undefined).pipe(
-                Effect.provideService(HttpClient.HttpClient, http),
-              ),
-            )
-            yield* createCredential(
-              {
-                integrationID: input.integrationID,
-                value: Credential.Key.make({ type: "key", key: token, metadata: { baseURL } }),
-              },
-              userID,
-            )
-            return
-          }
-          yield* createCredential({
-            integrationID: input.integrationID,
-            label: input.label,
-            value: Credential.Key.make({
-              type: "key",
-              key: input.key,
-              ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
-            }),
-          })
+          const entered = yield* enteredKey(input)
+          yield* createCredential(
+            {
+              integrationID: input.integrationID,
+              ...(entered.userID === undefined ? { label: input.label } : {}),
+              value: entered.value,
+            },
+            entered.userID,
+            input.model,
+          )
         }),
         external: Effect.fn("Integration.connection.external")(function* (input) {
           const method = state
@@ -1013,6 +1250,7 @@ const layer = Layer.effect(
             if (!credential || !Installation.matches(credential.integrationID, credentialID, credential.value)) return
             yield* credentials.remove(credentialID)
             Installation.resetLogin()
+            manual.verified = undefined
           }
           const revoke =
             credential && value?.type === "oauth"
@@ -1037,6 +1275,21 @@ const layer = Layer.effect(
           yield* bus.publish(Integration.Event.Updated, {})
         }),
       },
+      testModel,
+      removeModel: Effect.fn("Integration.removeModel")(function* (input) {
+        const installed = yield* installedCredential(input.integrationID)
+        const ids = ManualModels.read(installed?.credential.value)
+        if (installed && ids.includes(input.modelID))
+          yield* saveManual(
+            installed.credential,
+            ids.filter((id) => id !== input.modelID),
+          )
+      }),
+      retainModels: Effect.fn("Integration.retainModels")(function* (input) {
+        const installed = yield* installedCredential(input.integrationID)
+        const ids = ManualModels.read(installed?.credential.value)
+        if (installed && !ids.every(input.keep)) yield* saveManual(installed.credential, ids.filter(input.keep))
+      }),
       oauth: {
         connect: connectOAuth,
         status: Effect.fn("Integration.oauth.status")(function* (input) {

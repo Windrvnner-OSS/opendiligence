@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Context, Deferred, Effect } from "effect"
+import { Context, Deferred, Effect, Fiber } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
@@ -8,7 +8,7 @@ import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { AccountModelsPlugin } from "@opencode/core/plugin/provider/account-models"
-import { accountModels } from "@opencode/core/plugin/provider/account-model-discovery"
+import { accountModels, DiscoveryUnavailable } from "@opencode/core/plugin/provider/account-model-discovery"
 import { SharedCache } from "@opencode/core/shared-cache"
 import { Provider } from "@opencode/core/provider"
 import { drain } from "../lib/clock"
@@ -132,5 +132,44 @@ it.effect("setup rejects invalid credentials, redirects, malformed or empty list
       )
       expect(error.message).not.toContain("synthetic")
     }
+  }),
+)
+
+it.effect("an unavailable list is told apart from a refusal, an empty grant and a partial list", () =>
+  Effect.gen(function* () {
+    const check = (reply: () => Response | Effect.Effect<never>) =>
+      accountModels("openai", "synthetic").pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            const response = reply()
+            return response instanceof Response
+              ? Effect.succeed(HttpClientResponse.fromWeb(request, response))
+              : response
+          }),
+        ),
+        Effect.flip,
+      )
+    for (const reply of [
+      () => new Response(null, { status: 503 }),
+      () => new Response(null, { status: 404 }),
+      () => new Response(null, { status: 429 }),
+      () => Response.json(null),
+      () => Response.json({ data: null }),
+      () => new Response("<html>", { status: 200 }),
+    ])
+      expect(yield* check(reply)).toBeInstanceOf(DiscoveryUnavailable)
+    // A valid answer binds, whether it refuses the key, grants nothing or stops part of the way.
+    for (const reply of [
+      () => new Response(null, { status: 401 }),
+      () => new Response(null, { status: 403 }),
+      () => new Response(null, { status: 400 }),
+      () => Response.json({ data: [] }),
+      () => Response.json({ data: [{ id: "first" }], has_more: true }),
+    ])
+      expect(yield* check(reply)).not.toBeInstanceOf(DiscoveryUnavailable)
+    const waiting = yield* check(() => Effect.never).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* TestClock.adjust("15 seconds")
+    expect(yield* Fiber.join(waiting)).toBeInstanceOf(DiscoveryUnavailable)
   }),
 )

@@ -1,4 +1,5 @@
 import { AccountModelsPlugin } from "./provider/account-models.js"
+import { AccountModelTestPlugin } from "./provider/account-model-test.js"
 import { CohereNorthPlugin } from "./provider/cohere-north.js"
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
 import {
@@ -44,6 +45,7 @@ import type { PluginInternal } from "./internal.js"
 export const DesktopProviders: PluginInternal.InternalPlugin[] = [
   ChatGPTPlugin,
   AccountModelsPlugin,
+  AccountModelTestPlugin,
   CohereNorthPlugin,
   OpenAIPersistentRemindersPlugin,
   OpenAIContextCapsPlugin,

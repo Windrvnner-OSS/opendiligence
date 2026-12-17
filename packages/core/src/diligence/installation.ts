@@ -198,7 +198,7 @@ export function lock(connection: Connection) {
   marker = next
 }
 
-export function project(info: Integration.Info): Integration.Info {
+export function project(info: Integration.Info, manualModels?: readonly string[]): Integration.Info {
   if (!desktop) return info
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
@@ -208,6 +208,8 @@ export function project(info: Integration.Info): Integration.Info {
     baseURL: saved?.baseURL,
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
     ...(state === "unavailable" ? { message: restore } : {}),
+    // Model IDs the user added by hand to this login, for Settings to list and remove.
+    ...(manualModels ? { manualModels } : {}),
   }
   return { ...info, metadata: { installation }, methods: methods(info.id, info.methods) }
 }

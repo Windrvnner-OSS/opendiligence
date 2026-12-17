@@ -4,11 +4,12 @@ import { HttpClient } from "effect/http"
 import { Config } from "../../config.js"
 import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
+import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
 import { setupModels } from "../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { accountModels, accountModelsKey } from "./account-model-discovery.js"
+import { accountModels, accountModelsKey, DiscoveryUnavailable } from "./account-model-discovery.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // A bundled model definition describes the protocol. Only the provider can say which models this key may use.
@@ -17,10 +18,10 @@ export const AccountModelsPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
+    const integrations = yield* Integration.Service
     if (Installation.desktop) {
       const usable = yield* setupModels
       const config = yield* Config.Service
-      const integrations = yield* Integration.Service
       yield* integrations.transform((editor) =>
         editor.checkSetup(
           Effect.fnUntraced(function* (provider, value, ids) {
@@ -63,6 +64,7 @@ export const AccountModelsPlugin = define({
             .resolve(connection)
             .pipe(Effect.orElseSucceed(() => undefined))
           if (credential?.type !== "key") return { connection, value: undefined }
+          const saved = Installation.desktop ? ManualModels.read(credential) : []
           const ids = yield* cache
             .get({
               key: accountModelsKey(integrationID, connection.id, credential.key),
@@ -72,10 +74,27 @@ export const AccountModelsPlugin = define({
                 Effect.provideService(HttpClient.HttpClient, http),
               ),
             })
-            .pipe(Effect.orElseSucceed(() => undefined))
+            .pipe(
+              // A healthy list is the account's answer, so an ID saved by hand that it leaves out is dropped.
+              Effect.tap((ids) =>
+                saved.every((id) => ids.has(id))
+                  ? Effect.void
+                  : integrations.retainModels({
+                      integrationID: Integration.ID.make(integrationID),
+                      keep: (id) => ids.has(id),
+                    }),
+              ),
+              // Only while the list cannot be read do the IDs tested on this login stand in for it.
+              Effect.catch((error) =>
+                Effect.succeed(
+                  error instanceof DiscoveryUnavailable && saved.length ? new Set(saved) : undefined,
+                ),
+              ),
+            )
           return { connection, value: ids && { connection, ids } }
         }),
       })
+      if (Installation.desktop) yield* ProviderRefresh.onUpdate(integrationID, listed.refresh)
       yield* ctx.provider.transform((providers) => {
         const item = providers.get(integrationID)
         // ChatGPT sign-in already supplies an account-bound model list.

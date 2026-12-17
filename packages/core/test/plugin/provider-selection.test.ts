@@ -9,7 +9,7 @@ async function launchCore(file: string, scenario: string) {
       "test",
       "--timeout",
       "25000",
-      "./test/diligence/connection.ts",
+      scenario.startsWith("manual-") ? "./test/diligence/manual-models.ts" : "./test/diligence/connection.ts",
       ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
     ],
     {
@@ -63,6 +63,23 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await install()
   await launch("chatgpt")
   // Ten cold starts with a migrated SQLite file each, also on Windows CI.
+}, 90000)
+
+test("a manual model ID is tested once, saved to its login and reconciled with the account list", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  const install = () => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await install()
+  await launchCore(file, "manual-keys")
+  await launchCore(file, "manual-keys-restart")
+  await install()
+  await launchCore(file, "manual-north")
+  await launchCore(file, "manual-north-restart")
+  await install()
+  await launchCore(file, "manual-reinstalled")
+  await install()
+  await launchCore(file, "manual-denied")
+  // Six cold starts, as above.
 }, 90000)
 
 async function northProfile(root: string) {

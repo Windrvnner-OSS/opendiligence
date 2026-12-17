@@ -47,14 +47,24 @@ export const setupModels = Effect.gen(function* () {
   return (provider: string, allowed: (model: Model.Info) => boolean, allowFree = false) =>
     data
       .find((item) => item.info.id === provider)
-      ?.models.some(
-        (model) =>
-          model.enabled &&
-          Model.isChat(model) &&
-          !model.experimental?.speed?.base &&
-          (allowFree || !Model.isFree(model)) &&
-          allowed(model),
-      ) ?? false
+      ?.models.some((model) => usable(model, allowFree) && allowed(model)) ?? false
+})
+
+const usable = (model: Model.Info, allowFree: boolean) =>
+  model.enabled && Model.isChat(model) && !model.experimental?.speed?.base && (allowFree || !Model.isFree(model))
+
+// The catalog provider and the one usable chat model a model ID typed by hand names exactly. The ID is also what the
+// provider is sent, so an entry routed under another name does not match.
+export const setupModel = Effect.gen(function* () {
+  const get = yield* catalog
+  const data = snapshots(yield* get)
+  return (provider: string, modelID: string, allowFree = false) => {
+    const item = data.find((item) => item.info.id === provider)
+    const model = item?.models.find(
+      (model) => model.id === modelID && (model.modelID ?? model.id) === modelID && usable(model, allowFree),
+    )
+    return item && model && { provider: item.info, model }
+  }
 })
 
 export const ModelsDevPlugin = define({

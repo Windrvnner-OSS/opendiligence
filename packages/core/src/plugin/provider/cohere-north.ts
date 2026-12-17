@@ -1,9 +1,14 @@
 import { define } from "@opencode/plugin/effect/plugin"
-import { Integration } from "@opencode/schema/integration"
+import { Model } from "@opencode/schema/model"
 import { Effect } from "effect"
 import { HttpClient } from "effect/http"
+import { Installation } from "../../diligence/installation.js"
+import { Integration } from "../../integration.js"
+import { ManualModels } from "../../diligence/manual-models.js"
 import { SharedCache } from "../../shared-cache.js"
+import { DiscoveryUnavailable } from "./account-model-discovery.js"
 import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
+import { testModel } from "./cohere-north-test.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -18,6 +23,13 @@ export const CohereNorthPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const client = yield* HttpClient.HttpClient
     const cache = yield* SharedCache.Service
+    const integrations = yield* Integration.Service
+    if (Installation.desktop)
+      yield* integrations.transform((editor) =>
+        editor.testModel(integrationID, (connection, value, modelID) =>
+          testModel(connection.baseURL, value.key, modelID).pipe(Effect.provideService(HttpClient.HttpClient, client)),
+        ),
+      )
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (item) => {
         item.name = name
@@ -78,6 +90,7 @@ export const CohereNorthPlugin = define({
         const baseURL = normalizeNorthURL(credential?.metadata?.baseURL)
         if (connection?.type !== "credential" || credential?.type !== "key" || !baseURL)
           return { connection, value: undefined }
+        const saved = Installation.desktop ? ManualModels.read(credential) : []
         const models = yield* cache
           .get({
             key: northModelsKey(baseURL, connection.id, credential.key),
@@ -85,10 +98,34 @@ export const CohereNorthPlugin = define({
             load: discover(baseURL, credential.key).pipe(Effect.provideService(HttpClient.HttpClient, client)),
             keep: () => false,
           })
-          .pipe(Effect.orElseSucceed(() => undefined))
+          .pipe(
+            // A healthy list is the account's answer, so an ID saved by hand that it leaves out is dropped.
+            Effect.tap((models) => {
+              const keep = (id: string) => models.some((model) => model.id === id || model.modelID === id)
+              return saved.every(keep) ? Effect.void : integrations.retainModels({ integrationID, keep })
+            }),
+            // Only while the list cannot be read do the IDs tested on this login stand in for it. Nothing is known
+            // about them beyond the exact ID, which is also what Chat is sent.
+            Effect.catch((error) =>
+              Effect.succeed(
+                error instanceof DiscoveryUnavailable && saved.length
+                  ? saved.map((id): Model.Info => {
+                      const model = Model.Info.default(providerID, Model.ID.make(id))
+                      return {
+                        ...model,
+                        modelID: Model.ID.make(id),
+                        name: id,
+                        capabilities: { tools: true, input: ["text"], output: ["text"] },
+                      }
+                    })
+                  : undefined,
+              ),
+            ),
+          )
         return { connection, value: models && { baseURL, models, connection } }
       }),
     })
+    if (Installation.desktop) yield* ProviderRefresh.onUpdate(integrationID, inventory.refresh)
     yield* ctx.provider.transform((editor) => {
       const state = inventory.current
       if (!state) return
