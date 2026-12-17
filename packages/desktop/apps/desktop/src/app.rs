@@ -238,7 +238,7 @@ impl App {
     pub(crate) fn empty() -> App {
         crate::init_features();
         let home = dirs::home();
-        App {
+        let mut app = App {
             kernel: crate::kernel::build(),
             default_dir: arg("--directory").unwrap_or_else(|| home.clone()).into(),
             home: home.into(),
@@ -258,7 +258,10 @@ impl App {
                 ..Default::default()
             },
             ..Default::default()
-        }
+        };
+        // Every native build is an OpenDiligence installation; the browser keeps OpenCode's defaults.
+        app.composer_ext.pickers.free_needs_pick = dirs::installed();
+        app
     }
 
     /// Drop the opening session and let the shell resolve the next tab.

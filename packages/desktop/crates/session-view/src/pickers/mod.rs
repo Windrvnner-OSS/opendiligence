@@ -206,6 +206,9 @@ pub struct PickersState {
     /// Whether the pointer is currently over the composer box (used to reveal the default effort
     /// chip without lighting on prompt keyboard focus, `editor.css:87`).
     pub composer_hovered: bool,
+    /// Free models run only when picked: never as an agent default, the fallback or a remembered
+    /// speed. Off unless the host turns it on, as an installation-managed client does.
+    pub free_needs_pick: bool,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
     pub(crate) items_cache: items_cache::ModelItemsCache,
 }
@@ -401,10 +404,10 @@ impl Pickers {
             || cat.models.iter().any(|m| connected(m.provider()) && (m.provider() != "opencode" || !m.free()))
     }
 
-    /// Free models require an explicit pick. A cold catalog cannot confirm
-    /// whether an OpenCode agent default is paid yet.
+    /// Free models require an explicit pick where [`PickersState::free_needs_pick`] is on. A cold
+    /// catalog cannot confirm whether an OpenCode agent default is paid yet.
     pub(crate) fn automatic_model(&self, model: &ModelRef) -> bool {
-        if model.provider == "opencode" && self.catalog.models.find_ref(&model.provider, &model.id).is_none_or(Model::free) {
+        if self.free_needs_pick && model.provider == "opencode" && self.catalog.models.find_ref(&model.provider, &model.id).is_none_or(Model::free) {
             return false;
         }
         !self.models_loaded() || self.is_model_available(model)
@@ -417,7 +420,9 @@ impl Pickers {
     pub fn fallback_model(&self) -> Option<ModelRef> {
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
-        let eligible = |m: &&Model| !m.free() && connected(m.provider());
+        let free_ok = !self.free_needs_pick;
+        let allowed = |m: &Model| free_ok || !m.free();
+        let eligible = |m: &&Model| allowed(m) && connected(m.provider());
         let find = |provider: &str, id: &str| cat.models.find_ref(provider, id).filter(eligible);
         let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };
         let configured = cat.configured.clone().filter(|c| find(&c.provider, &c.id).is_some());
@@ -440,8 +445,8 @@ impl Pickers {
                     .find_map(|p| {
                         cat.models
                             .iter()
-                            .find(|m| !m.free() && m.provider() == p.as_str() && !m.is_speed())
-                            .or_else(|| cat.models.iter().find(|m| !m.free() && m.provider() == p.as_str()))
+                            .find(|m| allowed(m) && m.provider() == p.as_str() && !m.is_speed())
+                            .or_else(|| cat.models.iter().find(|m| allowed(m) && m.provider() == p.as_str()))
                     })
                     .map(pick),
             })
@@ -549,7 +554,7 @@ impl Pickers {
         if self.speed_of(key).is_some() { return key.to_owned(); }
         self.prefs.speed(key)
             .and_then(|sp| self.speed_model_key(key, Some(sp)))
-            .filter(|target| self.catalog.models.find_key(target).is_some_and(|m| !m.free()))
+            .filter(|target| !self.free_needs_pick || self.catalog.models.find_key(target).is_some_and(|m| !m.free()))
             .unwrap_or_else(|| key.to_owned())
     }
 
