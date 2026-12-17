@@ -6,7 +6,7 @@ import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
 import path from "path"
 import { Config } from "../config.js"
 import { NorthConversation } from "../diligence/north-conversation.js"
-import { Diligence } from "../diligence/scope.js"
+import { Installation } from "../diligence/installation.js"
 import { Database } from "../database/database.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { Bus } from "../bus.js"
@@ -220,7 +220,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     yield* InstructionEntry.initialize(db, event.data.sessionID, event.data.instructionEntries, event.created)
 
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
-  const source = Diligence.desktop ? yield* NorthConversation.exclusions(db, event.data.parentID) : undefined
+  const source = Installation.north() ? yield* NorthConversation.exclusions(db, event.data.parentID) : undefined
   const skipped: string[] = []
   // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
   const media = yield* SessionBlob.ForkMedia
@@ -1059,7 +1059,7 @@ function projectSession(
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
-        if (Diligence.desktop) yield* NorthConversation.release(db, event.data.sessionID)
+        if (Installation.north()) yield* NorthConversation.release(db, event.data.sessionID)
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
         yield* repl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
@@ -1109,7 +1109,7 @@ function projectSession(
           id: event.data.inboxID,
           sessionID: event.data.sessionID,
         })
-        if (Diligence.desktop && (input.type === "user" || input.type === "synthetic"))
+        if (Installation.north() && (input.type === "user" || input.type === "synthetic"))
           yield* NorthConversation.inbox(db, event.data.sessionID, input.id, "delivered")
         const time = { created: DateTime.makeUnsafe(event.created) }
         if (input.type === "user")
@@ -1142,7 +1142,7 @@ function projectSession(
           item: event.data.item,
           timeCreated: event.created,
         })
-        if (Diligence.desktop && event.data.item.type === "user" && event.data.item.delivery === "steer")
+        if (Installation.north() && event.data.item.type === "user" && event.data.item.delivery === "steer")
           yield* NorthConversation.inbox(db, event.data.sessionID, event.data.inboxID, "submitted")
         yield* touch(db, event)
       })
@@ -1239,7 +1239,7 @@ function projectSession(
           revert: null,
           time_updated: event.created,
         })
-        if (Diligence.desktop) yield* NorthConversation.rewind(db, event.data.sessionID)
+        if (Installation.north()) yield* NorthConversation.rewind(db, event.data.sessionID)
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
