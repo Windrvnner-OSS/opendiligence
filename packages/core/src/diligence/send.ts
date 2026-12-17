@@ -96,13 +96,16 @@ export function guarded(
         if (value && !value.includes(token)) headersOut.set(name, value)
       }
       const status = response.status
+      // A broken diagnostic body must not turn a definite North rejection into uncertain delivery.
+      const north = saved.providerID === "cohere-north"
       if (status === 401 || status === 403) {
-        await response.body?.cancel()
+        const cancel = response.body?.cancel()
+        if (north) await cancel?.catch(() => undefined)
+        else await cancel
         return Response.json({ error: { message: Installation.restore } }, { status, headers: headersOut })
       }
-      // A broken diagnostic body must not turn a definite North rejection into uncertain delivery.
       const detail = response.text()
-      const message = saved.providerID === "cohere-north" ? await detail.catch(() => "") : await detail
+      const message = north ? await detail.catch(() => "") : await detail
       return new Response(message.replaceAll(token, "[redacted]"), { status, headers: headersOut })
     },
     { preconnect: send.preconnect },

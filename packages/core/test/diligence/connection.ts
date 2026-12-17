@@ -222,9 +222,9 @@ it.live("sidecar connection: " + scenario, () =>
         return { prompt, turn, input, id: thread ?? scenario + "-" + (before + 1), extra: turns.slice(before + 1) }
       })
       const original = "north-sessions-1"
-      const reject = Effect.fnUntraced(function* (sessionID: Session.ID) {
+      const reject = Effect.fnUntraced(function* (sessionID: Session.ID, text = "Switch rejected") {
         const before = turns.length
-        const prompt = yield* sessions.prompt({ sessionID, text: "Switch rejected", resume: false })
+        const prompt = yield* sessions.prompt({ sessionID, text, resume: false })
         expect((yield* sessions.resume(sessionID).pipe(Effect.result))._tag).toBe("Failure")
         expect(turns).toHaveLength(before + 1)
         return { prompt, turn: turns[before] }
@@ -369,6 +369,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(switched.turn.model).toBe("second-chat")
         expect(messages(switched.turn, denied.id)).toEqual([{ role: "user", content: "Switch rejected" }])
         yield* sessions.switchModel({ sessionID: other.id, model })
+        yield* reject(other.id, "Auth rejected")
         yield* ask(other.id, "Return to first", denied.id)
         const rejected = yield* reject(other.id)
         yield* sessions.revert.stage({ sessionID: other.id, messageID: rejected.prompt.id, files: false })
@@ -592,7 +593,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(checkpoint).not.toHaveProperty("conversation")
         expect(messages(turns.at(-1)!, parallel.id)).toEqual([{ role: "user", content: "After auto compaction" }])
       }
-      expect(turns).toHaveLength(scenario === "north-sessions" ? 48 : 19)
+      expect(turns).toHaveLength(scenario === "north-sessions" ? 49 : 19)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false })
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -1022,12 +1023,12 @@ async function chat(req: Request) {
       ],
     })
   if (text === "Lost reply") throw new DOMException("Timed out after sending", "TimeoutError")
-  // A lost 200 body is uncertain, whereas a 422 status alone confirms rejection.
-  if (text === "Lost body" || (text === "Switch rejected" && body.model === "second-chat"))
+  // A lost 200 body is uncertain, whereas a 401 or 422 status alone confirms rejection.
+  if (text === "Lost body" || text === "Auth rejected" || (text === "Switch rejected" && body.model === "second-chat"))
     return new Response(
       new ReadableStream({ start: (controller) => controller.error(new Error("Connection reset")) }),
       {
-        status: text === "Lost body" ? 200 : 422,
+        status: text === "Lost body" ? 200 : text === "Auth rejected" ? 401 : 422,
       },
     )
   if (text === "Retry once" && turns.at(-2)?.messages.at(-1)?.content !== text)
