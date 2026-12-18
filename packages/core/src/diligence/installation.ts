@@ -198,14 +198,16 @@ export function lock(connection: Connection) {
   marker = next
 }
 
-export function project(info: Integration.Info): Integration.Info {
+export function project(info: Integration.Info, manualModels = false): Integration.Info {
   if (!desktop) return info
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
   const installation = {
     id: marker?.id,
+    ...(manualModels && { manualModels }),
     state,
-    baseURL: saved?.baseURL,
+    // Before setup locks, the fixed destination a key or sign-in would be pinned to.
+    baseURL: saved?.baseURL ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
     ...(state === "unavailable" ? { message: restore } : {}),
   }

@@ -23,7 +23,7 @@ pub fn execute_request(srv: &Server, request: McpRequest) -> McpReply {
             let outcome = match srv.oauth_status(&integration, &attempt, at) {
                 Ok(opencode_kit::integration::AttemptStatus::Pending(_)) => sign_in::PollOutcome::Pending,
                 Ok(opencode_kit::integration::AttemptStatus::Complete) => sign_in::PollOutcome::Complete,
-                Ok(opencode_kit::integration::AttemptStatus::Failed(m)) => sign_in::PollOutcome::Failed(m),
+                Ok(opencode_kit::integration::AttemptStatus::Failed(m) | opencode_kit::integration::AttemptStatus::Offered(m)) => sign_in::PollOutcome::Failed(m),
                 Ok(opencode_kit::integration::AttemptStatus::Expired) => sign_in::PollOutcome::Expired,
                 Err(e) => sign_in::PollOutcome::Unreachable(e),
             };
@@ -66,7 +66,7 @@ fn toggle_on_server(srv: &Server, at: Option<&str>, name: &str, enabled: bool) -
                 .iter()
                 .find(|m| m.kind == MethodKind::Oauth && m.form.is_empty())
                 .ok_or_else(|| format!("MCP server {name} requires an interactive authentication form"))?;
-            Some((id.clone(), srv.oauth_connect(id, at, method.id.as_deref().unwrap_or_default(), None)?))
+            Some((id.clone(), srv.oauth_connect(id, at, method.id.as_deref().unwrap_or_default(), None, None)?))
         }
         _ => None,
     };

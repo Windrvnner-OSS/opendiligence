@@ -282,7 +282,7 @@ const layer = Layer.effect(
         if (Installation.desktop ? !Installation.free() : disableFree)
           for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
             byProvider.get(providerID)?.forEach((model, id, models) => {
-              if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
+              if (freeInput(model)) models.delete(id)
             })
         // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
         // model, such as a workspace's settings, did not name its speeds.
@@ -419,15 +419,16 @@ export function isChat(model: Info) {
   return (model.type ?? "chat") === "chat"
 }
 
+function freeInput(model: Info) {
+  return model.cost.length > 0 && model.cost.every((cost) => cost.input === 0)
+}
+
 export function isFree(model: Info) {
-  return model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0)
+  return model.providerID === Provider.ID.opencode && freeInput(model)
 }
 
 function preferFree(models: Info[]) {
-  const freeOnly = models.every(
-    (model) => model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0),
-  )
-  if (!freeOnly) return models
+  if (!models.every(isFree)) return models
   const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
   return [...picks, ...models.filter((model) => !picks.includes(model))]
 }

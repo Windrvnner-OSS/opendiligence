@@ -9,6 +9,7 @@ pub mod experimental;
 pub mod extensions;
 pub mod general;
 pub mod go_usage;
+pub mod model_entry;
 pub mod models;
 pub mod notifications;
 pub mod plugin_update;
@@ -50,6 +51,8 @@ pub struct State {
     pub collapsed: models::Folds,
     /// Pending provider expand/scroll/focus started from Providers' Console list.
     pub models_reveal: models::Reveal,
+    /// Settings › Models › Add model, for the installed connection.
+    pub model_entry: model_entry::State,
     /// Per-server cached global agent models and visible subagents (`opencode#69420`).
     pub roles: roles::State,
     /// Per-server write-only environment secrets (`opencode#68325`).

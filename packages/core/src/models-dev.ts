@@ -305,7 +305,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     const ids = new Set(sources.map((source) => source.model.id))
     const build = (speeds: boolean) =>
       sources.flatMap((source) => {
-        const baseCost = cost(source.model.cost)
+        const baseCost = cost(source.model.cost, providerID)
         const id = Model.ID.make(source.model.id)
         // The base model's dated cases are added once, with the first list: the speeds list has the same base models.
         const promotion =
@@ -508,8 +508,9 @@ const zero = Money.USDPerMillionTokens.zero
 // Only per-token text prices are kept: per-image, per-second and similar prices have
 // no place in opencode's cost yet. Context overrides become tiers; other conditions
 // (service tier, time of day…) are left out.
-function cost(input: SourceCost | undefined): Model.Info["cost"] {
+function cost(input: SourceCost | undefined, providerID: Provider.ID): Model.Info["cost"] {
   const text = perTokenText(input)
+  if (!text && providerID === Provider.ID.opencode) return []
   if (!text) return [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
   const textInput = text.input
   const textOutput = text.output
@@ -605,7 +606,10 @@ function modeCost(
   dateCosts?: DateCost[],
 ): Priced {
   const [baseDefault, ...baseTiers] = base
-  if (mode.cost) return { cost: [cost(mode.cost)[0], ...baseTiers] }
+  if (mode.cost) {
+    const [price] = cost(mode.cost, providerID)
+    return { cost: price ? [price, ...baseTiers] : [] }
+  }
   if (!baseDefault) return { cost: base }
   const tier = mode.service_tier ?? name
   // A tier's multiplier may only hold for some dates (an introductory price); the one for today is used.
@@ -839,7 +843,7 @@ function modelInfo(
         }
       : {}),
     time: { released: released(model.release_date) },
-    cost: (input.cost ?? cost(model.cost)).map((item) => ({
+    cost: (input.cost ?? cost(model.cost, providerID)).map((item) => ({
       ...item,
       tier: item.tier && { ...item.tier },
       cache: { ...item.cache },

@@ -66,6 +66,13 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
         key: Schema.String,
         answer: Schema.optional(Form.Answer),
         label: Schema.optional(Schema.String),
+        /** Experimental: may change without compatibility guarantees. */
+        experimental: Schema.optional(
+          Schema.Struct({
+            /** An exact model ID to confirm for the login, when its model list cannot. */
+            model: Schema.optional(Schema.String),
+          }),
+        ),
       }),
       success: HttpApiSchema.NoContent,
       error: [IntegrationNotFoundError, InvalidRequestError],
@@ -76,6 +83,42 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
           identifier: "integration.connect.key",
           summary: "Connect with key",
           description: "Run a key authentication method and store the resulting credential.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("integration.model.add", "/api/experimental/integration/:integrationID/model", {
+      params: { integrationID: Integration.ID },
+      query: LocationQuery,
+      payload: Schema.Struct({ model: Schema.String }),
+      success: HttpApiSchema.NoContent,
+      error: [IntegrationNotFoundError, InvalidRequestError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.integration.model.add",
+          summary: "Add model ID",
+          description:
+            "Experimental: may change without compatibility guarantees. Confirm an exact model ID for the active login and keep it with the login.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("integration.model.remove", "/api/experimental/integration/:integrationID/model/remove", {
+      params: { integrationID: Integration.ID },
+      query: LocationQuery,
+      payload: Schema.Struct({ model: Schema.String }),
+      success: HttpApiSchema.NoContent,
+      error: [IntegrationNotFoundError, InvalidRequestError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.integration.model.remove",
+          summary: "Remove model ID",
+          description:
+            "Experimental: may change without compatibility guarantees. Forget a model ID the user entered, keeping any listed model.",
         }),
       ),
   )
@@ -108,6 +151,13 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
         methodID: Integration.MethodID,
         answer: Schema.optional(Form.Answer),
         label: Schema.optional(Schema.String),
+        /** Experimental: may change without compatibility guarantees. */
+        experimental: Schema.optional(
+          Schema.Struct({
+            /** An exact model ID to confirm against the signed-in account's grants. */
+            model: Schema.optional(Schema.String),
+          }),
+        ),
       }),
       success: Location.response(Integration.Attempt),
       error: InvalidRequestError,

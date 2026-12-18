@@ -62,7 +62,7 @@ const Content = Schema.Union([
     ]),
   ),
 ])
-const Reply = Schema.Struct({
+export const Reply = Schema.Struct({
   // North creates a hidden conversation for every request. Its ID is part of a valid reply and is never kept.
   conversation_id: id,
   finish_reason: Schema.optional(Schema.String),

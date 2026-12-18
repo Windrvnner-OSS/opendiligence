@@ -31,7 +31,7 @@ pub(crate) fn required(s: &App) -> bool {
 
 pub(crate) fn view(s: &App, p: &Pal) -> El {
     let (title, description, action, provider) = match connection(s) {
-        Some((_, InstallationState::Setup)) => (
+        Some((_, InstallationState::Setup { .. })) => (
             "Choose your connection",
             "Connect before opening a project. You can switch models in a chat. Changing the provider, deployment or login requires reinstalling OpenDiligence.".to_owned(),
             t!("common.connect"),
