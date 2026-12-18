@@ -216,10 +216,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const restored = yield* sessions.create({ id: lead.id, location })
     expect((yield* Diligence.check(db, restored.id)).root).toBe(root)
     const permissions = yield* Permission.Service
-    yield* sessions.setPermissions({
-      sessionID: lead.id,
-      permissions: [{ action: "read", resource: "*", effect: "ask" }],
-    })
+    const rules = [{ action: "read", resource: "*", effect: "ask" }] as const
+    yield* sessions.setPermissions({ sessionID: lead.id, permissions: rules })
     const pending = Effect.fnUntraced(function* (path: string) {
       const fiber = yield* call("read", { path }).pipe(Effect.forkScoped)
       while (true) {
@@ -238,12 +236,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* permissions.reply({ requestID: replaced.requestID, reply: "once" })
     expect(Exit.isFailure(yield* Fiber.await(replaced.fiber))).toBe(true)
     const revoked = yield* pending("VDR/claim.txt")
-    const persistent = yield* permissions.ask({
-      sessionID: lead.id,
-      action: "read",
-      resources: ["Fees/Fee.txt"],
-      save: ["*"],
-    })
+    const claim = { action: "read", resources: ["VDR/claim.txt"] }
+    const persistent = yield* permissions.ask({ sessionID: lead.id, ...claim, save: ["*"] })
     expect(persistent.effect).toBe("ask")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
@@ -266,7 +260,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         message: expect.stringContaining("Start a new chat"),
       })
     }
-    const current = yield* sessions.create({ location })
+    const current = yield* sessions.create({ location, permissions: rules })
     expect(yield* names(current.id)).toEqual(["question"])
     expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
       "Atlas unique phrase",
@@ -274,9 +268,16 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     expect(yield* names(current.id)).toContain("read")
     expect(Exit.isFailure(yield* context.select(lead.id).pipe(Effect.exit))).toBe(true)
+    // "Always" settles matching requests only in chats that still have access.
+    const matching = yield* permissions.ask({ sessionID: current.id, ...claim })
+    const grant = yield* permissions.ask({ sessionID: current.id, ...claim, save: claim.resources })
+    expect(matching.effect).toBe("ask")
+    yield* permissions.reply({ requestID: grant.id, reply: "always" })
+    expect(yield* permissions.get(matching.id)).toBeUndefined()
+    expect(yield* permissions.get(persistent.id)).toBeDefined()
     yield* permissions.reply({ requestID: persistent.id, reply: "always" })
     const saved = yield* PermissionSaved.Service
-    expect(yield* saved.list({ projectID: project.id })).toEqual([])
+    expect((yield* saved.list({ projectID: project.id })).map((rule) => rule.resource)).toEqual(claim.resources)
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")
   }),
 )

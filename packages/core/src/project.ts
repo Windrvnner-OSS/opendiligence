@@ -320,9 +320,7 @@ const layer = Layer.effect(
       if (!row) return yield* new NotFoundError({ projectID: input.projectID })
       // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
       const selection = Diligence.update(kv, fromRow(row), input.selection)
-      const project = yield* input.selection
-        ? db.transaction(() => selection, { behavior: "immediate" }).pipe(Effect.orDie)
-        : selection
+      const project = yield* input.selection ? db.transaction(() => selection).pipe(Effect.orDie) : selection
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })
