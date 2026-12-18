@@ -1126,6 +1126,18 @@ it.live("sidecar connection: " + scenario, () =>
       yield* runner.resolve(child, models.available, { kind: "primary", agent: child.agent ?? Agent.defaultID }),
     )
     const resolved = yield* resolver.resolveModel(choices[0])
+    const beforeTools = sent.length
+    for (const tool of [{ type: "web_search" }, { type: "mcp" }, { type: "function", name: "browser" }]) {
+      const result = yield* Effect.tryPromise(() =>
+        resolved.fetch!(url, {
+          method: "POST",
+          headers: { authorization: "Bearer fixture-key" },
+          body: JSON.stringify({ model: resolved.model.id, tools: [tool] }),
+        }),
+      ).pipe(Effect.result)
+      expect(result._tag).toBe("Failure")
+    }
+    expect(sent).toHaveLength(beforeTools)
     const rejected = yield* Effect.promise(() =>
       resolved.fetch!(url, {
         method: "POST",
@@ -1168,6 +1180,17 @@ it.live("sidecar connection: " + scenario, () =>
     const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())
     expect(locked).not.toContain("fixture-key")
+    expect(yield* Effect.promise(Installation.verified)).toBeDefined()
+    const authorize = (base: string, key: string) =>
+      Installation.authorize("openai", "key", base, key).pipe(Effect.result)
+    expect((yield* authorize(saved.baseURL, "fixture-key"))._tag).toBe("Success")
+    expect((yield* authorize(saved.baseURL, "other"))._tag).toBe("Failure")
+    expect((yield* authorize("https://example.invalid/v1", "fixture-key"))._tag).toBe("Failure")
+    // A syntactically valid new marker still lacks the original receipt.
+    yield* Effect.promise(() => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" })))
+    expect(Installation.active()).toBeUndefined()
+    expect(yield* Effect.promise(Installation.verified)).toBeUndefined()
+    expect((yield* authorize(saved.baseURL, "fixture-key"))._tag).toBe("Failure")
     yield* Effect.promise(() => Bun.write(file, "{}"))
     expect((yield* send(current).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")

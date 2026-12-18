@@ -3,13 +3,12 @@
 
 pub use opencode_feature_workspace_tools::new_worktree::*;
 
-use opencode_kernel::{CommandEntry, Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Prompt, Request, Write};
 use opencode_kit::model::Project;
 use rune::{El, KeyEvent, Tx};
 use session_view::palette::Pal;
 
-use crate::keymap::Bind;
 use crate::{App, Route, Source};
 
 pub(crate) static NEW_WORKTREE: Slot<NewWorktree> = Slot::new();
@@ -380,56 +379,11 @@ impl Feature<App> for WorkspaceToolsFeature {
             .register_slot(&crate::home_search::HOME_SEARCH)
             .register_slot(&crate::rune_mcp::RUNE_MCP)
             .register_slot(&crate::rune_mcp::RUNE_MCP_STAMP);
-        builder.add_command(
-            CommandEntry::<App>::from_key(
-                "session.location.select",
-                opencode_i18n::key!("session.location.worktree"),
-                crate::commands::order::SESSION_LOCATION_SELECT,
-                |s, tx| s.open_git_location(false, tx),
-            )
-            .bind_id(Bind::LocationSelect.id())
-            .when(git_draft),
-        );
-        builder.add_command(
-            CommandEntry::<App>::from_key(
-                "session.branch.choose",
-                opencode_i18n::key!("command.session.branch.choose"),
-                crate::commands::order::SESSION_BRANCH_CHOOSE,
-                |s, tx| s.open_git_location(true, tx),
-            )
-            .bind_id(Bind::BranchChoose.id())
-            .when(git_draft),
-        );
-        builder.register_overlay(
-            opencode_kernel::OverlayRegistration::<App>::new("overlay.worktree_picker")
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    picker(s, p).into_iter().flatten().collect()
-                })
-                .above(crate::view::home::browse::OVERLAY_ID),
-        );
         builder.add_setup("workspace_tools.home_search_waker", |s, waker| s.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).set_waker(waker));
-        builder.add_setup("workspace_tools.rune_mcp", |s, waker| {
-            s.setup_rune_mcp(waker);
-            rune::marks::mark("mcp.setup");
-        });
         builder.schedule(
             crate::tick::stage::DERIVE_SEARCH,
             "workspace_tools.home_search",
             |s, _, tx| s.poll_home_search(tx),
         );
-        builder.schedule(
-            crate::tick::stage::DERIVE_COMPOSER,
-            "workspace_tools.branch_picker",
-            |s, now, tx| s.poll_branch_picker(now, tx),
-        );
-        // Known: reads `mcp_tools_generation` updated by `plugin_host.poll` (`contrib::sync`).
-        builder
-            .schedule(
-                crate::tick::stage::REACT_PANELS,
-                "workspace_tools.rune_mcp",
-                |s, _, tx| crate::rune_mcp::poll(s, tx),
-            )
-            .after("plugin_host.poll");
     }
 }

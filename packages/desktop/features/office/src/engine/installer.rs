@@ -19,7 +19,7 @@ pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_
 /// (`0.5.1`) and this revision (`0.5.1.1` on disk, `0.5.1-1` in the release index). Bump it when
 /// the desktop requires a newer `apps/office-engine` protocol or behavior; desktop updates with the
 /// same revision reuse the already-installed engine without redownloading.
-pub const OFFICE_ENGINE_REVISION: u32 = 11;
+pub const OFFICE_ENGINE_REVISION: u32 = 12;
 
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(target_os = "macos") {
     "OpenCode Office Engine.app"
@@ -172,21 +172,13 @@ pub struct Installed {
 }
 
 /// Finds the office engine to start: debug `OPENCODE_OFFICE_ENGINE_BIN` override first, then
-/// the newest complete trusted version in `<state>/office-engine/` matching `OFFICE_ENGINE_REVISION`.
+/// only the complete, matching Office bundle inside this application.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn installed() -> Option<Installed> {
-    if let Some(bin) = dev_override("OPENCODE_OFFICE_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
-        return Some(Installed { version: None, bin });
-    }
-    let root = try_engines_root()?;
-    installed_versions(&root)
-        .into_iter()
-        .filter(|v| {
-            let dir = root.join(v.to_string());
-            v.accepted() && is_complete(&dir) && super::source::accepts_install(&dir)
-        })
-        .max()
-        .map(|version| Installed { version: Some(version), bin: bin_in(&root.join(version.to_string())) })
+    let dir = net_trust::sidecar::bundled_resources()?.join("office");
+    let version = Version::parse(&std::fs::read_to_string(dir.join("version")).ok()?)?;
+    // A bundled version needs no mutable download-cache lock or garbage collection.
+    (version.accepted() && is_complete(&dir)).then(|| Installed { version: None, bin: bin_in(&dir) })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

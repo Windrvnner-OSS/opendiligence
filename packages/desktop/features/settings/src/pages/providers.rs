@@ -295,6 +295,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 .build(&kit(p));
             row().gap(8.0).center_y().children(again).child(sign_out)
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let trailing = Some(row().gap(8.0).center_y().children(trailing).child(
+            button("Reinstall…", ButtonVariant::Neutral)
+                .on_press(|s: &mut H, tx: &mut Tx| s.reinstall(tx))
+                .build(&kit(p)),
+        ));
         let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
         let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
         return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));

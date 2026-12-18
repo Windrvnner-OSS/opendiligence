@@ -126,9 +126,8 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
     let mut writer_links: Vec<(String, String)> = WRITERS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
     writer_links.push((others_label, "https://github.com/anomalyco/opencode/graphs/contributors".to_owned()));
     let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
-    let ink = p.muted;
-    let (stem, weak) = (ink.alpha(ink.a * 0.2), ink.alpha(ink.a * 0.2 * 0.3));
-    let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
+    let wordmark = text("OpenDiligence").font(TextStyle::new(24.0, 560.0).lh(32.0))
+        .color(p.muted).key("settings-about-wordmark");
     let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
     #[cfg(not(target_arch = "wasm32"))]
     let brush = Some(clipped("settings-about-anomaly-brush", (&BRUSH).into(), 126.72, 48.384));
@@ -174,7 +173,6 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .child(line("typeset", t!("settings.about.typeset"), false))
                 .child(notices),
         )
-        .child(line("tagline", t!("settings.about.tagline"), false))
         .child(clipped("settings-about-legal", (&LEGAL).into(), 109.2, 19.2))
         .child(
             col()

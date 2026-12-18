@@ -1,3 +1,4 @@
+import { Installation } from "../../diligence/installation.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
@@ -35,6 +36,7 @@ export const discover = Effect.fn("North.discover")(
     const all: (typeof Summary.Type)[] = []
     let cursor: string | null | undefined
     do {
+      yield* Installation.authorize(providerID, "key", baseURL)
       const response = yield* HttpClient.execute(
         cursor ? HttpClientRequest.setUrlParam(request, "next_token", cursor) : request,
       ).pipe(

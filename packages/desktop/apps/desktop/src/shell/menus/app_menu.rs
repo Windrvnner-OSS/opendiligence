@@ -192,7 +192,7 @@ const PLUGIN: &str = "app-menu-plugin-";
 /// items honor optional `after` placement hints or follow each submenu's own after a separator.
 fn menu(s: &App) -> Menu {
     let plugin_items = crate::plugin_host::menubar_items_in(Some(s));
-    let menus = MENUS.iter().enumerate().map(|(m, (name, title, rows))| {
+    let menus = MENUS.iter().enumerate().filter(|(_, (name, _, _))| !crate::dirs::installed() || *name != "Help").map(|(m, (name, title, rows))| {
         let title = opencode_i18n::I18N.text(*title);
         let theirs: Vec<_> = plugin_items.iter().filter(|e| e.menu.eq_ignore_ascii_case(name)).collect();
         let mut placed = vec![false; theirs.len()];

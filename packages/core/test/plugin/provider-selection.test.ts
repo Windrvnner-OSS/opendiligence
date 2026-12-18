@@ -7,6 +7,8 @@ async function launchCore(file: string, scenario: string) {
     [
       process.execPath,
       "test",
+      "--preload",
+      "./test/diligence/preload.ts",
       "--timeout",
       "25000",
       "./test/diligence/connection.ts",

@@ -129,7 +129,9 @@ pub const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(24.0);
 /// for pages that read from the server.
 pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     let server_key = host.settings_pages().server.key.clone();
-    let page = if page == Page::Roles && !host.settings().model_roles() {
+    let page = if !page.available() {
+        Page::General
+    } else if page == Page::Roles && !host.settings().model_roles() {
         Page::Models
     } else if page == Page::Secrets && host.env_secrets_flag(&server_key) == Some(false) {
         Page::General
@@ -699,7 +701,9 @@ pub(crate) fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) {
 /// fallbacks (`Roles -> Models`, `Secrets -> General`).
 pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
     let st = s.settings_pages();
-    if st.page == Page::Roles && !s.settings().model_roles() {
+    if !st.page.available() {
+        Page::General
+    } else if st.page == Page::Roles && !s.settings().model_roles() {
         Page::Models
     } else if st.page == Page::Secrets && s.env_secrets_flag(&st.server.key) == Some(false) {
         Page::General

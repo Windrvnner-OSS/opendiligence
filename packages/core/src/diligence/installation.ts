@@ -3,16 +3,26 @@ export * as Installation from "./installation.js"
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
-import { Array, Option, Schema } from "effect"
+import { Array, Effect, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { Hash } from "@opencode/util/hash"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
 
-export const desktop = process.env.OPENCODE_CLIENT === "desktop"
+// Set once, before importing the service graph. The shared library also runs
+// in upstream SDKs and tests. No client, flag or environment selects policy.
+declare const OPENDILIGENCE_BACKEND: boolean
+export let desktop = typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
-const file = desktop ? process.env.OPENDILIGENCE_INSTALLATION : undefined
+interface Authority {
+  read(): Promise<string | undefined>
+  save(receipt: string): Promise<void>
+}
+let authority: Authority | undefined
+let file: string | undefined
+let receipt: string | undefined
+
 const fields = {
   baseURL: Schema.String,
   credentialID: Credential.ID,
@@ -56,12 +66,13 @@ function base(provider: string, input?: unknown) {
   if (provider === "openai" || provider === "anthropic" || provider === "opencode") return keyBases[provider]
 }
 
-// Task 5 owns this file outside preferences. Only new installation / deliberate reinstall
-// supplies a fresh setup UUID. Repair and restart must retain the consumed marker.
+// Only the installer can issue a fresh setup UUID. Repair and restart retain the consumed marker.
 function read() {
   if (!file || !isAbsolute(file)) return
   try {
-    const marker = Option.getOrUndefined(decode(readFileSync(file, "utf8")))
+    const text = readFileSync(file, "utf8")
+    if (Hash.sha256(text) !== receipt) return
+    const marker = Option.getOrUndefined(decode(text))
     const saved = marker?.connection
     if (saved && base(saved.providerID, saved.baseURL) !== saved.baseURL) return
     return marker
@@ -79,7 +90,42 @@ export function resetLogin() {
   login = undefined
 }
 
-let marker = read()
+let marker: ReturnType<typeof read>
+export async function protect(path: string | undefined, store: Authority) {
+  if (authority) throw new Error(restore)
+  desktop = true
+  authority = store
+  file = path
+  receipt = await store.read()
+  marker = read()
+  return marker
+}
+
+// Check both copies at execution time. Rolling back a setup file, clearing
+// preferences or losing access to the OS credential store cannot reopen Connect.
+export async function verified() {
+  if (!authority || !receipt || (await authority.read().catch(() => undefined)) !== receipt) return
+  return active()
+}
+// Authentication and model discovery do not pass through the inference
+// transport. Re-check each exchange (including each paginated GET).
+export const authorize = (provider: string, method: Connection["method"], baseURL: string, key?: string) =>
+  Effect.gen(function* () {
+    if (!desktop) return
+    const installation = yield* Effect.promise(verified)
+    const saved = installation?.connection
+    if (
+      !installation ||
+      !permits("integration.connect", provider) ||
+      base(provider, baseURL) !== baseURL ||
+      (saved &&
+        (saved.method !== method ||
+          saved.baseURL !== baseURL ||
+          (key && provider !== "cohere-north" && saved.identity !== Hash.sha256(key))))
+    )
+      return yield* Effect.fail(new Error(restore))
+  })
+
 export const current = () => marker
 export const active = () => {
   const disk = read()
@@ -89,6 +135,7 @@ export const free = () => marker?.connection?.providerID === "opencode" && marke
 
 export function permits(action: ConfigPolicy.Action, resource: string) {
   if (!desktop) return true
+  if (!marker) return false
   const saved = marker?.connection
   if (action === "integration.connect")
     return saved ? saved.providerID === resource : !!marker && (resource === "cohere-north" || !!base(resource))
@@ -174,9 +221,9 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
 }
 
 // Consume authorization before storing the secret. Interrupted setup can restore only that identity.
-export function lock(connection: Connection) {
-  const prior = active()
-  if (!prior || !file) throw new Error(restore)
+export async function lock(connection: Connection) {
+  const prior = await verified()
+  if (!prior || !file || !authority) throw new Error(restore)
   if (prior.connection) {
     const saved = prior.connection
     if (JSON.stringify(saved) === JSON.stringify(connection)) return
@@ -188,9 +235,13 @@ export function lock(connection: Connection) {
   // A crash can strand the staging file. Never reuse or read one from a previous attempt.
   const temp = file + "." + randomUUID()
   try {
-    writeFileSync(temp, JSON.stringify(next), { mode: 0o600, flag: "wx" })
-    if (!active()) throw new Error(restore)
+    const text = JSON.stringify(next)
+    writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+    if (!(await verified())) throw new Error(restore)
+    const digest = Hash.sha256(text)
+    await authority.save(digest)
     renameSync(temp, file)
+    receipt = digest
   } catch (cause) {
     rmSync(temp, { force: true })
     throw cause

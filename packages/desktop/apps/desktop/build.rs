@@ -4,6 +4,15 @@ include!("delay_loaded.rs");
 include!("host_chunks.rs");
 
 fn main() {
+    use sha2::{Digest, Sha256};
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_CLI_BIN");
+    if let Some(path) = std::env::var_os("OPENCODE_RUNE_CLI_BIN").map(std::path::PathBuf::from) {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let mut hash = Sha256::new();
+        let mut backend = std::fs::File::open(path).expect("missing OpenDiligence backend");
+        std::io::copy(&mut backend, &mut hash).expect("read OpenDiligence backend");
+        println!("cargo:rustc-env=OPENDILIGENCE_BACKEND_SHA256={:x}", hash.finalize());
+    }
     println!("cargo:rerun-if-changed=host_chunks.rs");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_PACKAGED");
@@ -93,7 +102,7 @@ fn main() {
     let title = env("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or_else(|| win_install::default_name(env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref()).into());
     let version = env("OPENCODE_RUNE_VERSION").or_else(|| env("CARGO_PKG_VERSION")).unwrap_or_default();
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let icon = dir.join(if env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref() == Some("stable") { "assets/icon-prod/icon.ico" } else { "assets/icon-dev/icon.ico" });
+    let icon = dir.join("assets/opendiligence/icon.ico");
     let manifest = dir.join("assets/windows/app.manifest");
     let resources = win_install::resources::Resources::new(&icon, &manifest, win_install::EXE, &version).names(&title, &title, win_install::PUBLISHER);
     if let Err(e) = win_install::resources::embed(&resources) {

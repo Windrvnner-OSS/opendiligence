@@ -1,3 +1,4 @@
+import { Installation } from "../../diligence/installation.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { normalizeNorthURL } from "./cohere-north-url.js"
@@ -13,8 +14,9 @@ export function connectionError(operation: string, status: number) {
   return new Error(message)
 }
 
-function request<S extends Schema.Top>(req: HttpClientRequest.HttpClientRequest, schema: S) {
+function request<S extends Schema.Top>(baseURL: string, req: HttpClientRequest.HttpClientRequest, schema: S) {
   return Effect.gen(function* () {
+    yield* Installation.authorize("cohere-north", "key", baseURL)
     const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(req)).pipe(
       Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
     )
@@ -36,6 +38,7 @@ export const authenticate = Effect.fn("North.authenticate")(
       email === undefined
         ? secret.trim()
         : (yield* request(
+            baseURL,
             HttpClientRequest.post(`${baseURL}/v1/signin`).pipe(
               HttpClientRequest.bodyJsonUnsafe({ email, password: secret }),
             ),
@@ -45,6 +48,7 @@ export const authenticate = Effect.fn("North.authenticate")(
       return yield* Effect.fail(new Error("Invalid North bearer token."))
 
     const user = yield* request(
+      baseURL,
       HttpClientRequest.get(`${baseURL}/v1/users/me`).pipe(
         HttpClientRequest.setHeader("Content-Type", "application/json"),
         HttpClientRequest.bearerToken(token),

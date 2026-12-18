@@ -24,6 +24,8 @@ impl http_binding::Service for HttpHost {
         request: RecordWithRaw<spec::HttpRequest>,
         done: TypedCompleter<Data>,
     ) -> JsResult<()> {
+
+    if crate::dirs::installed() { return Err(JsError::runtime("Plugin HTTP is disabled in OpenDiligence")); }
         let req_bytes = if ctx.is_object(request.raw) {
             match ctx.obj_get(request.raw, http_req_keys::KEY_BYTES) {
                 Some(v) if !v.is_nullish() => Some(

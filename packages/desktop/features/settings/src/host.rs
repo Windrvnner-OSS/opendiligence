@@ -202,6 +202,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn renderer_override(&self) -> Option<RendererOverride> {
         None
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reinstall(&mut self, tx: &mut Tx);
     /// Saves pending state and relaunches the app (`Tx::relaunch`).
     fn relaunch(&mut self, tx: &mut Tx) {
         tx.relaunch();

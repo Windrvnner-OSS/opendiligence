@@ -348,6 +348,8 @@ pub(crate) fn estimated_bytes() -> usize {
 /// Triggers a non-blocking background fetch for `url` when stale or missing, waking `waker` on
 /// completion.
 pub fn load(url: &str, waker: Option<rune::Waker>) {
+    if crate::dirs::installed() { return; }
+
     let Some(pr) = parse_github_pr(url) else { return };
     let now = Instant::now();
     let spawn = {

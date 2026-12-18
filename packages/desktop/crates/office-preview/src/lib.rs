@@ -47,14 +47,7 @@ impl Kind {
     }
 }
 
-/// A page or slide as laid out: its size in CSS px, and a slide's visibility and speaker notes.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PageInfo {
-    pub width: f64,
-    pub height: f64,
-    pub hidden: bool,
-    pub notes: String,
-}
+pub use office_protocol::PageInfo;
 
 /// An open file.
 pub enum Document {

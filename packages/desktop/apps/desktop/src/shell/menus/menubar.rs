@@ -173,14 +173,12 @@ fn app(
         .into_iter()
         .map(|e| build_plugin_native_item(e, all_plugins))
         .chain([
-            act_item(None, "App/InstallCli", t!("desktop.menu.installCli"), Act::InstallCli),
             keyed(act_item(None, "App/Settings", t!("desktop.menu.settings"), Act::Settings), Bind::Settings).keys_first(),
             act_item(None, "App/ReloadWebview", t!("desktop.menu.reloadWebview"), Act::Reload),
             MenuItem::new(t!("desktop.menu.restart"), |_: &mut App, tx: &mut Tx| {
                 crate::background_notice::relaunch(tx);
             })
             .id("App/Restart"),
-            act_item(None, "App/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         ])
         .chain(after_builtin.into_iter().map(|e| build_plugin_native_item(e, all_plugins)))
         .collect()
@@ -330,6 +328,9 @@ fn go() -> Vec<MenuItem<App>> {
 }
 
 fn help() -> Vec<MenuItem<App>> {
+    if crate::dirs::installed() {
+        return Vec::new();
+    }
     let m = Some("Help");
     vec![
         act_item(m, "Help/Documentation", t!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs")),

@@ -319,7 +319,6 @@ pub fn build() -> Kernel<App> {
     b.register_overlay(
         pal_overlay!(crate::view::move_recovery::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::view::move_recovery::view(s, &p, cx))
             .with_key(crate::view::move_recovery::key)
-            .after_key(crate::mcp::OVERLAY_ID)
             .with_dismiss(crate::view::move_recovery::keep),
     );
     b.register_overlay(
@@ -428,7 +427,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("servers.health");
     // Precaution: `launch.poll` mutates `source`, `tabs`, `route`, `sessions`, `projects`, and `transcripts`.
     b.schedule(stage::INGEST_SERVERS, "launch.poll", |s, _, tx| crate::launch::poll(s, tx))
-        .after(if cfg!(target_arch = "wasm32") { "project_switcher.poll" } else { "dictation.poll" })
+        .after("project_switcher.poll")
         .per_server(|s, _, tx| { crate::launch::poll(s, tx); false });
     // Known: `launch.trace` observes `rune::marks` emitted by `launch.poll`.
     b.schedule(stage::INGEST_SERVERS, "launch.trace", |_, _, tx| { crate::launch::trace::poll(tx); false })
@@ -452,12 +451,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     #[cfg(target_arch = "wasm32")]
     let _ = appearance_poll;
     b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| { crate::text_rendering::poll(s, tx); false });
-    // Precaution: `updater.poll` reads `I18N` via `t!("common.requestFailed")` before locale changes.
-    let language_poll = b.schedule(stage::INGEST_LOCAL, "language.poll", |s, _, tx| crate::language::poll(s, tx));
-    #[cfg(not(target_arch = "wasm32"))]
-    language_poll.after("updater.poll");
-    #[cfg(target_arch = "wasm32")]
-    let _ = language_poll;
+    b.schedule(stage::INGEST_LOCAL, "language.poll", |s, _, tx| crate::language::poll(s, tx));
     // Precaution: `export_logs.poll`, `install_cli.poll`, and `diag_capture.poll` format toasts via `I18N`.
     b.schedule(stage::INGEST_LOCAL, "export_logs.poll", |s, _, _| crate::export_logs::poll(s)).after("language.poll");
     b.schedule(stage::INGEST_LOCAL, "install_cli.poll", |s, _, _| crate::install_cli::poll(s)).after("language.poll");
@@ -575,17 +569,17 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.
     #[cfg(not(target_arch = "wasm32"))]
     b.schedule(stage::REACT_PANELS, "browser.poll", |s, _, tx| crate::plugin_host::native::browser::poll(s, tx))
-        .after_all(&["review.poll", "files.poll", "terminal.poll"]);
+        .after("files.poll");
     // Known: `plugin_watched_stamp` hashes `review::REVIEW` and `workspace_panes.browser` and `browser.poll`
     // completes CDP promises / fires `Browser.Picked` before plugin VMs poll.
     #[cfg(not(target_arch = "wasm32"))]
     b.schedule(stage::REACT_PANELS, "plugin_host.poll", |s, _, tx| s.poll_plugins(tx)).after("browser.poll");
     #[cfg(target_arch = "wasm32")]
     b.schedule(stage::REACT_PANELS, "plugin_host.poll", |s, _, tx| s.poll_plugins(tx))
-        .after_all(&["review.poll", "files.poll", "terminal.poll"]);
+        .after("files.poll");
     // Precaution: `plugin_host.poll` and `workspace_tools.rune_mcp` (`tools::execute`) can mutate
     // `source`/session state before turn diffs start.
-    b.schedule(stage::REACT_PANELS, "turn_diffs.poll", |s, _, _| s.poll_turn_diffs()).after("workspace_tools.rune_mcp");
+    b.schedule(stage::REACT_PANELS, "turn_diffs.poll", |s, _, _| s.poll_turn_diffs()).after("plugin_host.poll");
 
     b.schedule(stage::REACT_STATUS, "reconnect.poll", |s, _, tx| crate::reconnect::poll(s, tx));
     // Known: `reconnect.poll` calls `session_state::reconnected` mutating `services.session_states`.

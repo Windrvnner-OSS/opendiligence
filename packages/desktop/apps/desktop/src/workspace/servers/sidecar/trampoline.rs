@@ -106,6 +106,12 @@ fn run_trampoline(mut args: impl Iterator<Item = OsString>) -> i32 {
         write_err(0, "missing target program");
         return 1;
     };
+    let args: Vec<_> = args.collect();
+    if super::cli::resolve().ok().as_deref() != Some(std::path::Path::new(&program))
+        || args != [OsString::from("serve"), OsString::from("--service")] {
+        write_err(0, "unverified service");
+        return 1;
+    }
     let mut cmd = Command::new(&program);
     cmd.args(args)
         .stdin(Stdio::null())

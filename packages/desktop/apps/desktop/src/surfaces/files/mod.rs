@@ -541,7 +541,6 @@ impl Feature<App> for FilesFeature {
         builder
             .schedule(crate::tick::stage::REACT_PANELS, "files.poll", |s, _, tx| {
                 crate::plugin_host::native::files::poll(s, tx)
-            })
-            .after("review.poll");
+            });
     }
 }

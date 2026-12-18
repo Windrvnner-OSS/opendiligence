@@ -425,6 +425,7 @@ impl Feature<App> for TerminalSurfaceFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TERMINAL);
+        if crate::dirs::installed() { return; }
         builder.register_overlay(
             OverlayRegistration::<App>::new(paste::PASTE_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {

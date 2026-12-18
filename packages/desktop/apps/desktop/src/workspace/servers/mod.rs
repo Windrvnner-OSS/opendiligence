@@ -271,6 +271,7 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
 
 /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
+    if crate::dirs::installed() { return Vec::new(); }
     let Some(raw) = crate::storage::text("opencode.global.dat", "server") else { return Vec::new() };
     opencode_servers::registry::parse_server_list_str(&raw)
         .into_iter()
@@ -295,6 +296,7 @@ fn save(list: &[Server]) {
 /// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
 /// redirects to isn't a server. Blocks: off the app's thread only.
 pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
+    if crate::dirs::installed() { return Health::Unreachable; }
     use opencode_kit::servers::probe::{RequestError, info};
     let mut http = opencode_kit::servers::HttpBase {
         url: url.to_owned(),
@@ -315,6 +317,7 @@ pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout:
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
 /// version bump and checks it afresh.
 pub fn add(_s: &mut App, server: machine::Saved) {
+    if crate::dirs::installed() { return; }
     let Some(url) = pairing::normalize(&server.http.url) else { return };
     let mut entry = Server {
         url: url.clone(),
@@ -355,6 +358,7 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
 
 /// A removed server's Undo: listed again at `index`, password and name as they were.
 pub fn put_back(server: Server, index: usize) {
+    if crate::dirs::installed() { return; }
     with(|r| {
         r.list.retain(|x| x.url != server.url);
         let at = index.min(r.list.len());
