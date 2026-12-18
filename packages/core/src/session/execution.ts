@@ -318,10 +318,6 @@ export const layer = Layer.effect(
                 Effect.gen(function* () {
                   CodeModeAgents.markStopping(sessionID)
                   const running = yield* inbox.serialized(sessionID, stop(sessionID, "user"))
-                  for (const item of yield* inbox.list(sessionID)) {
-                    if (item.type === "synthetic" && item.payload.metadata?.source === "subagent")
-                      yield* inbox.cancel({ sessionID, id: item.id }).pipe(Effect.ignore)
-                  }
                   yield* stopReviewers
                   return running
                 }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID)))),

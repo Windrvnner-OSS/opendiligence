@@ -785,9 +785,10 @@ it.live("sidecar connection: " + scenario, () =>
         const gate = Promise.withResolvers<void>()
         const childReady = Promise.withResolvers<void>()
         const leadReady = Promise.withResolvers<void>()
+        const review = "You are a subagent spawned by another session.\nCheck evidence"
         onReply = async (body) => {
           const last = body?.messages.at(-1)
-          if (plain(last?.content).endsWith("Check evidence")) childReady.resolve()
+          if (plain(last?.content) === review) childReady.resolve()
           else if (last?.role === "tool") leadReady.resolve()
           else return
           await gate.promise
@@ -796,9 +797,10 @@ it.live("sidecar connection: " + scenario, () =>
         yield* Effect.promise(() => Promise.all([childReady.promise, leadReady.promise]))
         const [reviewer] = (yield* sessions.list({ parentID: lead.id })).data
         expect((yield* sessions.active).has(reviewer.id)).toBeTrue()
+        const queued = yield* sessions.create({ parentID: lead.id, model, agent: Agent.ID.make("general") })
         yield* sessions.synthetic({
           sessionID: lead.id,
-          metadata: { source: "subagent", childID: reviewer.id },
+          metadata: { source: "subagent", childID: queued.id, agent: "General", state: "completed" },
           text: "Pending reviewer report",
           resume: false,
         })
@@ -820,20 +822,65 @@ it.live("sidecar connection: " + scenario, () =>
         const resumed = yield* ask(lead.id, "Resume")
         checkDiligence(resumed.turn, "Analyze")
         expect(resumed.last).toContainEqual(assistant("Answer to Checkpoint"))
-        expect(JSON.stringify(resumed.last)).not.toContain("Check evidence")
+        expect(JSON.stringify(resumed.last)).not.toMatch(/Check evidence|Pending reviewer report/)
+        expect(resumed.last.at(-4)).toMatchObject({
+          role: "tool",
+          content: expect.stringContaining("You will receive"),
+        })
+        const cancellations = resumed.last.slice(-3, -1)
+        for (const [id, agent] of [
+          [reviewer.id, "Research"],
+          [queued.id, "General"],
+        ]) {
+          const notice = cancellations.find((m) => m.content?.includes(`sessionID="${id}" state="cancelled"`))
+          expect(notice?.content).toContain(`${agent} will not report`)
+        }
+        expect(resumed.last.at(-1)).toEqual(user("Resume"))
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
         // A reviewer can still be active when the lead is idle. Rune expects false in
         // that case because no interrupted event will arrive for the lead.
         const idle = yield* sessions.create({ location, model, title: "Idle lead" })
+        const waiting = hold(review)
+        yield* sessions.prompt({ sessionID: idle.id, text: "Start review" })
+        yield* waiting.arrived
+        yield* sessions.wait(idle.id)
+        const [background] = (yield* sessions.list({ parentID: idle.id })).data
+        start = turns.length
+        expect(yield* sessions.interrupt(idle.id, { resume: true })).toBeFalse()
+        waiting.release()
+        onReply = undefined
+        yield* sessions.wait(background.id)
+        yield* sessions.wait(idle.id)
+        expect(turns).toHaveLength(start)
+        expect(yield* sessions.inbox(idle.id)).toEqual([])
+        const again = yield* ask(idle.id, "Resume")
+        expect(again.last.slice(-2)).toEqual([
+          user(expect.stringContaining(`sessionID="${background.id}" state="cancelled"`)),
+          user("Resume"),
+        ])
+        expect(again.last.slice(0, -2)).toContainEqual(
+          expect.objectContaining({ role: "tool", content: expect.stringContaining("You will receive") }),
+        )
+        expect(yield* sessions.inbox(idle.id)).toEqual([])
+        // Stopping just one reviewer still sends OpenCode's ordinary report and wakes the lead.
+        const parent = yield* sessions.create({ location, model, title: "Single reviewer" })
+        const single = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
+        const direct = hold("Single review")
+        yield* sessions.prompt({ sessionID: single.id, text: "Single review" })
+        yield* direct.arrived
+        start = turns.length
+        expect(yield* sessions.interrupt(single.id, { resume: true })).toBeTrue()
+        direct.release()
+        onReply = undefined
+        yield* sessions.wait(single.id)
+        yield* sessions.wait(parent.id)
+        expect(turns).toHaveLength(start + 1)
+        expect(plain(turns.at(-1)?.messages.at(-1)?.content)).toContain("Subagent cancelled")
+
         const child = yield* sessions.create({ parentID: idle.id, model, agent: Agent.ID.make("general") })
-        const pending = Promise.withResolvers<void>()
-        const started = Promise.withResolvers<void>()
-        onReply = async (body) => {
-          if (plain(body?.messages.at(-1)?.content) !== "Review while idle") return
-          started.resolve()
-          await pending.promise
-        }
+        const pending = hold("Review while idle")
         yield* sessions.prompt({ sessionID: child.id, text: "Review while idle" })
-        yield* Effect.promise(() => started.promise)
+        yield* pending.arrived
         // Hold the old reviewer in cleanup. A new lead request must be accepted, but
         // cannot run a second review until the first one's stopping mark is gone.
         yield* sessions.prompt({ sessionID: child.id, text: "Old work", resume: false })
@@ -854,10 +901,13 @@ it.live("sidecar connection: " + scenario, () =>
           }),
         )
         expect(yield* Fiber.join(stopped)).toBeFalse()
-        pending.resolve()
+        pending.release()
         onReply = undefined
         yield* sessions.wait(idle.id)
-        expect(plain(turns.at(-1)?.messages.at(-1)?.content)).toBe("New review")
+        expect(window(turns.at(-1)!).slice(-2)).toEqual([
+          user(expect.stringContaining(`sessionID="${child.id}" state="cancelled"`)),
+          user("New review"),
+        ])
         expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
         expect(parallel.turn.tools.map((t) => t.function.name)).toEqual(["question"])

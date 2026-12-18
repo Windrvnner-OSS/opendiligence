@@ -3,7 +3,7 @@ export * from "./session/schema.js"
 import { Diligence } from "./diligence/scope.js"
 
 import { AI } from "@opencode/ai/effect"
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
+import { DateTime, Effect, Layer, Context, Option, Schema, Stream } from "effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
@@ -31,6 +31,7 @@ import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
 import { CodeModeAgents } from "./codemode/agents.js"
 import { SessionBackground } from "./session/background.js"
+import { SubagentCompletion } from "./session/subagent-completion.js"
 import { SessionStopTree } from "./session/stop-tree.js"
 import { SessionExecution } from "./session/execution.js"
 import {
@@ -303,6 +304,7 @@ const layer = Layer.effect(
     const llm = yield* AI.Service
     const transport = yield* SessionModelTransport.Service
     const store = yield* SessionStore.Service
+    const inbox = yield* SessionInbox.Service
     const instances = yield* Instance.Service
     const moves = yield* SessionMove.Service
     const jobs = yield* Job.Service
@@ -611,14 +613,37 @@ const layer = Layer.effect(
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
       interrupt: Effect.fn("Session.interruptReview")(function* (sessionID, options) {
-        if (!Diligence.desktop || CodeModeAgents.isStopping(sessionID))
+        if (!Diligence.desktop || CodeModeAgents.isStopping(sessionID) || (yield* store.get(sessionID))?.parentID)
           return yield* sessions.operations.interrupt(sessionID, options)
         // Keep the lead's interruption result. An idle lead has no interruption event for Rune.
         const stopReviewers = Effect.gen(function* () {
           const work = yield* SessionBackground.outstanding(jobs, store, sessionID, yield* execution.active)
+          const cancelled = new Map<SessionSchema.ID, { agent: string; description: string }>()
+          // A reviewer may already have finished with its only report still in the inbox.
+          for (const item of yield* inbox.list(sessionID)) {
+            if (item.type !== "synthetic" || item.payload.metadata?.source !== "subagent") continue
+            if (!(yield* inbox.cancel({ sessionID, id: item.id }).pipe(Effect.isSuccess))) continue
+            const { childID, agent } = item.payload.metadata
+            if (Schema.is(SessionSchema.ID)(childID) && typeof agent === "string")
+              cancelled.set(childID, { agent, description: item.payload.description ?? agent })
+          }
           const { stopTree } = SessionStopTree.make(result, jobs)
           for (const job of work) {
-            if (job.kind === "subagent" && job.sessionID === sessionID) yield* stopTree(job.childSessionID)
+            if (job.kind !== "subagent" || job.sessionID !== sessionID) continue
+            cancelled.set(job.childSessionID, job)
+            yield* stopTree(job.childSessionID)
+          }
+          // Append terminal reports directly to history. A steer would wake the lead on Stop.
+          for (const [childSessionID, { agent, description }] of cancelled) {
+            yield* SubagentCompletion.deliver(
+              { synthetic: (notice) => bus.publish(SessionEvent.Synthetic, notice) },
+              jobs,
+              {
+                recovery: { kind: "subagent", parentSessionID: sessionID, childSessionID, agent, description },
+                status: "cancelled",
+                output: `Stopped by the banker. ${agent} will not report.`,
+              },
+            )
           }
         })
         return yield* Effect.uninterruptible(execution.interrupt(sessionID, { ...options, stopReviewers }))
