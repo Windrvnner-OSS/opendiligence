@@ -4,6 +4,9 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionTitle } from "@opencode/core/session/title"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AgentInstructions } from "@opencode/core/instructions/agent"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionHistory } from "@opencode/core/session/history"
 import { InstructionState } from "@opencode/core/session/instruction-state"
 import { Skill } from "@opencode/core/skill"
 import { Agent } from "@opencode/core/agent"
@@ -13,7 +16,7 @@ import { expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { Effect, Schema } from "effect"
+import { Effect, Fiber, Schema } from "effect"
 import { Document, Info } from "@opencode/schema/config"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -69,6 +72,7 @@ const it = testEffect(
       PluginSupervisor.node,
       Credential.node,
       Session.node,
+      SessionInbox.node,
       SessionRestart.node,
       SessionTitle.node,
       Project.node,
@@ -456,15 +460,24 @@ it.live("sidecar connection: " + scenario, () =>
         // Existing chats may have a coding baseline and a later Plan notice. Neither
         // should reach the deployment after the first diligence turn.
         const legacyChat = yield* sessions.create({ location, model, title: "Earlier chat" })
-        const legacyAgent = (yield* (yield* SessionContext.Service).select(legacyChat.id)).agent.info
+        const oldContext = yield* (yield* SessionContext.Service).select(legacyChat.id)
         for (const instructions of ["Review the codebase", "Write to .opencode/plan"]) {
           yield* InstructionState.prepare(
             (yield* Database.Service).db,
             bus,
-            AgentInstructions.make({ ...legacyAgent, instructions }),
+            AgentInstructions.make({ ...oldContext.agent.info, instructions }),
             legacyChat.id,
           )
         }
+        // Manual compaction previews the conversation before a normal turn can migrate it.
+        const preview = yield* SessionHistory.preview(
+          (yield* Database.Service).db,
+          legacyChat.id,
+          oldContext.instructions,
+          "latest",
+        )
+        expect(JSON.stringify(preview)).not.toMatch(/codebase|\.opencode\/plan/)
+        expect(JSON.stringify(preview.initial)).toContain("Analyze")
         const upgraded = yield* ask(legacyChat.id, "Continue here")
         checkDiligence(upgraded.turn, "Analyze")
         expect(JSON.stringify(upgraded.turn)).not.toContain(".opencode/plan")
@@ -821,10 +834,30 @@ it.live("sidecar connection: " + scenario, () =>
         }
         yield* sessions.prompt({ sessionID: child.id, text: "Review while idle" })
         yield* Effect.promise(() => started.promise)
-        const interrupted = yield* sessions.interrupt(idle.id, { resume: true })
+        // Hold the old reviewer in cleanup. A new lead request must be accepted, but
+        // cannot run a second review until the first one's stopping mark is gone.
+        yield* sessions.prompt({ sessionID: child.id, text: "Old work", resume: false })
+        const inbox = yield* SessionInbox.Service
+        const testScope = yield* Effect.scope
+        const stopped = yield* inbox.serialized(
+          child.id,
+          Effect.gen(function* () {
+            const stop = yield* sessions.interrupt(idle.id, { resume: true }).pipe(Effect.forkIn(testScope))
+            yield* eventually(
+              Effect.sync(() => CodeModeAgents.isStopping(child.id)),
+              Boolean,
+            )
+            yield* sessions.prompt({ sessionID: idle.id, text: "New review" })
+            yield* ask(beacon.id, "Beacon independent")
+            expect((yield* sessions.inbox(idle.id)).map((item) => item.type)).toEqual(["user"])
+            return stop
+          }),
+        )
+        expect(yield* Fiber.join(stopped)).toBeFalse()
         pending.resolve()
         onReply = undefined
-        expect(interrupted).toBeFalse()
+        yield* sessions.wait(idle.id)
+        expect(plain(turns.at(-1)?.messages.at(-1)?.content)).toBe("New review")
         expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
         expect(parallel.turn.tools.map((t) => t.function.name)).toEqual(["question"])

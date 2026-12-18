@@ -257,6 +257,11 @@ export const preview = Effect.fn("InstructionState.preview")(function* (
   const observedBlobs = new Map<Instructions.Hash, Schema.Json>(
     Object.entries(result.blobs).map(([hash, value]) => [Instructions.Hash.make(hash), value]),
   )
+  if (state && beginsDiligence(state.current_values, result.current)) {
+    // A preview must not publish a new epoch or replay the old coding notices.
+    const values = dereference(Instructions.applyHashDelta({}, result.delta), observedBlobs)
+    return { initial: Instructions.renderInitial(instructions, values), update: "", reset: true }
+  }
   if (!state) {
     const values = dereference(result.current, observedBlobs)
     return { initial: Instructions.renderInitial(instructions, values), update: "" }

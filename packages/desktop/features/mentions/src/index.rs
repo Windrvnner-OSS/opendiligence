@@ -400,7 +400,8 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         content: format!("@{}", r.name),
         recent: false,
     });
-    let skills = m.skills(server).iter().map(|s| Item {
+    // Native Core already applies diligence and rejects skill attachments.
+    let skills = m.skills(server).iter().filter(|s| cfg!(target_arch = "wasm32") || s.id != "diligence").map(|s| Item {
         key: format!("skill:{}", s.id),
         kind: Kind::Skill,
         label: format!("@{}", s.id),

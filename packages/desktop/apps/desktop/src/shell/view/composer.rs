@@ -159,7 +159,9 @@ impl ComposerHost for App {
         &mut self.composer
     }
     fn composer_busy(&self) -> bool {
-        matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if self.review_busy(id))
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else { return false; };
+        // Queue and Steer target the lead. Only the empty composer's Stop also targets reviewers.
+        if session_view::composer::ready(self) { self.busy(id) } else { self.review_busy(id) }
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);

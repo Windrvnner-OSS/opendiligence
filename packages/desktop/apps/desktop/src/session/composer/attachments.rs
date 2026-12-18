@@ -293,7 +293,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.add_command(
             CommandEntry::<App>::from_key("prompt.stop", opencode_i18n::key!("command.prompt.stop"), crate::commands::order::PROMPT_STOP, |s, tx| crate::stop::press(s, tx))
                 .bind_id(Bind::Stop.id())
-                .when(|s| matches!(&*s.route, crate::Route::Session { id, .. } if s.busy(id))),
+                .when(|s| matches!(&*s.route, crate::Route::Session { id, .. } if s.review_busy(id))),
         );
         // The composer's modes (`composer/model.ts:579-599`).
         builder.add_command(

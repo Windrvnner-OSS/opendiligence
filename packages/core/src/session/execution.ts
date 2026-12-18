@@ -6,6 +6,8 @@ import { Credential } from "@opencode/schema/credential"
 import { Diligence } from "../diligence/scope.js"
 import { Project } from "@opencode/schema/project"
 import { Bus } from "../bus.js"
+import { CodeModeAgents } from "../codemode/agents.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
 import { Flag } from "../flag.js"
@@ -49,6 +51,7 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     options?: {
       readonly resume?: boolean
+      readonly stopReviewers?: Effect.Effect<void>
     },
   ) => Effect.Effect<boolean>
   /** Resolves once this process owns no active execution for the Session. Returns immediately when idle and never starts work. */
@@ -117,11 +120,24 @@ export const layer = Layer.effect(
     const wake = (sessionID: SessionSchema.ID) =>
       Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
     const background = CodeModeJob.make(jobs, yield* SessionSynthetic.make(wake), scope)
+    const reviewStops = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     const subagentReport = SubagentReport.make({
       store,
       current: Diligence.desktop ? (id) => Diligence.scopeFor(db, id).pipe(Effect.map(Boolean)) : undefined,
       jobs,
-      inbox,
+      // Serialize the last stopping check and admission with Stop. A report that
+      // entered first is visible to cleanup, one that arrives later is acknowledged quietly.
+      inbox: Diligence.desktop
+        ? {
+            admit: (input) =>
+              inbox.serialized(
+                input.sessionID,
+                Effect.suspend(() =>
+                  CodeModeAgents.isStopping(input.sessionID) ? Effect.void : inbox.admit(input).pipe(Effect.asVoid),
+                ),
+              ),
+          }
+        : inbox,
       wake,
       draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
         holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
@@ -164,6 +180,8 @@ export const layer = Layer.effect(
       at: SessionRunner.Position,
       promotable: SessionInbox.Promotable,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
+      // Accept new input while stopping, but start its reviewers only after the old ones settle.
+      if (Diligence.desktop) yield* reviewStops.withLock(sessionID)(Effect.void)
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* Effect.gen(function* () {
@@ -294,14 +312,21 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
-          const interrupted = yield* stop(sessionID, "user")
-          if (Diligence.desktop) {
-            // An admitted reviewer report is a steer. It must not wake the stopped lead.
-            for (const item of yield* inbox.list(sessionID)) {
-              if (item.type === "synthetic" && item.payload.metadata?.source === "subagent")
-                yield* inbox.cancel({ sessionID, id: item.id }).pipe(Effect.ignore)
-            }
-          }
+          const stopReviewers = options?.stopReviewers
+          const interrupted = yield* stopReviewers
+            ? reviewStops.withLock(sessionID)(
+                Effect.gen(function* () {
+                  CodeModeAgents.markStopping(sessionID)
+                  const running = yield* inbox.serialized(sessionID, stop(sessionID, "user"))
+                  for (const item of yield* inbox.list(sessionID)) {
+                    if (item.type === "synthetic" && item.payload.metadata?.source === "subagent")
+                      yield* inbox.cancel({ sessionID, id: item.id }).pipe(Effect.ignore)
+                  }
+                  yield* stopReviewers
+                  return running
+                }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID)))),
+              )
+            : stop(sessionID, "user")
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never

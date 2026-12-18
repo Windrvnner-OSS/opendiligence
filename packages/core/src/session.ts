@@ -613,20 +613,15 @@ const layer = Layer.effect(
       interrupt: Effect.fn("Session.interruptReview")(function* (sessionID, options) {
         if (!Diligence.desktop || CodeModeAgents.isStopping(sessionID))
           return yield* sessions.operations.interrupt(sessionID, options)
-        // A review can outlive its lead's last step. Suppress late reports while stopping its
-        // reviewers, without discarding the banker's queued prompts or touching other chats.
-        CodeModeAgents.markStopping(sessionID)
-        return yield* Effect.gen(function* () {
-          const interrupted = yield* sessions.operations.interrupt(sessionID, options)
+        // Keep the lead's interruption result. An idle lead has no interruption event for Rune.
+        const stopReviewers = Effect.gen(function* () {
           const work = yield* SessionBackground.outstanding(jobs, store, sessionID, yield* execution.active)
-          const reviewers = work.flatMap((job) =>
-            job.kind === "subagent" && job.sessionID === sessionID ? [job.childSessionID] : [],
-          )
           const { stopTree } = SessionStopTree.make(result, jobs)
-          for (const id of reviewers) yield* stopTree(id)
-          // Rune waits for a lead interruption event only when the lead itself was running.
-          return interrupted
-        }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID))))
+          for (const job of work) {
+            if (job.kind === "subagent" && job.sessionID === sessionID) yield* stopTree(job.childSessionID)
+          }
+        })
+        return yield* Effect.uninterruptible(execution.interrupt(sessionID, { ...options, stopReviewers }))
       }),
       revert: {
         stage: (input) =>
