@@ -77,6 +77,14 @@ def probe_failure(stderr):
         "Failed to remove service smoke-test directory": "directory cleanup",
     }
     stages = [label for marker, label in labels.items() if marker in text]
+    if "timed out after" in text:
+        # Python includes the child command in TimeoutExpired. Only identify
+        # the known operation; arguments and paths stay out of test reports.
+        for flag, label in (("--installation", "installation state"), ("--install", "installation write"),
+                            ("--registration", "registration seal"), ("-e", "receipt cleanup"),
+                            ("req", "certificate creation")):
+            if f"'{flag}'" in text:
+                stages.append(label)
     for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
                   "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
                   "stop-recovered-service", "replace-installation", "damaged-installation",
