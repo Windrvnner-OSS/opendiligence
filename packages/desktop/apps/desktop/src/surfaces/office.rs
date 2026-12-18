@@ -59,6 +59,15 @@ pub mod registry {
 }
 
 impl opencode_feature_office::OfficeHost for App {
+    fn open_office_link(&mut self, url: &str, tx: &mut rune::Tx) {
+        use crate::surfaces::browser::links::{LinkOpen, LinkSource};
+        if !self.live() || browser_policy::is_http_with_credentials(url) {
+            return;
+        }
+        let sid = self.active_session_id().map(str::to_owned);
+        self.route_web_or_app_link(sid.as_deref(), url, LinkSource::FileViewer, LinkOpen::Click, tx);
+    }
+
     fn check_for_updates(&mut self) {
         if crate::updater::shared_enabled() {
             crate::updater::check_with_dialog(self);

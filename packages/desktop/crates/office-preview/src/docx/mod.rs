@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use docx_edit::{EngineSession, seed_from_docx};
-use docx_layout::display_list::DisplayList;
+use docx_layout::display_list::{DisplayList, Primitive};
 use docx_parse::{S9PackageWire, S9ParseOptions, parse_docx_s9_wire};
 use serde_json::{Value, json};
 
@@ -56,7 +56,30 @@ impl Docx {
 
     pub fn pages(&self) -> Vec<PageInfo> {
         let px = |n: &serde_json::Number| n.as_f64().unwrap_or(0.0);
-        self.display_list.pages.iter().map(|p| PageInfo { width: px(&p.width), height: px(&p.height), ..PageInfo::default() }).collect()
+        self.display_list.pages.iter().map(|p| {
+            // Keep the same baseline bounds as scene::draw_text. Do not
+            // create a hit area for a transformed or invisible run.
+            let links = p.primitives.iter().filter_map(|primitive| {
+                let attrs = paint::primitive_attrs(primitive);
+                let url = office_protocol::link_url_parts(attrs.href.as_deref(), None)?;
+                if attrs.hidden_object == Some(true) || paint::primitive_opacity(primitive).ok()? <= 0.0 {
+                    return None;
+                }
+                let rect = match primitive {
+                    Primitive::GlyphRun(run) if !run.hidden && run.rotation_deg.is_none() => {
+                        let r = paint::glyph_bounds(run).ok()?;
+                        [r.x0, r.y0, r.width(), r.height()]
+                    }
+                    Primitive::Text(run) if !run.hidden && !run.text.trim().is_empty() && run.rotation_deg.is_none() => {
+                        let size = fonts::font_size(&run.font)?;
+                        [px(&run.x), px(&run.baseline_y) - size * 0.8, px(&run.width), size * 1.2]
+                    }
+                    _ => return None,
+                };
+                Some((rect, url))
+            }).collect();
+            PageInfo { width: px(&p.width), height: px(&p.height), links, ..PageInfo::default() }
+        }).collect()
     }
 
     pub fn scene(&self, page: usize) -> Result<PageScene> {

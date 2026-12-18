@@ -28,6 +28,9 @@ pub const MAX_BYTES: usize = office_protocol::MAX_BIN_BYTES;
 
 /// Host hooks the Office viewer needs from its embedding Rune app.
 pub trait OfficeHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
+    /// Route a deliberate link click like the other Files previews.
+    fn open_office_link(&mut self, url: &str, tx: &mut rune::Tx);
+
     /// Checks for desktop app updates (for example, when the published office engine requires a
     /// newer desktop build).
     fn check_for_updates(&mut self) {}
