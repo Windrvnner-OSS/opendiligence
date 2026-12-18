@@ -719,14 +719,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         shell_env::apply_saved_service_env(&mut env, saved);
     }
 
-    // Only the installed engine (or Rune's debug override) may handle selected documents.
-    env.retain(|key, _| !key.eq_ignore_ascii_case("OPENDILIGENCE_OFFICE_ENGINE"));
-    #[cfg(feature = "office")]
-    if let Some(engine) = crate::office::engine::installed()
-        && let Some(bin) = engine.bin.to_str()
-    {
-        env.insert("OPENDILIGENCE_OFFICE_ENGINE".into(), bin.into());
-    }
+    shell_env::apply_office_engine(&mut env);
 
     let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
     let version = match policy {

@@ -218,6 +218,17 @@ pub(super) fn apply_saved_service_env(
     apply_loopback_no_proxy(env);
 }
 
+/// Apply last so neither the shell nor saved settings can substitute an engine.
+pub(super) fn apply_office_engine(env: &mut BTreeMap<String, String>) {
+    env.retain(|key, _| !key.eq_ignore_ascii_case("OPENDILIGENCE_OFFICE_ENGINE"));
+    #[cfg(feature = "office")]
+    if let Some(engine) = crate::office::engine::installed()
+        && let Some(bin) = engine.bin.to_str()
+    {
+        env.insert("OPENDILIGENCE_OFFICE_ENGINE".into(), bin.into());
+    }
+}
+
 #[cfg(unix)]
 fn resolve_user_shell(env_shell: Option<&str>, login_shell: Option<&str>) -> String {
     let env_shell = env_shell.map(str::trim).filter(|s| !s.is_empty());
