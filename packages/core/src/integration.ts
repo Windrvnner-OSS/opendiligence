@@ -7,7 +7,7 @@ import { EffectFlock } from "@opencode/util/effect-flock"
 import { SharedCache } from "./shared-cache.js"
 import { accountModels, accountModelsKey } from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
-import { confirm, northModelsKey } from "./plugin/provider/cohere-north-discovery.js"
+import { discover, northModelsKey, probe } from "./plugin/provider/cohere-north-discovery.js"
 import { ManualModels } from "./diligence/manual-models.js"
 import { KV } from "./kv.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -22,7 +22,6 @@ import {
   Fiber,
   Layer,
   Queue,
-  Result,
   Schema,
   Scope,
   Stream,
@@ -245,7 +244,10 @@ export interface Interface extends State.Transformable<Editor> {
       readonly model?: string
     }) => Effect.Effect<void, AuthorizationError>
     /** Experimental: confirms an exact model ID for the active login and keeps it with the login. */
-    readonly addModel: (input: { readonly integrationID: ID; readonly model: string }) => Effect.Effect<void, AuthorizationError>
+    readonly addModel: (input: {
+      readonly integrationID: ID
+      readonly model: string
+    }) => Effect.Effect<void, AuthorizationError>
     /** Experimental: forgets a model ID the user entered, leaving any listed model in place. */
     readonly removeModel: (input: { readonly integrationID: ID; readonly model: string }) => Effect.Effect<void>
     /** Runs an external method and stores a reference configured by its form answers. */
@@ -450,36 +452,9 @@ const layer = Layer.effect(
           }),
         )
         const id = connection.credentialID
-        // Always validate over the network. Publish only a successful result for the
-        // approved credential, after retiring any previous login's cached lists.
-        let ids: ReadonlySet<string> | undefined
-        let publish = Effect.void
-        if (input.value.type === "key") {
-          const key = input.value.key
-          const remember = (key: string, value: unknown) =>
-            cache.get({ key, force: true, load: Effect.succeed(value) }).pipe(Effect.asVoid)
-          if (input.integrationID === "cohere-north") {
-            // A later sign-in to the approved login keeps the IDs it confirmed while the list is out.
-            const kept = model === undefined && (yield* ManualModels.list(kv)).length > 0
-            const models = yield* authorize(
-              confirm(connection.baseURL, key, model, kept).pipe(Effect.provideService(HttpClient.HttpClient, http)),
-            )
-            if (models && !models.length)
-              return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
-            if (models) publish = remember(northModelsKey(connection.baseURL, id, key), models)
-          } else {
-            const kept = model === undefined && (yield* ManualModels.list(kv)).length > 0
-            ids = yield* authorize(lookup(input.integrationID, key, model, kept))
-            if (ids) publish = remember(accountModelsKey(input.integrationID, id, key), ids)
-          }
-        }
-        if (input.value.type === "oauth" && (model !== undefined || Installation.current()?.state === "setup"))
-          yield* authorize(grants(input.value, model))
-        if (Installation.current()?.state === "setup") {
-          const check = state.get().checkSetup
-          if (!check) return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
-          yield* authorize(check(input.integrationID, input.value, ids, model))
-        }
+        // A later sign-in to the approved login keeps the IDs it confirmed while the list is out.
+        const kept = model === undefined && (yield* ManualModels.list(kv)).length > 0
+        const publish = yield* verify(input.integrationID, input.value, connection, model, kept)
         // Serialize the marker check and atomic rename across sidecars sharing this installation.
         yield* authorize(
           Effect.try(() => Installation.lock(connection)).pipe(
@@ -523,21 +498,54 @@ const layer = Layer.effect(
       return yield* credentials.create({ ...input, label })
     })
 
-    // What a key's model list says about an entered ID: the list when it names the ID, nothing while
-    // the list is out, and a failure for a refusal or a complete list without it. Without a model, a
-    // login that already confirmed IDs (`kept`) may sign in during an outage.
-    const lookup = Effect.fnUntraced(function* (integrationID: ID, key: string, model: string | undefined, kept: boolean) {
-      const listed = yield* Effect.result(
-        accountModels(integrationID, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
-      )
-      if (Result.isSuccess(listed)) {
-        if (model === undefined || listed.success.has(model)) return listed.success
-        const name = state.get().integrations.get(integrationID)?.ref.name ?? integrationID
-        return yield* Effect.fail(new Error(`${name} does not list ${model} for this key.`))
+    // Always validates over the network: the login's list (or test message), else its grants, then
+    // setup's checks. Returns how to publish the list it read, once the caller keeps the login.
+    const verify = Effect.fnUntraced(function* (
+      integrationID: ID,
+      value: Credential.Value,
+      saved: { readonly credentialID: string; readonly baseURL: string },
+      model: string | undefined,
+      kept: boolean,
+    ) {
+      const remember = (key: string, list: unknown) =>
+        cache.get({ key, force: true, load: Effect.succeed(list) }).pipe(Effect.asVoid)
+      const checking = model !== undefined || Installation.current()?.state === "setup"
+      let ids: ReadonlySet<string> | undefined
+      let publish = Effect.void
+      if (value.type === "key" && integrationID === "cohere-north") {
+        const models = yield* authorize(
+          ManualModels.confirm(
+            "North",
+            discover(saved.baseURL, value.key),
+            (list, id) => list.some((item) => item.modelID === id),
+            model,
+            kept,
+            (id) => probe(saved.baseURL, value.key, id),
+          ).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+        )
+        if (models && !models.length)
+          return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
+        if (models) publish = remember(northModelsKey(saved.baseURL, saved.credentialID, value.key), models)
       }
-      if (ManualModels.refused(listed.failure)) return yield* Effect.fail(listed.failure)
-      // Without its list, a key can still be used through a tested model ID.
-      if (model === undefined && !kept) return yield* Effect.fail(ManualModels.offer(listed.failure, "test"))
+      if (value.type === "key" && integrationID !== "cohere-north") {
+        const name = state.get().integrations.get(integrationID)?.ref.name ?? integrationID
+        ids = yield* authorize(
+          ManualModels.confirm(
+            name,
+            accountModels(integrationID, value.key),
+            (list, id) => list.has(id),
+            model,
+            kept,
+          ).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+        )
+        if (ids) publish = remember(accountModelsKey(integrationID, saved.credentialID, value.key), ids)
+      }
+      if (!checking) return publish
+      if (value.type === "oauth") yield* authorize(grants(value, model))
+      const check = state.get().checkSetup
+      if (!check) return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
+      yield* authorize(check(integrationID, value, ids, model))
+      return publish
     })
 
     // A sign-in is checked, and confirms an entered ID, only from its account's own grants.
@@ -1093,34 +1101,21 @@ const layer = Layer.effect(
           const value = (yield* credentials.get(saved.credentialID))?.value
           if (!Installation.active() || !value || !Installation.matches(input.integrationID, saved.credentialID, value))
             return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
-          // Providers read the list a check just received, as after Connect.
-          const remember = (key: string, list: unknown) =>
-            cache.get({ key, force: true, load: Effect.succeed(list) }).pipe(Effect.asVoid)
-          const north = value.type === "key" && saved.providerID === "cohere-north"
-          if (north) {
-            const models = yield* authorize(
-              confirm(saved.baseURL, value.key, model, false).pipe(Effect.provideService(HttpClient.HttpClient, http)),
-            )
-            if (models) yield* remember(northModelsKey(saved.baseURL, saved.credentialID, value.key), models)
-          }
-          const ids =
-            value.type === "key" && !north ? yield* authorize(lookup(input.integrationID, value.key, model, false)) : undefined
-          if (ids && value.type === "key")
-            yield* remember(accountModelsKey(input.integrationID, saved.credentialID, value.key), ids)
-          if (value.type === "oauth") yield* authorize(grants(value, model))
-          const check = state.get().checkSetup
-          if (!check) return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
-          yield* authorize(check(input.integrationID, value, ids, model))
+          const publish = yield* verify(input.integrationID, value, saved, model, false)
           // A check can outlive its login. Keep the ID only for the login it checked.
           if (login.aborted || !Installation.active())
             return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
+          yield* publish
           yield* ManualModels.add(kv, model)
           yield* bus.publish(Integration.Event.Updated, {}, { global: true })
         }),
         removeModel: Effect.fn("Integration.connection.removeModel")(function* (input) {
           const ids = yield* ManualModels.list(kv)
           if (!ids.includes(input.model)) return
-          yield* ManualModels.save(kv, ids.filter((id) => id !== input.model))
+          yield* ManualModels.save(
+            kv,
+            ids.filter((id) => id !== input.model),
+          )
           yield* bus.publish(Integration.Event.Updated, {}, { global: true })
         }),
         activate: Effect.fn("Integration.connection.activate")((credentialID) => credentials.activate(credentialID)),

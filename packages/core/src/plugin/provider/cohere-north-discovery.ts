@@ -1,9 +1,8 @@
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
-import { Effect, Result, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ManualModels } from "../../diligence/manual-models.js"
 import { connectionError } from "./cohere-north-auth.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
@@ -86,7 +85,9 @@ const Text = Schema.Union([
 ])
 const Reply = Schema.Struct({
   finish_reason: Schema.optional(Schema.String),
-  messages: Schema.Array(Schema.Struct({ role: Schema.optional(Schema.String), content: Schema.optional(Schema.NullOr(Text)) })),
+  messages: Schema.Array(
+    Schema.Struct({ role: Schema.optional(Schema.String), content: Schema.optional(Schema.NullOr(Text)) }),
+  ),
   error: Schema.optional(Schema.NullOr(Schema.Unknown)),
 })
 
@@ -118,37 +119,18 @@ export const probe = Effect.fn("North.probe")(
     const text = reply.messages
       .filter((message) => message.role !== "tool")
       .flatMap((message) =>
-        typeof message.content === "string" ? [message.content] : (message.content ?? []).map((part) => part.text ?? ""),
+        typeof message.content === "string"
+          ? [message.content]
+          : (message.content ?? []).map((part) => part.text ?? ""),
       )
       .join("")
     if (reply.finish_reason !== "COMPLETE" || reply.error || !text.trim())
-      return yield* Effect.fail(new Error(`${model} did not return a complete reply. Check the model ID and try again.`))
+      return yield* Effect.fail(
+        new Error(`${model} did not return a complete reply. Check the model ID and try again.`),
+      )
   },
   Effect.timeoutOrElse({
     duration: "20 seconds",
     orElse: () => Effect.fail(new Error("The North test message timed out.")),
   }),
 )
-
-/**
- * Confirms `model` for this login: a complete list must name it, a refusal stands, and only when
- * the list is unavailable does a test message decide. Without a model, a login that already
- * confirmed IDs (`saved`) may sign in during an outage. Returns the list when North sent one.
- */
-export const confirm = Effect.fnUntraced(function* (
-  baseURL: string,
-  key: string,
-  model: string | undefined,
-  saved: boolean,
-) {
-  const listed = yield* Effect.result(discover(baseURL, key))
-  if (Result.isSuccess(listed)) {
-    if (model !== undefined && !listed.success.some((item) => item.modelID === model))
-      return yield* Effect.fail(new Error(`North does not list ${model} for this login.`))
-    return listed.success
-  }
-  if (ManualModels.refused(listed.failure)) return yield* Effect.fail(listed.failure)
-  // Without its list, a login can still be used through a tested model ID.
-  if (model === undefined && !saved) return yield* Effect.fail(ManualModels.offer(listed.failure, "test"))
-  if (model !== undefined) yield* probe(baseURL, key, model)
-})

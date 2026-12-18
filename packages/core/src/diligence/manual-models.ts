@@ -2,7 +2,7 @@ export * as ManualModels from "./manual-models.js"
 
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import type { KV } from "../kv.js"
 import { Installation } from "./installation.js"
 
@@ -40,6 +40,29 @@ export function entry(cause: unknown): Entry | undefined {
 export const refused = (error: Error): error is Error & { status: 401 | 403 } =>
   "status" in error && (error.status === 401 || error.status === 403)
 
+/**
+ * Confirms a login and an entered ID from its model list: a complete list must name the ID and a
+ * refusal stands. Only while the list is out does `test` decide. Without an ID, a login that kept
+ * IDs may sign in during an outage; otherwise the failure offers a tested entry.
+ */
+export const confirm = Effect.fnUntraced(function* <A, R>(
+  name: string,
+  listed: Effect.Effect<A, Error, R>,
+  has: (list: A, id: string) => boolean,
+  model: string | undefined,
+  kept: boolean,
+  test: (id: string) => Effect.Effect<void, Error, R> = () => Effect.void,
+) {
+  const result = yield* Effect.result(listed)
+  if (Result.isSuccess(result)) {
+    if (model === undefined || has(result.success, model)) return result.success
+    return yield* Effect.fail(new Error(`${name} does not list ${model} for this login.`))
+  }
+  if (refused(result.failure)) return yield* Effect.fail(result.failure)
+  if (model === undefined && !kept) return yield* Effect.fail(offer(result.failure, "test"))
+  if (model !== undefined) yield* test(model)
+})
+
 export const list = Effect.fnUntraced(function* (kv: KV.Interface) {
   const at = key()
   if (!at) return []
@@ -71,7 +94,10 @@ export const settle = Effect.fnUntraced(function* (kv: KV.Interface, answer: ((i
 })
 
 /** A catalog model the user entered by ID. Clients offer it only on an explicit pick. */
-export const mark = (model: Model.Info): Model.Info => ({ ...model, experimental: { ...model.experimental, manual: true } })
+export const mark = (model: Model.Info): Model.Info => ({
+  ...model,
+  experimental: { ...model.experimental, manual: true },
+})
 
 /**
  * A record for an entered ID the provider confirmed but the catalog lacks. It takes the provider's
