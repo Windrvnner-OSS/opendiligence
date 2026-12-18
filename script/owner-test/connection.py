@@ -349,18 +349,20 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
-        # Only remove smoke entries, after proving this store had no prior
-        # installation. This uses the same OS API and keys as service-smoke.
-        names = ["installation"] + ([f"service-{receipt['id']}"] if receipt else [])
-        cleanup = subprocess.run(
-            ["bun", "-e", f"for (const name of {json.dumps(names)}) "
-             f"await Bun.secrets.delete({{service: {json.dumps(INSTALLATION_SERVICE)}, name}})"],
-            env=env, capture_output=True, timeout=15,
-        )
-        require(cleanup.returncode == 0, "Could not clean disposable installation receipts")
-        if hosted_mac and receipt:
-            # Only the fresh, verified installation created above belongs to this test.
-            profile.parent.rename(root / ".opendiligence")
+        if hosted_mac:
+            # The verifier destroys this test's entire disposable Keychain.
+            # A different executable cannot reliably remove the service's items.
+            if receipt:
+                profile.parent.rename(root / ".opendiligence")
+        else:
+            # The preflight proved there was no existing installation.
+            names = ["installation"] + ([f"service-{receipt['id']}"] if receipt else [])
+            cleanup = subprocess.run(
+                ["bun", "-e", f"for (const name of {json.dumps(names)}) "
+                 f"await Bun.secrets.delete({{service: {json.dumps(INSTALLATION_SERVICE)}, name}})"],
+                env=env, capture_output=True, timeout=15,
+            )
+            require(cleanup.returncode == 0, "Could not clean disposable installation receipts")
 
 
 def main():

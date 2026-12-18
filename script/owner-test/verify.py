@@ -117,7 +117,7 @@ def run(purpose, *command, cwd=None, timeout=60, data=None):
 
 
 @contextmanager
-def runner_keychain(directory):
+def runner_keychain(directory, name):
     # Hosted Macs can prompt to unlock the login keychain during the first
     # receipt write. Exercise the real OS store in a fresh, unlocked keychain
     # on the disposable runner only. Do not change signing or trust policy.
@@ -131,7 +131,7 @@ def runner_keychain(directory):
     default = shlex.split(security("default-keychain", "-d", "user"))
     search = shlex.split(security("list-keychains", "-d", "user"))
     require(len(default) == 1 and search, "Cannot preserve runner keychain settings")
-    path = str(directory / "test.keychain-db")
+    path = str(directory / f"{name}.keychain-db")
     password = secrets.token_urlsafe(32)
     with ExitStack() as cleanup:
         security("create-keychain", "-p", password, path)
@@ -537,25 +537,12 @@ def main():
                                 if (metadata["candidate"] == "X" or not item.startswith("X "))
                                 and (sys.platform == "darwin" or not item.startswith("Finder "))]
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
-        with tempfile.TemporaryDirectory(prefix="od-verify-") as directory, runner_keychain(Path(directory).resolve()):
+        with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
             desktop, resources, installed = install(package, sys.platform, Path(directory).resolve())
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
             if sys.platform == "darwin":
-                if os.environ.get("OD_TEST_RUNNER") == "github-hosted":
-                    status["checks"].append("Disposable runner Keychain selected and unlocked")
-                    # Compare Bun with the packaged program using only an ephemeral test value.
-                    control = """const key = {service:"opendiligence.fixture", name:crypto.randomUUID()};
-                        await Bun.secrets.set({...key, value:"fixture"});
-                        const ok = await Bun.secrets.get(key) === "fixture";
-                        await Bun.secrets.delete(key);
-                        if (!ok) process.exit(1);"""
-                    try:
-                        status["keychain_control"] = invoke("Bun Keychain control", "bun", "-e", control,
-                                                            timeout=15).returncode == 0
-                    except ValueError:
-                        status["keychain_control"] = False
                 check = invoke("backend integrity check", "/usr/bin/codesign", "--verify", cli)
                 status["backend_code_integrity"] = check.returncode == 0
             if sys.platform == "win32":
@@ -574,8 +561,9 @@ def main():
                 # The native job must fail even if those succeed.
                 status["window_failure"] = str(error)
             status["checks"].append("First-run launch left the OS installation receipt fresh")
-            run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
-                cli, timeout=180)
+            with runner_keychain(Path(directory).resolve(), "connection"):
+                run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
+                    cli, timeout=180)
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
             status["checks"].append("Revocation preserved chat history and blocked continuation before provider dispatch")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
@@ -590,8 +578,11 @@ def main():
             if metadata["candidate"] == "X":
                 verify_workbook_edit(workbook, office, sample, original)
                 status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
-            run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
-                "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)
+            with runner_keychain(Path(directory).resolve(), "lifecycle"):
+                run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
+                    "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)
+            if sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
+                status["checks"].append("Both disposable Keychains removed and runner settings restored")
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])

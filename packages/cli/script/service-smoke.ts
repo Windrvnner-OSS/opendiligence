@@ -25,10 +25,8 @@ if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI at
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-smoke-")))
 // Only the hosted Mac verifier has a disposable native user and a test Keychain.
 // Never use the native home as the temporary directory removed in cleanup.
-const home =
-  backend && process.platform === "darwin" && process.env.OD_TEST_RUNNER === "github-hosted"
-    ? await fs.realpath(os.homedir())
-    : root
+const hostedMac = backend && process.platform === "darwin" && process.env.OD_TEST_RUNNER === "github-hosted"
+const home = hostedMac ? await fs.realpath(os.homedir()) : root
 const env: Record<string, string | undefined> = {
   ...process.env,
   HOME: home,
@@ -180,7 +178,8 @@ try {
 } finally {
   processes.forEach((process) => process.kill())
   await Promise.all(processes.map((process) => process.exited))
-  if (ownsCredentialStoreEntries) {
+  // On hosted macOS the verifier deletes the entire disposable Keychain.
+  if (ownsCredentialStoreEntries && !hostedMac) {
     await Promise.allSettled([
       Bun.secrets.delete(key),
       ...(installation ? [Bun.secrets.delete({ ...key, name: `service-${installation.id}` })] : []),
