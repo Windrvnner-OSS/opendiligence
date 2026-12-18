@@ -269,30 +269,23 @@ def verify_workbook_edit(workbook, office, sample, original):
 
 SETUP_TITLE = "Set up OpenDiligence"
 
-MAC_WINDOWS = r"""
-ObjC.import("AppKit");
-ObjC.import("CoreGraphics");
-function run(argv) {
-    const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
-    let pid = 0;
-    for (let i = 0; i < Number(apps.count); i++) {
-        const app = apps.objectAtIndex(i);
-        if (ObjC.unwrap(app.bundleIdentifier) === "app.opendiligence.desktop" &&
-            ObjC.unwrap(app.bundleURL.path) === argv[0])
-            pid = Number(app.processIdentifier);
-    }
-    const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(17, 0)) || [];
-    return JSON.stringify({pid, windows: windows.filter(w => w.kCGWindowLayer === 0 &&
-        w.kCGWindowBounds.Width > 0 && w.kCGWindowBounds.Height > 0).map(w => ({
-        pid: w.kCGWindowOwnerPID, title: w.kCGWindowName || ""
-    }))});
-}
-"""
-
-
 def mac_windows(bundle):
-    return json.loads(run("macOS window enumeration", "/usr/bin/osascript", "-l", "JavaScript",
-                          "-e", MAC_WINDOWS, bundle, timeout=10))
+    probe = bundle.parent / "window-probe"
+    lines = run("macOS window enumeration", probe, bundle, timeout=10).splitlines()
+    require(lines and all(line.isdecimal() for line in lines), "Invalid macOS window ownership result")
+    return int(lines[0]), set(map(int, lines[1:]))
+
+
+def mac_setup_visible(pid, owned, visible):
+    # Rune presents its setup alert in an osascript child. Window titles
+    # can be redacted on macOS. Require both the visible owner and the
+    # specific setup arguments, without asking for screen recording access.
+    for child in (owned & visible) - {pid}:
+        command = run("macOS dialog identity", "ps", "-ww", "-p", str(child), "-o", "command=", timeout=5)
+        if (command.startswith("/usr/bin/osascript -e ") and
+                f" -- {SETUP_TITLE} Create a new installation for this account?" in command):
+            return True
+    return False
 
 
 def mac_process_tree(pid):
@@ -367,6 +360,11 @@ def verify_launch(desktop, cli, system):
             "Desktop launch requires a fresh OS receipt")
     require(system != "linux" or os.environ.get("DISPLAY"), "Desktop launch requires an X11 display")
     bundle = desktop.parents[2] if system == "darwin" else None
+    if bundle:
+        # Compile outside the extracted package with the runner's system SDK.
+        run("macOS window probe compilation", "/usr/bin/clang", "-fobjc-arc", "-framework", "AppKit",
+            "-framework", "CoreGraphics", Path(__file__).with_name("macos-window.m"),
+            "-o", bundle.parent / "window-probe", timeout=90)
     command = ["/usr/bin/open", "-n", "-W", bundle, "--args", "--live"] if bundle else [desktop, "--live"]
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                start_new_session=system == "linux")
@@ -384,14 +382,9 @@ def verify_launch(desktop, cli, system):
                 if window:
                     observed = "Windows displayed the OpenDiligence setup prompt"
             elif system == "darwin":
-                state = mac_windows(bundle)
-                mac_pid = state["pid"]
-                owned = mac_process_tree(mac_pid)
-                titles = {item["title"] for item in state["windows"] if item["pid"] in owned}
-                if SETUP_TITLE in titles:
+                mac_pid, visible = mac_windows(bundle)
+                if mac_setup_visible(mac_pid, mac_process_tree(mac_pid), visible):
                     observed = "macOS displayed the OpenDiligence setup prompt via LaunchServices"
-                elif "" in titles:
-                    observed = "macOS displayed a window owned by the LaunchServices app or its dialog process (title unavailable)"
             if observed:
                 break
             time.sleep(0.3)
@@ -408,7 +401,7 @@ def verify_launch(desktop, cli, system):
             # process and its dialog children, never a process matched by name.
             if process.poll() is None and not mac_pid:
                 try:
-                    mac_pid = mac_windows(bundle)["pid"]
+                    mac_pid, _ = mac_windows(bundle)
                 except (OSError, ValueError):
                     # The original probe can fail when the runner has no GUI
                     # session. Stop the LaunchServices waiter in that case.
