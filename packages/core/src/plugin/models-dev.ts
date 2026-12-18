@@ -52,7 +52,6 @@ export const setupModels = Effect.gen(function* () {
           model.enabled &&
           Model.isChat(model) &&
           !model.experimental?.speed?.base &&
-          (provider !== "opencode" || model.cost.length > 0) &&
           (allowFree || !Model.isFree(model)) &&
           allowed(model),
       ) ?? false

@@ -533,22 +533,17 @@ const layer = Layer.effect(
               accountModels(integrationID, value.key),
             ).pipe(Effect.result)
         const answer = result._tag === "Success" ? result.success : result.failure
-        const { allowed, saved: kept } = yield* ManualModels.settle(kv, answer, saved)
-        const name = state.get().integrations.get(integrationID)?.ref.name ?? integrationID
         if (answer instanceof Error) {
-          if (!checkSetup || ManualModels.refused(answer)) return yield* new AuthorizationError({ cause: answer })
-          if (!model && !kept.length)
-            return yield* new AuthorizationError({
-              cause: allowed?.size === 0 ? answer : ManualModels.offer(answer, "test"),
-            })
-        } else {
-          if (answer instanceof Set) ids = answer
-          else if (!answer.length)
-            return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
-        }
-        if (model && allowed && !allowed.has(model))
-          return yield* new AuthorizationError({ cause: new Error(`${name} does not list ${model} for this login.`) })
-        if (north && model && answer instanceof Error)
+          if (!checkSetup || ManualModels.unauthenticated(answer))
+            return yield* new AuthorizationError({ cause: answer })
+          if (!model && !(yield* ManualModels.list(kv)).length)
+            return yield* new AuthorizationError({ cause: ManualModels.offer(answer, "test") })
+        } else if (answer instanceof Set) ids = answer
+        else if (setup && !model && !answer.length)
+          return yield* new AuthorizationError({
+            cause: ManualModels.offer(new Error("No North models available for this login."), "test"),
+          })
+        if (north && model && (!Array.isArray(answer) || !answer.some((m) => (m.modelID ?? m.id) === model)))
           test = authorize(
             probe(saved.baseURL, value.key, model).pipe(Effect.provideService(HttpClient.HttpClient, http)),
           )

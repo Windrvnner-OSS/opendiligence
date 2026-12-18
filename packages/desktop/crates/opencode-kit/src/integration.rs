@@ -12,6 +12,7 @@ use crate::client::{Server, encode_component};
 /// Read-only installation data supplied by the local server in integration metadata.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct Installation {
+    /// The server has registered the installed connection’s model verification handler.
     #[serde(rename = "manualModels", default)]
     pub manual_models: bool,
     pub id: String,
@@ -511,9 +512,7 @@ impl Server {
         let bytes = body.to_string().into_bytes();
         let fail = |message: String| Refusal { message, offer: false };
         let answer = self.exchange("POST", path, Some(&bytes), Some(Duration::from_secs(60)), &[]).map_err(|e| fail(e.to_string()))?;
-        let offer = crate::json::from_slice::<Value>(&answer.body).is_ok_and(|v| {
-            matches!(v["kind"].as_str(), Some("integration_model" | "integration_model_test"))
-        });
+        let offer = crate::json::from_slice::<Value>(&answer.body).is_ok_and(|v| v["kind"] == "integration_model");
         answer.json("POST", path).map(|_| ()).map_err(|e| Refusal {
             message: match e.kind {
                 crate::wire_error::WireKind::Status { message: Some(m), .. } => m,

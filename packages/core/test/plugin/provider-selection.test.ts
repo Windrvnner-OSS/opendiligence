@@ -41,6 +41,8 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await install()
   await launch("free-only")
   await install()
+  await launch("unknown-price")
+  await install()
   await launch("off")
   await install()
   await launch("opt-in")

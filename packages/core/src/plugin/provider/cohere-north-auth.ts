@@ -43,7 +43,7 @@ export const authenticate = Effect.fn("North.authenticate")(
             Token,
           )).token
     if ((email !== undefined && token === secret) || !/^[\x21-\x7e]+$/.test(token))
-      return yield* Effect.fail(new Error("Invalid North bearer token."))
+      return yield* Effect.fail(new Error("Invalid North API token."))
 
     const user = yield* request(
       HttpClientRequest.get(`${baseURL}/v1/users/me`).pipe(

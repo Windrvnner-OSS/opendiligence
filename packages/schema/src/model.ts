@@ -186,7 +186,7 @@ export const Info = Schema.Struct({
     promotion: Promotion.pipe(optional),
     /** The provider's default effort, when it names one of this model's variants. */
     defaultVariant: VariantID.pipe(optional),
-    /** An exact model ID the user entered for the connection. Clients select it only on an explicit pick. */
+    /** A user-saved ID, removable independently of the provider listing. */
     manual: Schema.Boolean.pipe(optional),
   }).pipe(optional),
   time: Schema.Struct({

@@ -38,9 +38,8 @@ export function entry(cause: unknown): Entry | undefined {
   if (cause.entry === "connect" || cause.entry === "test") return cause.entry
 }
 
-/** The provider answered that this login may not make the request: a denial, not an outage. */
-export const refused = (error: Error): error is Error & { status: 401 | 403 } =>
-  "status" in error && (error.status === 401 || error.status === 403)
+// An invalid credential must be renewed. A 403 on the list says nothing about the chat route.
+export const unauthenticated = (error: Error) => "status" in error && error.status === 401
 
 export const list = Effect.fnUntraced(function* (kv: KV.Interface) {
   const at = key()
@@ -60,54 +59,44 @@ export const add = Effect.fnUntraced(function* (kv: KV.Interface, id: string) {
   if (!ids.includes(id)) yield* save(kv, [...ids, id])
 })
 
-const access = Schema.decodeUnknownOption(
+// North identifies a picker row by its catalog ID but Chat takes its name. Reuse the
+// existing per-login mapping for stable selections only. It never controls authorization.
+const pickerKeys = Schema.decodeUnknownOption(
   Schema.Array(Schema.Union([Schema.String, Schema.Tuple([Schema.String, Schema.String])])),
 )
 
-// The last authoritative answer also binds a later attempt during an outage, even before lock.
-// Keep it separate from preferences: an empty list denies everything and cannot enable a model.
-export const settle = Effect.fnUntraced(function* (
+export const northKeys = Effect.fnUntraced(function* (
   kv: KV.Interface,
-  answer: Set<string> | Model.Info[] | Error,
-  login = Installation.current()?.connection,
+  answer: Model.Info[] | Error,
+  saved: readonly string[],
 ) {
   const marker = Installation.current()
-  if (!marker || !login) return { saved: [] as string[], allowed: undefined }
-  const account = login.providerID === "cohere-north" ? login.northAccount : login.identity
-  const at = `diligence.model-access:${marker.id}:${Hash.sha256(JSON.stringify([login.providerID, login.baseURL, account]))}`
-  const saved = yield* list(kv)
-  const previous = Option.getOrUndefined(access(yield* kv.get(at)))
-  const prior = previous && new Map(previous.map((row) => (typeof row === "string" ? [row, row] : row)))
-  if (answer instanceof Error && !refused(answer)) return { saved, allowed: prior }
-  // North names a model differently on Chat and in its catalog. Keep an existing picker key
-  // across discovery changes so a selection or visibility toggle continues to identify the same model.
-  const allowed = new Map<string, string>()
-  if (Array.isArray(answer)) {
-    const keys = new Set<string>(answer.map((m) => m.id))
-    for (const m of answer) {
-      const id = m.modelID ?? m.id
-      const key = prior?.get(id) ?? (saved.includes(id) ? id : m.id)
-      allowed.set(id, keys.has(key) ? m.id : key)
-    }
-  } else if (answer instanceof Set) {
-    for (const id of answer) allowed.set(id, id)
+  const login = marker?.connection
+  if (!marker || login?.providerID !== "cohere-north") return
+  const at = `diligence.model-access:${marker.id}:${Hash.sha256(JSON.stringify([login.providerID, login.baseURL, login.northAccount]))}`
+  const prior = Option.getOrElse(pickerKeys(yield* kv.get(at)), () => [])
+  const keys = new Map(prior.map((row) => (typeof row === "string" ? [row, row] : row)))
+  // Keep a name's original key even while the provider omits it. A different name
+  // must never take over a remembered selection, including one saved during an outage.
+  const used = new Set(keys.values())
+  const assign = (id: string, preferred: string) => {
+    if (keys.has(id)) return
+    let key = preferred
+    for (let n = 2; used.has(key); n++) key = `${id}~${n}`
+    keys.set(id, key)
+    used.add(key)
   }
-  yield* kv.set(
-    at,
-    Array.from(allowed, ([id, key]) => (id === key ? id : [id, key])),
-  )
-  const kept = saved.filter((id) => allowed.has(id))
-  if (kept.length !== saved.length) yield* save(kv, kept)
-  return { saved: kept, allowed }
+  if (Array.isArray(answer)) for (const m of answer) assign(m.modelID ?? m.id, m.id)
+  for (const id of saved) assign(id, id)
+  if (keys.size !== prior.length) yield* kv.set(at, [...keys])
+  return keys
 })
 
-// Keep the provider's entry (including its routing and capabilities) when discovery recovers.
-// A missing entry gets OpenCode's normal defaults, restricted to text.
+// Prefer provider metadata, leaving OpenCode's defaults intact for an unlisted ID.
 export function include(
   editor: ProviderEditor,
   providerID: Provider.ID,
   ids: readonly string[],
-  listed?: ReadonlySet<string>,
   keys?: ReadonlyMap<string, string>,
 ) {
   if (!ids.length) return
@@ -120,9 +109,8 @@ export function include(
       if (!known) {
         model.modelID = Model.ID.make(id)
         model.name = id
-        model.capabilities = { tools: false, input: ["text"], output: ["text"] }
       }
-      model.experimental = { ...model.experimental, manual: !known || (listed !== undefined && !listed.has(id)) }
+      model.experimental = { ...model.experimental, manual: true }
     })
   }
 }

@@ -8,7 +8,7 @@ use opencode_ui::widgets::button;
 use rune::{El, TextEdit, Tx, col, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
 
-use super::{BODY, NAME};
+use super::{BODY, catalog, section};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 
@@ -108,23 +108,23 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .invalid(error.is_some())
         .on_edit_opt(|s: &mut H| Some(&mut s.settings_pages_mut().model_entry.field));
     let field = if let Some(e) = &error { field.description(e) } else { field };
-    let action = button(if test { "Test and add" } else { "Add model" }, ButtonVariant::Submit)
+    let action = button("Add model", ButtonVariant::Submit)
         .disabled(adding)
         .on_press(|s: &mut H, tx: &mut Tx| submit(s, tx))
         .build(&kit(p))
         .key("settings-model-add")
         .busy(adding);
     let mut out = col()
-        .key("settings-model-entry")
         .w_full()
         .gap(8.0)
-        .pb(16.0)
-        .child(text(format!("Add model · {}", integration.name)).font(NAME).color(p.text))
+        .py(16.0)
         .child(text("Model ID").font(BODY).color(p.muted))
         .child(field.build(&kit(p)).key("settings-model-id"));
     if let Some(e) = error {
         out = out.child(text(e).role("alert").font(BODY).color(p.danger).wrap());
     }
 
-    Some(out.child(row().w_full().center_y().child(spacer()).child(action)))
+    let hint = test.then(|| text("Rune may send a short message to verify model access.").font(BODY).color(p.muted).wrap().shrink());
+    let content = out.child(row().w_full().center_y().gap(8.0).children(hint).child(spacer()).child(action));
+    Some(section(p, "settings-model-entry", Some(&integration.name), catalog(p, "settings-model-form", vec![content])))
 }

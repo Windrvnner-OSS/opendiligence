@@ -46,12 +46,7 @@ const authorize = <A, R>(effect: Effect.Effect<A, Integration.AuthorizationError
         new InvalidRequestError({
           message:
             error.cause instanceof Error && error.cause.message.trim() ? error.cause.message : "Authentication failed",
-          // Experimental: an entered model ID can recover the sign-in, as the list names it or after a test message.
-          kind: {
-            connect: "integration_model",
-            test: "integration_model_test",
-            none: "integration_authorization",
-          }[ManualModels.entry(error.cause) ?? "none"],
+          kind: ManualModels.entry(error.cause) ? "integration_model" : "integration_authorization",
         }),
     ),
   )

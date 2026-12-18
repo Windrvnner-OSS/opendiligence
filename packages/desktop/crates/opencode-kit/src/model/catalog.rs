@@ -13,8 +13,7 @@ const FLAG_LATEST: u8 = 1 << 2;
 const FLAG_PAID: u8 = 1 << 3;
 const FLAG_TOOLS: u8 = 1 << 4;
 const FLAG_IS_SPEED: u8 = 1 << 5;
-const FLAG_MANUAL: u8 = 1 << 6;
-const FLAG_SAVED_ID: u8 = 1 << 7;
+const FLAG_SAVED_ID: u8 = 1 << 6;
 
 /// Which server protocol transports audio (`packages/core/src/session/model-request.ts`
 /// `AUDIO_APIS`). Chat Completions rejects it even on models that advertise audio.
@@ -463,15 +462,10 @@ impl Model {
     #[inline]
     pub const fn with_is_speed(mut self, v: bool) -> Self { self.flags = set_bit(self.flags, FLAG_IS_SPEED, v); self }
 
-    /// An exact model ID the user entered for the connection (`experimental.manual`): picked only
-    /// explicitly, and removable as an entry without touching a listed model.
-    #[inline]
-    pub const fn manual(&self) -> bool { self.flags & FLAG_MANUAL != 0 }
     /// A saved ID remains removable when the provider also lists the model.
     pub const fn saved_id(&self) -> bool { self.flags & FLAG_SAVED_ID != 0 }
-    pub const fn with_manual(mut self, v: Option<bool>) -> Self {
-        self.flags = set_bit(self.flags, FLAG_SAVED_ID, v.is_some());
-        self.flags = set_bit(self.flags, FLAG_MANUAL, matches!(v, Some(true)));
+    pub const fn with_saved_id(mut self, saved: bool) -> Self {
+        self.flags = set_bit(self.flags, FLAG_SAVED_ID, saved);
         self
     }
 

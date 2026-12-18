@@ -25,7 +25,7 @@ pub enum Signin {
     Code { method: Method, auth: Authorization },
     Command { method: Method, attempt: String, output: String },
     External(Method),
-    /// An entered model ID, with the key again for a key method.
+    /// An entered model ID for the selected sign-in method.
     Model(Method),
 }
 
@@ -294,7 +294,7 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
             Event::EntrySubmitted { value, model } => {
-                // The password travels only in this submit effect. Whitespace is significant.
+                // Whitespace is significant in passwords.
                 let value = if s.north_password() { value } else { value.trim().to_owned() };
                 let oauth = matches!(signin, Signin::Model(m) if m.kind == MethodKind::Oauth);
                 if (!oauth && value.is_empty()) || model.as_deref() == Some("") {

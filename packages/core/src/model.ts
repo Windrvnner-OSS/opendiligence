@@ -282,7 +282,7 @@ const layer = Layer.effect(
         if (Installation.desktop ? !Installation.free() : disableFree)
           for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
             byProvider.get(providerID)?.forEach((model, id, models) => {
-              if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
+              if (freeInput(model)) models.delete(id)
             })
         // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
         // model, such as a workspace's settings, did not name its speeds.
@@ -366,11 +366,7 @@ const layer = Layer.effect(
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
-        // An entered model ID is used only when picked.
-        if (Installation.desktop)
-          return value.available.find(
-            (model) => supportsText(model) && !isFree(model) && !model.experimental?.manual,
-          )
+        if (Installation.desktop) return value.available.find((model) => supportsText(model) && !isFree(model))
         const configured = enabled(value.data.defaultModel)
         if (configured) return configured
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
@@ -391,7 +387,7 @@ const layer = Layer.effect(
         const value = yield* read()
         const models = value.available.filter(
           (model) =>
-            (!Installation.desktop || (!isFree(model) && !model.experimental?.manual)) &&
+            (!Installation.desktop || !isFree(model)) &&
             model.providerID === providerID &&
             model.status === "active" &&
             model.capabilities.input.some((item) => item.startsWith("text")) &&
@@ -423,15 +419,16 @@ export function isChat(model: Info) {
   return (model.type ?? "chat") === "chat"
 }
 
+function freeInput(model: Info) {
+  return model.cost.length > 0 && model.cost.every((cost) => cost.input === 0)
+}
+
 export function isFree(model: Info) {
-  return model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0)
+  return model.providerID === Provider.ID.opencode && freeInput(model)
 }
 
 function preferFree(models: Info[]) {
-  const freeOnly = models.every(
-    (model) => model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0),
-  )
-  if (!freeOnly) return models
+  if (!models.every(isFree)) return models
   const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
   return [...picks, ...models.filter((model) => !picks.includes(model))]
 }

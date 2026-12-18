@@ -25,8 +25,7 @@ const Page = Schema.Struct({ data: Schema.Array(Summary), next_token: Schema.opt
 export const discover = Effect.fn("North.discover")(
   function* (input: string, key: string) {
     const baseURL = normalizeNorthURL(input)
-    if (!baseURL || !key)
-      return yield* Effect.fail(new Error("Enter the North HTTPS deployment base and bearer token."))
+    if (!baseURL || !key) return yield* Effect.fail(new Error("Enter the North HTTPS deployment base and API token."))
     const request = HttpClientRequest.get(`${baseURL}/v2/models`).pipe(
       HttpClientRequest.acceptJson,
       HttpClientRequest.setHeader("Content-Type", "application/json"),
@@ -57,9 +56,7 @@ export const discover = Effect.fn("North.discover")(
     const ids = Object.groupBy(all, (item) => item.id)
     const unique = all.filter((item) => names[item.name]?.length === 1 && ids[item.id]?.length === 1)
     if (all.length && !unique.length)
-      return yield* Effect.fail(
-        Object.assign(new Error("No unambiguous North Chat models are available."), { status: 403 }),
-      )
+      return yield* Effect.fail(new Error("No unambiguous North Chat models are available."))
     return unique.map((item): Model.Info => {
       const model = Model.Info.default(providerID, Model.ID.make(item.id))
       return {
@@ -97,7 +94,7 @@ export const probe = Effect.fn("North.probe")(
         tools: [],
         stream: false,
         visibility: "hidden",
-        max_tokens: 16,
+        max_tokens: 1024,
       }),
       HttpClient.execute,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),

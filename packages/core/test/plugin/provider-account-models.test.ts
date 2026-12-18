@@ -114,12 +114,12 @@ it.effect("discovery follows only Anthropic's cursor and cannot redirect credent
   }),
 )
 
-it.effect("setup rejects invalid credentials, redirects, malformed or empty lists without exposing details", () =>
+it.effect("discovery rejects invalid credentials, redirects and malformed lists without exposing details", () =>
   Effect.gen(function* () {
     for (const [status, body] of [
       [401, {}],
       [307, {}],
-      [200, { data: [] }],
+      [403, {}],
       [200, {}],
     ] as const) {
       const http = HttpClient.make((request) =>

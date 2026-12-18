@@ -669,9 +669,9 @@ fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
 }
 
 #[inline(never)]
-fn model_row_frame(p: &Pal, name: &str, remove: Option<El>, switch: El) -> El {
-    row().w_full().py(16.0).gap(16.0).center_y().cursor(Cursor::Pointer)
-        .child(text(name.to_owned()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(name.to_owned()).help_above())
+fn model_row_frame(name: El, remove: Option<El>, switch: El) -> El {
+    row().w_full().py(16.0).gap(16.0).center_y()
+        .child(name)
         .children(remove)
         .child(switch)
 }
@@ -690,13 +690,14 @@ fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -
     // An ID the user entered: forgetting it leaves any model the provider lists.
     let remove = m.saved_id().then(|| {
         let model = m.clone();
-        opencode_ui::widgets::button("Remove manual ID", rune_kit::ButtonVariant::Ghost)
-            .on_press(move |s: &mut H, tx: &mut Tx| super::model_entry::remove(s, &model, tx))
-            .build(&kit(p))
-            .key(format!("settings-model-remove-{}", m.key))
+        super::ghost_button::<H>(p, &format!("settings-model-remove-{}", m.key), "Remove", None, true, true,
+            move |s, tx| super::model_entry::remove(s, &model, tx))
     });
-    model_row_frame(p, &m.name, remove, switch)
-        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| record_model_rect(s, &layout_key, rect, tx))
+    // The Remove button is a sibling of both visibility targets.
+    let name = text(m.name.to_string()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0)
+        .truncate().help_when_truncated(m.name.to_string()).help_above().cursor(Cursor::Pointer)
         .on_drag_handler(drag)
-        .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx));
+    model_row_frame(name, remove, switch)
+        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| record_model_rect(s, &layout_key, rect, tx))
 }

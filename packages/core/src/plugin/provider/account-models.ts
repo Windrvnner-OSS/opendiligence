@@ -1,5 +1,5 @@
 import { define } from "@opencode/plugin/effect/plugin"
-import { AI, ai } from "@opencode/ai/effect"
+import { AI, AIError, ai } from "@opencode/ai/effect"
 import { Effect, Result } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { Config } from "../../config.js"
@@ -62,14 +62,18 @@ export const AccountModelsPlugin = define({
           { preconnect: send.preconnect },
         )
         const reply = yield* ai
-          .text({ model: language, prompt: "Reply OK", maxTokens: 16, http: { fetch, encoding: "none" } })
+          .text({ model: language, prompt: "Reply OK", maxTokens: 1024, http: { fetch, encoding: "none" } })
           .pipe(Effect.provide(AI.layer))
         if (!reply.trim() || reply.trim() === "Reply OK") return yield* Effect.fail(new Error())
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.timeout("20 seconds"),
         // A provider's error can echo the key; say only what the user can act on.
-        Effect.mapError(() => new Error(`${model} did not return a complete reply. Check the model ID and try again.`)),
+        Effect.mapError((error) =>
+          error instanceof AIError && error.reason.http?.status === 401
+            ? new Error("Authentication failed. Check your API key and reconnect.")
+            : new Error(`${model} did not return a complete reply. Check the model ID and try again.`),
+        ),
       )
     if (catalog) {
       const { usable } = catalog
@@ -92,16 +96,14 @@ export const AccountModelsPlugin = define({
               const known = catalog.get(provider)?.models.find((m) => m.id === model)
               if (known && ((known.modelID ?? known.id) !== model || !known.enabled || !Model.isChat(known)))
                 return yield* Effect.fail(new Error(`${model} is not an available chat model.`))
-              // Unknown cost never implies free: an OpenCode ID needs the catalog's routing and pricing.
-              if (provider === "opencode" && !usable(provider, (item) => (item.modelID ?? item.id) === model, free))
-                return yield* Effect.fail(
-                  new Error(
-                    `OpenCode has no known routing and pricing for ${model}.` +
-                      (free ? "" : " Free models need “Allow OpenCode free models”."),
-                  ),
-                )
+              // OpenCode needs a supported catalog route. Only known free models require consent.
+              if (provider === "opencode") {
+                if (!known) return yield* Effect.fail(new Error(`OpenCode has no known routing for ${model}.`))
+                if (!free && Model.isFree(known))
+                  return yield* Effect.fail(new Error("Free models need “Allow OpenCode free models”."))
+              }
               // A listed ID is confirmed. North and ChatGPT confirm their own.
-              if (ids || value.type !== "key" || !Object.hasOwn(keyBases, provider)) return
+              if (ids?.has(model) || value.type !== "key" || !Object.hasOwn(keyBases, provider)) return
               return yield* test(provider, value.key, model)
             }
             // North and ChatGPT validate their own native model lists.
@@ -112,8 +114,7 @@ export const AccountModelsPlugin = define({
                 ? "Check model access or select “Allow OpenCode free models”."
                 : "Check model access or choose another connection."
             const error = new Error("No usable chat models are available. " + hint)
-            // The key lists models the catalog lacks. OpenCode needs the catalog's routing and pricing.
-            return yield* Effect.fail(provider === "opencode" ? error : ManualModels.offer(error, "connect"))
+            return yield* Effect.fail(ManualModels.offer(error, "test"))
           }),
         ),
       )
@@ -149,12 +150,10 @@ export const AccountModelsPlugin = define({
               ),
             })
             .pipe(Effect.result)
-          const manual = Installation.desktop
-            ? (yield* ManualModels.settle(kv, Result.isSuccess(ids) ? ids.success : ids.failure)).saved
-            : []
+          const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
           if (Result.isSuccess(ids)) return { connection, value: { connection, ids: ids.success, manual } }
           // During an outage the entered IDs are all there is.
-          if (ManualModels.refused(ids.failure) || !manual.length) return { connection, value: undefined }
+          if (ManualModels.unauthenticated(ids.failure) || !manual.length) return { connection, value: undefined }
           return { connection, value: { connection, manual } }
         }),
       })
@@ -170,14 +169,11 @@ export const AccountModelsPlugin = define({
           info: item.provider,
           models: Array.from(item.models.values()).filter((model) => {
             const id = model.modelID ?? model.id
-            return (
-              (!Installation.desktop || integrationID !== "opencode" || model.cost.length > 0) &&
-              (ids.has(id) || (model.id === id && manual.includes(id)))
-            )
+            return ids.has(id) || (model.id === id && manual.includes(id))
           }),
           sourceConnection: current?.connection,
         })
-        ManualModels.include(providers, item.provider.id, manual, ids)
+        ManualModels.include(providers, item.provider.id, manual)
       })
     }
   }),

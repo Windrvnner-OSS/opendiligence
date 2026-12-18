@@ -405,11 +405,8 @@ fn decode_cost_map<'de, A: MapAccess<'de>>(map: &mut A) -> Result<WireCostEntry,
 
 map_visitor!('de, WireCostEntry, WireCostEntry::default(), |map| { decode_cost_map(&mut map) });
 
-#[derive(Clone, Copy)]
-struct WireCost { array_input_free: bool, input: Option<f64>, paid: bool }
-impl Default for WireCost {
-    fn default() -> Self { Self { array_input_free: true, input: None, paid: false } }
-}
+#[derive(Clone, Copy, Default)]
+struct WireCost { input: Option<f64>, paid: bool, free: bool }
 
 impl<'de> de::Deserialize<'de> for WireCost {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -418,18 +415,20 @@ impl<'de> de::Deserialize<'de> for WireCost {
             lenient_arms!(WireCost, WireCost::default());
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let entry = decode_cost_map(&mut map)?;
-                Ok(WireCost { array_input_free: true, input: entry.input, paid: entry.paid })
+                Ok(WireCost { input: entry.input, paid: entry.paid, free: entry.input == Some(0.0) })
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let (mut has_first, mut first_input) = (false, None);
+                let (mut has_first, mut first_input, mut free) = (false, None, true);
                 let (mut found_untiered, mut untiered_input, mut paid) = (false, None, false);
                 while let Some(entry) = seq.next_element::<WireCostEntry>()? {
                     if !has_first { has_first = true; first_input = entry.input; }
                     if !found_untiered && !entry.has_tier { found_untiered = true; untiered_input = entry.input; }
+                    // Free selection depends on a known zero input price at every tier.
+                    free &= entry.input == Some(0.0);
                     paid |= entry.paid;
                 }
                 let input = if found_untiered { untiered_input } else { first_input };
-                Ok(WireCost { array_input_free: !has_first || input == Some(0.0), input, paid })
+                Ok(WireCost { input, paid, free: has_first && free })
             }
         }
         d.deserialize_any(V)
@@ -631,13 +630,13 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                         let model = Model::new(provider, id, group, name)
                             .with_variants(variants)
                             .with_default_variant(entry.default_variant.as_deref())
-                            .with_free(provider == "opencode" && entry.cost.array_input_free)
+                            .with_free(provider == "opencode" && entry.cost.free)
                             .with_latest(latest)
                             .with_released(entry.released.map_or(0, |r| r as i64))
                             .with_inputs(entry.capabilities.inputs)
                             .with_audio_package(entry.package.as_deref())
                             .with_tools(entry.capabilities.tools)
-                            .with_manual(entry.manual);
+                            .with_saved_id(entry.manual.is_some());
                         let idx = models.len();
                         models.push(model);
                         listed_aux.push(ListedAux {

@@ -31,7 +31,7 @@ export const CohereNorthPlugin = define({
         integrationID,
         method: {
           type: "key",
-          label: "Bearer token",
+          label: "API token",
           form: [
             {
               key: "baseURL",
@@ -94,10 +94,10 @@ export const CohereNorthPlugin = define({
           })
           .pipe(Effect.result)
         const answer = Result.isSuccess(listed) ? listed.success : listed.failure
-        const { saved: manual, allowed: keys } = Installation.desktop
-          ? yield* ManualModels.settle(kv, answer)
-          : { saved: [], allowed: undefined }
-        if (answer instanceof Error && !manual.length) return { connection, value: undefined }
+        const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
+        if (answer instanceof Error && (!manual.length || ManualModels.unauthenticated(answer)))
+          return { connection, value: undefined }
+        const keys = Installation.desktop ? yield* ManualModels.northKeys(kv, answer, manual) : undefined
         const models =
           answer instanceof Error
             ? []
@@ -124,7 +124,7 @@ export const CohereNorthPlugin = define({
         models: state.models,
         sourceConnection: state.connection,
       })
-      ManualModels.include(editor, providerID, state.manual, undefined, state.keys)
+      ManualModels.include(editor, providerID, state.manual, state.keys)
     })
   }),
 })

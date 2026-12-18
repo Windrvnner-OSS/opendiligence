@@ -40,10 +40,6 @@ fn submit_entry(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let model = open.dialog.provider.as_ref().and_then(|p| p.step.connect())
         .filter(|c| matches!(conn::signin(c), Some(conn::Signin::Model(_))))
         .map(|_| open.field.text.trim().to_owned());
-    if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
-        // Rune wipes the old buffer on replacement or drop (including cancellation).
-        open.entry.replace_text("");
-    }
     input(host, Input::EntrySubmitted { value, model }, tx);
 }
 
@@ -281,8 +277,7 @@ fn destination(c: &Conn) -> Option<String> {
     }
 }
 
-/// Enter model ID manually: the key again for a key method, the exact ID with the provider and
-/// destination it goes to, and one deliberate press. Enter sends nothing: a test can be billed.
+/// A key may require verification. Only the Connect button submits this form.
 pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let c = current(s);
@@ -290,12 +285,20 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let keyed = method.kind == opencode_kit::integration::MethodKind::Key;
     let submitting = conn::submitting(c);
     let name = crate::provider_name(s, &provider_id(s));
+    let label = if conn::sel(c).is_some_and(conn::Sel::north_password) {
+        "Password".to_owned()
+    } else if provider_id(s) == "cohere-north" {
+        "API token".to_owned()
+    } else {
+        opencode_i18n::t!("provider.connect.apiKey.label", provider = name).to_owned()
+    };
     let error = match c {
-        Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(if keyed { "Enter the key and the model ID." } else { "Enter a model ID." }.to_owned()),
+        Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(if keyed && open.entry.text.is_empty() {
+            format!("{label} is required.")
+        } else { "Enter a model ID.".into() }),
         _ => entry_error(c, false),
     };
     let secret = keyed.then(|| {
-        let label = if conn::sel(c).is_some_and(conn::Sel::north_password) { "Password".to_owned() } else { opencode_i18n::t!("provider.connect.apiKey.label", provider = name).to_owned() };
         let input = TextInput::new(&open.entry).large().spellcheck(false).secure().disabled(submitting).label(label.clone()).width(None)
             .selection_style(p.field_selection).on_edit_opt(|s: &mut H| s.connect_mut().entry_mut()).build(&kit(p)).key("connect-entry");
         col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(input)
@@ -304,9 +307,8 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .placeholder("Enter the model ID shown by your provider").selection_style(p.field_selection).invalid(error.is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut());
     let field = if let Some(message) = &error { field.description(message) } else { field };
-    let entered = open.field.text.trim();
-    let summary = format!("{name} · {} · {}", destination(c).unwrap_or_default(), if entered.is_empty() { "…" } else { entered });
-    let action = ui::button(if keyed { "Test and connect" } else { opencode_i18n::t!("common.connect") }, ButtonVariant::Submit)
+    let summary = format!("{name} · {}", destination(c).unwrap_or_default());
+    let action = ui::button(opencode_i18n::t!("common.connect"), ButtonVariant::Submit)
         .disabled(submitting)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
@@ -317,7 +319,7 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .child(step_text(p, summary).key("connect-model-summary"))
         .children(secret)
         .child(build_entry_form_layout(p, "Model ID".into(), field, error, None, action))
-        .child(step_text(p, "Changing the connection requires reinstalling.".into()))
+        .children(keyed.then(|| step_text(p, "Rune may send a short message to verify model access.".into())))
 }
 
 #[inline(never)]

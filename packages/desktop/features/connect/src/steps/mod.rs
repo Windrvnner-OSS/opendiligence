@@ -38,6 +38,10 @@ pub fn inputs_id(d: &Dialog) -> String {
         Step::Accounts { .. } => "accounts".to_owned(),
         s => match s.connect() {
             Some(Conn::Form(_, f)) => format!("form:{}", f.key()),
+            // North's recovery and retry belong to the same secure interaction. Success,
+            // Back and changing the connection reset the inputs as usual.
+            Some(Conn::Entering(sel, ..) | Conn::Submitting(sel, _) | Conn::Failed(sel, _, conn::Retry::Offer))
+                if p.id == "cohere-north" => format!("north:{}", sel.method),
             Some(c) => format!("{:?}:{}", conn::screen(c), conn::sel(c).map_or(0, |s| s.method)),
             None => String::new(),
         },
