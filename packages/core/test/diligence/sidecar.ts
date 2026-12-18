@@ -508,7 +508,7 @@ it.live("selected documents carry source locations through read and grep for lea
       const scan = yield* call("read", { path: "VDR/scan.pdf" })
       expect(scan).toContain("application/pdf")
       expect(scan).toContain("VDR/scan.pdf")
-      if (process.env.OPENCODE_FLAGS === "-document_readers") {
+      if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) {
         expect(yield* call("read", { path: "VDR/plain.pdf" })).toContain("application/pdf")
         continue
       }

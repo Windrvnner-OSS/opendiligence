@@ -323,7 +323,8 @@ export const layer = Layer.effect(
                 }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID)))),
               )
             : stop(sessionID, "user")
-          if (!options?.resume) return interrupted
+          // Installed Stop leaves steers and controls available for an explicit continuation.
+          if (Installation.desktop || !options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
           // promotes them, and a control item behind a queued prompt waits its turn.

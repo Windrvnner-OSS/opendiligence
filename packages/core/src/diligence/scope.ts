@@ -46,6 +46,7 @@ export const update = Effect.fn("Scope.update")(function* (
   kv: KV.Interface,
   project: Project.Info,
   input: Project.UpdateInput["selection"],
+  liveAccessExpansion: boolean,
 ) {
   const key = selectionKey(project.id, project.canonical)
   const saved = selected(project, yield* kv.get(key))
@@ -55,12 +56,12 @@ export const update = Effect.fn("Scope.update")(function* (
       isDeepStrictEqual(input.files.toSorted(), saved.selection?.files.toSorted() ?? []))
   )
     return saved
-  // Reads resolve the latest selection. Retire the binding only when a grant disappears,
-  // even if the same edit also adds access. The initial empty selection is bound to key.
+  // Live expansion lets existing readers resolve added grants. Removing any grant
+  // always retires the binding, including an edit that also adds other grants.
   const removed =
     saved.selection?.folders.some((name) => !input.folders.includes(name)) ||
     saved.selection?.files.some((name) => !input.files.includes(name))
-  const revision = removed ? crypto.randomUUID() : (saved.selection?.revision ?? key)
+  const revision = removed || !liveAccessExpansion ? crypto.randomUUID() : (saved.selection?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision }
   yield* kv.set(key, value)
   return { ...project, selection: value }

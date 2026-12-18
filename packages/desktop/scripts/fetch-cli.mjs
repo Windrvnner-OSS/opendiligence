@@ -3,8 +3,8 @@
 // npm resolution, cross-platform execution, or runtime component installation.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { chmodSync, cpSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -27,6 +27,21 @@ const exe = platform === "win32" ? ".exe" : "";
 
 function required(file) {
   if (!lstatSync(file).isFile() || !lstatSync(file).size) throw new Error("Missing package file " + file);
+}
+
+function requiredMacFramework(bundle) {
+  const name = "Chromium Embedded Framework";
+  const framework = join(realpathSync(bundle), "Contents", "Frameworks", name + ".framework");
+  if (realpathSync(framework) !== framework)
+    throw new Error("Expected a real CEF framework directory: " + framework);
+  // The framework executable and Libraries are links through Versions/Current.
+  // Resolve them in the staged copy so links into the source bundle fail too.
+  for (const entry of [name, "Libraries/libcef_sandbox.dylib"]) {
+    const file = realpathSync(join(framework, entry));
+    if (!file.startsWith(framework + sep))
+      throw new Error("CEF framework file resolves outside its bundle: " + entry);
+    required(file);
+  }
 }
 
 function stageBinary(bytes, destDir, version) {
@@ -73,10 +88,8 @@ for (const [kind, name, installer] of [
     const runtime = {
       linux: ["opencode-browser-engine-helper", "libcef.so", "icudtl.dat", "resources.pak"],
       win32: ["opencode-browser-engine.dll", "chrome_elf.dll", "libcef.dll", "icudtl.dat", "resources.pak"],
-      darwin: ["Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework",
-        "Contents/Frameworks/Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"],
     };
-    for (const file of runtime[platform]) required(join(dir, bundle, file));
+    for (const file of runtime[platform] ?? []) required(join(dir, bundle, file));
   } else {
     const expected = execFileSync(staged, ["--office-sha256"], { encoding: "utf8", timeout: 30000 }).trim();
     if (createHash("sha256").update(readFileSync(bin)).digest("hex") !== expected)
@@ -87,7 +100,9 @@ for (const [kind, name, installer] of [
   }
   const dest = join(args.dest, "engines", kind);
   mkdirSync(dest, { recursive: true });
-  cpSync(join(dir, bundle), join(dest, bundle), { recursive: true, verbatimSymlinks: true });
+  const stagedBundle = join(dest, bundle);
+  cpSync(join(dir, bundle), stagedBundle, { recursive: true, verbatimSymlinks: true });
+  if (kind === "browser" && mac) requiredMacFramework(stagedBundle);
   writeFileSync(join(dest, "version"), release + "\n");
 }
 

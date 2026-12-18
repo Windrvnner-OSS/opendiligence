@@ -126,6 +126,11 @@ jobs:
           } elseif ($IsMacOS) { python3 script/owner-test/verify.py }
           else { python script/owner-test/verify.py }
           exit $LASTEXITCODE
+      - name: Verify workbook file replacement, permission and restore on the native filesystem
+        if: ${{ !cancelled() && env.OD_CANDIDATE == 'X' }}
+        shell: bash
+        working-directory: packages/core
+        run: bun run test ./test/diligence/qa*.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -149,6 +154,11 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+      - name: Install search and file permission tools before offline tests
+        if: matrix.package == 'core'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep acl
       - name: Run repository checks
         working-directory: packages/${{ matrix.package }}
         shell: bash

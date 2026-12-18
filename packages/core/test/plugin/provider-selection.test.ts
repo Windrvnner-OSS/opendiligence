@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 
-async function launchCore(file: string, scenario: string) {
+async function launchCore(file: string, scenario: string, timeout = 25000) {
   const child = Bun.spawn(
     [
       process.execPath,
@@ -10,7 +10,7 @@ async function launchCore(file: string, scenario: string) {
       "--preload",
       "./test/diligence/preload.ts",
       "--timeout",
-      "25000",
+      String(timeout),
       "./test/diligence/connection.ts",
       ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
     ],
@@ -28,7 +28,7 @@ async function launchCore(file: string, scenario: string) {
     },
   )
   const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(scenario === "north-crash" ? 78 : 0)
+  expect(await child.exited, output).toBe(scenario.endsWith("-crash") ? 78 : 0)
 }
 
 // Startup sets the profile before loading Core. Separate processes also exercise real DB recovery.
@@ -110,3 +110,10 @@ test("Replacing a key discards the held reply and completes in the same chat", a
   const file = await northProfile(dir.path)
   await launchCore(file, "anthropic-rotation")
 }, 30000)
+
+test("Installed recovery parks a North review after Core exits during delivery", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "north-pause-crash", 60000)
+  await launchCore(file, "north-parked", 60000)
+}, 150000)

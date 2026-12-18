@@ -46,7 +46,7 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     XDG_STATE_HOME: profile,
     XDG_CONFIG_HOME: path.join(profile, "config"),
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "document_readers",
+    OPENCODE_FLAGS: "document_readers,live_access_expansion",
   })
 }
 

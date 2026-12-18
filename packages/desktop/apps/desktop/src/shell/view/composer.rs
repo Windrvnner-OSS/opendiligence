@@ -1,9 +1,11 @@
 use opencode_kit::client::PathAttachment;
+use opencode_kit::model::SessionOutcome;
 use opencode_kit::model::Attachment;
 use rune::{KeyEvent, TextEdit, Transition};
 pub use session_view::composer::ComposerHost;
 
 use super::*;
+use crate::Source;
 use opencode_i18n::t;
 
 mod dock;
@@ -22,6 +24,38 @@ pub(super) use dock::{
 
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
+
+impl App {
+    fn can_resume_review(&self, sid: &str) -> bool {
+        crate::dirs::installed()
+            && matches!(&*self.source, Source::Live { allow_send: true, .. })
+            && !self.running.contains(sid)
+            && !self.stopping(sid)
+            && !self.unsent.has_unresolved_for_session(sid)
+            && !crate::location_missing::replaces_composer(self)
+            && self.session(sid).is_some_and(|session| {
+                session.outcome == SessionOutcome::Interrupted && !session.has_revert()
+            })
+    }
+
+    fn resume_review(&mut self) {
+        let Some(sid) = self.active_session_id().filter(|sid| self.can_resume_review(sid)).map(str::to_owned) else {
+            return;
+        };
+        let body = "Resume the interrupted review in read-only mode. Use the existing findings and continue the review without applying changes to any source.";
+        let id = opencode_kit::client::message_id();
+        let prompt = opencode_kit::client::Prompt { id: Some(id.clone()), text: body.to_owned(), ..Default::default() };
+        let sent = crate::send_failed::Sent::new(
+            &sid,
+            &id,
+            crate::prompt_history::Entry::of(&TextEdit::new(body)),
+            Vec::new(),
+            Vec::new(),
+            false,
+        ).with_prompt(&prompt);
+        self.enqueue_prompt(sent, self.send_write(&sid, prompt));
+    }
+}
 
 fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
     let slots = &s.kernel.slots;
@@ -414,7 +448,18 @@ impl ComposerHost for App {
         crate::dictation::preview(self, p)
     }
     fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::dictation::status(self, p)
+        if let Some(status) = crate::dictation::status(self, p) {
+            return Some(status);
+        }
+        let sid = self.active_session_id()?;
+        if !self.can_resume_review(sid) {
+            return None;
+        }
+        Some(opencode_ui::widgets::button(t!("automations.action.resume"), rune_kit::ButtonVariant::Neutral)
+            .control_size(rune_kit::ControlSize::Small)
+            .on_press(|s: &mut App, _: &mut Tx| s.resume_review())
+            .build(&opencode_ui::palette::kit(p))
+            .key("resume-interrupted-review"))
     }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()

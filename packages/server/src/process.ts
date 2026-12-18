@@ -353,9 +353,11 @@ function unavailable(status: Status.State) {
  * graceful restarts and unclean deaths alike — no shutdown hook participates.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (context: Context.Context<SessionRestart.Service>) {
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
-    Effect.provideContext(context),
-    withoutParentSpan,
-    Effect.forkScoped,
-  )
+  const restart = Context.get(context, SessionRestart.Service)
+  // The installed service settles interrupted work before admitting a new prompt.
+  if (Installation.desktop) {
+    yield* restart.pauseInterruptedSessions.pipe(Effect.provideContext(context), withoutParentSpan)
+    return
+  }
+  yield* restart.resumeSuspendedSessions.pipe(Effect.provideContext(context), withoutParentSpan, Effect.forkScoped)
 })

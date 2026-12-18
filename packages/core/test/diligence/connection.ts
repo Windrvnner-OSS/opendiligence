@@ -51,7 +51,8 @@ import { eventually } from "../lib/eventually"
 
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
-const stateful = ["north-sessions", "north-restored", "north-crash", "north-recovered"].includes(scenario)
+const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
+const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
@@ -338,9 +339,9 @@ it.live("sidecar connection: " + scenario, () =>
       const projects = yield* Project.Service
       const bus = yield* Bus.Service
       const atlas = yield* projects.resolve(location.directory)
-      if (scenario === "north-sessions" || scenario === "north-crash") {
+      if (scenario === "north-sessions" || crashing) {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
-        if (scenario === "north-crash")
+        if (crashing)
           yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
       }
       const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
@@ -419,7 +420,22 @@ it.live("sidecar connection: " + scenario, () =>
       // A record the retired tracker could have left behind. Nothing reads or removes it.
       const legacy = { owner: "legacy", id: "north-legacy-thread", inputs: ["old"], calls: ["old"], pending: [] }
 
-      if (scenario === "north-crash") {
+      if (crashing) {
+        if (scenario === "north-pause-crash") {
+          const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
+          yield* kv.set("stopped-review", stopped.id)
+          const before = turns.length
+          const blocked = hold("Stop before restart")
+          yield* sessions.prompt({ sessionID: stopped.id, text: "Stop before restart" })
+          yield* blocked.arrived
+          yield* sessions.prompt({ sessionID: stopped.id, text: "Steer before Stop", delivery: "steer", resume: false })
+          expect(yield* sessions.interrupt(stopped.id, { resume: true })).toBeTrue()
+          yield* sessions.wait(stopped.id)
+          blocked.release()
+          onReply = undefined
+          expect(turns).toHaveLength(before + 1)
+          expect(yield* sessions.inbox(stopped.id)).toHaveLength(1)
+        }
         const chat = yield* sessions.create({ location, model, title: "Atlas" })
         yield* kv.set("atlas", chat.id)
         yield* kv.set("north.session." + chat.id, legacy)
@@ -435,6 +451,27 @@ it.live("sidecar connection: " + scenario, () =>
           process.exit(78)
         }
         yield* ask(chat.id, "Unanswered")
+      }
+      if (scenario === "north-parked") {
+        const restart = yield* SessionRestart.Service
+        const id = Session.ID.make(String(yield* kv.get("atlas")))
+        yield* restart.pauseInterruptedSessions
+        yield* sessions.wait(id)
+        expect(turns).toHaveLength(0)
+        const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
+        expect((yield* sessions.get(stopped))?.outcome).toBe("interrupted")
+        expect(yield* sessions.inbox(stopped)).toHaveLength(1)
+        expect((yield* sessions.get(id))?.outcome).toBe("interrupted")
+        expect(yield* sessions.context(id)).toContainEqual(expect.objectContaining({ type: "user", text: "Unanswered" }))
+        expect(yield* sessions.inbox(id)).toHaveLength(1)
+
+        const resume = "Resume the review in read-only mode"
+        yield* sessions.prompt({ sessionID: id, text: resume })
+        yield* requests(2)
+        yield* sessions.wait(id)
+        expect(window(turns[0]).slice(-2)).toEqual([user("Unanswered"), user(resume)])
+        expect(window(turns[1]).at(-1)).toEqual(user("Queued before exit"))
+        expect(reads(id)).toEqual({})
       }
       if (scenario === "north-recovered") {
         const restart = yield* SessionRestart.Service

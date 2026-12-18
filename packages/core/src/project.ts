@@ -17,6 +17,7 @@ import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
+import { FlagResolve } from "./flag/resolve.js"
 import { Diligence } from "./diligence/scope.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
@@ -102,9 +103,13 @@ export interface ActivateOptions {
   readonly forkIn?: Scope.Scope
 }
 
+export interface UpdateOptions {
+  readonly liveAccessExpansion?: boolean
+}
+
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
-  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
+  readonly update: (input: UpdateInput, options?: UpdateOptions) => Effect.Effect<Info, NotFoundError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -288,7 +293,7 @@ const layer = Layer.effect(
       return yield* Diligence.selections(kv, rows.map(fromRow))
     })
 
-    const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
+    const update = Effect.fn("Project.update")(function* (input: UpdateInput, options?: UpdateOptions) {
       // A banker choosing another root opens that project, without moving the old sessions or selection.
       if (Diligence.desktop && input.canonical) {
         const target = yield* resolve(input.canonical)
@@ -319,7 +324,12 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       if (!row) return yield* new NotFoundError({ projectID: input.projectID })
       // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
-      const selection = Diligence.update(kv, fromRow(row), input.selection)
+      const liveAccessExpansion =
+        options?.liveAccessExpansion ??
+        (!Diligence.desktop ||
+          FlagResolve.resolve({ entries: [], channel: "release", overrides: yield* FlagResolve.Overrides })
+            .live_access_expansion.enabled)
+      const selection = Diligence.update(kv, fromRow(row), input.selection, liveAccessExpansion)
       const project = yield* input.selection ? db.transaction(() => selection).pipe(Effect.orDie) : selection
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project

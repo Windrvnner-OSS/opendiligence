@@ -41,9 +41,14 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
 }
 
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
+    let expansion = match s.live_access_expansion() {
+        Some(true) => "Adding access keeps chats and reviews running.",
+        Some(false) => "Adding access stops work in this project. Start a new chat to continue.",
+        None => "Adding access may stop work in this project.",
+    };
     let body = col().w_full().py(16.0).gap(8.0)
         .child(text("Agent file access").font(TITLE).color(p.text))
-        .child(text("The agent can read only selected files and folders, including new files in those folders. Adding access keeps chats and reviews running. Removing access stops work in this project. You can still read past chats. Start a new chat to continue.").font(COPY).color(p.muted).wrap());
+        .child(text(format!("The agent can read only selected files and folders, including new files in those folders. {expansion} Removing access stops work in this project. You can still read past chats. Start a new chat to continue.")).font(COPY).color(p.muted).wrap());
     let settings = &s.settings_pages().project;
     if project.directory != settings.dir { return body; }
     let state = &settings.access;
