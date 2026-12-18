@@ -10,6 +10,7 @@ import { Flock } from "@opencode/util/flock"
 import { Installation } from "@opencode/server/installation"
 import { OPENCODE_VERSION } from "./version"
 
+declare const OPENDILIGENCE_BACKEND: boolean
 declare const OPENDILIGENCE_OFFICE_SHA256: string
 const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENCE_OFFICE_SHA256 : ""
 
@@ -170,7 +171,8 @@ async function main(args: string[]) {
   NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 }
 
-if (import.meta.main)
+// The native build has a single backend entry, even when Bun loads it through a split chunk.
+if (import.meta.main || (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND))
   await main(process.argv.slice(2)).catch(() => {
     console.error("OpenDiligence cannot start. Check the installation and unlock the system credential store.")
     process.exitCode = 1

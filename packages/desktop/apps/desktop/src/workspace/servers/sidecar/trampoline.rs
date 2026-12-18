@@ -28,9 +28,8 @@
 //!    pipe, or timeout, the helper terminates the child before exiting non-zero so no untracked
 //!    duplicate server is ever left behind.
 //!
-//! This module uses only `std` + four `kernel32` calls (`GetStdHandle`, `SetHandleInformation`,
-//! `PeekNamedPipe`, `WaitForSingleObject`) so `apps/desktop-thin` mounts it directly with zero
-//! crate dependencies and exits before calling `LoadLibraryW("opencode-desktop.dll")`.
+//! Both Windows entrypoints dispatch here through `run_native`. In a packaged build the
+//! desktop DLL supplies the backend digest and resolver before the runtime starts.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};

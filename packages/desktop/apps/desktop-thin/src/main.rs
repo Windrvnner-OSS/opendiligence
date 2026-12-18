@@ -26,14 +26,11 @@
 //! before atomically replacing `library` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` — failing
 //! closed rather than loading a stale DLL or ever touching an installed `opencode-desktop.dll`.
 
-#[cfg(windows)]
-#[path = "../../desktop/src/workspace/servers/sidecar/trampoline.rs"]
-mod trampoline;
-
 fn main() {
     #[cfg(windows)]
     {
-        trampoline::run_if_asked();
+        // The companion library handles detached startup before UI initialization.
+        // Only that build has the pinned service resolver.
         std::process::exit(thin::run());
     }
 }

@@ -3,6 +3,11 @@ import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 
 async function launchCore(file: string, scenario: string, timeout = 25000) {
+  // Both halves of the installed restart scenario add project access to existing chats.
+  const installedFlags =
+    scenario === "north-sessions" || scenario === "north-restored"
+      ? "document_readers,live_access_expansion"
+      : undefined
   const child = Bun.spawn(
     [
       process.execPath,
@@ -19,7 +24,7 @@ async function launchCore(file: string, scenario: string, timeout = 25000) {
         ...process.env,
         SCENARIO: scenario,
         OPENCODE_CLIENT: "desktop",
-        OPENCODE_FLAGS: undefined,
+        OPENCODE_FLAGS: installedFlags,
         OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",

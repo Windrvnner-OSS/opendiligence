@@ -23,8 +23,8 @@ TARGETS = {
     "win32": ("x64", ".exe"),
 }
 UNVERIFIED = [
-    "Setup acceptance, workspace window, controlled connection and manual model",
-    "In-chat workbook citation, interactive Office and PDF viewing, browser navigation, source add/revoke, Stop and Resume",
+    "Accepting setup and using the workspace and manual model picker through the GUI",
+    "Interactive Office and PDF viewing, browser navigation, Stop and Resume",
     "Downloaded-file quarantine behavior, browser publisher checks and production signature policy",
     "Installer repair, update and uninstall",
     "X workbook proposal and apply through the desktop and service, and reopen in Microsoft Excel",
@@ -450,16 +450,29 @@ def main():
     try:
         package, metadata = artifact(output, sys.platform)
         status.update(metadata)
+        if metadata["candidate"] == "F":
+            status["unverified"] = [item for item in UNVERIFIED if not item.startswith("X ")]
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
         with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
             desktop, resources, installed = install(package, sys.platform, Path(directory).resolve())
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
+            if sys.platform == "win32":
+                refused = invoke("detached argument check", desktop, "--spawn-detached", cli, "--version", data=b"G")
+                require(refused.returncode == 1 and refused.stdout.strip() == b"ERR 0 unverified service",
+                        "Windows launcher did not enforce the detached service argument check")
+                status["checks"].append("Windows launcher refused an unsupported detached command")
             handshake = run("installed desktop Office handshake", desktop, "--office-check")
             require(handshake.startswith("office: installed sidecar verified"),
                     "Desktop did not report a completed Office handshake")
             status["checks"].append("Installed desktop completed Office handshake")
+            status["checks"].append(verify_launch(desktop, cli, sys.platform))
+            status["checks"].append("First-run launch left the OS installation receipt fresh")
+            run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
+                cli, timeout=180)
+            status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
+            status["checks"].append("Revocation preserved chat history and blocked continuation before provider dispatch")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
             original = create_workbook(sample)
             preview = run("installed desktop workbook open", desktop, "--office-check", sample, timeout=150)
@@ -472,8 +485,6 @@ def main():
             if metadata["candidate"] == "X":
                 verify_workbook_edit(workbook, office, sample, original)
                 status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
-            status["checks"].append(verify_launch(desktop, cli, sys.platform))
-            status["checks"].append("First-run launch left the OS installation receipt fresh")
             run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
                 "--backend", cli, cwd=REPO / "packages" / "cli", timeout=180)
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")

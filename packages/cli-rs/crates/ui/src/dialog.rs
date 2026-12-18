@@ -287,6 +287,7 @@ impl Dialogs {
             theme: self.0.theme.borrow().surface(Surface::Dialog),
             layers: RefCell::new(Vec::new()),
             editors: RefCell::new(Vec::new()),
+            on_back: RefCell::new(None),
             focus: RefCell::new(None),
             kept: RefCell::new(kept.into_iter().map(Some).collect()),
             keepers: RefCell::new(Vec::new()),
@@ -355,10 +356,15 @@ impl Dialogs {
     /// Closes the top dialog, as Escape does.
     pub fn pop(&self) {
         let entry = self.0.stack.borrow_mut().pop();
-        if let Some(entry) = entry {
+        let on_back = entry.and_then(|entry| {
+            let on_back = entry.cx.on_back.borrow_mut().take();
             close(entry);
-        }
+            on_back
+        });
         self.finish();
+        if let Some(on_back) = on_back {
+            on_back();
+        }
     }
 
     /// Closes every dialog without running its close handler, for an owner that ends with its app. An open dialog holds
@@ -539,6 +545,7 @@ pub struct DialogCx {
     pub theme: Theme,
     layers: RefCell<Vec<Disposer>>,
     editors: RefCell<Vec<Box<dyn Fn() -> bool>>>,
+    on_back: RefCell<Option<OnClose>>,
     focus: RefCell<Option<AnyWidget>>,
     /// What the previous build put in [`DialogCx::keep`], by call.
     kept: RefCell<Vec<Option<Box<dyn Any>>>>,
@@ -611,6 +618,11 @@ impl DialogCx {
                 run();
             }
         }));
+    }
+
+    /// Returns to the previous view on pop, but not on clear or replace.
+    pub fn on_back(&self, run: impl FnOnce() + 'static) {
+        *self.on_back.borrow_mut() = Some(Box::new(run));
     }
 
     /// Registers an editor for Ctrl+C: `clear` empties it and returns `true` when it has focus and text.
