@@ -7,7 +7,7 @@ export * as GrepTool from "./grep.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Effect, Option, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import path from "path"
 import { Config } from "../../config.js"
 import { FileSystem } from "../../filesystem.js"
@@ -49,9 +49,8 @@ export const Output = Schema.Array(FileSystem.Match)
 type EncodedOutput = typeof Output.Encoded
 
 // A line longer than the limit is previewed as a window around its first match, which can hide the others.
-const note = (match: EncodedOutput[number]) => {
+const note = (match: EncodedOutput[number], width = Ripgrep.MAX_LINE_CHARS) => {
   const count = match.submatches.length
-  const width = Documents.supports(match.entry.path) ? Ripgrep.DOCUMENT_PREVIEW_CHARS : Ripgrep.MAX_LINE_CHARS
   if (count < 2 || match.text.length <= width) return ""
   return ` (${count < Ripgrep.MAX_SUBMATCHES ? count : `${count}+`} matches, showing the first)`
 }
@@ -106,6 +105,7 @@ export const Plugin = {
       if (!options.targets?.length) return []
       if (!proc || !scoped || !flags?.current().document_readers.enabled) return yield* ripgrep.grep(options)
       // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
+      const start = yield* Clock.currentTimeMillis
       const cap = 2000
       const entries = yield* ripgrep.glob({
         environment: options.environment,
@@ -125,8 +125,8 @@ export const Plugin = {
         })
       const hits: FileSystem.Match[] = []
       const text: string[] = []
+      const documents: { file: string; source: FileAccess.Target }[] = []
       for (const entry of entries.slice(0, cap)) {
-        if (hits.length >= options.limit) break
         const file = entry.path
         const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
         if (!absolute) continue
@@ -141,33 +141,10 @@ export const Plugin = {
           notices.push("Partial search: read permission unavailable for one or more files.")
           continue
         }
-        if (!Documents.supports(file)) {
-          text.push("./" + file)
-          continue
-        }
-        yield* scoped(context.sessionID)
-        const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(Effect.result)
-        yield* validate([file])
-        if (doc._tag === "Failure") {
-          notices.push(doc.failure.message)
-          continue
-        }
-        if (doc.success.notice) notices.push(doc.success.notice)
-        const lines = doc.success.lines
-        const stdin = new TextEncoder().encode(lines.map((line) => line[1]).join("\n") + "\n")
-        const matches = yield* ripgrep.grep({
-          ...options,
-          targets: undefined,
-          include: undefined,
-          file,
-          stdin,
-          limit: options.limit - hits.length,
-        })
-        for (const match of matches) {
-          const label = lines[match.line - 1]![0]
-          hits.push({ ...match, text: label + ": " + match.text.trimEnd() })
-        }
+        if (Documents.supports(file)) documents.push({ file, source })
+        else text.push("./" + file)
       }
+      // Preserve ordinary text hits even when the selection contains slow documents.
       for (let i = 0; i < text.length && hits.length < options.limit; i += 64) {
         yield* scoped(context.sessionID)
         const targets = text.slice(i, i + 64)
@@ -181,6 +158,49 @@ export const Plugin = {
         yield* validate(targets)
         for (const hit of batch) hits.push(hit)
       }
+      if (!documents.length || hits.length >= options.limit) return hits
+
+      // Leave time for cleanup and the final scope check before ToolSearch's hard deadline.
+      const remaining = FileSystem.DEFAULT_SEARCH_TIMEOUT_MS - 5000 - ((yield* Clock.currentTimeMillis) - start)
+      let completed = 0
+      const done = yield* Effect.gen(function* () {
+        for (; completed < documents.length && hits.length < options.limit; completed++) {
+          const { file, source } = documents[completed]!
+          yield* scoped(context.sessionID)
+          yield* validate([file])
+          const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(
+            Effect.result,
+          )
+          yield* validate([file])
+          if (doc._tag === "Failure") {
+            notices.push(doc.failure.message)
+            continue
+          }
+          if (doc.success.notice) notices.push(doc.success.notice)
+          const lines = doc.success.lines
+          if (!lines.length) continue
+          const stdin = new TextEncoder().encode(lines.map((line) => line[1]).join("\n") + "\n")
+          const matches = yield* ripgrep.grep({
+            ...options,
+            targets: undefined,
+            include: undefined,
+            file,
+            stdin,
+            limit: options.limit - hits.length,
+          })
+          for (const match of matches) {
+            const label = lines[match.line - 1]![0]
+            hits.push({
+              ...match,
+              text: label + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+            })
+          }
+        }
+      }).pipe(Effect.timeoutOption(Math.max(0, remaining)))
+      if (Option.isNone(done))
+        notices.unshift(
+          `Partial search: time limit reached after processing ${completed} of ${documents.length} documents. Narrow path or include.`,
+        )
       return hits
     })
 

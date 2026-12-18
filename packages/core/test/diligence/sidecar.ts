@@ -335,26 +335,32 @@ it.live("selected documents carry source locations through read and grep for lea
     yield* copy(path.join(root, "VDR/plain.pdf"), "Fees/plain.pdf")
     yield* Effect.promise(async () => {
       await Bun.write(path.join(root, "VDR/orders.csv"), 'item,count\n"closed\norders",17\nopen,21\n')
+      await Bun.write(path.join(root, "VDR/note.txt"), "PINEAPPLE note")
       await Bun.write(path.join(root, "VDR/broken.xlsx"), "untrusted fallback")
       await Bun.write(path.join(root, "VDR/macro.xlsm"), "untrusted fallback")
       await Bun.write(path.join(root, "VDR/denied.txt"), "restricted text")
-      await Bun.write(path.join(root, "VDR/long.csv"), "needle," + "ø".repeat(1000) + ",needle\n")
+      await Bun.write(path.join(root, "VDR/long.csv"), "needle," + "ø".repeat(500) + ",needle\n")
+      // Keep the existing xref offsets while replacing the text layer with a drawing.
+      const pdf = await fs.readFile(path.join(root, "VDR/plain.pdf"), "latin1")
+      await fs.writeFile(
+        path.join(root, "VDR/scan.pdf"),
+        pdf.replace(/BT .* ET/, (s) => "10 10 50 50 re f".padEnd(s.length)),
+        "latin1",
+      )
+      await fs.writeFile(path.join(root, "VDR/export.csv"), 'cost,£\npipe,5",10\nvalve,12\n', "latin1")
+      await Bun.write(path.join(root, "VDR/tape.csv"), "ledger,23\n" + "row,1\n".repeat(3_670_016))
       await Bun.write(path.join(root, "VDR/binary.csv"), "untrusted fallback\0")
-      await Bun.write(path.join(root, "VDR/partial.csv"), 'value,1\n"missing terminator')
       await Bun.write(path.join(root, "VDR/large.pdf"), "%PDF-1.4")
       await fs.truncate(path.join(root, "VDR/large.pdf"), 20 * 1024 * 1024 + 1)
       await fs.symlink(path.join(root, "Fees"), path.join(root, "VDR/link"), "junction")
     })
-    const cases = [
-      ["VDR/plain.pdf", "PINEAPPLE", "Page 1"],
-      ["VDR/orders.csv", "open,21", "Row 3"],
-    ]
+    const cases = [["VDR/plain.pdf", "PINEAPPLE", "Page 1"]]
     const fixtures = process.env.DILIGENCE_FIXTURES
     if (fixtures && process.env.OPENDILIGENCE_OFFICE_ENGINE) {
       yield* copy(path.join(fixtures, "Atlas/VDR/Financial"), "VDR/Financial")
       yield* copy(path.join(fixtures, "Quarry/VDR"), "VDR")
       cases.unshift(
-        ["VDR/Financial/Revenue.xlsx", "actual", "Summary!F17"],
+        ["VDR/Financial/Revenue.xlsx", "39", "Summary!F18"],
         ["VDR/01 Overview/Briefing.pptx", "Commercial", "Slide 2"],
         ["VDR/02 Sales/Register.xlsx", "Customer", "Orders!A1"],
         ["VDR/03 Agreements/A17.docx", "Transfers", "Paragraph 4"],
@@ -374,6 +380,29 @@ it.live("selected documents carry source locations through read and grep for lea
             call: { type: "tool-call", name, id: name, input },
           })
           .pipe(Effect.map((result) => JSON.stringify(result.content)))
+      for (const [file, pattern, line] of [
+        ["VDR/orders.csv", "open,21", 4],
+        ["VDR/export.csv", "valve,12", 3],
+        ["VDR/tape.csv", "ledger,23", 1],
+      ] as const) {
+        expect(yield* call("read", { path: file, limit: 5 })).toContain(`${line}: ${pattern}`)
+        expect(yield* call("grep", { path: file, pattern })).toContain(`Line ${line}: ${pattern}`)
+      }
+      const full = yield* call("grep", { pattern: "need.e", include: "long.csv" })
+      expect(full).toContain("needle,")
+      expect(full).toContain(",needle")
+      expect(full).not.toContain("showing the first")
+      const scan = yield* call("read", { path: "VDR/scan.pdf" })
+      expect(scan).toContain("application/pdf")
+      expect(scan).toContain("VDR/scan.pdf")
+      if (process.env.OPENCODE_FLAGS === "-document_readers") {
+        expect(yield* call("read", { path: "VDR/plain.pdf" })).toContain("application/pdf")
+        continue
+      }
+      expect(yield* call("grep", { path: "VDR/scan.pdf", pattern: "PINEAPPLE" })).toContain("No readable text")
+      const firstHit = yield* call("grep", { pattern: "PINEAPPLE", include: "*.{pdf,txt}", limit: 1 })
+      expect(firstHit).toContain("VDR/note.txt")
+      expect(firstHit).toContain("Results are truncated")
       for (const [file, pattern, anchor] of cases) {
         const read = yield* call("read", { path: path.join(root, file) })
         expect(read).not.toContain(root)
@@ -403,18 +432,15 @@ it.live("selected documents carry source locations through read and grep for lea
       yield* change("fresh,22")
       expect(yield* call("read", { path: "VDR/live.csv" })).toContain("fresh,22")
       expect(yield* call("grep", { pattern: "fresh,22", include: "live.csv" })).toContain("VDR/live.csv")
-      const short = yield* call("grep", { pattern: "need.e", include: "*.csv" })
-      expect(short).toContain("Row 1")
-      expect(short).toContain("2 matches, showing the first")
-      expect(short).toContain("needle")
-      expect(short.length).toBeLessThan(600)
-      expect(short).toContain("Partial review")
+      expect((yield* call("read", { path: "VDR/binary.csv" }).pipe(Effect.result))._tag).toBe("Failure")
       const restricted = yield* call("grep", { pattern: "restricted", include: "*.txt" })
       expect(restricted).not.toContain("restricted text")
-      for (const file of ["VDR/binary.csv", "VDR/locked.pdf", "VDR/large.pdf", "VDR/broken.xlsx", "VDR/macro.xlsm"]) {
+      for (const file of ["VDR/locked.pdf", "VDR/large.pdf", "VDR/broken.xlsx", "VDR/macro.xlsm"]) {
         expect((yield* call("read", { path: file }).pipe(Effect.result))._tag).toBe("Failure")
         const found = yield* call("grep", { path: file, pattern: "untrusted" })
         expect(found).toContain("Unreviewed")
+        if (file === "VDR/broken.xlsx" && process.env.OPENDILIGENCE_OFFICE_ENGINE)
+          expect(found).toContain("Locked, unreadable")
         expect(found).not.toContain("untrusted fallback")
       }
     }

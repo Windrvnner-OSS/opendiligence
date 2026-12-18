@@ -719,8 +719,6 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         shell_env::apply_saved_service_env(&mut env, saved);
     }
 
-    shell_env::apply_office_engine(&mut env);
-
     let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
     let version = match policy {
         VersionPolicy::Standard => {

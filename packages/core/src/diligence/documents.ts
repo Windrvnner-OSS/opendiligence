@@ -10,7 +10,7 @@ import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 
-const formats = new Set([".xlsx", ".docx", ".pptx", ".pdf", ".csv"])
+const formats = new Set([".xlsx", ".docx", ".pptx", ".pdf"])
 const unsupported = new Set([".xls", ".xlsb", ".xlsm", ".doc", ".docm", ".ppt", ".pptm"])
 export function supports(file: string) {
   const ext = path.extname(file).toLowerCase()
@@ -22,34 +22,73 @@ const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String)])),
 )
 type Row = typeof Row.Type
-type Export = readonly [readonly Row[], readonly string[]]
+
+// Mirrors office_protocol::MAX_BIN_BYTES, the Office engine's stdin limit.
+const officeLimit = 512 * 1024 * 1024
+
+const unavailable =
+  "Office engine unavailable. Open the file in Rune to check its preview, then retry or update the app."
+
+const engine = Effect.fn("Documents.engine")(function* (proc: AppProcess.Interface) {
+  const installed = process.env.OPENDILIGENCE_OFFICE_ENGINE
+  if (installed && path.isAbsolute(installed)) return installed
+  const rune = process.env.OPENDILIGENCE_OFFICE_RESOLVER
+  if (!rune || !path.isAbsolute(rune)) return yield* new ToolFailure({ message: unavailable })
+  // The trusted desktop resolves its own installation without any document input or provider settings.
+  const dirs = [
+    "HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SystemRoot",
+    "RUNE_DIRS_ROOT",
+    "OPENDILIGENCE_INSTALLATION",
+  ]
+  const env = Object.fromEntries(dirs.map((key) => [key, process.env[key]]))
+  const result = yield* proc
+    .run(ChildProcess.make(rune, ["--office-engine-path"], { cwd: path.dirname(rune), env, extendEnv: false }), {
+      timeout: "20 seconds",
+      maxOutputBytes: 32 * 1024,
+      maxErrorBytes: 0,
+    })
+    .pipe(Effect.mapError(() => new ToolFailure({ message: unavailable })))
+  const bin = result.stdout.toString("utf8").trimEnd()
+  if (result.exitCode || result.stdoutTruncated || !path.isAbsolute(bin))
+    return yield* new ToolFailure({ message: unavailable })
+  return bin
+})
 
 const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interface, ext: string, bytes: Uint8Array) {
-  const bin = process.env.OPENDILIGENCE_OFFICE_ENGINE
-  if (!bin || !path.isAbsolute(bin))
-    return yield* new ToolFailure({ message: "Office engine unavailable. Restart the Rune background service after engine installation." })
+  const bin = yield* engine(proc)
   // Same local 1900-system serial as Rune's office registry. No filenames or shell commands.
   const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
   const serial = (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569
-  const result = yield* proc.run(
-    ChildProcess.make(bin, ["--extract", ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }),
-    {
+  const result = yield* proc
+    .run(ChildProcess.make(bin, ["--extract", ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
       timeout: "20 seconds",
       maxOutputBytes: 16 * 1024 * 1024,
       maxErrorBytes: 0,
-    },
-  )
+    })
+    .pipe(
+      Effect.mapError(
+        () => new ToolFailure({ message: "Office extraction failed to start or timed out. Retry or update Rune." }),
+      ),
+    )
+  if (result.exitCode === 2)
+    return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
   if (result.exitCode || result.stdoutTruncated)
     return yield* new ToolFailure({ message: "Locked, unreadable or too large for Office extraction." })
   return yield* decode(result.stdout.toString("utf8"))
 })
 
-async function pdf(bytes: Uint8Array, signal: AbortSignal): Promise<Export> {
+async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   const { resolvePDFJS } = await import("#pdfjs")
   const { getDocument } = await resolvePDFJS()
   const task = getDocument({
-    data: new Uint8Array(bytes),
+    data: new Uint8Array(media.bytes),
     isEvalSupported: false,
     useWorkerFetch: false,
     stopAtErrors: true,
@@ -59,6 +98,7 @@ async function pdf(bytes: Uint8Array, signal: AbortSignal): Promise<Export> {
     const doc = await task.promise
     const rows: Row[] = []
     const warnings: string[] = []
+    let attach = false
     let size = 0
     for (let number = 1; number <= doc.numPages; number++) {
       signal.throwIfAborted()
@@ -66,45 +106,37 @@ async function pdf(bytes: Uint8Array, signal: AbortSignal): Promise<Export> {
         warnings.push(`Unreviewed from page ${number} of ${doc.numPages}`)
         break
       }
-      const page = await doc.getPage(number)
-      const content = await page.getTextContent()
-      const text = content.items
-        .map((item) => ("str" in item ? item.str + (item.hasEOL ? " " : "") : ""))
-        .join("")
-        .trim()
-      const annotations = await page.getAnnotations()
-      if (annotations.some((annotation) => annotation.subtype !== "Link"))
-        warnings.push(`Unreviewed annotations on page ${number}`)
-      page.cleanup()
-      if (!text) warnings.push(`No readable text on page ${number}`)
-      else {
-        rows.push([`Page ${number}`, text])
-        size += text.length
+      const page = await doc.getPage(number).catch(() => undefined)
+      if (!page) {
+        warnings.push(`Unreviewed page ${number}`)
+        continue
+      }
+      try {
+        const content = await page.getTextContent()
+        const text = content.items
+          .map((item) => ("str" in item ? item.str + (item.hasEOL ? " " : "") : ""))
+          .join("")
+          .trim()
+        if (text) {
+          rows.push([`Page ${number}`, text])
+          size += text.length
+        } else {
+          attach = true
+          warnings.push(`No readable text on page ${number}`)
+        }
+        const annotations = await page.getAnnotations().catch(() => undefined)
+        if (!annotations || annotations.some((annotation) => annotation.subtype !== "Link"))
+          warnings.push(`Unreviewed annotations on page ${number}`)
+      } catch {
+        warnings.push(`Unreviewed page ${number}`)
+      } finally {
+        page.cleanup()
       }
     }
-    return [rows, warnings]
+    return { rows, warnings, media: attach ? media : undefined }
   } finally {
     await task.destroy()
   }
-}
-
-// Keep the original CSV fields, including escaped quotes. Newlines in quoted fields do not start a row.
-function csv(bytes: Uint8Array): Export {
-  if (bytes.includes(0)) throw new Error("Binary CSV")
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-  const rows: Row[] = []
-  let quoted = false
-  let start = 0
-  for (let i = 0; i < text.length; i++) {
-    if (rows.length >= 100_000) return [rows, ["CSV truncated after 100000 rows"]]
-    if (text[i] === '"') quoted = !quoted
-    if (quoted || (text[i] !== "\n" && text[i] !== "\r")) continue
-    rows.push([`Row ${rows.length + 1}`, text.slice(start, i)])
-    if (text[i] === "\r" && text[i + 1] === "\n") i++
-    start = i + 1
-  }
-  if (start < text.length && !quoted) rows.push([`Row ${rows.length + 1}`, text.slice(start)])
-  return [rows, quoted ? ["Unclosed CSV field, last row omitted"] : []]
 }
 
 // Only called after local scope and permissions have been checked. Both tools consume this same snapshot.
@@ -112,25 +144,32 @@ export const extract = Effect.fn("Documents.extract")(
   function* (proc: AppProcess.Interface, files: Environment.Files, absolute: AbsolutePath, resource: string) {
     const ext = path.extname(absolute).toLowerCase()
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
-    const limit = ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES
     const info = yield* files.stat(absolute)
-    if (info.size > limit) return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
-    const { bytes } = yield* files.read(absolute, { offset: 0, length: limit + 1 })
-    if (bytes.length !== info.size) return yield* new ToolFailure({ message: "Incomplete read." })
-    if (ext === ".pdf" && (yield* Effect.try(() => Pdf.needsPassword(bytes))))
-      return yield* new ToolFailure({ message: "Password protected PDF." })
-    const [rows, warnings] =
-      ext === ".pdf"
-        ? yield* Effect.tryPromise((signal) => pdf(bytes, signal))
-        : ext === ".csv"
-          ? yield* Effect.try(() => csv(bytes))
-          : yield* office(proc, ext, bytes)
-    if (!rows.length) return yield* new ToolFailure({ message: "No readable text." })
-    const lines = rows.map(([label, value]) => [label.replace(/[\r\n]/g, " "), value.replace(/[\r\n]+/g, " ")] as const)
+    const { rows, warnings, media } = yield* Effect.gen(function* () {
+      if (ext === ".pdf") {
+        if (info.size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
+          return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
+        const input = yield* ReadToolFileSystem.read(files, absolute, resource)
+        if (input.type !== "media" || input.mime !== "application/pdf" || input.bytes.length !== info.size)
+          return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
+        if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
+          return yield* new ToolFailure({ message: "Password protected PDF." })
+        return yield* Effect.tryPromise((signal) => pdf(input, signal))
+      }
+      if (info.size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+      const { bytes } = yield* files.read(absolute, { offset: 0, length: info.size + 1 })
+      if (bytes.length !== info.size) return yield* new ToolFailure({ message: "Incomplete read." })
+      const [rows, warnings] = yield* office(proc, ext, bytes)
+      return { rows, warnings, media: undefined }
+    })
+    if (!rows.length && !media) return yield* new ToolFailure({ message: "No readable text." })
+    const lines = rows.map(
+      ([label, value]) => [label.replace(/[\r\n\0]+/g, " "), value.replace(/[\r\n\0]+/g, " ")] as const,
+    )
     const notice = warnings.length
       ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
       : undefined
-    return { lines, notice }
+    return { lines, notice, media }
   },
   (effect, _proc, _files, _absolute, resource) =>
     effect.pipe(
@@ -151,10 +190,11 @@ export const read = Effect.fn("Documents.read")(function* (
   page: ReadToolFileSystem.PageInput,
 ) {
   const doc = yield* extract(proc, files, absolute, resource)
+  if (!doc.lines.length && doc.media) return { output: doc.media, notice: doc.notice }
   const text = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
   const memory = Environment.makeFiles(Environment.makeMemoryDriver())
   const file = AbsolutePath.make("/document")
   yield* memory.write(file, new TextEncoder().encode(text))
   const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
-  return { output, notice: doc.notice }
+  return { output, notice: doc.notice, attachment: doc.media }
 })

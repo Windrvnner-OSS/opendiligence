@@ -700,7 +700,21 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             let live_reg = !dangling && info.as_ref().is_some_and(|i| process::is_alive(i.pid));
             if pool.should_recruit(live_reg) {
                 spawns = spawns.saturating_add(1);
-                let child_env = pty_handoff::environment(opts.file, opts.env);
+                let mut child_env = pty_handoff::environment(opts.file, opts.env);
+                // Only Rune can choose the extractor. Never accept a saved or shell override.
+                child_env.retain(|k, _| !k.eq_ignore_ascii_case("OPENDILIGENCE_OFFICE_ENGINE")
+                    && !k.eq_ignore_ascii_case("OPENDILIGENCE_OFFICE_RESOLVER"));
+                #[cfg(feature = "office")]
+                if let Some(engine) = crate::office::engine::installed()
+                    && let Some(bin) = engine.bin.to_str()
+                {
+                    child_env.insert("OPENDILIGENCE_OFFICE_ENGINE".into(), bin.into());
+                } else if let Ok(exe) = std::env::current_exe()
+                    && let Some(bin) = exe.to_str()
+                {
+                    // On a fresh profile let the first Office request use the preview installer.
+                    child_env.insert("OPENDILIGENCE_OFFICE_RESOLVER".into(), bin.into());
+                }
                 let contender = Contender::spawn(opts.command, &child_env)?;
                 if spawns == 1 {
                     eprintln!("opencode-rune: starting local OpenCode background service (pid {})", contender.pid);
