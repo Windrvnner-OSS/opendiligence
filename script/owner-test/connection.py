@@ -245,6 +245,37 @@ def wait_for(action, message, process):
     raise ValueError(message)
 
 
+def mac_install(cli, env, root):
+    # Diagnose only this test's blocked child. Neither a process sample nor
+    # subprocess output belongs in a published log or artifact.
+    child = subprocess.Popen([cli, "--install"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        stdout, _ = child.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        trace = root / "install.sample"
+        stage = "unresolved"
+        try:
+            subprocess.run(["/usr/bin/sample", str(child.pid), "1", "-file", str(trace)],
+                           capture_output=True, timeout=10)
+            if trace.is_file():
+                stack = trace.read_text(errors="replace")
+                for symbol in ("SecItemAdd", "SecItemUpdate", "SecItemCopyMatching", "SecKeychainAddGenericPassword",
+                               "SecKeychainFindGenericPassword", "SecKeychainItemCopyContent"):
+                    if symbol in stack:
+                        stage = symbol
+                        break
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            child.kill()
+            child.wait()
+            trace.unlink(missing_ok=True)
+        marker = (root / ".opendiligence" / "installation.json").is_file()
+        raise ValueError(f"Mac install timed out, marker={marker}, operation={stage}") from None
+    require(child.returncode == 0, "Installed backend --install failed")
+    return stdout.decode().strip()
+
+
 def check_connection(cli, root, server, token, requests, cert, project, notes):
     env = dict(os.environ, HOME=str(root), USERPROFILE=str(root))
     # Only the installed service child receives the ephemeral CA. The OS,
@@ -252,6 +283,8 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
     service_env = {**env, "NODE_EXTRA_CA_CERTS": str(cert)}
 
     def backend(flag):
+        if flag == "--install" and sys.platform == "darwin" and env.get("OD_TEST_RUNNER") == "github-hosted":
+            return mac_install(cli, env, root)
         result = subprocess.run([cli, flag], env=env, capture_output=True, timeout=15)
         require(result.returncode == 0, f"Installed backend {flag} failed")
         return result.stdout.decode().strip()

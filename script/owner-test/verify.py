@@ -77,6 +77,15 @@ def probe_failure(stderr):
         "clean disposable installation receipts": "cleanup",
         "timed out": "timeout",
         "Permission denied": "OS permissions",
+        "marker=True": "installation marker created",
+        "marker=False": "no installation marker",
+        "operation=SecItemCopyMatching": "Keychain read",
+        "operation=SecItemAdd": "Keychain write",
+        "operation=SecItemUpdate": "Keychain update",
+        "operation=SecKeychainAddGenericPassword": "Keychain add",
+        "operation=SecKeychainFindGenericPassword": "Keychain lookup",
+        "operation=SecKeychainItemCopyContent": "Keychain content",
+        "operation=unresolved": "unresolved",
         "Failed to remove service smoke-test directory": "directory cleanup",
     }
     stages = [label for marker, label in labels.items() if marker in text]
@@ -112,7 +121,7 @@ def runner_keychain(directory):
     # Hosted Macs can prompt to unlock the login keychain during the first
     # receipt write. Exercise the real OS store in a fresh, unlocked keychain
     # on the disposable runner only. Do not change signing or trust policy.
-    if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+    if sys.platform != "darwin" or os.environ.get("OD_TEST_RUNNER") != "github-hosted":
         yield
         return
 
@@ -132,6 +141,8 @@ def runner_keychain(directory):
         security("list-keychains", "-d", "user", "-s", path)
         security("default-keychain", "-d", "user", "-s", path)
         security("unlock-keychain", "-p", password, path)
+        selected = shlex.split(security("default-keychain", "-d", "user"))
+        require(len(selected) == 1 and Path(selected[0]).samefile(path), "Disposable Keychain was not selected")
         yield
 
 
@@ -531,6 +542,22 @@ def main():
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
+            if sys.platform == "darwin":
+                if os.environ.get("OD_TEST_RUNNER") == "github-hosted":
+                    status["checks"].append("Disposable runner Keychain selected and unlocked")
+                    # Compare Bun with the packaged program using only an ephemeral test value.
+                    control = """const key = {service:"opendiligence.fixture", name:crypto.randomUUID()};
+                        await Bun.secrets.set({...key, value:"fixture"});
+                        const ok = await Bun.secrets.get(key) === "fixture";
+                        await Bun.secrets.delete(key);
+                        if (!ok) process.exit(1);"""
+                    try:
+                        status["keychain_control"] = invoke("Bun Keychain control", "bun", "-e", control,
+                                                            timeout=15).returncode == 0
+                    except ValueError:
+                        status["keychain_control"] = False
+                check = invoke("backend integrity check", "/usr/bin/codesign", "--verify", cli)
+                status["backend_code_integrity"] = check.returncode == 0
             if sys.platform == "win32":
                 refused = invoke("detached argument check", desktop, "--spawn-detached", cli, "--version", data=b"G")
                 require(refused.returncode == 1 and refused.stdout.strip() == b"ERR 0 unverified service",

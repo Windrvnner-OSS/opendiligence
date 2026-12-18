@@ -133,7 +133,7 @@ jobs:
           [[ "$workflow" == .github/workflows/owner-test.yml ]]
           git merge-base --is-ancestor "$sha" HEAD
           git diff --exit-code --quiet "$sha" HEAD -- . ':(exclude).github/workflows/owner-test.yml' \
-            ':(exclude)script/owner-test/verify.py' ':(exclude)script/owner-test/macos-window.m' \
+            ':(exclude)script/owner-test/connection.py' ':(exclude)script/owner-test/verify.py' ':(exclude)script/owner-test/macos-window.m' \
             ':(exclude)packages/cli/script/service-smoke.ts'
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "run=$prior" >> "$GITHUB_OUTPUT"
@@ -146,6 +146,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - name: Install and verify the exact downloaded package
         env:
+          OD_TEST_RUNNER: ${{ runner.environment }}
           OD_BUILD_SHA: ${{ steps.prior.outputs.sha || github.sha }}
           OD_OUTPUT: ${{ runner.temp }}/packages
           OD_TARGET: ${{ matrix.target }}
