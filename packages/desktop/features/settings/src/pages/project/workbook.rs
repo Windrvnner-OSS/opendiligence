@@ -183,7 +183,8 @@ fn retry(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let Draft::Failed { file, .. } = &s.settings_pages().project.workbook else {
         return;
     };
-    choose(s, file.clone(), false, tx);
+    let file = file.clone();
+    choose(s, file, false, tx);
 }
 
 fn select_sheet(s: &mut dyn SettingsHost, name: &str, _tx: &mut Tx) {

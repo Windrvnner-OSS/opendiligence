@@ -35,6 +35,31 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def verify_backend(backend, candidate):
+    expected = {
+        "--version": f"OpenDiligence {VERSION} {sys.platform}-{ARCH}",
+        "--office-sha256": os.environ["OPENDILIGENCE_OFFICE_SHA256"],
+    }
+    if candidate == "X":
+        expected["--workbook-sha256"] = os.environ["OPENDILIGENCE_WORKBOOK_SHA256"]
+    failures = []
+    for option, value in expected.items():
+        probe = subprocess.run([backend, option], capture_output=True, timeout=30)
+        actual = probe.stdout.strip()
+        if probe.returncode or actual != value.encode():
+            # Report the distinction between skipped entry, absent pin and wrong digest
+            # without logging untrusted child output.
+            kind = "empty" if not probe.stdout else "blank" if not actual else "unexpected"
+            failures.append(f"{option} exit={probe.returncode} {kind} output ({len(probe.stdout)} bytes)")
+        else:
+            print(f"Verified backend {option} {value}", flush=True)
+    forbidden = subprocess.run([backend, "run"], capture_output=True, timeout=30)
+    if forbidden.returncode != 1 or forbidden.stdout:
+        failures.append(f"unsupported command exit={forbidden.returncode}, stdout={len(forbidden.stdout)} bytes")
+    if failures:
+        raise ValueError("Backend identity checks failed: " + ", ".join(failures))
+
+
 def verify_host(sha):
     target = f"{OS}-{ARCH}"
     machines = {"arm64": ("arm64", "aarch64"), "x64": ("amd64", "x86_64")}
@@ -118,8 +143,7 @@ def build(work, dest, candidate):
     run("bun", "run", "build", "--single", "--skip-install", "--skip-web-ui", cwd=cli)
     target = "darwin" if MAC else OS
     backend = cli / f"dist/cli-{target}-{ARCH}/bin" / ("opencode" + EXT)
-    if candidate == "X" and output(backend, "--workbook-sha256") != os.environ["OPENDILIGENCE_WORKBOOK_SHA256"]:
-        raise ValueError("Missing or stale workbook pin")
+    verify_backend(backend, candidate)
     os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
     renderer("browser", work, engines)
     fonts(engines)

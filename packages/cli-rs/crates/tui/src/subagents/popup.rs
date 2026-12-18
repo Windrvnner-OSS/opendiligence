@@ -659,6 +659,11 @@ impl Popup {
             state.offset = 0;
         }
         self.rebuild(&tui);
+        if show == Show::All {
+            // The TypeScript activity toggle puts the highlight back on the first row.
+            let mut state = self.state.borrow_mut();
+            state.selected = state.rows.first().and_then(|row| row.key.clone());
+        }
         self.draw();
     }
 

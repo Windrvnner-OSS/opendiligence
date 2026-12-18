@@ -182,6 +182,10 @@ function transfer(working: Log, returned: Log, sent: Log | undefined, from: numb
     throw new Error(
       `${location} is unmatched or has a duplicate. Confirm one matching request and reference in each copy.`,
     )
+  if (!working.cover.length && !normalize(returned.get("reference", from)))
+    throw new Error(
+      `${location} has no cover details or matching document reference. Confirm the deal from the workbook covers or provide a return with the request reference.`,
+    )
   if (sent && !same(sent, previous, working, to)) {
     const ref = working.get("reference", to)
     if (
@@ -225,8 +229,7 @@ export function prepare(
   if (!w.sheet.editable) throw new Error("Protected or unavailable worksheet.")
   if (
     [returned, sent].some(
-      (log) =>
-        log && (!w.cover.length || log.cover.length !== w.cover.length || log.cover.some((v, i) => v !== w.cover[i])),
+      (log) => log && (log.cover.length !== w.cover.length || log.cover.some((v, i) => v !== w.cover[i])),
     )
   )
     throw new Error(

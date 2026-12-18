@@ -167,6 +167,25 @@ it.live("one writable log per project survives access additions and replaces the
   }),
 )
 
+it.live("live access expansion only preserves revisions for add-only changes when enabled", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const folder = yield* tmpdirScoped()
+    const project = yield* projects.resolve(AbsolutePath.make(folder.path))
+    const select = (files: string[], liveAccessExpansion: boolean) =>
+      projects.update({ projectID: project.id, selection: { files, folders: [] } }, { liveAccessExpansion })
+    const initial = yield* select(["First.xlsx"], false)
+    const rotated = yield* select(["First.xlsx", "Second.xlsx"], false)
+    expect(rotated.selection?.revision).not.toBe(initial.selection?.revision)
+    const preserved = yield* select(["First.xlsx", "Second.xlsx", "Third.xlsx"], true)
+    expect(preserved.selection?.revision).toBe(rotated.selection?.revision)
+    const revoked = yield* select(["First.xlsx", "Third.xlsx", "Fourth.xlsx"], true)
+    expect(revoked.selection?.revision).not.toBe(preserved.selection?.revision)
+    const noChange = yield* select(["Fourth.xlsx", "Third.xlsx", "First.xlsx"], false)
+    expect(noChange.selection?.revision).toBe(revoked.selection?.revision)
+  }),
+)
+
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
 test.each(["document_readers", "-document_readers"])(
   "Rune sidecar enforces project access with %s",
@@ -185,7 +204,12 @@ test.each(["document_readers", "-document_readers"])(
         "./test/diligence/sidecar.ts",
       ],
       {
-        env: { ...process.env, OPENCODE_CLIENT: undefined, OPENCODE_FLAGS: flags, OPENDILIGENCE_INSTALLATION: file },
+        env: {
+          ...process.env,
+          OPENCODE_CLIENT: undefined,
+          OPENCODE_FLAGS: `${flags},live_access_expansion`,
+          OPENDILIGENCE_INSTALLATION: file,
+        },
         stderr: "pipe",
       },
     )

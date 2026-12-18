@@ -47,6 +47,7 @@ export const update = Effect.fn("Scope.update")(function* (
   kv: KV.Interface,
   project: Project.Info,
   input: Project.UpdateInput["selection"],
+  liveAccessExpansion: boolean,
 ) {
   const key = selectionKey(project.id, project.canonical)
   const saved = selected(project, yield* kv.get(key))
@@ -63,17 +64,17 @@ export const update = Effect.fn("Scope.update")(function* (
         : { ...log, revision: crypto.randomUUID() }
       : undefined
   if (same && qa === old?.qa) return { project: saved }
-  // Reads resolve the latest selection. Retire the binding only when a grant disappears,
-  // even if the same edit also adds access. The initial empty selection is bound to key.
+  // A log-only change retires its recovery record but does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
-  const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
+  const retire = removed || (!same && !liveAccessExpansion)
+  const revision = retire ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
   const next = { ...project, selection: value }
   // Revocation or rebinding invalidates Restore immediately. The caller
   // removes the retired private copy only after the transaction commits.
-  if (removed || old?.qa?.revision !== qa?.revision) {
+  if (retire || old?.qa?.revision !== qa?.revision) {
     const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
     const previous = yield* kv.get(backupKey)
     if (previous !== undefined) yield* kv.remove(backupKey)

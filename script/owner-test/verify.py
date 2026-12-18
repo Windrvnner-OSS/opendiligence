@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from xml.sax.saxutils import escape
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -22,10 +24,10 @@ TARGETS = {
 }
 UNVERIFIED = [
     "Setup acceptance, workspace window, controlled connection and manual model",
-    "Workbook citation, Office and PDF rendering, browser navigation, source add/revoke, Stop and Resume in the UI",
+    "In-chat workbook citation, interactive Office and PDF viewing, browser navigation, source add/revoke, Stop and Resume",
     "Downloaded-file quarantine behavior, browser publisher checks and production signature policy",
     "Installer repair, update and uninstall",
-    "X workbook editing and Excel reopen",
+    "X workbook proposal and apply through the desktop and service, and reopen in Microsoft Excel",
 ]
 
 
@@ -34,17 +36,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def run(purpose, *command, cwd=None, timeout=60):
+def invoke(purpose, *command, cwd=None, timeout=60, data=None):
     # The backend smoke can include registration details in captured output on
     # failure. Keep child output out of the public runner log and status file.
     try:
         result = subprocess.run(
-            command, cwd=cwd, capture_output=True, timeout=timeout, check=False
+            command, cwd=cwd, input=data, capture_output=True, timeout=timeout, check=False
         )
     except subprocess.TimeoutExpired:
         raise ValueError(f"{purpose} timed out after {timeout} seconds") from None
     except OSError as error:
         raise ValueError(f"{purpose} could not start (OS error {error.errno})") from None
+    return result
+
+
+def run(purpose, *command, cwd=None, timeout=60, data=None):
+    result = invoke(purpose, *command, cwd=cwd, timeout=timeout, data=data)
     require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
     return result.stdout.decode("utf-8", errors="replace").strip()
 
@@ -166,7 +173,98 @@ def verify_binaries(desktop, resources, metadata):
                 "Installed workbook helper does not match the service's SHA-256 pin")
     else:
         require(not workbook.exists() and not workbook.is_symlink(), "F contains the X workbook helper")
-    return cli
+    return cli, office, workbook
+
+
+
+SHEET = "Q&A"
+QUESTION = "Is the blue widget included?"
+ANSWER = "Blue widget available"
+CORRECTION = "Blue widget included"
+EXPECTED_CELLS = {
+    "Q&A!A1": "Number", "Q&A!B1": "Question", "Q&A!C1": "Answer", "Q&A!D1": "Next number",
+    "Q&A!A2": "1", "Q&A!B2": QUESTION, "Q&A!C2": ANSWER,
+    "Q&A!D2": "2 [formula =A2+1; verify result]",
+}
+
+
+def create_workbook(path):
+    # A minimal Open XML workbook with inline strings, a number, and a formula.
+    # Keep worksheet markup in the helper's normal serialization form so this
+    # test exercises a cell edit without requesting unrelated metadata changes.
+    package = "http://schemas.openxmlformats.org/package/2006"
+    document = "http://schemas.openxmlformats.org/officeDocument/2006"
+    spreadsheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    content = "application/vnd.openxmlformats-officedocument"
+    rows = []
+    for number, values in enumerate((
+        ("Number", "Question", "Answer", "Next number"),
+        (None, QUESTION, ANSWER),
+    ), 1):
+        cells = [
+            f'<c r="{column}{number}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
+            for column, value in zip("ABCD", values) if value is not None
+        ]
+        if number == 2:
+            cells = ['<c r="A2"><v>1</v></c>', *cells, '<c r="D2"><f>A2+1</f><v>2</v></c>']
+        rows.append(f'<row r="{number}">{"".join(cells)}</row>')
+    parts = {
+        "[Content_Types].xml": (
+            f'<Types xmlns="{package}/content-types">'
+            f'<Default Extension="rels" ContentType="{content}.package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/xl/workbook.xml" ContentType="{content}.spreadsheetml.sheet.main+xml"/>'
+            f'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{content}.spreadsheetml.worksheet+xml"/>'
+            '</Types>'
+        ),
+        "_rels/.rels": (
+            f'<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" '
+            f'Type="{document}/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+        ),
+        "xl/workbook.xml": (
+            f'<workbook xmlns="{spreadsheet}" xmlns:r="{document}/relationships">'
+            f'<sheets><sheet name="{escape(SHEET)}" sheetId="1" r:id="rId1"/></sheets></workbook>'
+        ),
+        "xl/_rels/workbook.xml.rels": (
+            f'<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" '
+            f'Type="{document}/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+        ),
+        "xl/worksheets/sheet1.xml": (
+            f'<worksheet xmlns="{spreadsheet}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
+        ),
+    }
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        for name, xml in parts.items():
+            archive.writestr(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + xml)
+    return path.read_bytes()
+
+
+def extract_cells(office, data):
+    rows, warnings = json.loads(run("Office workbook extraction", office, "--extract", ".xlsx", "46000", data=data))
+    cells = dict(rows)
+    require(set(warnings) <= {"Cached formula results are unverified"} and len(cells) == len(rows),
+            "Workbook extraction was incomplete or ambiguous")
+    return cells
+
+
+def workbook_request(cell, before, value, data):
+    return json.dumps({
+        "sheet": SHEET, "header": 1, "append": 0,
+        "changes": [{"cell": cell, "before": before, "value": value}],
+    }).encode("utf-8") + b"\n" + data
+
+
+def verify_workbook_edit(workbook, office, sample, original):
+    edited = invoke("X workbook correction", workbook, data=workbook_request("C2", ANSWER, CORRECTION, original))
+    require(edited.returncode == 0 and edited.stdout != original and edited.stdout.startswith(b"PK"),
+            f"X workbook correction did not produce edited XLSX bytes (exit {edited.returncode})")
+    # A separate read-only Office process checks the edit and every other cited cell.
+    require(extract_cells(office, edited.stdout) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
+            "Reopened workbook did not retain the correction and surrounding cells")
+    refused = invoke("X workbook formula refusal", workbook, data=workbook_request("D2", 2, 7, edited.stdout))
+    require(refused.returncode != 0 and not refused.stdout and b"Changed or formula target" in refused.stderr,
+            "X workbook helper did not explicitly refuse replacing a formula")
+    require(sample.read_bytes() == original, "X workbook correction changed the source bytes")
 
 
 SETUP_TITLE = "Set up OpenDiligence"
@@ -356,12 +454,24 @@ def main():
         with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
             desktop, resources, installed = install(package, sys.platform, Path(directory).resolve())
             status["checks"].append(installed)
-            cli = verify_binaries(desktop, resources, metadata)
+            cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
             handshake = run("installed desktop Office handshake", desktop, "--office-check")
             require(handshake.startswith("office: installed sidecar verified"),
                     "Desktop did not report a completed Office handshake")
             status["checks"].append("Installed desktop completed Office handshake")
+            sample = Path(directory).resolve() / "synthetic-qa.xlsx"
+            original = create_workbook(sample)
+            preview = run("installed desktop workbook open", desktop, "--office-check", sample, timeout=150)
+            require(re.search(r" opened: \d+ pages, 1 sheets? ", preview),
+                    "Installed desktop did not report opening the synthetic workbook")
+            cells = extract_cells(office, original)
+            require(cells == EXPECTED_CELLS, "Office did not extract the expected cited workbook cells")
+            require(sample.read_bytes() == original, "Opening the workbook changed the source bytes")
+            status["checks"].append("Installed desktop opened synthetic XLSX and Office extracted cited cells")
+            if metadata["candidate"] == "X":
+                verify_workbook_edit(workbook, office, sample, original)
+                status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
             status["checks"].append(verify_launch(desktop, cli, sys.platform))
             status["checks"].append("First-run launch left the OS installation receipt fresh")
             run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",

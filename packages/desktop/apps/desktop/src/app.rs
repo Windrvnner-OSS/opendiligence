@@ -648,19 +648,6 @@ impl App {
 
     pub fn project(&self, id: &str) -> Option<&Project> { self.projects.iter().find(|p| p.id == id) }
 
-    /// Whether `id`'s inbox has steered prompts or a pending compaction waiting to run.
-    /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
-    /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
-    /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool {
-        if crate::dirs::installed() && self.session_untracked(id).is_some_and(|info| {
-            info.outcome == opencode_kit::model::SessionOutcome::Interrupted
-        }) {
-            return false;
-        }
-        self.inboxes.get(id).is_some_and(inbox_active)
-    }
-
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
     fn last_settled_for(&self, id: &str) -> Option<&Message> {

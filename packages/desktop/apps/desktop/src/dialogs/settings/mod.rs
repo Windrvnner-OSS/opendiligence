@@ -148,6 +148,10 @@ impl SettingsHost for App {
         crate::start_location::server_directory(self)
     }
 
+    fn live_access_expansion(&self) -> Option<bool> {
+        crate::session::meta::flags::server_flag_state(self, &self.active_server_key(), "live_access_expansion")
+    }
+
     fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
         crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
     }

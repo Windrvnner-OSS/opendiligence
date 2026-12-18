@@ -3189,6 +3189,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          live_access_expansion?: boolean
           document_readers?: boolean
           todo?: boolean
           media_blob?: boolean

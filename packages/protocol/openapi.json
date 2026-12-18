@@ -22378,6 +22378,9 @@
               "all_flags": {
                 "type": "boolean"
               },
+              "live_access_expansion": {
+                "type": "boolean"
+              },
               "document_readers": {
                 "type": "boolean"
               },

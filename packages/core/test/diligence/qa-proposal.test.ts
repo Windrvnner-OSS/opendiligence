@@ -110,10 +110,25 @@ test("clarify duplicate wording introduced by a correction or a mixed batch", ()
   ).toMatchObject([{ cell: "C3", value: "Done." }])
 })
 
-test("holds a return without deal evidence even when request and reference match", () => {
-  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: "Enquiries" } }])
-  const returned = Workbook.log([replies])
-  expect(() => Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow("row 2")
+test("coverless returns require a unique matching question and document reference", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: "Enquiries", E3: "Budget.pdf § 2" } }])
+  const matching = { ...replies.cells, C2: "Budget.pdf § 2" }
+  const propose = (cells: Record<string, string | number>, to = 3) =>
+    Workbook.prepare({ working, returned: Workbook.log([{ ...replies, cells }]) }, { transfers: [{ from: 2, to }] })
+  expect(propose(matching).changes.map((change) => change.cell)).toEqual(["C3", "F3"])
+  expect(() => propose({ ...matching, C2: "Another.pdf § 2" })).toThrow("unmatched")
+  expect(() => propose({ ...matching, A3: matching.A2, C3: matching.C2 })).toThrow("duplicate")
+
+  const withoutReference = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: "Enquiries", E3: "" } }])
+  const returned = Workbook.log([{ ...replies, cells: { ...matching, C2: "" } }])
+  expect(() => Workbook.prepare({ working: withoutReference, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow(
+    "no cover details or matching document reference",
+  )
+
+  const identified = Workbook.log([sheet])
+  expect(() => Workbook.prepare({ working: identified, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow(
+    "deal or target",
+  )
 })
 
 test("append reports the actual blocking row and supports an explicitly confirmed interior gap", () => {

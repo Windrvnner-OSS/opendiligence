@@ -10,6 +10,7 @@ import { Flock } from "@opencode/util/flock"
 import { Installation } from "@opencode/server/installation"
 import { OPENCODE_VERSION } from "./version"
 
+declare const OPENDILIGENCE_BACKEND: boolean
 declare const OPENDILIGENCE_OFFICE_SHA256: string
 declare const OPENDILIGENCE_WORKBOOK_SHA256: string
 const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENCE_OFFICE_SHA256 : ""
@@ -47,7 +48,7 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     XDG_STATE_HOME: profile,
     XDG_CONFIG_HOME: path.join(profile, "config"),
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "document_readers",
+    OPENCODE_FLAGS: "document_readers,live_access_expansion",
   })
 }
 
@@ -173,7 +174,8 @@ async function main(args: string[]) {
   NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 }
 
-if (import.meta.main)
+// The native build has a single backend entry, even when Bun loads it through a split chunk.
+if (import.meta.main || (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND))
   await main(process.argv.slice(2)).catch(() => {
     console.error("OpenDiligence cannot start. Check the installation and unlock the system credential store.")
     process.exitCode = 1

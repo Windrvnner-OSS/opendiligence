@@ -12,7 +12,7 @@
 //! `permission.*` and `form.*` events keep them current (`session::events`).
 
 use opencode_kit::client::Request;
-use opencode_kit::model::{Pending, SessionInfo};
+use opencode_kit::model::{Pending, SessionInfo, SessionOutcome};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -165,6 +165,17 @@ impl App {
             busy,
             unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
         }
+    }
+
+    /// Steered prompts and compaction count as busy until an installed review is interrupted.
+    /// Parked queued prompts remain visible in the queue tray.
+    pub(crate) fn inbox_busy(&self, id: &str) -> bool {
+        if crate::dirs::installed()
+            && self.session_untracked(id).is_some_and(|info| info.outcome == SessionOutcome::Interrupted)
+        {
+            return false;
+        }
+        self.inboxes.get(id).is_some_and(crate::stop::resuming)
     }
 
     /// Whether `id` itself runs, has a prompt or compaction waiting in its inbox, or holds a live

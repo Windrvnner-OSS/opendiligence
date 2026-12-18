@@ -46,6 +46,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// State of the `env_secrets` server flag for `server`: `None` while loading, `Some(true)`
     /// when enabled, `Some(false)` when disabled/unsupported (`opencode#68325`).
+    fn live_access_expansion(&self) -> Option<bool> {
+        None
+    }
+
     fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
         None
     }

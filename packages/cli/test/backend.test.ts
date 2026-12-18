@@ -30,7 +30,7 @@ test("backend keeps the OS session and isolates application state from inherited
   expect(env).toEqual({
     HOME: home,
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "document_readers",
+    OPENCODE_FLAGS: "document_readers,live_access_expansion",
     XDG_CONFIG_HOME: path.join(profile, "config"),
     XDG_DATA_HOME: path.join(profile, "data"),
     XDG_CACHE_HOME: path.join(profile, "cache"),
@@ -54,6 +54,31 @@ test("only the matching bundled Office engine is trusted before a preview", asyn
   expect(await officeEngine(service, Hash.sha256("engine"))).toBe(await realpath(engine))
   await Bun.write(engine, "other")
   expect(await officeEngine(service, Hash.sha256("engine"))).toBeUndefined()
+})
+
+test("the packaged backend reports its pin even when loaded through a bundle entry chunk", async () => {
+  await using dir = await tmpdir()
+  const pin = Hash.sha256("engine")
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--define",
+      "OPENDILIGENCE_BACKEND:true",
+      "--define",
+      `OPENDILIGENCE_OFFICE_SHA256:${JSON.stringify(pin)}`,
+      "-e",
+      'process.argv = [process.execPath, "opencode", "--office-sha256"]; await import("./src/backend.ts")',
+    ],
+    {
+      cwd: path.resolve(import.meta.dir, ".."),
+      env: isolatedEnv(dir.path),
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  expect(await child.exited).toBe(0)
+  expect((await new Response(child.stdout).text()).trim()).toBe(pin)
+  expect(await Bun.file(path.join(dir.path, ".opendiligence", "installation.json")).exists()).toBe(false)
 })
 
 test.each([
