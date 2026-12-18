@@ -6,11 +6,12 @@ import { Integration } from "../integration.js"
 import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import { Installation } from "./installation.js"
+import { toolNames } from "./scope.js"
 
 // Keep only local function definitions in every wire format, including
 // definitions recovered from history. Hosted search and remote MCP run at
 // the provider, outside the local tool permission loop.
-const name = Schema.Literals(["read", "glob", "grep", "question", "subagent"])
+const name = Schema.Literals(toolNames)
 const tool = Schema.Union([
   Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
   Schema.Struct({ type: Schema.Literal("function"), name }),

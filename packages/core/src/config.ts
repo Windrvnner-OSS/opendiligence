@@ -686,8 +686,7 @@ function applyAgentModelPatch(text: string, id: string, model: string | null) {
           : withoutModel
       return pruneEmptyObjectPath(withoutVariant, [root, id])
     }, text)
-    if (id === "title" && typeof parsed.small_model === "string")
-      return editConfigJson(cleared, ["agents", "title"], {})
+    if (id === "title" && typeof parsed.small_model === "string") return editConfigJson(cleared, ["agents", "title"], {})
     return cleared
   }
 

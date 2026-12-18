@@ -232,7 +232,7 @@ function dispatch(
       if (
         !installation ||
         !url ||
-        request.headers.origin ||
+        request.headers.origin !== undefined ||
         !localRoute(request.method, url.pathname, installation.state === "locked")
       )
         return HttpServerResponse.empty({ status: 403 })
@@ -278,6 +278,10 @@ export function localRoute(method: string, path: string, locked: boolean) {
   )
     return true
   if (!locked) return false
+  // Rune waits for the active turn before a rewind or Stop take-back.
+  if (method === "POST" && /^\/api\/experimental\/session\/[\w-]+\/wait$/.test(path)) return true
+  if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
+  if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
   if (
     method === "POST" &&
     /^\/api\/experimental\/integration\/(openai|anthropic|cohere-north|opencode)\/model(\/remove)?$/.test(path)

@@ -14,6 +14,8 @@ import { which } from "../util/which.js"
 import bundled from "./bundled.js"
 import { extraction, PLATFORM, VERSION } from "./release.js"
 
+declare const OPENDILIGENCE_BACKEND: boolean
+
 export namespace RipgrepBinary {
   interface Interface {
     readonly filepath: Effect.Effect<string, Error>
@@ -115,9 +117,13 @@ export namespace RipgrepBinary {
 
       const filepath = yield* Effect.cached(
         Effect.gen(function* () {
-          if (bundled) return yield* installBundled(bundled)
+          if (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND) {
+            if (!bundled) throw new Error("Missing bundled ripgrep")
+            return yield* installBundled(bundled)
+          }
           const found = yield* existing
           if (found) return found
+          if (bundled) return yield* installBundled(bundled)
 
           // ripgrep's glibc build can't run on musl, so musl arm64 machines, found by their loader, take the musl one.
           const musl =

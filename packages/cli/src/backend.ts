@@ -25,6 +25,26 @@ const store = {
   },
 }
 
+export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
+  // Never import the shell's config, access tokens, tracing or service
+  // settings. Derive every OpenCode storage root from the verified profile.
+  for (const name of Object.keys(env)) {
+    if (
+      /^(OPENCODE_|OPENDILIGENCE_|OTEL_|SENTRY_|.*_API_KEY$|.*_PROXY$|NODE_EXTRA_CA_CERTS$|SSL_CERT_|BUN_CONFIG_|NODE_TLS_)/i.test(
+        name,
+      )
+    )
+      delete env[name]
+  }
+  Object.assign(env, {
+    XDG_DATA_HOME: path.join(profile, "data"),
+    XDG_CACHE_HOME: path.join(profile, "cache"),
+    XDG_STATE_HOME: profile,
+    XDG_CONFIG_HOME: path.join(profile, "config"),
+    OPENCODE_CLIENT: "desktop",
+  })
+}
+
 async function main(args: string[]) {
   const command = args.join(" ")
   const reinstall = args.length === 2 && args[0] === "--reinstall"
@@ -34,8 +54,10 @@ async function main(args: string[]) {
     !reinstall &&
     !(args.length === 2 && args[0] === "serve" && args[1] === "--service") &&
     !(args.length === 1 && ["--installation", "--install", "--registration"].includes(command))
-  )
-    throw new Error("Only the OpenDiligence local service is available.")
+  ) {
+    process.exitCode = 1
+    return console.error("Only the OpenDiligence local service is available.")
+  }
 
   // Only an explicit first install can create a marker. A lost receipt or
   // directory alone is damage, never evidence of a fresh installation.
@@ -83,24 +105,8 @@ async function main(args: string[]) {
     return console.log(hash)
   }
 
-  // Never import the shell's config, access tokens, tracing or service
-  // settings. Derive every OpenCode storage root from the verified profile.
-  for (const name of Object.keys(process.env)) {
-    if (
-      /^(OPENCODE_|OPENDILIGENCE_|OTEL_|SENTRY_|.*_API_KEY$|.*_PROXY$|NODE_EXTRA_CA_CERTS$|SSL_CERT_|BUN_CONFIG_|NODE_TLS_)/i.test(
-        name,
-      )
-    )
-      delete process.env[name]
-  }
   process.chdir(profile)
-  Object.assign(process.env, {
-    XDG_DATA_HOME: path.join(profile, "data"),
-    XDG_CACHE_HOME: path.join(profile, "cache"),
-    XDG_STATE_HOME: profile,
-    XDG_CONFIG_HOME: path.join(profile, "config"),
-    OPENCODE_CLIENT: "desktop",
-  })
+  configureEnvironment(process.env, profile)
   const { start } = await import("@opencode/server/process")
   const { ServiceRegistration } = await import("./services/service-registration")
   const { Effect } = await import("effect")
@@ -119,7 +125,6 @@ async function main(args: string[]) {
         password,
         database: { path: "opendiligence.db" },
         models: { fetch: false },
-        config: { project: false, claude: false },
         instructions: { claude: false },
         fs: { fff: false },
       },
@@ -140,7 +145,8 @@ async function main(args: string[]) {
   NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 }
 
-await main(process.argv.slice(2)).catch(() => {
-  console.error("OpenDiligence cannot start. Check the installation and unlock the system credential store.")
-  process.exitCode = 1
-})
+if (import.meta.main)
+  await main(process.argv.slice(2)).catch(() => {
+    console.error("OpenDiligence cannot start. Check the installation and unlock the system credential store.")
+    process.exitCode = 1
+  })

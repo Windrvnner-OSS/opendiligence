@@ -164,13 +164,17 @@ export async function searchTargets(scope: Scope, input: string, pattern?: strin
   })
 }
 
+export const toolNames = ["read", "glob", "grep", "question", "subagent"] as const
+
 export function tools(scope: Scope, reviewer: boolean) {
   const selected = scope.files.length + scope.folders.length > 0
-  return new Set([
-    ...(selected ? ["read", "glob", "grep"] : []),
-    ...(reviewer ? [] : ["question"]),
-    ...(selected && !reviewer ? ["subagent"] : []),
-  ])
+  return new Set<string>(
+    toolNames.filter((name) => {
+      if (name === "question") return !reviewer
+      if (name === "subagent") return selected && !reviewer
+      return selected
+    }),
+  )
 }
 
 // Built-ins capture the sidecar database at plugin activation, like FileAccess and Permission.
