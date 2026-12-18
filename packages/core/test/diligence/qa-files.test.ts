@@ -202,6 +202,22 @@ test("approval and restore refuse a workbook after its containing folder is repl
   expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toEqual([saved.backup])
 })
 
+test("backdating a replacement or changed bytes does not make the saved workbook eligible for restore", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, save } = workbook(temp.path)
+  const saved = save("approved")
+  fs.writeFileSync(dest, "modified")
+  fs.utimesSync(dest, 100, 100)
+  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
+  expect(fs.readFileSync(dest, "utf8")).toBe("modified")
+
+  fs.writeFileSync(dest + ".other", "approved")
+  fs.renameSync(dest + ".other", dest)
+  fs.utimesSync(dest, 100, 100)
+  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
+  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+})
+
 test("restore allows timestamp changes while approval still requires a fresh comparison", async () => {
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path)

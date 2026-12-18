@@ -284,7 +284,10 @@ function sameSavedFile(current: string, saved: string) {
   const [dev, ino, mtime, ctime, size, hash, birth] = saved.split("/")
   const actual = current.split("/")
   if (!birth) return [dev, ino, mtime, ctime, size, hash].join("/") === actual.slice(0, 6).join("/")
-  return dev === actual[0] && ino === actual[1] && size === actual[4] && hash === actual[5] && birth === actual[6]
+  if (dev !== actual[0] || ino !== actual[1] || size !== actual[4] || hash !== actual[5]) return false
+  // macOS may move the creation date back when mtime is set earlier.
+  // Keep the additional inode reuse check where birth time is stable.
+  return process.platform === "darwin" || birth === actual[6]
 }
 
 export function restore(
