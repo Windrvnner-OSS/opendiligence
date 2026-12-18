@@ -375,7 +375,16 @@ pub struct CheckpointResult {
 /// Masks the capture and compares it with the checkpoint's recorded cells. The recorded cells are masked again, so a
 /// rectangle edited into a recording covers both sides.
 pub fn compare_checkpoint(checkpoint: &Checkpoint, actual: Fixture) -> Result<CheckpointResult, String> {
-    let mut expected = Fixture::load(fixtures_dir().join(format!("{}.json", checkpoint.fixture)))?;
+    let expected = Fixture::load(fixtures_dir().join(format!("{}.json", checkpoint.fixture)))?;
+    compare_checkpoint_to(checkpoint, expected, actual)
+}
+
+/// Compares an explicitly composed reference using the recording's existing masks.
+pub fn compare_checkpoint_to(
+    checkpoint: &Checkpoint,
+    mut expected: Fixture,
+    actual: Fixture,
+) -> Result<CheckpointResult, String> {
     apply_masks(&mut expected, &checkpoint.masks)?;
     let mut actual = actual;
     apply_masks(&mut actual, &checkpoint.masks)?;
