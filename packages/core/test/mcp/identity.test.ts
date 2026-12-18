@@ -24,6 +24,7 @@ const integration = (registered: string[]) =>
           remove: () => {},
           identity: () => {},
           checkSetup: () => {},
+          checkGrant: () => {},
           method: { list: () => [], update: () => {}, remove: () => {} },
         })
         return { dispose: Effect.void }

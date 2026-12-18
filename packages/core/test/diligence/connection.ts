@@ -49,6 +49,24 @@ let restoring = false
 // North's model list in the manual ID scenario, and whether its next test reply is blank.
 let northList: "outage" | "listed" | "refused" = "outage"
 let blankReply = false
+// A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
+let keyList: "unbundled" | "outage" | "refused" | undefined = ["anthropic-manual", "anthropic-restart"].includes(scenario)
+  ? "outage"
+  : undefined
+const anthropicReply = (text: string) =>
+  new Response(
+    [
+      { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], usage: {} } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+      { type: "message_stop" },
+    ]
+      .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  )
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
@@ -134,7 +152,14 @@ const it = testEffect(
               id: req.headers.get("authorization") === "Bearer other-token" ? "other" : "original",
             })
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
-          if (req.url === list && scenario === "chatgpt")
+          if (req.url === list && keyList === "unbundled") return Response.json({ data: [{ id: "gpt-unbundled" }] })
+          if ((req.url === list || req.url === "https://api.anthropic.com/v1/models") && keyList === "refused")
+            return new Response(null, { status: 403 })
+          if (req.url === "https://api.anthropic.com/v1/models" && keyList === "outage")
+            return new Response(null, { status: 503 })
+          if (req.url.startsWith("https://api.anthropic.com/v1/messages") && scenario.startsWith("anthropic-"))
+            return anthropicReply(blankReply ? " " : "OK")
+          if (req.url === list && scenario.startsWith("chatgpt"))
             return Response.json({
               models: entitlement?.map((slug) => ({ slug, visibility: "list", supported_in_api: true })),
             })
@@ -800,6 +825,20 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent).toHaveLength(0)
       return
     }
+    if (scenario === "anthropic-restart" || scenario === "anthropic-denied") {
+      const saved = () => kv.scan({ prefix: "diligence.manual-models:" }).pipe(Effect.map((r) => r.entries))
+      if (scenario === "anthropic-restart") {
+        // A restart during the outage keeps both IDs without a new test.
+        const entered = yield* eventually(models.available(), (xs) => xs.length === 2)
+        expect(entered.every((m) => m.experimental?.manual)).toBe(true)
+        expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
+        return
+      }
+      // A complete list without the IDs drops them for good.
+      yield* eventually(models.available(), (xs) => xs.length > 0 && xs.every((m) => !m.experimental?.manual))
+      expect(yield* eventually(saved(), (xs) => xs.length === 0)).toEqual([])
+      return
+    }
     if (scenario !== "repair") {
       expect((yield* models.available()).length).toBe(0)
       expect(yield* resolver.resolve()).toBeUndefined()
@@ -821,7 +860,7 @@ it.live("sidecar connection: " + scenario, () =>
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
-    if (scenario === "chatgpt") {
+    if (scenario === "chatgpt" || scenario === "chatgpt-manual") {
       const methodID = Integration.MethodID.make("chatgpt-token-sharing")
       const clientID = "oaiapp_issued"
       const keys = yield* Effect.promise(() => generateKeyPair("RS256"))
@@ -851,6 +890,33 @@ it.live("sidecar connection: " + scenario, () =>
         },
         { preconnect: () => {} },
       )
+      if (scenario === "chatgpt-manual") {
+        const signIn = (model?: string) =>
+          Effect.gen(function* () {
+            const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID, model })
+            const params = new URL(attempt.url).searchParams
+            nonce = params.get("nonce")!
+            const callback = new URL(params.get("redirect_uri")!)
+            callback.searchParams.set("state", params.get("state")!)
+            callback.searchParams.set("code", "fixture")
+            callback.searchParams.set("client_id", clientID)
+            const target = { integrationID: openai, attemptID: attempt.attemptID }
+            yield* integrations.oauth.complete({ ...target, code: callback.href })
+            return yield* eventually(integrations.oauth.status(target), (value) => value.status !== "pending")
+          })
+        // The account grants only a model the catalog lacks. Its grants alone decide an entered ID: no test.
+        entitlement = ["gpt-unbundled"]
+        expect(yield* signIn()).toMatchObject({ status: "failed", message: expect.stringContaining("No usable chat") })
+        expect(yield* signIn("gpt-other")).toMatchObject({ status: "failed", message: expect.stringContaining("grant") })
+        expect(Installation.current()?.state).toBe("setup")
+        expect((yield* signIn(" gpt-unbundled ")).status).toBe("complete")
+        const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+        expect(entered).toMatchObject({ id: "gpt-unbundled", experimental: { manual: true } })
+        expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
+        yield* record(entered)
+        expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([url])
+        return
+      }
       for (const ids of [[], ["unsupported"], ["gpt-5.5"]]) {
         entitlement = ids
         const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID })
@@ -893,6 +959,70 @@ it.live("sidecar connection: " + scenario, () =>
       expect(params.get("client_id")).toBe("oaiapp_issued")
       expect(params.has("agent_name_hint")).toBe(false)
       expect(sent.every((r) => r.url === list || r.url === url)).toBe(true)
+      return
+    }
+    if (scenario === "key-manual") {
+      const enter = (id: string, model: string) =>
+        integrations.connection.key({ integrationID: Integration.ID.make(id), key: "fixture-key", model }).pipe(Effect.flip)
+      const posts = () => sent.filter((r) => r.method === "POST")
+      // OpenCode needs the catalog's routing and pricing, and consent for a free model.
+      entitlement = ["unknown-model", free]
+      expect((yield* enter("opencode", "unknown-model")).message).toContain("no known routing and pricing")
+      expect((yield* enter("opencode", free)).message).toContain("Allow OpenCode free models")
+      // A complete list without the ID, or a refused list, stands: no test message.
+      keyList = "unbundled"
+      expect((yield* connect("openai").pipe(Effect.flip)).message).toContain("No usable chat models")
+      expect((yield* enter("openai", "gpt-other")).message).toContain("does not list gpt-other")
+      keyList = "refused"
+      expect((yield* enter("openai", "gpt-unbundled")).message).toContain("HTTP 403")
+      expect(posts()).toHaveLength(0)
+      expect(Installation.current()?.state).toBe("setup")
+      // A listed ID the catalog lacks connects without a test, as a plain-text record on the provider's route.
+      keyList = "unbundled"
+      yield* integrations.connection.key({ integrationID: openai, key: "fixture-key", model: " gpt-unbundled " })
+      expect(posts()).toHaveLength(0)
+      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(entered).toMatchObject({
+        id: "gpt-unbundled",
+        experimental: { manual: true },
+        capabilities: { tools: false, input: ["text"] },
+      })
+      expect(yield* models.default()).toBeUndefined()
+      yield* record(entered)
+      expect(posts().map((r) => r.url)).toEqual([url])
+      return
+    }
+    if (scenario === "anthropic-manual") {
+      const anthropic = Integration.ID.make("anthropic")
+      const enter = (model?: string) => integrations.connection.key({ integrationID: anthropic, key: "fixture-key", model })
+      const posts = () => sent.filter((r) => r.method === "POST")
+      // While the list is out, only a labelled test decides, and a blank reply leaves setup open.
+      expect((yield* enter().pipe(Effect.result))._tag).toBe("Failure")
+      blankReply = true
+      expect((yield* enter("claude-entered").pipe(Effect.flip)).message).toContain("did not return a complete reply")
+      expect(Installation.current()?.state).toBe("setup")
+      blankReply = false
+      yield* enter("claude-entered")
+      expect(Installation.current()?.state).toBe("locked")
+      expect(posts()).toHaveLength(2)
+      const body = yield* Effect.promise(() => posts()[1].text())
+      expect(JSON.parse(body)).toMatchObject({ model: "claude-entered", max_tokens: 16, messages: [{ role: "user" }] })
+      expect(JSON.parse(body).messages).toHaveLength(1)
+      expect(body).toContain("Reply OK")
+      expect(body).not.toContain('"tools"')
+      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(entered).toMatchObject({ id: "claude-entered", experimental: { manual: true } })
+      // A normal chat on the picked ID goes through the guarded send path.
+      const resolved = yield* resolver.resolveModel(entered)
+      const reply = yield* ai
+        .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Hello" })
+        .pipe(Effect.provide(AI.layer))
+      expect(Message.text(reply.message)).toBe("OK")
+      expect(posts().at(-1)?.url).toBe("https://api.anthropic.com/v1/messages?beta=true")
+      // A second ID from Settings takes its own test.
+      yield* integrations.connection.addModel({ integrationID: anthropic, model: "claude-second" })
+      expect(posts()).toHaveLength(4)
+      yield* eventually(models.available(), (xs) => xs.length === 2)
       return
     }
     if (scenario === "anthropic") {

@@ -37,7 +37,10 @@ export const accountModels = Effect.fn("AccountModels.list")(
       )
       if (response.status !== 200)
         return yield* Effect.fail(
-          new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
+          Object.assign(
+            new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
+            { status: response.status },
+          ),
         )
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
         Effect.mapError(() => new Error("Invalid model list.")),

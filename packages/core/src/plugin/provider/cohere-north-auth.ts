@@ -14,10 +14,6 @@ export function connectionError(operation: string, status: number) {
   return error(message)
 }
 
-/** North answered that this login may not use the request: a denial, not an outage. */
-export const refused = (error: Error): error is Error & { status: 401 | 403 } =>
-  "status" in error && (error.status === 401 || error.status === 403)
-
 function request<S extends Schema.Top>(req: HttpClientRequest.HttpClientRequest, schema: S) {
   return Effect.gen(function* () {
     const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(req)).pipe(

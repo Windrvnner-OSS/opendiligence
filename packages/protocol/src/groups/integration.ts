@@ -151,6 +151,13 @@ export const IntegrationGroup = HttpApiGroup.make("server.integration")
         methodID: Integration.MethodID,
         answer: Schema.optional(Form.Answer),
         label: Schema.optional(Schema.String),
+        /** Experimental: may change without compatibility guarantees. */
+        experimental: Schema.optional(
+          Schema.Struct({
+            /** An exact model ID to confirm against the signed-in account's grants. */
+            model: Schema.optional(Schema.String),
+          }),
+        ),
       }),
       success: Location.response(Integration.Attempt),
       error: InvalidRequestError,

@@ -1,13 +1,16 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
+import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
+import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
+import { KV } from "../../kv.js"
 import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
@@ -116,12 +119,7 @@ const decodeMetadata = Schema.decodeUnknownOption(
   }),
 )
 
-const signIn = (
-  app: App.Info,
-  active: () => Credential.OAuth | undefined,
-  storage: Context["storage"],
-  check: (credential: Credential.OAuth) => Effect.Effect<void, Error>,
-) =>
+const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
   ({
     integrationID,
     method: {
@@ -229,7 +227,6 @@ const signIn = (
                   subject: identity.subject,
                   accountID: identity.accountID,
                 })
-                if (installation?.state === "setup") yield* check(grant)
                 return grant
               }
               const stale = yield* expiredClients(storage)
@@ -270,16 +267,24 @@ export const ChatGPTPlugin = define({
   id: "opencode.provider.chatgpt",
   effect: Effect.fn(function* (ctx) {
     const credentials = yield* Credential.Service
+    const kv = yield* KV.Service
+    const bus = yield* Bus.Service
     const loading = Semaphore.makeUnsafe(1)
+    // IDs the user entered for this sign-in. Only the account's current grants decide which are offered.
+    let manual: readonly string[] = []
     let chatgpt: Credential.OAuth | undefined
     let source: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
 
     const load = Effect.fn("ChatGPTPlugin.load")(function* () {
       const { connection, credential } = yield* storedCredential(ctx, integrationID)
       chatgpt = credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
+      const entered = chatgpt ? yield* ManualModels.list(kv) : []
+      // Entered IDs never hold control characters.
+      const changed = entered.join("\n") !== manual.join("\n")
+      manual = entered
       const previous = source
       source = chatgpt ? connection : undefined
-      return !Equal.equals(previous, source)
+      return changed || !Equal.equals(previous, source)
     })
 
     const usable = Installation.desktop ? yield* setupModels : undefined
@@ -297,7 +302,7 @@ export const ChatGPTPlugin = define({
         )
     })
     yield* ctx.integration.transform((editor) => {
-      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage, check))
+      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))
     })
     yield* Effect.forEach(
       Installation.desktop ? [] : yield* credentials.list(Integration.ID.make("openai")),
@@ -327,6 +332,27 @@ export const ChatGPTPlugin = define({
       request: (credential) =>
         HttpClientRequest.get(`${resource}/models`).pipe(HttpClientRequest.bearerToken(credential.access)),
     })
+    if (Installation.desktop) {
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) =>
+        editor.checkGrant(
+          // Before setup locks, and for each entered ID: only the account's own grants decide, with no test.
+          Effect.fnUntraced(function* (grant, model) {
+            if (model === undefined) return yield* check(grant)
+            const listed = grant.methodID === methodID ? yield* account.preflight(grant) : undefined
+            if (!listed)
+              return yield* Effect.fail(new Error("Could not confirm this ChatGPT account's models. Try again."))
+            if (!OpenAISubscriptionModels.allowed(listed, { id: model }))
+              return yield* Effect.fail(new Error(`This ChatGPT account and workspace do not grant ${model}.`))
+          }),
+        ),
+      )
+      // An entered ID added or removed in Settings reaches every Location.
+      yield* bus.subscribe(Integration.Event.Updated).pipe(
+        Stream.runForEach(() => loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload()))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+    }
     yield* ctx.session.hook(
       "retry",
       (event) =>
@@ -368,14 +394,23 @@ export const ChatGPTPlugin = define({
       })
       const updated = providers.get(providerID)
       if (!updated) return
+      const granted = account.current
+      const catalog = Array.from(item.models.values())
       providers.add({
         info: updated.provider,
-        // Only unbound CLI credentials may fall back to the bundled plan while discovery is pending.
-        models: Array.from(item.models.values()).filter((model) =>
-          account.current
-            ? OpenAISubscriptionModels.allowed(account.current, model)
-            : !chatgpt?.metadata?.subject && (plan.current ?? fallbackModels).has(model.id),
-        ),
+        models: [
+          // Only unbound CLI credentials may fall back to the bundled plan while discovery is pending.
+          ...catalog.filter((model) =>
+            granted
+              ? OpenAISubscriptionModels.allowed(granted, model)
+              : !chatgpt?.metadata?.subject && (plan.current ?? fallbackModels).has(model.id),
+          ),
+          // A granted ID the catalog lacks, which the user entered.
+          ...manual
+            .filter((id) => granted && OpenAISubscriptionModels.allowed(granted, { id }))
+            .filter((id) => !catalog.some((model) => (model.modelID ?? model.id) === id))
+            .map((id) => ManualModels.record(providerID, id)),
+        ],
         sourceConnection: source,
       })
     })

@@ -61,11 +61,19 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await install()
   await launch("north-manual")
   await install()
+  await launch("key-manual")
+  await install()
+  await launch("anthropic-manual")
+  await launch("anthropic-restart")
+  await launch("anthropic-denied")
+  await install()
   await launch("anthropic")
   await install()
   await launch("chatgpt")
+  await install()
+  await launch("chatgpt-manual")
   // Ten cold starts with a migrated SQLite file each, also on Windows CI.
-}, 90000)
+}, 150000)
 
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")

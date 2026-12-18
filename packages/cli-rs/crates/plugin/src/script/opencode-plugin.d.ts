@@ -5693,6 +5693,9 @@ declare module "opencode:plugin" {
           methodID: IntegrationMethodID
           answer?: FormAnswer | null
           label?: string | null
+          experimental?: {
+            model?: string | null
+          } | null
         }) => Promise<{
           location: LocationPublicRef
           data: IntegrationAttemptEncoded

@@ -1,13 +1,11 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Integration } from "@opencode/schema/integration"
-import { Model } from "@opencode/schema/model"
 import { Effect, Result, Stream } from "effect"
 import { HttpClient } from "effect/http"
 import { Bus } from "../../bus.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
-import { refused } from "./cohere-north-auth.js"
 import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 import { activeCredential } from "./credential-settings.js"
@@ -94,17 +92,13 @@ export const CohereNorthPlugin = define({
             keep: () => false,
           })
           .pipe(Effect.result)
-        const saved = yield* ManualModels.list(kv)
-        // A complete list or a refusal settles which entered IDs this login may use, and stays
-        // settled through a later outage. During an outage the entered IDs are all there is.
-        const manual = Result.isSuccess(listed)
-          ? saved.filter((id) => listed.success.some((model) => model.modelID === id))
-          : refused(listed.failure) && listed.failure.status === 403
-            ? []
-            : saved
-        if (manual.length !== saved.length) yield* ManualModels.save(kv, manual)
+        const manual = yield* ManualModels.settle(
+          kv,
+          Result.isSuccess(listed) ? (id) => listed.success.some((model) => model.modelID === id) : listed.failure,
+        )
         if (Result.isSuccess(listed)) return { connection, value: { baseURL, models: listed.success, manual, connection } }
-        if (refused(listed.failure) || !manual.length) return { connection, value: undefined }
+        // During an outage the entered IDs are all there is.
+        if (ManualModels.refused(listed.failure) || !manual.length) return { connection, value: undefined }
         return { connection, value: { baseURL, models: [], manual, connection } }
       }),
     })
@@ -127,7 +121,9 @@ export const CohereNorthPlugin = define({
         },
         models: [
           ...state.models,
-          ...state.manual.filter((id) => !state.models.some((model) => model.modelID === id)).map(entered),
+          ...state.manual
+            .filter((id) => !state.models.some((model) => model.modelID === id))
+            .map((id) => ManualModels.record(providerID, id)),
         ],
         sourceConnection: state.connection,
       })
@@ -135,11 +131,3 @@ export const CohereNorthPlugin = define({
   }),
 })
 
-// Only the provider can establish an entered ID's limits, price and tools: keep it to plain text.
-function entered(id: string): Model.Info {
-  return {
-    ...Model.Info.default(providerID, Model.ID.make(id)),
-    capabilities: { tools: false, input: ["text"], output: ["text"] },
-    experimental: { manual: true },
-  }
-}

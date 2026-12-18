@@ -7298,6 +7298,7 @@ pub struct IntegrationOauthConnectInput {
     pub method_id: IntegrationMethodID,
     pub answer: Option<FormAnswer>,
     pub label: Option<String>,
+    pub experimental: Option<IntegrationConnectKeyInputExperimental>,
 }
 
 string_type!(IntegrationAttemptID, "`Integration.AttemptID`");

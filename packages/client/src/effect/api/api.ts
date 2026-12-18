@@ -1756,6 +1756,7 @@ export type IntegrationOauthConnectInput = {
   readonly methodID: Integration.MethodID
   readonly answer?: Form.Answer | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 export type IntegrationOauthConnectOutput = {
   readonly location: Location.PublicRef

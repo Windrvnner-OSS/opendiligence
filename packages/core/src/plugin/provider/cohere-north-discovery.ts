@@ -3,7 +3,8 @@ import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { connectionError, refused } from "./cohere-north-auth.js"
+import { ManualModels } from "../../diligence/manual-models.js"
+import { connectionError } from "./cohere-north-auth.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
 export const northModelsKey = (baseURL: string, id: string, key: string) =>
@@ -146,6 +147,6 @@ export const confirm = Effect.fnUntraced(function* (
       return yield* Effect.fail(new Error(`North does not list ${model} for this login.`))
     return listed.success
   }
-  if (refused(listed.failure) || (model === undefined && !saved)) return yield* Effect.fail(listed.failure)
+  if (ManualModels.refused(listed.failure) || (model === undefined && !saved)) return yield* Effect.fail(listed.failure)
   if (model !== undefined) yield* probe(baseURL, key, model)
 })

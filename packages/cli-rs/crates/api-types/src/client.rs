@@ -1003,6 +1003,9 @@ pub fn integration_oauth_connect(input: &IntegrationOauthConnectInput) -> Call<I
     if let Some(value) = &input.label {
         call.field("label", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -3130,6 +3133,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 method_id: field(input, "methodID")?,
                 answer: field(input, "answer")?,
                 label: field(input, "label")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),
