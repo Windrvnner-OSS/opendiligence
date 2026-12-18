@@ -270,20 +270,24 @@ def mac_install(cli, env, root):
             child.kill()
             child.wait()
             trace.unlink(missing_ok=True)
-        marker = (root / ".opendiligence" / "installation.json").is_file()
+        marker = (Path(env["HOME"]) / ".opendiligence" / "installation.json").is_file()
         raise ValueError(f"Mac install timed out, marker={marker}, operation={stage}") from None
     require(child.returncode == 0, "Installed backend --install failed")
     return stdout.decode().strip()
 
 
 def check_connection(cli, root, server, token, requests, cert, project, notes):
-    env = dict(os.environ, HOME=str(root), USERPROFILE=str(root))
+    # Use the fresh hosted Mac user's own home with its selected test Keychain.
+    # Project data, TLS material and any diagnostics stay in the scratch directory.
+    hosted_mac = sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted"
+    home = Path.home().resolve() if hosted_mac else root
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     # Only the installed service child receives the ephemeral CA. The OS,
     # verifier and other commands retain their existing trust stores.
     service_env = {**env, "NODE_EXTRA_CA_CERTS": str(cert)}
 
     def backend(flag):
-        if flag == "--install" and sys.platform == "darwin" and env.get("OD_TEST_RUNNER") == "github-hosted":
+        if flag == "--install" and hosted_mac:
             return mac_install(cli, env, root)
         result = subprocess.run([cli, flag], env=env, capture_output=True, timeout=15)
         require(result.returncode == 0, f"Installed backend {flag} failed")
@@ -295,9 +299,9 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
     try:
         installation = json.loads(backend("--install"))
         identity = str(UUID(installation["id"]))
+        profile = home / ".opendiligence" / identity
+        require(profile == Path(installation["profile"]).resolve(), "Installation escaped the isolated home")
         receipt = installation
-        profile = root / ".opendiligence" / identity
-        require(profile == Path(receipt["profile"]).resolve(), "Installation escaped the isolated home")
         process = subprocess.Popen([cli, "serve", "--service"], env=service_env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         registration = profile / "opencode" / "service.json"
@@ -354,6 +358,9 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
             env=env, capture_output=True, timeout=15,
         )
         require(cleanup.returncode == 0, "Could not clean disposable installation receipts")
+        if hosted_mac and receipt:
+            # Only the fresh, verified installation created above belongs to this test.
+            profile.parent.rename(root / ".opendiligence")
 
 
 def main():
