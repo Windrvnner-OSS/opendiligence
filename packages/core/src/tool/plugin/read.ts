@@ -1,10 +1,12 @@
 export * as ReadTool from "./read.js"
 
+import { AppProcess } from "@opencode/util/process"
+import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import path, { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
@@ -47,6 +49,7 @@ export const Plugin = {
   id: "opencode.tool.read",
   effect: Effect.fn("ReadTool.Plugin")(function* (ctx: Context) {
     const scoped = yield* Diligence.access
+    const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
@@ -63,7 +66,10 @@ export const Plugin = {
           options: flags.current().full_codemode.enabled
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
-          description: description(false),
+          description:
+            scoped && flags.current().document_readers.enabled
+              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. PDFs with textless pages require PDF input for full review. Report unreviewed or ambiguous material."
+              : description(false),
           input: Input,
           output: ReadToolFileSystem.Output,
           execute: (input, context) => {
@@ -86,6 +92,21 @@ export const Plugin = {
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 yield* scoped(context.sessionID)
                 yield* validate
+                const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
+                const info =
+                  !root && flags.current().document_readers.enabled
+                    ? yield* target.environment.files.stat(target.absolute)
+                    : undefined
+                const metadata =
+                  info?.type === "file"
+                    ? `${info.size} bytes, modified ${new Date(info.mtimeMs).toISOString()}`
+                    : undefined
+                if (proc && info?.type === "file" && Documents.supports(resource)) {
+                  const doc = yield* Documents.read(proc, target.environment.files, target.absolute, resource, input)
+                  yield* scoped(context.sessionID)
+                  yield* validate
+                  return { ...doc, path: resource, metadata }
+                }
                 const output = root
                   ? ReadToolFileSystem.list(
                       (yield* Effect.promise(() => Diligence.targets(scope, "."))).map((item) => ({
@@ -96,7 +117,8 @@ export const Plugin = {
                     )
                   : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
                 yield* scoped(context.sessionID)
-                return { output, path: input.path }
+                yield* validate
+                return { output, path: resource, metadata }
               }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
@@ -208,9 +230,18 @@ export const Plugin = {
                 // A script gets exact file text, so a line too large for a page fails its read instead.
                 if (page?.oversized && context.codemode)
                   return Effect.fail(new ToolFailure({ message: tooLarge(page.oversized, page.next) }))
+                const content = toModelContent(result.path, input.offset, result.output)
+                const body =
+                  "metadata" in result && result.metadata && typeof content === "string"
+                    ? [result.metadata, "notice" in result && result.notice, content].filter(Boolean).join("\n")
+                    : content
+                const attachment = "attachment" in result && result.attachment
                 return Effect.succeed({
                   output: toOutput(result.output),
-                  content: toModelContent(result.path, input.offset, result.output),
+                  content:
+                    typeof body === "string" && attachment
+                      ? ([{ type: "text", text: body }, toFile(result.path, attachment)] as const)
+                      : body,
                   metadata: {
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
@@ -410,21 +441,21 @@ const mediaKind = (mime: string) => {
   return "Image"
 }
 
+const toFile = (path: string, media: ReadToolFileSystem.Media) =>
+  ({
+    type: "file",
+    uri: `data:${media.mime};base64,${Buffer.from(media.bytes).toString("base64")}`,
+    mime: media.mime,
+    name: path,
+  }) as const
+
 export const toModelContent = (
   path: string,
   offset: number | undefined,
   output: ReadToolFileSystem.TextPage | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,
 ) => {
   if (output.type === "media")
-    return [
-      { type: "text", text: `${mediaKind(output.mime)} read successfully` },
-      {
-        type: "file",
-        uri: `data:${output.mime};base64,${Buffer.from(output.bytes).toString("base64")}`,
-        mime: output.mime,
-        name: path,
-      },
-    ] as const
+    return [{ type: "text", text: `${mediaKind(output.mime)} read successfully` }, toFile(path, output)] as const
 
   if (output.type === "directory") {
     const start = offset || 1

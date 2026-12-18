@@ -1,7 +1,7 @@
 //! Explicit state machine and process-global manager for the lazy-downloaded `opencode-office-engine`.
 //!
 //! Zero I/O, zero network, and zero threads run at desktop startup: nothing happens until a user
-//! opens their first `.docx`, `.xlsx`, or `.pptx` file (or runs `--office-check`).
+//! opens or reads their first Office file (or runs `--office-check`).
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod download;
@@ -219,6 +219,19 @@ fn start_transition(guard: &mut State) {
     }
 }
 
+/// Resolve the same trusted install for previews and headless extraction. No renderer is
+/// needed to read a file, and the installer rechecks under its inter-process lock.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ensure_installed(
+    on_progress: impl FnMut(u64, Option<u64>),
+    on_verifying: impl FnMut(),
+) -> Result<Installed, Fault> {
+    if let Some(found) = installed() {
+        return Ok(found);
+    }
+    unpack::install(&source::latest()?, on_progress, on_verifying)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn boot_worker(generation: u64, previous: Option<process::Sidecar>) {
     if let Some(old) = previous {
@@ -228,25 +241,14 @@ fn boot_worker(generation: u64, previous: Option<process::Sidecar>) {
         return;
     }
 
-    let installed = match installer::installed() {
-        Some(found) => found,
-        None => {
-            let release = match source::latest() {
-                Ok(rel) => rel,
-                Err(fault) => return fail_boot(generation, fault),
-            };
-            let result = unpack::install(
-                &release,
-                |downloaded_bytes, total_bytes| {
-                    set_working(generation, EngineStatus::Downloading { downloaded_bytes, total_bytes });
-                },
-                || set_working(generation, EngineStatus::Verifying),
-            );
-            match result {
-                Ok(found) => found,
-                Err(fault) => return fail_boot(generation, fault),
-            }
-        }
+    let installed = match ensure_installed(
+        |downloaded_bytes, total_bytes| {
+            set_working(generation, EngineStatus::Downloading { downloaded_bytes, total_bytes });
+        },
+        || set_working(generation, EngineStatus::Verifying),
+    ) {
+        Ok(found) => found,
+        Err(fault) => return fail_boot(generation, fault),
     };
 
     set_working(generation, EngineStatus::Starting);

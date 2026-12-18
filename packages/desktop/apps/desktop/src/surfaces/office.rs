@@ -86,11 +86,20 @@ pub fn init() {
 #[allow(clippy::disallowed_methods)]
 pub fn check_if_asked() {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("--office-check") {
+    let command = args.next();
+    if !matches!(command.as_deref(), Some("--office-check" | "--office-engine-path")) {
         return;
     }
     if let Some(dirs) = crate::dirs::engine() {
         engine::set_home(dirs);
+    }
+    // Core launches this without document bytes or paths. Re-resolve on demand so a service
+    // that predates installation can read immediately, even if a preview installed it first.
+    if command.as_deref() == Some("--office-engine-path") {
+        let Ok(engine) = engine::ensure_installed(|_, _| {}, || {}) else { std::process::exit(1) };
+        let Some(path) = engine.bin.to_str() else { std::process::exit(1) };
+        println!("{path}");
+        std::process::exit(0);
     }
     let started = std::time::Instant::now();
     let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;

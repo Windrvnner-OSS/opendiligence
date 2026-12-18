@@ -20,6 +20,7 @@ import { RipgrepBinary } from "./ripgrep/binary.js"
 const ERROR_BYTES = 8 * 1024
 export const MAX_SUBMATCHES = 100
 export const MAX_LINE_CHARS = 2_000
+export const DOCUMENT_PREVIEW_CHARS = 320
 
 // rg reports data that is not valid UTF-8 as base64 `bytes` instead of `text`.
 const RawData = Schema.Union([Schema.Struct({ text: Schema.String }), Schema.Struct({ bytes: Schema.String })])
@@ -46,28 +47,27 @@ const rawText = (data: typeof RawData.Type) =>
   "text" in data ? data.text : Buffer.from(data.bytes, "base64").toString("utf8")
 
 // A long line shows the part around its first match, not its start, which may be far from the match.
-const around = (text: string, at: number) => {
-  const start = Math.max(0, Math.min(at - MAX_LINE_CHARS / 2, text.length - MAX_LINE_CHARS))
+const around = (text: string, at: number, width: number) => {
+  const start = Math.max(0, Math.min(at - width / 2, text.length - width))
   const rest = TextBoundary.tail(text, text.length - start)
-  return (
-    (start > 0 ? "..." : "") + TextBoundary.head(rest, MAX_LINE_CHARS) + (rest.length > MAX_LINE_CHARS ? "..." : "")
-  )
+  return (start > 0 ? "..." : "") + TextBoundary.head(rest, width) + (rest.length > width ? "..." : "")
 }
 
 // rg reports a match's start as a byte offset into the line, which is also its index when the line is ASCII.
-const preview = (data: typeof RawData.Type, match = 0) => {
+const preview = (data: typeof RawData.Type, match = 0, width = MAX_LINE_CHARS) => {
   if ("text" in data)
-    return data.text.length <= MAX_LINE_CHARS
+    return data.text.length <= width
       ? data.text
       : around(
           data.text,
           Buffer.byteLength(data.text) === data.text.length
             ? match
             : new TextEncoder().encodeInto(data.text, new Uint8Array(match)).read,
+          width,
         )
   const bytes = Buffer.from(data.bytes, "base64")
   const text = bytes.toString("utf8")
-  return text.length <= MAX_LINE_CHARS ? text : around(text, bytes.subarray(0, match).toString("utf8").length)
+  return text.length <= width ? text : around(text, bytes.subarray(0, match).toString("utf8").length, width)
 }
 
 export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
@@ -113,6 +113,8 @@ export interface GrepInput {
   readonly targets?: readonly string[]
   readonly pattern: string
   readonly file?: string
+  /** Search extracted text without creating a file or reopening the source. */
+  readonly stdin?: Uint8Array
   readonly include?: string
   readonly literal?: boolean
   readonly caseSensitive?: boolean
@@ -147,6 +149,7 @@ const layer = Layer.effect(
       readonly environment: Environment.Interface
       readonly cwd: string
       readonly args: string[]
+      readonly stdin?: Uint8Array
       readonly targets?: readonly string[]
       readonly limit: number
       readonly signal?: AbortSignal
@@ -165,7 +168,11 @@ const layer = Layer.effect(
                   Effect.mapError((cause) => failure(`Unable to resolve ripgrep on ${input.environment.id}`, cause)),
                 )
           const handle = yield* input.environment.spawner.spawn(
-            ChildProcess.make(command, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
+            ChildProcess.make(command, input.args, {
+              cwd: input.cwd,
+              extendEnv: true,
+              stdin: input.stdin ? Stream.make(input.stdin) : "ignore",
+            }),
           )
           const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
             Effect.map((output) => output.buffer.toString("utf8")),
@@ -286,7 +293,7 @@ const layer = Layer.effect(
             "--glob=!**/.git/**",
             "--",
             input.pattern,
-            ...(input.targets ?? [input.file ?? "."]),
+            ...(input.stdin ? ["-"] : (input.targets ?? [input.file ?? "."])),
           ],
           parse: (line) =>
             decodeJsonRecord(line).pipe(
@@ -297,7 +304,13 @@ const layer = Layer.effect(
                 return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
                   Effect.map((match) => ({
                     ...match.data,
-                    lines: { text: preview(match.data.lines, match.data.submatches[0]?.start) },
+                    lines: {
+                      text: preview(
+                        match.data.lines,
+                        match.data.submatches[0]?.start,
+                        input.stdin ? DOCUMENT_PREVIEW_CHARS : MAX_LINE_CHARS,
+                      ),
+                    },
                     path: { text: normalizePath(rawText(match.data.path), input.environment) },
                     submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
                       ...submatch,
@@ -313,7 +326,7 @@ const layer = Layer.effect(
             result.map((match) =>
               Match.make({
                 entry: Entry.make({
-                  path: RelativePath.make(match.path.text),
+                  path: RelativePath.make(input.stdin && input.file ? input.file : match.path.text),
                   type: "file",
                 }),
                 line: match.line_number,

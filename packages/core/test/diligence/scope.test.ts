@@ -126,11 +126,15 @@ it.live("ordinary folders keep independent selections and revisions", () =>
 )
 
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
-test("Rune sidecar enforces project access during a session", async () => {
-  const child = Bun.spawn([process.execPath, "test", "--timeout", "25000", "./test/diligence/sidecar.ts"], {
-    env: { ...process.env, OPENCODE_CLIENT: "desktop" },
-    stderr: "pipe",
-  })
-  const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(0)
-}, 30000)
+test.each(["document_readers", "-document_readers"])(
+  "Rune sidecar enforces project access with %s",
+  async (flags) => {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "25000", "./test/diligence/sidecar.ts"], {
+      env: { ...process.env, OPENCODE_CLIENT: "desktop", OPENCODE_FLAGS: flags },
+      stderr: "pipe",
+    })
+    const output = await new Response(child.stderr).text()
+    expect(await child.exited, output).toBe(0)
+  },
+  30000,
+)
