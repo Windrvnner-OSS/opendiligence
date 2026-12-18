@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Verify an owner-test artifact on a fresh native runner and OS credential store."""
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import secrets
+import shlex
 import signal
 import struct
 import subprocess
@@ -102,6 +105,34 @@ def run(purpose, *command, cwd=None, timeout=60, data=None):
         raise ValueError(f"{purpose} exited with status {result.returncode} ({probe_failure(result.stderr)})")
     require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
     return result.stdout.decode("utf-8", errors="replace").strip()
+
+
+@contextmanager
+def runner_keychain(directory):
+    # Hosted Macs can prompt to unlock the login keychain during the first
+    # receipt write. Exercise the real OS store in a fresh, unlocked keychain
+    # on the disposable runner only. Do not change signing or trust policy.
+    if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        yield
+        return
+
+    def security(operation, *args):
+        return run("test keychain " + operation, "/usr/bin/security", operation, *args, timeout=15)
+
+    default = shlex.split(security("default-keychain", "-d", "user"))
+    search = shlex.split(security("list-keychains", "-d", "user"))
+    require(len(default) == 1 and search, "Cannot preserve runner keychain settings")
+    path = str(directory / "test.keychain-db")
+    password = secrets.token_urlsafe(32)
+    with ExitStack() as cleanup:
+        security("create-keychain", "-p", password, path)
+        cleanup.callback(security, "delete-keychain", path)
+        cleanup.callback(security, "default-keychain", "-d", "user", "-s", *default)
+        cleanup.callback(security, "list-keychains", "-d", "user", "-s", *search)
+        security("list-keychains", "-d", "user", "-s", path)
+        security("default-keychain", "-d", "user", "-s", path)
+        security("unlock-keychain", "-p", password, path)
+        yield
 
 
 def digest(path):
@@ -495,7 +526,7 @@ def main():
                                 if (metadata["candidate"] == "X" or not item.startswith("X "))
                                 and (sys.platform == "darwin" or not item.startswith("Finder "))]
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
-        with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
+        with tempfile.TemporaryDirectory(prefix="od-verify-") as directory, runner_keychain(Path(directory).resolve()):
             desktop, resources, installed = install(package, sys.platform, Path(directory).resolve())
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
