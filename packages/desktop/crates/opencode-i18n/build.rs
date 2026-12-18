@@ -33,6 +33,8 @@ fn product_locales(out: &Path) -> io::Result<PathBuf> {
                 let key = line.split('"').nth(1).unwrap_or("");
                 if key == "settings.about.description" {
                     catalog.push_str("  \"settings.about.description\": \"OpenDiligence\",\n");
+                } else if key == "settings.general.row.showCustomAgents.description" {
+                    catalog.push_str(&line.replace("Build", "Analyze"));
                 } else if ["desktop.", "rune.crash.", "rune.browser.", "rune.files.", "rune.home.",
                     "rune.renderer.", "rune.sidecar.", "rune.send", "settings.general.", "settings.secrets.",
                     "plugin.browser.", "session.error.", "settings.about.notices.", "ui.secret."]

@@ -173,7 +173,6 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .child(line("typeset", t!("settings.about.typeset"), false))
                 .child(notices),
         )
-        .child(line("tagline", t!("settings.about.tagline"), false))
         .child(clipped("settings-about-legal", (&LEGAL).into(), 109.2, 19.2))
         .child(
             col()

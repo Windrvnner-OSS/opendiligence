@@ -161,7 +161,7 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_choice::<Worktree>("settings-new-session-worktree", "settings-new-session-worktree-select", key!("rune.settings.newSession.worktree.title"), RowDescription::Dynamic(worktree_description), |s| s.worktree.name(), |x, id| x.worktree = Worktree::parse(Some(id)))
         .search_description(key!("rune.settings.newSession.worktree.defaultDescription"))
         .keywords("worktree workspace checkout new last used")
-        .visible(|st, _| st.start_in == StartIn::Project),
+        .visible(|st, _| cfg!(target_arch = "wasm32") && st.start_in == StartIn::Project),
     gen_switch_host("settings-auto-accept-permissions", "auto-accept-switch", key!("command.permissions.autoaccept.enable"), key!("settings.permissions.autoAccept.default.description"), |s| s.auto_accept, |s, on| s.set_auto_accept(on))
         .keywords("permissions approve allow auto accept default"),
     gen_switch("settings-show-custom-agents", "show-agent", key!("settings.general.row.showCustomAgents.title"), key!("settings.general.row.showCustomAgents.description"), |s| s.show_agent, |x, on| x.show_agent = on)
@@ -215,6 +215,7 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     .keywords("close minimize hide tray background taskbar notification area windows")
     .omit_search_description(),
     gen_switch("settings-mobile-diff-wrap", "mobile-diff-wrap-switch", key!("plugin.review.settings.wrapLines.title"), key!("plugin.review.settings.wrapLines.description"), |s| s.mobile_diff_wrap, |x, on| x.mobile_diff_wrap = on)
+        .visible(|_, _| cfg!(target_arch = "wasm32"))
         .keywords("diff wrap lines")
         .omit_search_description(),
     gen_switch("settings-mobile-titlebar-bottom", "mobile-titlebar-bottom-switch", key!("settings.general.row.mobileTitlebarBottom.title"), key!("settings.general.row.mobileTitlebarBottom.description"), |s| s.mobile_titlebar == TitlebarPosition::Bottom, |x, on| x.mobile_titlebar = if on { TitlebarPosition::Bottom } else { TitlebarPosition::Top })
@@ -291,6 +292,7 @@ fn general_section_frame(s: &dyn SettingsHost, p: &Pal, rows: Vec<(&str, El)>) -
 fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let mut rows = interface_rows(s, p);
     preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
+    if cfg!(not(target_arch = "wasm32")) { return general_section_frame(s, p, rows); }
     rows.push(terminal_placement_row(p, placement(s, p)));
     preferences::push_rows(s, p, TAIL_PREFERENCES, &mut rows);
     if cfg!(windows) {
