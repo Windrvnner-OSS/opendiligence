@@ -302,3 +302,54 @@ test.skipIf(process.platform !== "linux")("a real OS flock blocks saving and res
   }
   expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
 })
+
+test.skipIf(process.platform !== "win32")(
+  "save and restore preserve the Windows owner, group and explicit ACL",
+  async () => {
+    await using temp = await tmpdir()
+    const root = path.join(temp.path, "a [literal] folder")
+    fs.mkdirSync(root)
+    const { scope, dest, original, save } = workbook(root)
+    const acl = (configure = false) => {
+      const script = `
+$ErrorActionPreference = 'Stop'
+$path = $env:QA_TEST_WORKBOOK
+$sections = [System.Security.AccessControl.AccessControlSections]
+$required = $sections::Access -bor $sections::Owner -bor $sections::Group
+$acl = [System.IO.File]::GetAccessControl($path, $required)
+if ($env:QA_TEST_CONFIGURE -eq '1') {
+  $sid = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+  $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow')
+  $acl.AddAccessRule($rule)
+  [System.IO.File]::SetAccessControl($path, $acl)
+  $acl = [System.IO.File]::GetAccessControl($path, $required)
+}
+$acl.GetSecurityDescriptorSddlForm($required)
+`
+      const result = Bun.spawnSync(
+        [
+          path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
+          "-NoProfile",
+          "-NonInteractive",
+          "-EncodedCommand",
+          Buffer.from(script, "utf16le").toString("base64"),
+        ],
+        { env: { ...process.env, QA_TEST_WORKBOOK: dest, QA_TEST_CONFIGURE: configure ? "1" : "0" } },
+      )
+      expect(result.exitCode).toBe(0)
+      return result.stdout.toString().trim()
+    }
+    const inherited = acl()
+    const explicit = acl(true)
+    expect(explicit).not.toBe(inherited)
+    expect(explicit).toContain("O:")
+    expect(explicit).toContain("G:")
+    expect(explicit).toContain("D:")
+
+    const saved = save("approved")
+    expect(acl()).toBe(explicit)
+    expect(WorkbookFiles.restore(scope, saved, root)).toBe("restored")
+    expect(acl()).toBe(explicit)
+    expect(fs.readFileSync(dest)).toEqual(original)
+  },
+)

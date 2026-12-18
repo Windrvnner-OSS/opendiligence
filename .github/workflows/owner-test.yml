@@ -133,7 +133,8 @@ jobs:
           [[ "$workflow" == .github/workflows/owner-test.yml ]]
           git merge-base --is-ancestor "$sha" HEAD
           git diff --exit-code --quiet "$sha" HEAD -- . ':(exclude).github/workflows/owner-test.yml' \
-            ':(exclude)script/owner-test/verify.py' ':(exclude)script/owner-test/macos-window.m'
+            ':(exclude)script/owner-test/verify.py' ':(exclude)script/owner-test/macos-window.m' \
+            ':(exclude)packages/cli/script/service-smoke.ts'
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "run=$prior" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

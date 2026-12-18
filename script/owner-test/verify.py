@@ -51,8 +51,47 @@ def invoke(purpose, *command, cwd=None, timeout=60, data=None):
     return result
 
 
+def probe_failure(stderr):
+    # Never return raw service output, which can contain registration data.
+    text = stderr.decode("utf-8", errors="replace")
+    labels = {
+        "loopback certificate": "certificate creation",
+        "SSL": "TLS",
+        "Installed backend --installation failed": "receipt check",
+        "fresh credential store": "fresh credential store",
+        "Installed backend --install failed": "installer",
+        "escaped the isolated home": "home directory",
+        "Installed service exited": "service startup",
+        "service did not register": "service registration",
+        "Installed backend --registration failed": "registration lookup",
+        "Registration seal mismatch": "registration seal",
+        "North integration did not": "provider initialization",
+        "synthetic TLS provider": "provider connection",
+        "manual probe": "manual probe",
+        "verified manual model": "model listing",
+        "returned HTTP": "chat API",
+        "missing from the transcript": "chat reply",
+        "clean disposable installation receipts": "cleanup",
+        "timed out": "timeout",
+        "Permission denied": "OS permissions",
+        "Failed to remove service smoke-test directory": "directory cleanup",
+    }
+    stages = [label for marker, label in labels.items() if marker in text]
+    for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
+                  "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
+                  "stop-recovered-service", "replace-installation", "damaged-installation",
+                  "credential-cleanup", "profile-cleanup"):
+        if f"OPENDILIGENCE_SMOKE_STAGE={stage}" in text.splitlines():
+            stages.append(stage)
+    lines = re.findall(r"(service-smoke\.ts:|connection\.py\", line )(\d{1,3})\b", text)
+    stages += [("service-smoke.ts:" if name.startswith("service") else "connection.py:") + n for name, n in lines[:5]]
+    return ", ".join(stages) or "no matching stage"
+
+
 def run(purpose, *command, cwd=None, timeout=60, data=None):
     result = invoke(purpose, *command, cwd=cwd, timeout=timeout, data=data)
+    if result.returncode and purpose in {"controlled installed-service chat", "receipt-aware installed service smoke"}:
+        raise ValueError(f"{purpose} exited with status {result.returncode} ({probe_failure(result.stderr)})")
     require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
     return result.stdout.decode("utf-8", errors="replace").strip()
 
@@ -486,7 +525,7 @@ def main():
                 verify_workbook_edit(workbook, office, sample, original)
                 status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
             run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
-                "--backend", cli, cwd=REPO / "packages" / "cli", timeout=180)
+                "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])

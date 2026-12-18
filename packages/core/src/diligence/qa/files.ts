@@ -93,6 +93,7 @@ export function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
 function exclusive(file: string, bytes: Buffer, original?: string) {
   const fd = fs.openSync(file, "wx+", 0o600)
   try {
+    let staged: fs.BigIntStats
     try {
       if (original && process.platform === "darwin") preserveAccess(original, file)
       fs.ftruncateSync(fd, 0)
@@ -105,12 +106,24 @@ function exclusive(file: string, bytes: Buffer, original?: string) {
         offset += count
       }
       if (offset !== bytes.length || !copy.equals(bytes)) throw new Error("Failed to verify saved bytes.")
-      if (original && process.platform !== "darwin") preserveAccess(original, file)
+      if (original && process.platform !== "darwin" && process.platform !== "win32") preserveAccess(original, file)
       fs.fsyncSync(fd)
-      return fs.fstatSync(fd, { bigint: true })
+      staged = fs.fstatSync(fd, { bigint: true })
     } finally {
       fs.closeSync(fd)
     }
+    if (!original || process.platform !== "win32") return staged
+    // Apply Windows security after closing the data handle, then confirm the staged file still owns the bytes.
+    preserveAccess(original, file)
+    const secured = fs.lstatSync(file, { bigint: true })
+    if (
+      identity(secured) !== identity(staged) ||
+      secured.size !== staged.size ||
+      secured.mtimeNs !== staged.mtimeNs ||
+      !readFile(file).bytes.equals(bytes)
+    )
+      throw new Error(changed)
+    return secured
   } catch (error) {
     try {
       fs.unlinkSync(file)
@@ -129,10 +142,37 @@ function preserveAccess(original: string, file: string) {
           [
             "-NoProfile",
             "-NonInteractive",
-            "-Command",
-            "$ErrorActionPreference='Stop'; $acl=Get-Acl -LiteralPath $env:OPENCODE_QA_ORIGINAL; " +
-              "Set-Acl -LiteralPath $env:OPENCODE_QA_TEMP -AclObject $acl; " +
-              "if ((Get-Acl -LiteralPath $env:OPENCODE_QA_TEMP).Sddl -ne $acl.Sddl) { exit 1 }",
+            "-EncodedCommand",
+            Buffer.from(
+              `
+$ErrorActionPreference = 'Stop'
+$phase = 2
+try {
+  $sections = [System.Security.AccessControl.AccessControlSections]
+  $required = $sections::Access -bor $sections::Owner -bor $sections::Group
+  $from = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_ORIGINAL, $required)
+  $to = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_TEMP, $required)
+  $expected = $from.GetSecurityDescriptorSddlForm($required)
+  if ($to.GetSecurityDescriptorSddlForm($required) -ceq $expected) { exit 0 }
+
+  # Only mark changed sections for writing. Rewriting an unchanged owner or group can need extra privileges.
+  $phase = 3
+  foreach ($section in @($sections::Access, $sections::Owner, $sections::Group)) {
+    $value = $from.GetSecurityDescriptorSddlForm($section)
+    if ($to.GetSecurityDescriptorSddlForm($section) -cne $value) {
+      $to.SetSecurityDescriptorSddlForm($value, $section)
+    }
+  }
+  [System.IO.File]::SetAccessControl($env:OPENCODE_QA_TEMP, $to)
+
+  $phase = 4
+  $actual = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_TEMP, $required)
+  if ($actual.GetSecurityDescriptorSddlForm($required) -cne $expected) { exit $phase }
+  exit 0
+} catch { exit $phase }
+`,
+              "utf16le",
+            ).toString("base64"),
           ],
           { env: { ...process.env, OPENCODE_QA_ORIGINAL: original, OPENCODE_QA_TEMP: file }, windowsHide: true },
         )
@@ -141,7 +181,14 @@ function preserveAccess(original: string, file: string) {
           original,
           file,
         ])
-  if (result.status !== 0) throw new Error("Could not preserve workbook permissions.")
+  if (result.status === 0) return
+  const reason =
+    process.platform === "win32"
+      ? ({ 2: "Could not read permissions.", 3: "Could not apply permissions.", 4: "Permissions did not verify." }[
+          result.status as 2 | 3 | 4
+        ] ?? "Windows permission check did not complete.")
+      : undefined
+  throw new Error(["Could not preserve workbook permissions.", reason].filter(Boolean).join(" "))
 }
 
 function lockTarget(target: Pin) {
