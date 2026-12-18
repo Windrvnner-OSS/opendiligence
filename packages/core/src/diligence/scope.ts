@@ -14,7 +14,7 @@ import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
 import { SessionTable } from "../session/sql.js"
 
-// Rune sets this on its sidecar before startup. Room config and permissions cannot change it.
+// The backend binds its installation before importing the service graph.
 export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
 export type Scope = typeof Project.SavedSelection.Type & { projectId: string; root: string }

@@ -1126,6 +1126,18 @@ it.live("sidecar connection: " + scenario, () =>
       yield* runner.resolve(child, models.available, { kind: "primary", agent: child.agent ?? Agent.defaultID }),
     )
     const resolved = yield* resolver.resolveModel(choices[0])
+    const beforeTools = sent.length
+    for (const tool of [{ type: "web_search" }, { type: "mcp" }, { type: "function", name: "browser" }]) {
+      const result = yield* Effect.tryPromise(() =>
+        resolved.fetch!(url, {
+          method: "POST",
+          headers: { authorization: "Bearer fixture-key" },
+          body: JSON.stringify({ model: resolved.model.id, tools: [tool] }),
+        }),
+      ).pipe(Effect.result)
+      expect(result._tag).toBe("Failure")
+    }
+    expect(sent).toHaveLength(beforeTools)
     const rejected = yield* Effect.promise(() =>
       resolved.fetch!(url, {
         method: "POST",

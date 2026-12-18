@@ -115,9 +115,9 @@ export namespace RipgrepBinary {
 
       const filepath = yield* Effect.cached(
         Effect.gen(function* () {
+          if (bundled) return yield* installBundled(bundled)
           const found = yield* existing
           if (found) return found
-          if (bundled) return yield* installBundled(bundled)
 
           // ripgrep's glibc build can't run on musl, so musl arm64 machines, found by their loader, take the musl one.
           const musl =

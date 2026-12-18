@@ -146,7 +146,9 @@ export const layer = (settings?: Options) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
-      const options = Diligence.desktop ? { ...settings, project: false, claude: false } : settings
+      const options: Options | undefined = Diligence.desktop
+        ? { project: false, claude: false, global: false }
+        : settings
       const fs = yield* FSUtil.Service
       const location = yield* Location.Service
       const watcher = yield* Watcher.Service
@@ -247,6 +249,7 @@ export const layer = (settings?: Options) =>
       })
 
       const loadWellknown = Effect.fn("Config.loadWellknown")(function* (references: Set<string>) {
+        if (Diligence.desktop) return []
         const entries = yield* wellknown
           .entries()
           .pipe(
@@ -541,7 +544,7 @@ export const layer = (settings?: Options) =>
         }
       })
       const syncWellknownPoll = Effect.suspend(() =>
-        wellknown.snapshot().length > 0
+        !Diligence.desktop && wellknown.snapshot().length > 0
           ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
           : FiberHandle.clear(wellknownPolling),
       )
@@ -683,7 +686,8 @@ function applyAgentModelPatch(text: string, id: string, model: string | null) {
           : withoutModel
       return pruneEmptyObjectPath(withoutVariant, [root, id])
     }, text)
-    if (id === "title" && typeof parsed.small_model === "string") return editConfigJson(cleared, ["agents", "title"], {})
+    if (id === "title" && typeof parsed.small_model === "string")
+      return editConfigJson(cleared, ["agents", "title"], {})
     return cleared
   }
 

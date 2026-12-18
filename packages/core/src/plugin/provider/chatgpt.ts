@@ -28,6 +28,7 @@ const issuer = "https://auth.openai.com"
 const tokenURL = `${issuer}/api/accounts/oauth/token`
 const revokeURL = `${issuer}/api/accounts/oauth/revoke`
 const resource = "https://api.openai.com/v1"
+const approval = () => Installation.authorize("openai", "oauth", resource)
 const tokenSharingScope = "chatgpt.tokens.use.direct"
 const providerID = Provider.ID.openai
 const integrationID = Integration.ID.make("openai")
@@ -132,6 +133,7 @@ const signIn = (
     authorize: () =>
       Effect.gen(function* () {
         // The installer identity survives sign-out and loss of the credentials database.
+        yield* approval()
         const installation = Installation.current()
         const installed = Option.getOrUndefined(decodeInstalled(installation?.connection?.identity))
         if (installation?.connection && !installed) return yield* Effect.fail(new Error(Installation.restore))
@@ -208,6 +210,7 @@ const signIn = (
               const clientID = savedID ?? result.clientID
               if (!clientID || clientID === registrationClientID || !/^[a-zA-Z0-9_-]{1,200}$/.test(clientID))
                 return yield* Effect.fail(new Error("ChatGPT sign-in did not return a client ID. Connect again."))
+              yield* approval()
               const tokens = yield* exchange(result.code, clientID, redirect, pkce, app)
               if (!tokens.scope?.split(" ").includes(tokenSharingScope))
                 return yield* Effect.fail(
@@ -428,6 +431,9 @@ export function refresh(value: Credential.OAuth, app: App.Info, url = tokenURL, 
     const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
     if (!metadata)
       return yield* Effect.fail(new Error("This ChatGPT connection has no registered client ID. Connect again."))
+    yield* approval()
+    if (Installation.desktop && (url !== tokenURL || jwksURL))
+      return yield* Effect.fail(new Error(Installation.restore))
     const tokens = yield* request<TokenResponse>(
       url,
       {
@@ -460,6 +466,8 @@ export function refresh(value: Credential.OAuth, app: App.Info, url = tokenURL, 
 export function revoke(value: Credential.OAuth, app: App.Info, url = revokeURL) {
   return Effect.gen(function* () {
     const metadata = Option.getOrUndefined(decodeMetadata(value.metadata))
+    yield* approval()
+    if (Installation.desktop && url !== revokeURL) return yield* Effect.fail(new Error(Installation.restore))
     if (!metadata) return yield* Effect.fail(new Error("This ChatGPT connection has no registered client ID."))
     yield* Effect.tryPromise({
       try: async (signal) => {
@@ -492,6 +500,11 @@ export function verifyIDToken(
 ) {
   return Effect.tryPromise({
     try: async () => {
+      if (
+        Installation.desktop &&
+        (jwksURL.href !== issuer + "/.well-known/jwks.json" || !(await Installation.verified()))
+      )
+        throw new Error(Installation.restore)
       const { createRemoteJWKSet, jwtVerify } = await import("jose")
       const { payload } = await jwtVerify(token, createRemoteJWKSet(jwksURL), {
         issuer,

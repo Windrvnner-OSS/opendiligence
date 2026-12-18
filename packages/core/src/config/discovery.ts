@@ -8,6 +8,7 @@ import { Location } from "../location.js"
 import { Project } from "../project.js"
 import { AbsolutePath } from "../schema.js"
 import type { Options } from "../config.js"
+import { Installation } from "../diligence/installation.js"
 import { ConfigHost } from "#config-host"
 
 export const names = ["opencode.json", "opencode.jsonc"]
@@ -45,7 +46,10 @@ export function preferencePaths(user: string) {
   const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
   // Anything but one path segment could point the per-user plist outside Managed Preferences.
   if (!user || user === "." || user === ".." || /[/\0]/.test(user)) return [machine]
-  return [AbsolutePath.make(path.posix.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")), machine]
+  return [
+    AbsolutePath.make(path.posix.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")),
+    machine,
+  ]
 }
 
 // Keys macOS and MDM profiles inject into managed preferences that are not OpenCode config.
@@ -153,14 +157,17 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   const visible = visibleEntries.map((entry) => entry.item)
 
   // A custom system directory replaces platform discovery, so it also skips host MDM preferences and Group Policy.
-  const platformManaged = globalEnabled && (options?.system ?? true) === true
+  const platformManaged = (globalEnabled || Installation.desktop) && (options?.system ?? true) === true
   const preferences =
     platformManaged && process.platform === "darwin"
       ? (yield* Effect.filter(preferencePaths(ConfigHost.userName()), fs.isFile)).at(0)
       : undefined
 
   return {
-    system: globalEnabled && system ? { path: system, present: yield* fs.isDir(system) } : undefined,
+    system:
+      (globalEnabled || Installation.desktop) && system
+        ? { path: system, present: yield* fs.isDir(system) }
+        : undefined,
     preferences,
     registry: platformManaged && process.platform === "win32",
     global: globalEnabled ? globalDirectory : undefined,

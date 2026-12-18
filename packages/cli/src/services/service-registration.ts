@@ -17,6 +17,7 @@ export const register = Effect.fnUntraced(function* (options: {
   readonly id: string
   readonly file: string
   readonly shutdown: Effect.Effect<void>
+  readonly seal?: (text: string) => Promise<void>
   readonly checkInterval?: Duration.Input
 }) {
   const fs = yield* FileSystem.FileSystem
@@ -30,6 +31,8 @@ export const register = Effect.fnUntraced(function* (options: {
     password: options.password,
   }
   const encoded = yield* encodeInfo(info)
+  const seal = options.seal
+  if (seal) yield* Effect.tryPromise(() => seal(encoded))
   const current = fs.readFileString(options.file).pipe(Effect.flatMap(decodeInfo))
   const owns = (found: Info) =>
     found.id === info.id &&
@@ -37,14 +40,12 @@ export const register = Effect.fnUntraced(function* (options: {
     found.url === info.url &&
     found.pid === info.pid &&
     found.password === info.password
-  yield* fs
-    .writeFileString(temp, encoded, { mode: 0o600 })
-    .pipe(
-      // Windows rename can fail with EPERM while a contender or test polls the registration file.
-      Effect.andThen(
-        fs.rename(temp, options.file).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") })),
-      ),
-    )
+  yield* fs.writeFileString(temp, encoded, { mode: 0o600 }).pipe(
+    // Windows rename can fail with EPERM while a contender or test polls the registration file.
+    Effect.andThen(
+      fs.rename(temp, options.file).pipe(Effect.retry({ times: 20, schedule: Schedule.spaced("10 millis") })),
+    ),
+  )
   yield* current.pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("managed service registration check failed; shutting down", {

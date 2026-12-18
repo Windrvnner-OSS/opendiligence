@@ -454,7 +454,7 @@ const layer = Layer.effect(
         }
         // Serialize the marker check and atomic rename across sidecars sharing this installation.
         yield* authorize(
-          Effect.try(() => Installation.lock(connection)).pipe(
+          Effect.tryPromise(() => Installation.lock(connection)).pipe(
             flock.withLock("diligence-installation"),
             Effect.mapError(() => new Error(Installation.restore)),
           ),

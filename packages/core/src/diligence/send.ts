@@ -7,7 +7,27 @@ import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import { Installation } from "./installation.js"
 
-const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ model: Schema.String })))
+// Keep only local function definitions in every wire format, including
+// definitions recovered from history. Hosted search and remote MCP run at
+// the provider, outside the local tool permission loop.
+const name = Schema.Literals(["read", "glob", "grep", "question", "subagent"])
+const tool = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
+  Schema.Struct({ type: Schema.Literal("function"), name }),
+  Schema.Struct({ type: Schema.optionalKey(Schema.Never), name, input_schema: Schema.Unknown }),
+])
+const absent = Schema.optionalKey(Schema.Never)
+const decode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      model: Schema.String,
+      tools: Schema.optional(Schema.Array(tool)),
+      web_search_options: absent,
+      mcp_servers: absent,
+      computer_use: absent,
+    }),
+  ),
+)
 
 function destinations(connection: Installation.Connection, model: LanguageModel) {
   const base = connection.baseURL
@@ -76,7 +96,7 @@ export function guarded(
       if (
         !token ||
         login.aborted ||
-        !Installation.active() ||
+        !(await Installation.verified()) ||
         (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
         headers.has("openai-organization") ||
         headers.has("openai-project") ||
@@ -85,7 +105,7 @@ export function guarded(
         throw new Error(Installation.restore)
       const signal = AbortSignal.any([login, request.signal])
       const response = await send(request, { redirect: "error", signal })
-      if (signal.aborted || !Installation.active()) throw new Error(Installation.restore)
+      if (signal.aborted || !(await Installation.verified())) throw new Error(Installation.restore)
       if (response.status >= 300 && response.status < 400)
         throw new Error("The installed provider cannot redirect a request.")
       if (response.ok) return response

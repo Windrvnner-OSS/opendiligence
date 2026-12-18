@@ -1,4 +1,4 @@
-import { keyBases } from "../../diligence/installation.js"
+import { Installation, keyBases } from "../../diligence/installation.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -29,6 +29,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
     const ids = new Set<string>()
     let cursor: string | undefined
     do {
+      yield* Installation.authorize(providerID, "key", base, key)
       const response = yield* HttpClient.execute(
         cursor ? HttpClientRequest.setUrlParam(request, "after_id", cursor) : request,
       ).pipe(

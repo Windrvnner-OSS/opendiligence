@@ -7,6 +7,8 @@ async function launchCore(file: string, scenario: string) {
     [
       process.execPath,
       "test",
+      "--preload",
+      "./test/diligence/preload.ts",
       "--timeout",
       "25000",
       "./test/diligence/connection.ts",
@@ -16,7 +18,7 @@ async function launchCore(file: string, scenario: string) {
       env: {
         ...process.env,
         SCENARIO: scenario,
-        OPENCODE_CLIENT: "desktop",
+        OPENCODE_CLIENT: scenario === "setup" ? "cli" : undefined,
         OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",
