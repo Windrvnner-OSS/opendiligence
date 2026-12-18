@@ -295,6 +295,13 @@ export const layer = Layer.effect(
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
           const interrupted = yield* stop(sessionID, "user")
+          if (Diligence.desktop) {
+            // An admitted reviewer report is a steer. It must not wake the stopped lead.
+            for (const item of yield* inbox.list(sessionID)) {
+              if (item.type === "synthetic" && item.payload.metadata?.source === "subagent")
+                yield* inbox.cancel({ sessionID, id: item.id }).pipe(Effect.ignore)
+            }
+          }
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never

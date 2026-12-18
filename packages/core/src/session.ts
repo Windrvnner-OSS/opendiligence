@@ -29,6 +29,9 @@ import { Slug } from "./util/slug.js"
 import path from "path"
 import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
+import { CodeModeAgents } from "./codemode/agents.js"
+import { SessionBackground } from "./session/background.js"
+import { SessionStopTree } from "./session/stop-tree.js"
 import { SessionExecution } from "./session/execution.js"
 import {
   AttachmentError,
@@ -607,7 +610,24 @@ const layer = Layer.effect(
       }),
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
-      interrupt: sessions.operations.interrupt,
+      interrupt: Effect.fn("Session.interruptReview")(function* (sessionID, options) {
+        if (!Diligence.desktop || CodeModeAgents.isStopping(sessionID))
+          return yield* sessions.operations.interrupt(sessionID, options)
+        // A review can outlive its lead's last step. Suppress late reports while stopping its
+        // reviewers, without discarding the banker's queued prompts or touching other chats.
+        CodeModeAgents.markStopping(sessionID)
+        return yield* Effect.gen(function* () {
+          const interrupted = yield* sessions.operations.interrupt(sessionID, options)
+          const work = yield* SessionBackground.outstanding(jobs, store, sessionID, yield* execution.active)
+          const reviewers = work.flatMap((job) =>
+            job.kind === "subagent" && job.sessionID === sessionID ? [job.childSessionID] : [],
+          )
+          const { stopTree } = SessionStopTree.make(result, jobs)
+          for (const id of reviewers) yield* stopTree(id)
+          // Rune waits for a lead interruption event only when the lead itself was running.
+          return interrupted
+        }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID))))
+      }),
       revert: {
         stage: (input) =>
           sessions.operations.revert.stage(input.sessionID, {

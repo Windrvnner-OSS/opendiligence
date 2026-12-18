@@ -59,7 +59,9 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description: 'Search file paths using a glob pattern (examples: "**/*.ts", "src/**/*.tsx").',
+          description: scoped
+            ? 'Search selected paths by glob pattern, for example "**/*.txt".'
+            : 'Search file paths using a glob pattern (examples: "**/*.ts", "src/**/*.tsx").',
           input: Input,
           output: Output,
           execute: (input, context) =>

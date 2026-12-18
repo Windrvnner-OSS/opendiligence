@@ -29,6 +29,7 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
+import { Skill } from "@opencode/core/skill"
 import { Bus } from "@opencode/core/bus"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
@@ -40,6 +41,8 @@ import { toolIdentity } from "../lib/tool"
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
+      Agent.node,
+      Skill.node,
       Database.node,
       KV.node,
       FSUtil.node,
@@ -79,6 +82,19 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const context = yield* SessionContext.Service
     const location = yield* Location.Service
     yield* Plugin.awaitActivation
+    const agents = yield* Agent.Service
+    const catalog = yield* agents.list()
+    expect((yield* agents.select()).id).toBe(Agent.defaultID)
+    expect(
+      catalog.filter((a) => !a.hidden && a.mode !== "subagent").map((a) => [String(a.id), String(a.name)]),
+    ).toEqual([
+      ["build", "Analyze"],
+      ["plan", "Plan"],
+    ])
+    expect(catalog.filter((a) => a.mode === "subagent").map((a) => [String(a.id), String(a.name)])).toEqual([
+      ["general", "General"],
+      ["explore", "Research"],
+    ])
     const root = location.directory
     const write = (file: string, text: string) => Effect.promise(() => Bun.write(path.join(root, file), text))
     yield* write("VDR/claim.txt", "Atlas unique phrase")
@@ -87,6 +103,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("AGENTS.md", "Room instruction")
     yield* write("VDR/denied.txt", "Denied")
     yield* Effect.promise(() => fs.symlink(root, path.join(root, "VDR/outside"), "junction"))
+    yield* write(".opencode/skills/room/SKILL.md", "---\nname: room\ndescription: room\n---\nRoom instruction")
+    const skills = yield* Skill.Service
+    expect((yield* skills.list()).map((skill) => String(skill.id))).toEqual(["diligence"])
     const project = yield* projects.resolve(root)
     const empty = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
@@ -135,7 +154,25 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     }
     expect((yield* quote(lead.id, "VDR/claim.txt", "browser"))._tag).toBe("Failure")
     const child = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
-    expect(yield* names(child.id)).toEqual(["glob", "grep", "read"])
+    const research = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("explore") })
+    for (const reviewer of [child, research]) {
+      const snapshot = yield* context.select(reviewer.id)
+      expect(snapshot.tools.definitions.map((t) => t.name)).toEqual(["glob", "grep", "read"])
+      const invoke = (name: string, input: unknown) =>
+        snapshot.tools.execute({
+          ...toolIdentity,
+          sessionID: reviewer.id,
+          agent: snapshot.agent.id,
+          call: { type: "tool-call", name, id: name, input },
+        })
+      expect(JSON.stringify((yield* invoke("read", { path: "VDR/claim.txt" })).content)).toContain(
+        "Atlas unique phrase",
+      )
+      for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"])
+        expect((yield* invoke("read", { path }).pipe(Effect.result))._tag).toBe("Failure")
+      for (const tool of ["subagent", "webfetch", "write"])
+        expect((yield* invoke(tool, {}).pipe(Effect.result))._tag).toBe("Failure")
+    }
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Success")
     expect(
@@ -161,6 +198,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       })
     expect((yield* readInitial(selected.instructions)).text).not.toContain("Room instruction")
     expect((yield* readInitial(selected.instructions)).text).toContain("Plan mode")
+    expect((yield* readInitial(selected.instructions)).text).not.toContain(".opencode")
     expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
     expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(

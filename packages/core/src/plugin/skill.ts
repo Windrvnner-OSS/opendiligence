@@ -5,6 +5,7 @@ export * as SkillPlugin from "./skill.js"
 import { define, type Context } from "@opencode/plugin/effect/plugin"
 import { Document } from "@opencode/schema/config"
 import { Effect } from "effect"
+import { Installation } from "../diligence/installation.js"
 import { AbsolutePath } from "../schema.js"
 import { Skill } from "../skill.js"
 import { Config } from "../config.js"
@@ -12,6 +13,7 @@ import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Global } from "@opencode/util/global"
 import os from "os"
+import diligenceContent from "./skill/diligence.md" with { type: "text" }
 import opencodeContent from "./skill/opencode.md" with { type: "text" }
 import reportContent from "./skill/report.md" with { type: "text" }
 import apiContent from "./skill/opencode-api.md" with { type: "text" }
@@ -28,11 +30,25 @@ const REPORT_DESCRIPTION =
 export const Plugin = define({
   id: "opencode.skill",
   effect: Effect.fn(function* (ctx) {
+    const skills = yield* Skill.Service
+    if (Installation.desktop) {
+      return yield* skills.transform((editor) => {
+        editor.add(
+          Skill.Info.make({
+            id: Skill.ID.make("diligence"),
+            name: Skill.Name.make("Diligence"),
+            description: "Review selected deal evidence and draft counterparty questions in chat.",
+            path: AbsolutePath.make("skill://diligence/SKILL.md"),
+            autoinvoke: false,
+            content: diligenceContent,
+          }),
+        )
+      })
+    }
     const reportContent = yield* reportContentWithDiagnostics(ctx.app)
     const environment = yield* Environment.Service
     // The API section and its files describe `opencode://` fetch, which only a local environment has.
     const api = environment.id === Environment.localID && (yield* Flag.enabled("opencode_api"))
-    const skills = yield* Skill.Service
     // Skill.Service rather than ctx.skill, whose editor can't add a skill's files.
     yield* skills.transform((editor) => {
       editor.add(

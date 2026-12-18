@@ -218,6 +218,15 @@ impl ModelRef {
     }
 }
 
+/// Native Rune shows diligence roles. Keep the wire IDs for selections, history and mentions.
+pub fn agent_label(id: &str) -> String {
+    match id {
+        "build" if cfg!(not(target_arch = "wasm32")) => "Analyze".into(),
+        "explore" if cfg!(not(target_arch = "wasm32")) => "Research".into(),
+        _ => capitalize(id),
+    }
+}
+
 pub fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())

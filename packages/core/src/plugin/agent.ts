@@ -3,6 +3,7 @@ export * as AgentPlugin from "./agent.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Stream } from "effect"
 import { Agent } from "../agent.js"
+import { Installation } from "../diligence/installation.js"
 import { Flag } from "../flag.js"
 
 const PROMPT_EXPLORE = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
@@ -61,26 +62,44 @@ export const Plugin = define({
     )
     yield* ctx.agent.transform((editor) => {
       editor.update(Agent.defaultID, (item) => {
-        item.name = Agent.Name.make("Build")
-        item.description = "The default agent. Executes tools based on configured permissions."
+        item.name = Agent.Name.make(Installation.desktop ? "Analyze" : "Build")
+        item.description = Installation.desktop
+          ? "Lead the review, answer deal questions and draft counterparty requests."
+          : "The default agent. Executes tools based on configured permissions."
+        if (Installation.desktop) item.instructions = item.description
         item.mode = "primary"
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
       })
 
       editor.update(Agent.ID.make("general"), (item) => {
         item.name = Agent.Name.make("General")
-        item.description =
-          "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel."
+        item.description = Installation.desktop
+          ? "General investigates an independent deal question and returns a supported conclusion."
+          : "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel."
         item.mode = "subagent"
         item.permissions.push({ action: "question", resource: "*", effect: "deny" })
+        if (Installation.desktop) {
+          item.instructions = item.description
+          item.permissions.push({ action: "subagent", resource: "*", effect: "deny" })
+        }
       })
 
       editor.update(Agent.ID.make("explore"), (item) => {
-        item.name = Agent.Name.make("Explore")
+        item.name = Agent.Name.make(Installation.desktop ? "Research" : "Explore")
+        item.mode = "subagent"
+        if (Installation.desktop) {
+          item.description =
+            "Research locates selected documents, traces references and returns passages with precise locations."
+          item.instructions = item.description
+          item.permissions.push(
+            { action: "question", resource: "*", effect: "deny" },
+            { action: "subagent", resource: "*", effect: "deny" },
+          )
+          return
+        }
         item.description =
           "Read-only search agent for broad searches, when an answer means looking across many files, directories, or naming conventions and you only need the conclusion, not the file contents. It works from excerpts rather than whole files, so it finds code but doesn't review or audit it."
         item.system = PROMPT_EXPLORE
-        item.mode = "subagent"
         item.permissions.push(
           { action: "*", resource: "*", effect: "deny" },
           { action: "shell", resource: "*", effect: "allow" },
