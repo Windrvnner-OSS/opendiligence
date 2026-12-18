@@ -20,6 +20,7 @@ import { RipgrepBinary } from "./ripgrep/binary.js"
 const ERROR_BYTES = 8 * 1024
 export const MAX_SUBMATCHES = 100
 export const MAX_LINE_CHARS = 2_000
+export const DOCUMENT_PREVIEW_CHARS = 320
 
 // rg reports data that is not valid UTF-8 as base64 `bytes` instead of `text`.
 const RawData = Schema.Union([Schema.Struct({ text: Schema.String }), Schema.Struct({ bytes: Schema.String })])
@@ -307,7 +308,7 @@ const layer = Layer.effect(
                       text: preview(
                         match.data.lines,
                         match.data.submatches[0]?.start,
-                        input.stdin ? 320 : MAX_LINE_CHARS,
+                        input.stdin ? DOCUMENT_PREVIEW_CHARS : MAX_LINE_CHARS,
                       ),
                     },
                     path: { text: normalizePath(rawText(match.data.path), input.environment) },

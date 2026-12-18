@@ -104,6 +104,7 @@ export const Plugin = {
                 if (proc && info?.type === "file" && Documents.supports(resource)) {
                   const doc = yield* Documents.read(proc, target.environment.files, target.absolute, resource, input)
                   yield* scoped(context.sessionID)
+                  yield* validate
                   return { ...doc, path: resource, metadata }
                 }
                 const output = root
@@ -116,6 +117,7 @@ export const Plugin = {
                     )
                   : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
                 yield* scoped(context.sessionID)
+                yield* validate
                 return { output, path: resource, metadata }
               }
               if (Skill.isUri(input.path)) {

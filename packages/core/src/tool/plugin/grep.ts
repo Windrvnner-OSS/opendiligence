@@ -51,7 +51,8 @@ type EncodedOutput = typeof Output.Encoded
 // A line longer than the limit is previewed as a window around its first match, which can hide the others.
 const note = (match: EncodedOutput[number]) => {
   const count = match.submatches.length
-  if (count < 2 || match.text.length <= Ripgrep.MAX_LINE_CHARS) return ""
+  const width = Documents.supports(match.entry.path) ? Ripgrep.DOCUMENT_PREVIEW_CHARS : Ripgrep.MAX_LINE_CHARS
+  if (count < 2 || match.text.length <= width) return ""
   return ` (${count < Ripgrep.MAX_SUBMATCHES ? count : `${count}+`} matches, showing the first)`
 }
 
@@ -115,6 +116,13 @@ export const Plugin = {
         limit: cap + 1,
       })
       if (entries.length > cap) notices.push("Partial search: first 2000 files only. Narrow path or include.")
+      // Explicit rg targets can be replaced by symlinks while another document is being parsed.
+      // Recheck at dispatch and discard results if a path was redirected during the search.
+      const validate = (paths: string[]) =>
+        Effect.tryPromise({
+          try: () => Promise.all(paths.map((file) => Diligence.resolveRead(scope, file, "file"))),
+          catch: () => new ToolFailure({ message: "Selected files changed during search. Search again." }),
+        })
       const hits: FileSystem.Match[] = []
       const text: string[] = []
       for (const entry of entries.slice(0, cap)) {
@@ -139,6 +147,7 @@ export const Plugin = {
         }
         yield* scoped(context.sessionID)
         const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(Effect.result)
+        yield* validate([file])
         if (doc._tag === "Failure") {
           notices.push(doc.failure.message)
           continue
@@ -161,12 +170,15 @@ export const Plugin = {
       }
       for (let i = 0; i < text.length && hits.length < options.limit; i += 64) {
         yield* scoped(context.sessionID)
+        const targets = text.slice(i, i + 64)
+        yield* validate(targets)
         const batch = yield* ripgrep.grep({
           ...options,
           include: undefined,
-          targets: text.slice(i, i + 64),
+          targets,
           limit: options.limit - hits.length,
         })
+        yield* validate(targets)
         for (const hit of batch) hits.push(hit)
       }
       return hits

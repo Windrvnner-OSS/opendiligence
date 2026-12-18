@@ -27,7 +27,7 @@ type Export = readonly [readonly Row[], readonly string[]]
 const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interface, ext: string, bytes: Uint8Array) {
   const bin = process.env.OPENDILIGENCE_OFFICE_ENGINE
   if (!bin || !path.isAbsolute(bin))
-    return yield* new ToolFailure({ message: "Office engine unavailable. Restart Rune after installation." })
+    return yield* new ToolFailure({ message: "Office engine unavailable. Restart the Rune background service after engine installation." })
   // Same local 1900-system serial as Rune's office registry. No filenames or shell commands.
   const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
   const serial = (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569
@@ -72,6 +72,9 @@ async function pdf(bytes: Uint8Array, signal: AbortSignal): Promise<Export> {
         .map((item) => ("str" in item ? item.str + (item.hasEOL ? " " : "") : ""))
         .join("")
         .trim()
+      const annotations = await page.getAnnotations()
+      if (annotations.some((annotation) => annotation.subtype !== "Link"))
+        warnings.push(`Unreviewed annotations on page ${number}`)
       page.cleanup()
       if (!text) warnings.push(`No readable text on page ${number}`)
       else {
