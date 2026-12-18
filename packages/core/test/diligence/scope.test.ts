@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Effect } from "effect"
+import { Effect, Scheduler } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -122,6 +122,16 @@ it.live("ordinary folders keep independent selections and revisions", () =>
     expect(list.find((p) => p.id === atlas.id)?.selection).toBeUndefined()
     const cleared = yield* projects.update({ projectID: beacon.id, selection: { files: [], folders: [] } })
     expect(cleared.selection?.revision).not.toBe(saved.selection?.revision)
+    const restored = yield* projects.update({ projectID: beacon.id, selection })
+    expect(restored.selection?.revision).toBe(cleared.selection?.revision)
+    // Whichever edit lands second drops the other folder, so the old binding must retire.
+    const changes = yield* Effect.all(
+      ["VDR", "Fees"].map((folder) =>
+        projects.update({ projectID: beacon.id, selection: { files: selection.files, folders: [folder] } }),
+      ),
+      { concurrency: "unbounded" },
+    ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 6))
+    expect(changes[0].selection?.revision).not.toBe(changes[1].selection?.revision)
   }),
 )
 

@@ -55,7 +55,13 @@ export const update = Effect.fn("Scope.update")(function* (
       isDeepStrictEqual(input.files.toSorted(), saved.selection?.files.toSorted() ?? []))
   )
     return saved
-  const value = { folders: [...input.folders], files: [...input.files], revision: crypto.randomUUID() }
+  // Reads resolve the latest selection. Retire the binding only when a grant disappears,
+  // even if the same edit also adds access. The initial empty selection is bound to key.
+  const removed =
+    saved.selection?.folders.some((name) => !input.folders.includes(name)) ||
+    saved.selection?.files.some((name) => !input.files.includes(name))
+  const revision = removed ? crypto.randomUUID() : (saved.selection?.revision ?? key)
+  const value = { folders: [...input.folders], files: [...input.files], revision }
   yield* kv.set(key, value)
   return { ...project, selection: value }
 })
@@ -75,7 +81,7 @@ const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string,
   return { projectId, root, ...selected, revision }
 })
 
-// A conversation belongs to exactly one selection, including queued work and restored children.
+// A conversation, its queued work and restored children share one binding across additions.
 export const bind = Effect.fn("Scope.bind")(function* (
   db: DB,
   id: Session.ID,
