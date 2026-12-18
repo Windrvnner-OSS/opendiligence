@@ -195,7 +195,7 @@ const layer = Layer.effect(
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
-    const db = (yield* Database.Service).db
+    const db = Diligence.desktop ? Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db : undefined
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
@@ -399,9 +399,7 @@ const layer = Layer.effect(
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
           // A late approval must not save a project rule after this chat lost access.
           const decision =
-            Diligence.desktop &&
-            input.reply !== "reject" &&
-            !(yield* Diligence.scopeFor(db, existing.request.sessionID))
+            db && input.reply !== "reject" && !(yield* Diligence.scopeFor(db, existing.request.sessionID))
               ? "reject"
               : input.reply
           yield* bus.publish(Permission.Event.Replied, {
@@ -447,7 +445,7 @@ const layer = Layer.effect(
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
-            if (Diligence.desktop && !(yield* Diligence.scopeFor(db, item.request.sessionID))) continue
+            if (db && !(yield* Diligence.scopeFor(db, item.request.sessionID))) continue
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
@@ -504,7 +502,6 @@ export const node = makeLocationNode({
   deps: [
     Bus.node,
     Config.node,
-    Database.node,
     Environment.node,
     Location.node,
     Machines.node,
@@ -512,5 +509,7 @@ export const node = makeLocationNode({
     SessionStore.node,
     PermissionSaved.node,
     PluginHooks.node,
+    // A non-desktop location can supply its own session and permission stores without opening a database.
+    ...(Diligence.desktop ? [Database.node] : []),
   ],
 })
