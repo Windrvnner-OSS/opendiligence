@@ -4,7 +4,6 @@ import { Integration } from "@opencode/schema/integration"
 import { Effect, Result } from "effect"
 import { HttpClient } from "effect/http"
 import { Installation } from "../../diligence/installation.js"
-import { Flag } from "../../flag.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -24,7 +23,6 @@ export const CohereNorthPlugin = define({
     const client = yield* HttpClient.HttpClient
     const cache = yield* SharedCache.Service
     const kv = yield* KV.Service
-    const enabled = Installation.desktop && (yield* Flag.enabled("manual_models"))
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (item) => {
         item.name = name
@@ -96,7 +94,7 @@ export const CohereNorthPlugin = define({
           })
           .pipe(Effect.result)
         const answer = Result.isSuccess(listed) ? listed.success : listed.failure
-        const { saved: manual, allowed: keys } = enabled
+        const { saved: manual, allowed: keys } = Installation.desktop
           ? yield* ManualModels.settle(kv, answer)
           : { saved: [], allowed: undefined }
         if (answer instanceof Error && !manual.length) return { connection, value: undefined }
@@ -110,7 +108,7 @@ export const CohereNorthPlugin = define({
         return { connection, value: { baseURL, models, manual, keys, connection } }
       }),
     })
-    if (enabled) yield* ProviderRefresh.onModelEdit(inventory.refresh)
+    if (Installation.desktop) yield* ProviderRefresh.onModelEdit(inventory.refresh)
     yield* ctx.provider.transform((editor) => {
       const state = inventory.current
       if (!state) return

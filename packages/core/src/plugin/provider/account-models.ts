@@ -7,7 +7,6 @@ import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation, keyBases } from "../../diligence/installation.js"
 import { DiligenceSend } from "../../diligence/send.js"
-import { Flag } from "../../flag.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
@@ -28,7 +27,6 @@ export const AccountModelsPlugin = define({
     const http = yield* HttpClient.HttpClient
     const send = yield* FetchHttpClient.Fetch
     const kv = yield* KV.Service
-    const enabled = Installation.desktop && (yield* Flag.enabled("manual_models"))
     const catalog = Installation.desktop ? yield* setupModels : undefined
     // One deliberate `Reply OK` on the model's own route: no history, files, tools, retry or fallback.
     const test = (provider: string, key: string, model: string) =>
@@ -115,11 +113,8 @@ export const AccountModelsPlugin = define({
                 : "Check model access or choose another connection."
             const error = new Error("No usable chat models are available. " + hint)
             // The key lists models the catalog lacks. OpenCode needs the catalog's routing and pricing.
-            return yield* Effect.fail(
-              provider === "opencode" || !enabled ? error : ManualModels.offer(error, "connect"),
-            )
+            return yield* Effect.fail(provider === "opencode" ? error : ManualModels.offer(error, "connect"))
           }),
-          enabled,
         ),
       )
     }
@@ -154,7 +149,7 @@ export const AccountModelsPlugin = define({
               ),
             })
             .pipe(Effect.result)
-          const manual = enabled
+          const manual = Installation.desktop
             ? (yield* ManualModels.settle(kv, Result.isSuccess(ids) ? ids.success : ids.failure)).saved
             : []
           if (Result.isSuccess(ids)) return { connection, value: { connection, ids: ids.success, manual } }
@@ -163,7 +158,7 @@ export const AccountModelsPlugin = define({
           return { connection, value: { connection, manual } }
         }),
       })
-      if (enabled) yield* ProviderRefresh.onModelEdit(listed.refresh)
+      if (Installation.desktop) yield* ProviderRefresh.onModelEdit(listed.refresh)
       yield* ctx.provider.transform((providers) => {
         const item = providers.get(integrationID)
         // ChatGPT sign-in already supplies an account-bound model list.

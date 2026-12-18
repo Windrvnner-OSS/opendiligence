@@ -14986,8 +14986,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_promotions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub manual_models: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_speeds: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,

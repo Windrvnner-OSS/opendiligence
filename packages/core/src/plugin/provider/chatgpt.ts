@@ -7,7 +7,6 @@ import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
-import { Flag } from "../../flag.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
@@ -268,7 +267,6 @@ export const ChatGPTPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const credentials = yield* Credential.Service
     const kv = yield* KV.Service
-    const enabled = Installation.desktop && (yield* Flag.enabled("manual_models"))
     const loading = Semaphore.makeUnsafe(1)
     // IDs the user entered for this sign-in. Only the account's current grants decide which are offered.
     let manual: readonly string[] = []
@@ -278,7 +276,7 @@ export const ChatGPTPlugin = define({
     const load = Effect.fn("ChatGPTPlugin.load")(function* () {
       const { connection, credential } = yield* storedCredential(ctx, integrationID)
       chatgpt = credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
-      const entered = enabled && chatgpt ? yield* ManualModels.list(kv) : []
+      const entered = Installation.desktop && chatgpt ? yield* ManualModels.list(kv) : []
       const changed = !Equal.equals(entered, manual)
       manual = entered
       const previous = source
@@ -340,14 +338,13 @@ export const ChatGPTPlugin = define({
                 ? `This ChatGPT account and workspace do not grant ${model}.`
                 : "No usable chat models could be verified for this ChatGPT account.",
             )
-            return yield* Effect.fail(enabled ? ManualModels.offer(error, "connect") : error)
+            return yield* Effect.fail(ManualModels.offer(error, "connect"))
           }),
         ),
       )
-      if (enabled)
-        yield* ProviderRefresh.onModelEdit(
-          loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
-        )
+      yield* ProviderRefresh.onModelEdit(
+        loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
+      )
     }
     yield* ctx.session.hook(
       "retry",

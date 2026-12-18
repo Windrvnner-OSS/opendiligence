@@ -191,7 +191,6 @@ type SetupCheck = (
 type GrantCheck = (credential: Credential.OAuth, model?: string) => Effect.Effect<void, globalThis.Error>
 
 type Data = {
-  manual?: boolean
   checkSetup?: SetupCheck
   checkGrant?: GrantCheck
   integrations: Map<ID, Entry>
@@ -200,7 +199,7 @@ type Data = {
 }
 
 export type Editor = {
-  checkSetup: (check: SetupCheck, manual: boolean) => void
+  checkSetup: (check: SetupCheck) => void
   checkGrant: (check: GrantCheck) => void
   list: () => readonly Types.DeepMutable<Ref>[]
   get: (id: ID) => Types.DeepMutable<Ref> | undefined
@@ -387,8 +386,7 @@ const layer = Layer.effect(
           checkGrant: (check) => {
             editor.checkGrant = check
           },
-          checkSetup: (check, manual) => {
-            editor.manual = manual
+          checkSetup: (check) => {
             editor.checkSetup = check
           },
           list: () => Array.from(editor.integrations.values(), (entry) => entry.ref),
@@ -506,7 +504,7 @@ const layer = Layer.effect(
       saved: Installation.Connection,
       model?: string,
     ) {
-      const { manual, checkSetup, checkGrant } = state.get()
+      const { checkSetup, checkGrant } = state.get()
       let publish = Effect.void
       let test: Effect.Effect<void, AuthorizationError> = Effect.void
       const setup = Installation.current()?.state === "setup"
@@ -535,12 +533,10 @@ const layer = Layer.effect(
               accountModels(integrationID, value.key),
             ).pipe(Effect.result)
         const answer = result._tag === "Success" ? result.success : result.failure
-        const { allowed, saved: kept } = manual
-          ? yield* ManualModels.settle(kv, answer, saved)
-          : { allowed: undefined, saved: [] }
+        const { allowed, saved: kept } = yield* ManualModels.settle(kv, answer, saved)
         const name = state.get().integrations.get(integrationID)?.ref.name ?? integrationID
         if (answer instanceof Error) {
-          if (!manual || ManualModels.refused(answer)) return yield* new AuthorizationError({ cause: answer })
+          if (!checkSetup || ManualModels.refused(answer)) return yield* new AuthorizationError({ cause: answer })
           if (!model && !kept.length)
             return yield* new AuthorizationError({
               cause: allowed?.size === 0 ? answer : ManualModels.offer(answer, "test"),
@@ -649,7 +645,7 @@ const layer = Layer.effect(
           }),
           ...(required ? { experimental: { status: required } } : {}),
         }),
-        data.manual,
+        !!data.checkSetup,
       )
     }
 
@@ -872,7 +868,7 @@ const layer = Layer.effect(
       const invalid = answerError(method.method.form, answer)
       if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
       const model = input.model === undefined ? undefined : ManualModels.normalize(input.model)
-      const granted = state.get().manual === true && !!state.get().checkGrant
+      const granted = Installation.desktop && !!state.get().checkSetup && !!state.get().checkGrant
       if (input.model !== undefined && (!granted || model === undefined))
         return yield* new AuthorizationError({ cause: new Error(manualOnly(granted)) })
       const attemptScope = yield* Scope.fork(scope)
@@ -984,7 +980,7 @@ const layer = Layer.effect(
     })
 
     const currentLogin = Effect.fnUntraced(function* (id: ID) {
-      if (!state.get().manual || Installation.active()?.connection?.providerID !== id) return
+      if (!state.get().checkSetup || Installation.active()?.connection?.providerID !== id) return
       const connection = yield* service.connection.active(id)
       if (connection?.type === "credential") return connection
     })
@@ -1047,7 +1043,8 @@ const layer = Layer.effect(
             ?.methods.find((method) => method.type === "key")
           if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
           const north = Installation.desktop && input.integrationID === "cohere-north"
-          const entered = state.get().manual === true && (north || Object.hasOwn(keyBases, input.integrationID))
+          const entered =
+            Installation.desktop && !!state.get().checkSetup && (north || Object.hasOwn(keyBases, input.integrationID))
           const model = input.model === undefined ? undefined : ManualModels.normalize(input.model)
           if (input.model !== undefined && (!entered || model === undefined))
             return yield* new AuthorizationError({ cause: new Error(manualOnly(entered)) })

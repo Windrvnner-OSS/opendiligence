@@ -16,6 +16,7 @@ import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
+import { App } from "@opencode/core/app"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
@@ -105,6 +106,7 @@ const it = testEffect(
       KV.node,
     ]),
     [
+      App.node.replace(App.configured({ channel: "latest" })),
       Database.node.replace(Database.configured({ path: "shared.db" })),
       Global.node.replace(Global.layerWith({ data: path.dirname(file) })),
       Config.node.replace(
@@ -891,9 +893,10 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* credentials.all()).toHaveLength(0)
       expect(yield* kv.get("prior-session")).toBeUndefined()
       expect(sent).toHaveLength(0)
-      expect((yield* integrations.get(Integration.ID.make("opencode")))?.methods).toMatchObject([
-        { type: "key", form: [{ default: false }] },
-      ])
+      expect(yield* integrations.get(Integration.ID.make("opencode"))).toMatchObject({
+        methods: [{ type: "key", form: [{ default: false }] }],
+        metadata: { installation: { manualModels: true } },
+      })
     }
     // Exercise the bundled transport's actual wire path. Stop at the recorder with a controlled rejection.
     const record = (model: Model.Info, prompt = "synthetic") =>
@@ -1194,17 +1197,6 @@ it.live("sidecar connection: " + scenario, () =>
     }
     if (scenario === "off" || scenario === "opt-in") {
       const opted = scenario === "opt-in"
-      if (!opted) {
-        keyList = "outage"
-        expect(ManualModels.entry((yield* connect("openai").pipe(Effect.flip)).cause)).toBeUndefined()
-        const disabled = integrations.connection.key({
-          integrationID: openai,
-          key: "fixture-key",
-          model: "gpt-entered",
-        })
-        expect((yield* Effect.result(disabled))._tag).toBe("Failure")
-        expect(sent.splice(0).map((r) => r.url)).toEqual([list])
-      }
       yield* connect("opencode", "fixture-key", opted ? { allowFreeModels: true } : undefined)
       const choices = yield* eventually(models.available(), (xs) => xs.length > 0)
       expect(sent.filter((r) => r.url === zen)).toHaveLength(1)
@@ -1215,6 +1207,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe("Failure")
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
+        manualModels: true,
       })
       expect((yield* connect("opencode", "fixture-key", { allowFreeModels: !opted }).pipe(Effect.result))._tag).toBe(
         "Failure",

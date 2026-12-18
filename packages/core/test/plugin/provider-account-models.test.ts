@@ -56,6 +56,10 @@ it.effect("only models listed for this API key can be selected, including after 
       value: Credential.Key.make({ type: "key", key: "synthetic" }),
     })
     yield* AccountModelsPlugin.effect(host).pipe(Effect.provideService(HttpClient.HttpClient, http))
+    // A regular server has no Rune installation and must reject manual entry before sending anything.
+    expect((yield* integrations.get(integrationID))?.metadata?.installation).toBeUndefined()
+    const manual = integrations.connection.key({ integrationID, key: "synthetic", model: "unknown" })
+    expect((yield* Effect.result(manual))._tag).toBe("Failure")
     expect(yield* models.available()).toHaveLength(0)
     yield* Deferred.succeed(release, undefined)
     yield* drain
