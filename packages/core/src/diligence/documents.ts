@@ -46,7 +46,7 @@ const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interfa
 })
 
 async function pdf(bytes: Uint8Array, signal: AbortSignal): Promise<Export> {
-  const { resolvePDFJS } = await import("pdfjs-serverless")
+  const { resolvePDFJS } = await import("#pdfjs")
   const { getDocument } = await resolvePDFJS()
   const task = getDocument({
     data: new Uint8Array(bytes),
