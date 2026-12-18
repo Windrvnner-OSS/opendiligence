@@ -1480,6 +1480,7 @@ declare module "opencode:plugin" {
       artifacts?: boolean
       console_watches?: boolean
       model_promotions?: boolean
+      manual_models?: boolean
       model_speeds?: boolean
       full_codemode?: boolean
       codemode_wait?: boolean
