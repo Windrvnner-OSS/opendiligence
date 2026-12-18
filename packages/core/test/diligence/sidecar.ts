@@ -318,3 +318,104 @@ running.live("changing access stops every active session in only that project", 
     yield* execution.awaitIdle(switched.id)
   }),
 )
+
+it.live("selected documents carry source locations through read and grep for lead and child", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const root = location.directory
+    const project = yield* projects.resolve(root)
+    const copy = (from: string, to: string) =>
+      Effect.promise(() => fs.cp(from, path.join(root, to), { recursive: true }))
+    yield* copy(path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"), "VDR/plain.pdf")
+    yield* copy(path.join(import.meta.dir, "../fixtures/pdf/user-aes256.pdf"), "VDR/locked.pdf")
+    yield* copy(path.join(root, "VDR/plain.pdf"), "Fees/plain.pdf")
+    yield* Effect.promise(async () => {
+      await Bun.write(path.join(root, "VDR/orders.csv"), 'item,count\n"closed\norders",17\nopen,21\n')
+      await Bun.write(path.join(root, "VDR/broken.xlsx"), "untrusted fallback")
+      await Bun.write(path.join(root, "VDR/macro.xlsm"), "untrusted fallback")
+      await Bun.write(path.join(root, "VDR/denied.txt"), "restricted text")
+      await Bun.write(path.join(root, "VDR/long.csv"), "ø".repeat(1000) + ",needle\n")
+      await Bun.write(path.join(root, "VDR/binary.csv"), "untrusted fallback\0")
+      await Bun.write(path.join(root, "VDR/partial.csv"), 'value,1\n"missing terminator')
+      await Bun.write(path.join(root, "VDR/large.pdf"), "%PDF-1.4")
+      await fs.truncate(path.join(root, "VDR/large.pdf"), 20 * 1024 * 1024 + 1)
+      await fs.symlink(path.join(root, "Fees"), path.join(root, "VDR/link"), "junction")
+    })
+    const cases = [
+      ["VDR/plain.pdf", "PINEAPPLE", "Page 1"],
+      ["VDR/orders.csv", "open,21", "Row 3"],
+    ]
+    const fixtures = process.env.DILIGENCE_FIXTURES
+    if (fixtures && process.env.OPENDILIGENCE_OFFICE_ENGINE) {
+      yield* copy(path.join(fixtures, "Atlas/VDR/Financial"), "VDR/Financial")
+      yield* copy(path.join(fixtures, "Quarry/VDR"), "VDR")
+      cases.unshift(
+        ["VDR/Financial/Revenue.xlsx", "actual", "Summary!F17"],
+        ["VDR/01 Overview/Briefing.pptx", "Commercial", "Slide 2"],
+        ["VDR/02 Sales/Register.xlsx", "Customer", "Orders!A1"],
+        ["VDR/03 Agreements/A17.docx", "Transfers", "Paragraph 4"],
+        ["VDR/03 Agreements/A17-2.pdf", "voting rights", "Page 2"],
+      )
+    }
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const child = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    for (const session of [lead, child]) {
+      const selected = yield* context.select(session.id)
+      const call = (name: string, input: unknown) =>
+        selected.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: session.id,
+            call: { type: "tool-call", name, id: name, input },
+          })
+          .pipe(Effect.map((result) => JSON.stringify(result.content)))
+      for (const [file, pattern, anchor] of cases) {
+        const read = yield* call("read", { path: path.join(root, file) })
+        expect(read).not.toContain(root)
+        expect(read).toContain(file)
+        expect(read).toContain(anchor)
+        expect(read.toLowerCase()).toContain(pattern.toLowerCase())
+        const found = yield* call("grep", { path: file, pattern, literal: true, caseSensitive: false })
+        expect(found).toContain(file)
+        expect(found).toContain(anchor)
+        expect(found.toLowerCase()).toContain(pattern.toLowerCase())
+      }
+      for (const file of ["Fees/plain.pdf", "VDR/link/plain.pdf", "../plain.pdf"]) {
+        expect((yield* call("read", { path: file }).pipe(Effect.result))._tag).toBe("Failure")
+        expect(yield* call("grep", { path: file, pattern: "PINEAPPLE" })).not.toContain("PINEAPPLE")
+      }
+      const updated = path.join(root, "VDR/live.csv")
+      const change = (value: string) =>
+        Effect.promise(async () => {
+          await Bun.write(updated, value)
+          await fs.utimes(updated, 100, 100)
+        })
+      yield* change("prior,11")
+      const first = yield* call("read", { path: "VDR/live.csv" })
+      expect(first).toContain("8 bytes")
+      expect(first).toContain("1970-01-01T00:01:40")
+      expect(first).toContain("prior,11")
+      yield* change("fresh,22")
+      expect(yield* call("read", { path: "VDR/live.csv" })).toContain("fresh,22")
+      expect(yield* call("grep", { pattern: "fresh,22", include: "live.csv" })).toContain("VDR/live.csv")
+      const short = yield* call("grep", { pattern: "need.e", include: "*.csv" })
+      expect(short).toContain("Row 1")
+      expect(short).toContain("needle")
+      expect(short.length).toBeLessThan(600)
+      expect(short).toContain("Partial review")
+      const restricted = yield* call("grep", { pattern: "restricted", include: "*.txt" })
+      expect(restricted).not.toContain("restricted text")
+      for (const file of ["VDR/binary.csv", "VDR/locked.pdf", "VDR/large.pdf", "VDR/broken.xlsx", "VDR/macro.xlsm"]) {
+        expect((yield* call("read", { path: file }).pipe(Effect.result))._tag).toBe("Failure")
+        const found = yield* call("grep", { path: file, pattern: "untrusted" })
+        expect(found).toContain("Unreviewed")
+        expect(found).not.toContain("untrusted fallback")
+      }
+    }
+  }),
+)

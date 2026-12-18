@@ -11,6 +11,7 @@
 
 pub mod cjk;
 mod docx;
+pub mod extract;
 pub mod fonts;
 mod media;
 mod pptx;

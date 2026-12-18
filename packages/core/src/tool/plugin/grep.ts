@@ -1,10 +1,13 @@
+import { AppProcess } from "@opencode/util/process"
+import { Flag } from "../../flag.js"
+import { Documents } from "../../diligence/documents.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import path from "path"
 import { Config } from "../../config.js"
 import { FileSystem } from "../../filesystem.js"
@@ -87,17 +90,96 @@ export const Plugin = {
     const ripgrep = yield* Ripgrep.Service
     const location = yield* Location.Service
     const scoped = yield* Diligence.access
+    const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
+    const flags = scoped && Option.getOrThrow(yield* Effect.serviceOption(Flag.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
+
+    const selected = Effect.fn("GrepTool.selected")(function* (
+      scope: Diligence.Scope,
+      context: FileAccess.Invocation,
+      options: Ripgrep.GrepInput,
+      notices: string[],
+    ) {
+      if (!options.targets?.length) return []
+      if (!proc || !scoped || !flags?.current().document_readers.enabled) return yield* ripgrep.grep(options)
+      // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
+      const cap = 2000
+      const entries = yield* ripgrep.glob({
+        environment: options.environment,
+        cwd: options.cwd,
+        targets: options.targets,
+        hidden: true,
+        pattern: options.include ?? "**/*",
+        limit: cap + 1,
+      })
+      if (entries.length > cap) notices.push("Partial search: first 2000 files only. Narrow path or include.")
+      const hits: FileSystem.Match[] = []
+      const text: string[] = []
+      for (const entry of entries.slice(0, cap)) {
+        if (hits.length >= options.limit) break
+        const file = entry.path
+        const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
+        if (!absolute) continue
+        const source = yield* access.resolve({ path: absolute })
+        if (source.environment.id !== Environment.localID || source.absolute !== absolute) continue
+        const allowed = yield* permission.allows({
+          action: "read",
+          resources: [source.resource],
+          ...Permission.invocation(context),
+        })
+        if (!allowed) {
+          notices.push("Partial search: read permission unavailable for one or more files.")
+          continue
+        }
+        if (!Documents.supports(file)) {
+          text.push("./" + file)
+          continue
+        }
+        yield* scoped(context.sessionID)
+        const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(Effect.result)
+        if (doc._tag === "Failure") {
+          notices.push(doc.failure.message)
+          continue
+        }
+        if (doc.success.notice) notices.push(doc.success.notice)
+        const lines = doc.success.lines
+        const stdin = new TextEncoder().encode(lines.map((line) => line[1]).join("\n") + "\n")
+        const matches = yield* ripgrep.grep({
+          ...options,
+          targets: undefined,
+          include: undefined,
+          file,
+          stdin,
+          limit: options.limit - hits.length,
+        })
+        for (const match of matches) {
+          const label = lines[match.line - 1]![0]
+          hits.push({ ...match, text: label + ": " + match.text.trimEnd() })
+        }
+      }
+      for (let i = 0; i < text.length && hits.length < options.limit; i += 64) {
+        yield* scoped(context.sessionID)
+        const batch = yield* ripgrep.grep({
+          ...options,
+          include: undefined,
+          targets: text.slice(i, i + 64),
+          limit: options.limit - hits.length,
+        })
+        for (const hit of batch) hits.push(hit)
+      }
+      return hits
+    })
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
           options: { codemode: false },
-          description:
-            "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
+          description: flags?.current().document_readers.enabled
+            ? "Search selected text, CSV, PDF, Word, Excel and PowerPoint contents with ripgrep regex or literal text. Use path or include to narrow. Cite the file and source location in each match. Searches PDF text only."
+            : "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -131,27 +213,32 @@ export const Plugin = {
                 ? "directory"
                 : yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
-              const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
-                ripgrep.grep({
+              const notices: string[] = []
+              const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) => {
+                const options = {
                   environment: target.environment,
                   cwd,
                   targets,
-                  pattern: input.pattern,
                   file: type === "file" ? path.basename(root) : undefined,
                   include: input.include,
+                  pattern: input.pattern,
                   literal: input.literal,
                   caseSensitive: input.caseSensitive,
                   limit,
-                }),
-              )
+                }
+                return scope ? selected(scope, context, options, notices) : ripgrep.grep(options)
+              })
               if (scoped) yield* scoped(context.sessionID)
               return {
+                notices,
                 matches: result.items.map((match) =>
                   FileSystem.Match.make({
                     ...match,
                     entry: FileSystem.Entry.make({
                       ...match.entry,
-                      path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
+                      path: scoped
+                        ? match.entry.path
+                        : RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
                     }),
                   }),
                 ),
@@ -172,7 +259,11 @@ export const Plugin = {
                 )
                 return {
                   output: result.matches,
-                  content: rendered.content,
+                  content: [
+                    ...new Set(result.notices.slice(0, 10)),
+                    ...(result.notices.length > 10 ? ["Additional files unreviewed."] : []),
+                    rendered.content,
+                  ].join("\n"),
                   metadata: { matches: result.matches.length, truncated: rendered.truncated },
                 }
               }),
