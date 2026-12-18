@@ -120,6 +120,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .gap(8.0)
         .pb(16.0)
         .child(text(format!("Add model · {}", integration.name)).font(NAME).color(p.text))
+        .child(text("Model ID").font(BODY).color(p.muted))
         .child(field.build(&kit(p)).key("settings-model-id"));
     if let Some(e) = error {
         out = out.child(text(e).role("alert").font(BODY).color(p.danger).wrap());

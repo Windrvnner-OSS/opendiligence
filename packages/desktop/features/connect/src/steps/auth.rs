@@ -302,8 +302,9 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     };
     let secret = keyed.then(|| {
         let label = if conn::sel(c).is_some_and(conn::Sel::north_password) { "Password".to_owned() } else { opencode_i18n::t!("provider.connect.apiKey.label", provider = name).to_owned() };
-        TextInput::new(&open.entry).large().spellcheck(false).secure().disabled(submitting).label(label.clone()).width(None)
-            .selection_style(p.field_selection).on_edit_opt(|s: &mut H| s.connect_mut().entry_mut()).build(&kit(p)).key("connect-entry")
+        let input = TextInput::new(&open.entry).large().spellcheck(false).secure().disabled(submitting).label(label.clone()).width(None)
+            .selection_style(p.field_selection).on_edit_opt(|s: &mut H| s.connect_mut().entry_mut()).build(&kit(p)).key("connect-entry");
+        col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(input)
     });
     let field = TextInput::new(&open.field).large().spellcheck(false).disabled(submitting).label("Model ID").width(None)
         .placeholder("The exact model ID").selection_style(p.field_selection).invalid(error.is_some())
@@ -318,9 +319,9 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .key("connect-submit")
         .busy(submitting);
     let mut form = col().key("connect-model").px(8.0).gap(20.0)
-        .child(col().w_full().gap(4.0).child(text("Enter model ID manually").font(LABEL).color(p.text)).child(step_text(p, summary).key("connect-model-summary").selectable(true)))
+        .child(col().w_full().gap(4.0).child(text("Enter model ID manually").font(LABEL).color(p.text)).child(step_text(p, summary).key("connect-model-summary")))
         .children(secret)
-        .child(field.build(&kit(p)).key("connect-model-id"));
+        .child(col().w_full().gap(8.0).child(text("Model ID").font(LABEL).color(p.text)).child(field.build(&kit(p)).key("connect-model-id")));
     if let Some(e) = error {
         form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).wrap().mt(-16.0));
     }
