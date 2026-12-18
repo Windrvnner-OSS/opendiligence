@@ -3,7 +3,7 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
-import { expect } from "bun:test"
+import { afterAll, expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
@@ -12,8 +12,9 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Diligence } from "@opencode/core/diligence/scope"
-import { tmpdirScoped } from "../fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { AbsolutePath } from "@opencode/core/schema"
+import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
@@ -32,10 +33,12 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
-import { tempLocationLayer } from "../fixture/location"
 import { testEffect } from "../lib/effect"
 import { readInitial } from "../lib/instructions"
 import { toolIdentity } from "../lib/tool"
+
+const room = await tmpdir()
+afterAll(() => room[Symbol.asyncDispose]())
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -45,6 +48,7 @@ const it = testEffect(
       FSUtil.node,
       Global.node,
       Permission.node,
+      PermissionSaved.node,
       Project.node,
       Session.node,
       SessionContext.node,
@@ -53,7 +57,7 @@ const it = testEffect(
       Location.node,
     ]),
     [
-      Location.node.replace(tempLocationLayer),
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Bus.node.replace(Bus.configured({ persist: true })),
@@ -88,11 +92,11 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("VDR/denied.txt", "Denied")
     yield* Effect.promise(() => fs.symlink(root, path.join(root, "VDR/outside"), "junction"))
     const project = yield* projects.resolve(root)
-    const empty = yield* sessions.create({ location })
+    const lead = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
-    expect(yield* names(empty.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(["question"])
     yield* sessions.prompt({
-      sessionID: empty.id,
+      sessionID: lead.id,
       text: "Reply",
       metadata: { comments: [{ type: "quote", text: "Earlier reply" }] },
       resume: false,
@@ -106,9 +110,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
           resume: false,
         })
         .pipe(Effect.result)
-    expect((yield* prompt(empty.id, "Private.txt"))._tag).toBe("Failure")
-    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: ["Log.txt"] } })
-    const lead = yield* sessions.create({ location })
+    expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    expect(yield* names(lead.id)).toContain("read")
     // Rune file_source stores the viewer path in source.subject, not the display label.
     const quote = (sessionID: Session.ID, subject: string, icon = "file") =>
       sessions
@@ -173,6 +177,24 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* call("read", { path: "Private.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* call("write", { path: "Private.txt", content: "changed" }).pipe(Effect.result))._tag).toBe("Failure")
     const db = (yield* Database.Service).db
+    // Even a tool snapshot taken before an addition must use the latest grants.
+    const checkSource = Effect.fnUntraced(function* (file: string, marker: string) {
+      expect(JSON.stringify((yield* call("read", { path: file })).content)).toContain(marker)
+      expect(JSON.stringify((yield* call("grep", { pattern: marker })).content)).toContain(marker)
+      expect(JSON.stringify((yield* call("glob", { pattern: "**/*.txt" })).content)).toContain(path.basename(file))
+      expect((yield* prompt(lead.id, file))._tag).toBe("Success")
+      expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
+    })
+    yield* write("VDR/new.txt", "New arrival")
+    yield* checkSource("VDR/new.txt", "New arrival")
+    expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: ["Log.txt"] } })
+    yield* checkSource("Log.txt", "Original file")
+    yield* write("Fees/Fee.txt", "Fee marker")
+    expect((yield* prompt(lead.id, "Fees/Fee.txt"))._tag).toBe("Failure")
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR", "Fees"], files: ["Log.txt"] } })
+    yield* checkSource("Fees/Fee.txt", "Fee marker")
+    expect((yield* Diligence.check(db, child.id)).folders).toContain("Fees")
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
     const general = yield* sessions.create({ location: scratch })
     expect(general.projectID.startsWith("scratch-")).toBe(true)
@@ -216,6 +238,13 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* permissions.reply({ requestID: replaced.requestID, reply: "once" })
     expect(Exit.isFailure(yield* Fiber.await(replaced.fiber))).toBe(true)
     const revoked = yield* pending("VDR/claim.txt")
+    const persistent = yield* permissions.ask({
+      sessionID: lead.id,
+      action: "read",
+      resources: ["Fees/Fee.txt"],
+      save: ["*"],
+    })
+    expect(persistent.effect).toBe("ask")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
     expect(Exit.isFailure(yield* Fiber.await(revoked.fiber))).toBe(true)
@@ -243,13 +272,17 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       "Atlas unique phrase",
     )
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    expect(yield* names(current.id)).toContain("read")
     expect(Exit.isFailure(yield* context.select(lead.id).pipe(Effect.exit))).toBe(true)
+    yield* permissions.reply({ requestID: persistent.id, reply: "always" })
+    const saved = yield* PermissionSaved.Service
+    expect(yield* saved.list({ projectID: project.id })).toEqual([])
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")
   }),
 )
 
 const running = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node, Project.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Session.node, SessionExecution.node, Project.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),
     LocationServiceMap.node.replace(
       Layer.effect(
@@ -267,7 +300,7 @@ const running = testEffect(
   ]),
 )
 
-running.live("changing access stops every active session in only that project", () =>
+running.live("only removing access stops active sessions in the affected project", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
@@ -302,18 +335,22 @@ running.live("changing access stops every active session in only that project", 
     const unchanged = yield* projects.update({ projectID: atlas.id, selection })
     expect(unchanged.selection?.revision).toBe(initial.selection?.revision)
     expect((yield* execution.active).size).toBe(4)
-    yield* projects.update({ projectID: atlas.id, selection: { folders: [], files: [] } })
+    const expanded = { folders: ["VDR", "Fees"], files: [] }
+    yield* projects.update({ projectID: atlas.id, selection: expanded })
+    const reordered = yield* projects.update({
+      projectID: atlas.id,
+      selection: { folders: ["Fees", "VDR"], files: [] },
+    })
+    expect(reordered.selection?.revision).toBe(initial.selection?.revision)
+    expect((yield* execution.active).size).toBe(4)
+    // Adding a file while dropping a folder is a revocation.
+    yield* projects.update({ projectID: atlas.id, selection: { folders: ["VDR"], files: ["Log.txt"] } })
     for (const session of [lead, child, parallel]) yield* execution.awaitIdle(session.id)
     expect([...(yield* execution.active)]).toEqual([switched.id])
-    // Adding access invalidates the old model context too.
-    const fresh = yield* sessions.create({ location: { directory: root } })
-    const reviewer = yield* sessions.create({ parentID: fresh.id })
-    yield* start(fresh.id)
-    yield* start(reviewer.id)
-    yield* projects.update({ projectID: atlas.id, selection })
-    yield* execution.awaitIdle(fresh.id)
-    yield* execution.awaitIdle(reviewer.id)
-    expect([...(yield* execution.active)]).toEqual([switched.id])
+    yield* projects.update({ projectID: atlas.id, selection: { folders: expanded.folders, files: ["Log.txt"] } })
+    const db = (yield* Database.Service).db
+    for (const session of [lead, child, parallel]) expect(yield* Diligence.scopeFor(db, session.id)).toBeUndefined()
+    expect(yield* execution.isActive(switched.id)).toBe(true)
     yield* execution.interrupt(switched.id)
     yield* execution.awaitIdle(switched.id)
   }),

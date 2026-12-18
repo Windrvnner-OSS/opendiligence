@@ -207,7 +207,8 @@ it.live("sidecar connection: " + scenario, () =>
       const atlas = yield* projects.resolve(location.directory)
       if (scenario === "north-sessions" || scenario === "north-crash") {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
-        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
+        if (scenario === "north-crash")
+          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
       }
       const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
       const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
@@ -336,6 +337,10 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* kv.get("north.session." + id)).toEqual(legacy)
       }
       if (scenario === "north-sessions") {
+        const empty = yield* sessions.create({ location, model, title: "Empty" })
+        yield* kv.set("empty", empty.id)
+        expect((yield* ask(empty.id, "Empty opening")).turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
         yield* kv.set("north.session." + lead.id, legacy)
@@ -346,6 +351,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(opening.turn.messages[0].role).toBe("system")
         expect(opening.turn.tools.map((t) => t.function.name)).toContain("read")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
 
         // Identical text is two inputs. Nothing deduplicates by content.
         const repeat = yield* sessions.create({ location, model, title: "Repeated" })
@@ -426,17 +432,31 @@ it.live("sidecar connection: " + scenario, () =>
         const parent = yield* sessions.create({ location, model, title: "Reviewed" })
         yield* ask(parent.id, "Parent opening")
         const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
+        // Expand while the reviewer is already running. Its very next tool call uses the new folder.
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "Fees/a.txt"), "First selection from Fees"))
+        yield* kv.set("reviewer", child.id)
+        yield* kv.set("parent", parent.id)
+        onReply = () => {
+          onReply = undefined
+          return Effect.runPromise(
+            projects
+              .update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: ["Fees"] } })
+              .pipe(Effect.asVoid),
+          )
+        }
         const review = yield* ask(child.id, "Child read")
         expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
         expect(review.last).toEqual([user("Child read"), ...pair])
-        expect(reads(child.id)).toEqual(once)
+        expect(reads(child.id)).toEqual({ "Fees/a.txt": 1, "b.txt": 1 })
         yield* sessions.wait(parent.id)
         expect(window(turns.at(-1)!)).toEqual([
           user("Parent opening"),
           assistant("Answer to Parent opening"),
-          user(expect.stringContaining(results)),
+          user(expect.stringContaining("Results 1: First selection from Fees | 1: Second selection")),
         ])
         expect(reads(parent.id)).toEqual({})
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "Fees/new.txt"), "New arrival"))
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["b.txt", "a.txt"], folders: ["Fees"] } })
 
         // The last allowed step sends no definitions. The settled reads stay visible as history.
         const capped = yield* sessions.create({ location, model, title: "Step limit", agent: Agent.ID.make("capped") })
@@ -662,6 +682,18 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-restored") {
         // This process has a new recorder. Only OpenCode's own history can answer.
         const id = Session.ID.make(String(yield* kv.get("atlas")))
+        const reviewer = Session.ID.make(String(yield* kv.get("reviewer")))
+        const parent = Session.ID.make(String(yield* kv.get("parent")))
+        expect((yield* sessions.get(reviewer)).parentID).toBe(parent)
+        const review = yield* ask(reviewer, "After restart")
+        expect(review.last.slice(1, 4)).toEqual(pair)
+        expect(reads(reviewer)).toEqual({})
+        yield* sessions.wait(parent)
+        const empty = Session.ID.make(String(yield* kv.get("empty")))
+        const opened = yield* ask(empty, "Read arrival")
+        expect(opened.last[0]).toEqual(user("Empty opening"))
+        expect(opened.last.at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("New arrival") })
+        expect(reads(empty)).toEqual({ "Fees/new.txt": 1 })
         const notices = [
           user("Image only"),
           assistant(expect.stringMatching(/image.*display/i)),
@@ -717,6 +749,10 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* sessions.context(id)).toContainEqual(
           expect.objectContaining({ type: "compaction", summary: expect.stringContaining("Atlas checkpoint") }),
         )
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["b.txt", "a.txt"], folders: ["Fees", "VDR"] },
+        })
         const after = yield* ask(id, "After compaction")
         expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer renewed-token")
         expect(after.last.at(-1)).toEqual(user("After compaction"))
@@ -751,10 +787,12 @@ it.live("sidecar connection: " + scenario, () =>
         // Withdrawing the selection mid-request ends that chat at the existing scope boundary.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
-        onReply = () =>
-          Effect.runPromise(
-            projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }).pipe(Effect.asVoid),
+        onReply = async () => {
+          await Effect.runPromise(
+            sessions.prompt({ sessionID: scoped.id, text: "Queued", delivery: "queue", resume: false }),
           )
+          await Effect.runPromise(projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }))
+        }
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
         expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
@@ -766,6 +804,20 @@ it.live("sidecar connection: " + scenario, () =>
         const narrowed = yield* ask(current.id, "New Atlas")
         expect(narrowed.turn.tools.map((t) => t.function.name)).toEqual(["question"])
         expect(narrowed.last).toEqual([user("New Atlas")])
+        const history = JSON.stringify(yield* sessions.messages({ sessionID: scoped.id }))
+        expect(history).toContain("Answer to Scoped opening")
+        expect(history).not.toContain("Answer to Late Atlas")
+        expect(yield* sessions.inbox(scoped.id)).toHaveLength(1)
+        const count = turns.length
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["a.txt", "b.txt"], folders: ["Fees", "VDR"] },
+        })
+        yield* sessions.resume(scoped.id)
+        expect(turns).toHaveLength(count)
+        expect((yield* sessions.prompt({ sessionID: reviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
+          "Failure",
+        )
       }
       // Every request stands alone, including retries, titles and summaries.
       expect(violations).toEqual([])
@@ -775,7 +827,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(body).not.toHaveProperty("conversation")
         expect(body).not.toHaveProperty("conversation_id")
         expect(body).not.toHaveProperty("stateless")
-        // No scenario changes instructions mid-chat, so each request carries them once, first.
+        // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -1273,7 +1325,10 @@ async function chat(req: Request) {
           id: "database-" + name,
           tool_call_id: "read-" + name,
           state: "pending",
-          function: { name: "read", arguments: JSON.stringify({ path: name + ".txt" }) },
+          function: {
+            name: "read",
+            arguments: JSON.stringify({ path: text === "Child read" && name === "a" ? "Fees/a.txt" : name + ".txt" }),
+          },
         })),
       },
       "TOOL_CALL",
@@ -1299,7 +1354,7 @@ async function chat(req: Request) {
       },
       "TOOL_CALL",
     )
-  if (text === "Read again" || text === "Reuse call")
+  if (text === "Read again" || text === "Reuse call" || text === "Read arrival")
     return reply(
       {
         tool_calls: [
@@ -1307,7 +1362,10 @@ async function chat(req: Request) {
             id: "database-again",
             tool_call_id: text === "Read again" ? "read-a-2" : "read-a",
             state: "pending",
-            function: { name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+            function: {
+              name: "read",
+              arguments: JSON.stringify({ path: text === "Read arrival" ? "Fees/new.txt" : "a.txt" }),
+            },
           },
         ],
       },
