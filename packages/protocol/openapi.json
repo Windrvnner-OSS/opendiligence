@@ -22167,6 +22167,9 @@
               "model_promotions": {
                 "type": "boolean"
               },
+              "manual_models": {
+                "type": "boolean"
+              },
               "model_speeds": {
                 "type": "boolean"
               },
