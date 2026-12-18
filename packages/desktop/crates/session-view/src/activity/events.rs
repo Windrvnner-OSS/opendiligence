@@ -266,9 +266,11 @@ pub fn subagent_status(e: &Event) -> &'static str {
     }
 }
 
-/// Only delegated activity names the delegated agent here.
+/// Name both reviewers in native Rune. Web omits its default General agent.
 pub fn agent_name(agent: Option<&str>) -> Option<String> {
-    agent.map(str::trim).filter(|a| !a.is_empty()).map(opencode_kit::model::agent_label)
+    agent.map(str::trim)
+        .filter(|a| !a.is_empty() && (cfg!(not(target_arch = "wasm32")) || !a.eq_ignore_ascii_case("general")))
+        .map(opencode_kit::model::agent_label)
 }
 
 /// How a group's label counts background shells beside its other calls: "started 1 shell"

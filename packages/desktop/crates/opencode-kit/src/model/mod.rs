@@ -218,11 +218,11 @@ impl ModelRef {
     }
 }
 
-/// Display names only. Selections and service requests retain the original agent IDs.
+/// Native Rune shows diligence roles. Keep the wire IDs for selections, history and mentions.
 pub fn agent_label(id: &str) -> String {
     match id {
-        "build" => "Analyze".into(),
-        "explore" => "Research".into(),
+        "build" if cfg!(not(target_arch = "wasm32")) => "Analyze".into(),
+        "explore" if cfg!(not(target_arch = "wasm32")) => "Research".into(),
         _ => capitalize(id),
     }
 }

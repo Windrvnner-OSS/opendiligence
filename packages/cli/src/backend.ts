@@ -100,7 +100,6 @@ async function main(args: string[]) {
     XDG_STATE_HOME: profile,
     XDG_CONFIG_HOME: path.join(profile, "config"),
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "manual_models",
   })
   const { start } = await import("@opencode/server/process")
   const { ServiceRegistration } = await import("./services/service-registration")
