@@ -62,8 +62,14 @@ try {
     foreach ($binary in $binaries) {
         Assert-X64PE $binary
     }
-    if ((Get-Sha256 $cli) -cne (& $exe --backend-sha256).Trim()) { throw 'Wrong packaged backend digest.' }
-    if ((Get-Sha256 $office) -cne (& $cli --office-sha256).Trim()) { throw 'Wrong packaged Office digest.' }
+    # As in Rune's --version check, pipe the GUI executable to a consumer
+    # so PowerShell waits for it and captures stdout before comparing pins.
+    $backendPin = (& $exe --backend-sha256 | Out-String).Trim()
+    if ($backendPin -cnotmatch '^[0-9a-f]{64}$') { throw 'Desktop did not report a valid backend digest.' }
+    if ((Get-Sha256 $cli) -cne $backendPin) { throw 'Wrong packaged backend digest.' }
+    $officePin = (& $cli --office-sha256 | Out-String).Trim()
+    if ($officePin -cnotmatch '^[0-9a-f]{64}$') { throw 'Backend did not report a valid Office digest.' }
+    if ((Get-Sha256 $office) -cne $officePin) { throw 'Wrong packaged Office digest.' }
     if ($env:OD_CANDIDATE -ceq 'X') {
         Assert-X64PE $workbook
         if ((Get-Sha256 $workbook) -cne $env:OPENDILIGENCE_WORKBOOK_SHA256) { throw 'Wrong packaged workbook digest.' }
