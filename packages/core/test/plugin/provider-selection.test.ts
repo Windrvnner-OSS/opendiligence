@@ -18,7 +18,7 @@ async function launchCore(file: string, scenario: string) {
       env: {
         ...process.env,
         SCENARIO: scenario,
-        OPENCODE_CLIENT: scenario === "setup" ? "cli" : undefined,
+        OPENCODE_CLIENT: "desktop",
         OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",
