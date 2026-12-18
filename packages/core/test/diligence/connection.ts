@@ -46,6 +46,9 @@ const stateful = ["north-sessions", "north-restored", "north-crash", "north-reco
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
+// North's model list in the manual ID scenario, and whether its next test reply is blank.
+let northList: "outage" | "listed" | "refused" = "outage"
+let blankReply = false
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
@@ -143,6 +146,10 @@ const it = testEffect(
             return Response.json({ data: [{ id: "claude-sonnet-4-6" }] })
           if (req.method === "POST" && req.url !== url && req.url !== base + "/v1/chat")
             return new Response(null, { status: 400 })
+          if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
+            return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
+          if (req.url === base + "/v1/chat" && blankReply)
+            return Response.json({ conversation_id: "hidden", messages: [{ role: "assistant", content: " " }], finish_reason: "COMPLETE" })
           if (req.url === base + "/v2/models" && req.headers.get("authorization") === "Bearer empty")
             return Response.json({ data: [], next_token: null })
           if (req.url === base + "/v2/models")
@@ -1066,6 +1073,66 @@ it.live("sidecar connection: " + scenario, () =>
           ["/v1/signin", "/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path),
         ),
       ).toBe(true)
+      return
+    }
+    if (scenario === "north-manual") {
+      const north = Integration.ID.make("cohere-north")
+      const manual = (model?: string) =>
+        integrations.connection.key({ integrationID: north, key: "fixture-key", answer: { baseURL: base }, model })
+      const chats = () => sent.filter((r) => r.url === base + "/v1/chat")
+      // An unavailable list alone never connects, and a blank test reply leaves setup open.
+      expect((yield* manual().pipe(Effect.result))._tag).toBe("Failure")
+      blankReply = true
+      expect((yield* manual(" Team/Trial:V2 ").pipe(Effect.result))._tag).toBe("Failure")
+      expect(Installation.current()?.state).toBe("setup")
+      blankReply = false
+      yield* manual(" Team/Trial:V2 ")
+      expect(Installation.current()?.state).toBe("locked")
+      expect(chats()).toHaveLength(2)
+      expect(yield* Effect.promise(() => chats()[1].json())).toEqual({
+        model: "Team/Trial:V2",
+        messages: [{ role: "user", content: "Reply OK" }],
+        tools: [],
+        stream: false,
+        visibility: "hidden",
+        max_tokens: 16,
+      })
+      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(entered).toMatchObject({ modelID: "Team/Trial:V2", experimental: { manual: true } })
+      // Explicit selection only: no default, no automatic title request.
+      expect(yield* models.default()).toBeUndefined()
+      const session = yield* sessions.create({ location, model: (yield* resolver.resolveModel(entered)).ref })
+      expect(yield* (yield* SessionContext.Service).selectTitle(session)).toBeUndefined()
+      // A second ID from Settings: a blank reply is refused, an explicit retry adds it.
+      const add = (model: string) => integrations.connection.addModel({ integrationID: north, model })
+      blankReply = true
+      expect((yield* add("synthetic-model-id").pipe(Effect.result))._tag).toBe("Failure")
+      blankReply = false
+      yield* add("synthetic-model-id")
+      yield* eventually(models.available(), (xs) => xs.length === 2)
+      // Sign-out keeps the IDs. The same login signs back in during the outage without retyping.
+      yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
+      yield* eventually(models.available(), (xs) => xs.length === 0)
+      const before = chats().length
+      yield* manual()
+      expect(chats()).toHaveLength(before)
+      yield* eventually(models.available(), (xs) => xs.length === 2)
+      // A complete list without an ID drops it for good. A listed ID shows once.
+      northList = "listed"
+      yield* add("second-chat")
+      const listed = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "record"))
+      expect(listed.map((m) => String(m.modelID)).toSorted()).toEqual(["chat", "second-chat"])
+      const saved = () => kv.scan({ prefix: "diligence.manual-models:" }).pipe(Effect.map((r) => r.entries))
+      expect(yield* eventually(saved(), (xs) => xs.length === 1 && String(xs[0].value) === "second-chat")).toHaveLength(1)
+      // Remove manual ID keeps the listed model.
+      yield* integrations.connection.removeModel({ integrationID: north, model: "second-chat" })
+      expect(yield* saved()).toEqual([])
+      expect((yield* models.available()).some((m) => m.modelID === "second-chat")).toBe(true)
+      // A refusal stands: no test message is sent.
+      northList = "refused"
+      const tested = chats().length
+      expect((yield* add("other").pipe(Effect.result))._tag).toBe("Failure")
+      expect(chats()).toHaveLength(tested)
       return
     }
     if (scenario === "setup") {

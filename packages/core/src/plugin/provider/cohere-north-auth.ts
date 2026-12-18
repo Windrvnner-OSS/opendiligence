@@ -7,11 +7,16 @@ const User = Schema.Struct({ id: Schema.NonEmptyString.check(Schema.isTrimmed())
 
 export function connectionError(operation: string, status: number) {
   const message = `North ${operation} failed (HTTP ${status}).`
-  if (status === 401) return new Error(`${message} Check your credentials or renew your token.`)
-  if (status === 403) return new Error(`${message} Your account lacks permission for this operation.`)
-  if (status === 404) return new Error(`${message} Check the deployment URL and prefix.`)
-  return new Error(message)
+  const error = (text: string) => Object.assign(new Error(text), { status })
+  if (status === 401) return error(`${message} Check your credentials or renew your token.`)
+  if (status === 403) return error(`${message} Your account lacks permission for this operation.`)
+  if (status === 404) return error(`${message} Check the deployment URL and prefix.`)
+  return error(message)
 }
+
+/** North answered that this login may not use the request: a denial, not an outage. */
+export const refused = (error: Error): error is Error & { status: 401 | 403 } =>
+  "status" in error && (error.status === 401 || error.status === 403)
 
 function request<S extends Schema.Top>(req: HttpClientRequest.HttpClientRequest, schema: S) {
   return Effect.gen(function* () {

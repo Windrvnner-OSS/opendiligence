@@ -1,9 +1,9 @@
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
-import { Effect, Schema } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { connectionError } from "./cohere-north-auth.js"
+import { connectionError, refused } from "./cohere-north-auth.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
 export const northModelsKey = (baseURL: string, id: string, key: string) =>
@@ -78,3 +78,74 @@ export const discover = Effect.fn("North.discover")(
     orElse: () => Effect.fail(new Error("North model discovery timed out.")),
   }),
 )
+
+const Text = Schema.Union([
+  Schema.String,
+  Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) })),
+])
+const Reply = Schema.Struct({
+  finish_reason: Schema.optional(Schema.String),
+  messages: Schema.Array(Schema.Struct({ role: Schema.optional(Schema.String), content: Schema.optional(Schema.NullOr(Text)) })),
+  error: Schema.optional(Schema.NullOr(Schema.Unknown)),
+})
+
+/**
+ * Checks a model ID the list could not confirm with one hidden, non-streaming `Reply OK`: no
+ * history, files, tools, conversation reference or retry. Only a complete, nonblank answer passes.
+ */
+export const probe = Effect.fn("North.probe")(
+  function* (baseURL: string, key: string, model: string) {
+    const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
+      HttpClientRequest.acceptJson,
+      HttpClientRequest.bearerToken(key),
+      HttpClientRequest.bodyJsonUnsafe({
+        model,
+        messages: [{ role: "user", content: "Reply OK" }],
+        tools: [],
+        stream: false,
+        visibility: "hidden",
+        max_tokens: 16,
+      }),
+      HttpClient.execute,
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
+    )
+    if (response.status !== 200) return yield* Effect.fail(connectionError("test message", response.status))
+    const reply = yield* HttpClientResponse.schemaBodyJson(Reply)(response).pipe(
+      Effect.mapError(() => new Error("Invalid North test reply.")),
+    )
+    const text = reply.messages
+      .filter((message) => message.role !== "tool")
+      .flatMap((message) =>
+        typeof message.content === "string" ? [message.content] : (message.content ?? []).map((part) => part.text ?? ""),
+      )
+      .join("")
+    if (reply.finish_reason !== "COMPLETE" || reply.error || !text.trim())
+      return yield* Effect.fail(new Error(`${model} did not return a complete reply. Check the model ID and try again.`))
+  },
+  Effect.timeoutOrElse({
+    duration: "20 seconds",
+    orElse: () => Effect.fail(new Error("The North test message timed out.")),
+  }),
+)
+
+/**
+ * Confirms `model` for this login: a complete list must name it, a refusal stands, and only when
+ * the list is unavailable does a test message decide. Without a model, a login that already
+ * confirmed IDs (`saved`) may sign in during an outage. Returns the list when North sent one.
+ */
+export const confirm = Effect.fnUntraced(function* (
+  baseURL: string,
+  key: string,
+  model: string | undefined,
+  saved: boolean,
+) {
+  const listed = yield* Effect.result(discover(baseURL, key))
+  if (Result.isSuccess(listed)) {
+    if (model !== undefined && !listed.success.some((item) => item.modelID === model))
+      return yield* Effect.fail(new Error(`North does not list ${model} for this login.`))
+    return listed.success
+  }
+  if (refused(listed.failure) || (model === undefined && !saved)) return yield* Effect.fail(listed.failure)
+  if (model !== undefined) yield* probe(baseURL, key, model)
+})

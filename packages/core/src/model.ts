@@ -366,7 +366,11 @@ const layer = Layer.effect(
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
-        if (Installation.desktop) return value.available.find((model) => supportsText(model) && !isFree(model))
+        // An entered model ID is used only when picked.
+        if (Installation.desktop)
+          return value.available.find(
+            (model) => supportsText(model) && !isFree(model) && !model.experimental?.manual,
+          )
         const configured = enabled(value.data.defaultModel)
         if (configured) return configured
         // Without a configured default, follow the last unarchived top-level Session, across all projects.

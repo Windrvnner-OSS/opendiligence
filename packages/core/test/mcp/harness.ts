@@ -114,6 +114,8 @@ export const integration = (
       resolve: unused,
       key: unused,
       external: unused,
+      addModel: unused,
+      removeModel: unused,
       activate: unused,
       remove: unused,
       status: unused,

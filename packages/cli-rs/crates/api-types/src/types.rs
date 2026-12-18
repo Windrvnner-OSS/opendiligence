@@ -5875,6 +5875,8 @@ pub struct ModelInfoExperimental {
     pub promotion: Option<ModelPromotion>,
     #[serde(rename = "defaultVariant", default, skip_serializing_if = "Option::is_none")]
     pub default_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -7261,6 +7263,12 @@ pub struct IntegrationGetOutput {
     pub data: IntegrationInfo,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct IntegrationConnectKeyInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// Input of `Client::integration_connect_key`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct IntegrationConnectKeyInput {
@@ -7269,6 +7277,7 @@ pub struct IntegrationConnectKeyInput {
     pub key: String,
     pub answer: Option<FormAnswer>,
     pub label: Option<String>,
+    pub experimental: Option<IntegrationConnectKeyInputExperimental>,
 }
 
 /// Input of `Client::integration_connect_external`.
@@ -7622,6 +7631,22 @@ pub struct IntegrationCommandCancelInput {
 pub struct ExperimentalIntegrationWellknownAddInput {
     pub location: Option<LocationQueryInput>,
     pub url: String,
+}
+
+/// Input of `Client::experimental_integration_model_add`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalIntegrationModelAddInput {
+    pub integration_id: IntegrationID,
+    pub location: Option<LocationQueryInput>,
+    pub model: String,
+}
+
+/// Input of `Client::experimental_integration_model_remove`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalIntegrationModelRemoveInput {
+    pub integration_id: IntegrationID,
+    pub location: Option<LocationQueryInput>,
+    pub model: String,
 }
 
 /// Input of `Client::mcp_list`.

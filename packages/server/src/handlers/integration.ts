@@ -118,8 +118,26 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
               key: ctx.payload.key,
               answer: ctx.payload.answer,
               label: ctx.payload.label,
+              model: ctx.payload.experimental?.model,
             }),
           )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "integration.model.add",
+        Effect.fnUntraced(function* (ctx) {
+          yield* requireConnectable(ctx.params.integrationID)
+          const service = yield* Integration.Service
+          yield* authorize(service.connection.addModel({ integrationID: ctx.params.integrationID, model: ctx.payload.model }))
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "integration.model.remove",
+        Effect.fnUntraced(function* (ctx) {
+          const service = yield* Integration.Service
+          yield* service.connection.removeModel({ integrationID: ctx.params.integrationID, model: ctx.payload.model })
           return HttpApiSchema.NoContent.make()
         }),
       )

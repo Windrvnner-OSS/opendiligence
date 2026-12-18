@@ -7,7 +7,9 @@ import { EffectFlock } from "@opencode/util/effect-flock"
 import { SharedCache } from "./shared-cache.js"
 import { accountModels, accountModelsKey } from "./plugin/provider/account-model-discovery.js"
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
-import { discover, northModelsKey } from "./plugin/provider/cohere-north-discovery.js"
+import { confirm, northModelsKey } from "./plugin/provider/cohere-north-discovery.js"
+import { ManualModels } from "./diligence/manual-models.js"
+import { KV } from "./kv.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   Cause,
@@ -231,7 +233,13 @@ export interface Interface extends State.Transformable<Editor> {
       readonly answer?: Form.Answer
       /** User-facing label for the stored credential. */
       readonly label?: string
+      /** Experimental: an exact model ID to confirm for the login and keep with it. */
+      readonly model?: string
     }) => Effect.Effect<void, AuthorizationError>
+    /** Experimental: confirms an exact model ID for the active login and keeps it with the login. */
+    readonly addModel: (input: { readonly integrationID: ID; readonly model: string }) => Effect.Effect<void, AuthorizationError>
+    /** Experimental: forgets a model ID the user entered, leaving any listed model in place. */
+    readonly removeModel: (input: { readonly integrationID: ID; readonly model: string }) => Effect.Effect<void>
     /** Runs an external method and stores a reference configured by its form answers. */
     readonly external: (input: {
       /** Integration receiving the credential. */
@@ -335,6 +343,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient
     const cache = yield* SharedCache.Service
+    const kv = yield* KV.Service
     const credentials = yield* Credential.Service
     const flock = yield* EffectFlock.Service
     const bus = yield* Bus.Service
@@ -416,6 +425,7 @@ const layer = Layer.effect(
     const createCredential = Effect.fnUntraced(function* (
       input: Parameters<Credential.Interface["create"]>[0],
       northUserID?: string,
+      model?: string,
     ) {
       if (Installation.desktop) {
         const connection = yield* authorize(
@@ -434,12 +444,14 @@ const layer = Layer.effect(
           const remember = (key: string, value: unknown) =>
             cache.get({ key, force: true, load: Effect.succeed(value) }).pipe(Effect.asVoid)
           if (input.integrationID === "cohere-north") {
+            // A later sign-in to the approved login keeps the IDs it confirmed while the list is out.
+            const kept = model === undefined && (yield* ManualModels.list(kv)).length > 0
             const models = yield* authorize(
-              discover(connection.baseURL, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+              confirm(connection.baseURL, key, model, kept).pipe(Effect.provideService(HttpClient.HttpClient, http)),
             )
-            if (!models.length)
+            if (models && !models.length)
               return yield* new AuthorizationError({ cause: new Error("No North models available for this login.") })
-            publish = remember(northModelsKey(connection.baseURL, id, key), models)
+            if (models) publish = remember(northModelsKey(connection.baseURL, id, key), models)
           } else {
             ids = yield* authorize(
               accountModels(input.integrationID, key).pipe(Effect.provideService(HttpClient.HttpClient, http)),
@@ -459,6 +471,7 @@ const layer = Layer.effect(
             Effect.mapError(() => new Error(Installation.restore)),
           ),
         )
+        if (model !== undefined) yield* ManualModels.add(kv, model)
         const value =
           input.value.type === "key"
             ? Credential.Key.make({
@@ -950,6 +963,9 @@ const layer = Layer.effect(
             ?.methods.find((method) => method.type === "key")
           if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
           const north = Installation.desktop && input.integrationID === "cohere-north"
+          const model = input.model === undefined ? undefined : ManualModels.normalize(input.model)
+          if (input.model !== undefined && (!north || model === undefined))
+            return yield* new AuthorizationError({ cause: new Error(manualOnly(north)) })
           const answer: Form.Answer = north ? { authentication: "token", ...input.answer } : (input.answer ?? {})
           const form = Installation.methods(input.integrationID, [method])[0]
           if (form?.type !== "key") return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
@@ -972,6 +988,7 @@ const layer = Layer.effect(
                 value: Credential.Key.make({ type: "key", key: token, metadata: { baseURL } }),
               },
               userID,
+              model,
             )
             return
           }
@@ -1004,6 +1021,36 @@ const layer = Layer.effect(
               ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
             }),
           })
+        }),
+        addModel: Effect.fn("Integration.connection.addModel")(function* (input) {
+          const model = ManualModels.normalize(input.model)
+          const saved = Installation.current()?.connection
+          const north = Installation.desktop && input.integrationID === "cohere-north" && saved?.providerID === "cohere-north"
+          if (!north || model === undefined)
+            return yield* new AuthorizationError({ cause: new Error(manualOnly(north)) })
+          // The current login, checked as a send is, each time.
+          const credential = yield* credentials.get(saved.credentialID)
+          const value = credential?.value
+          if (!Installation.active() || value?.type !== "key" || !Installation.matches(input.integrationID, saved.credentialID, value))
+            return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
+          const models = yield* authorize(
+            confirm(saved.baseURL, value.key, model, false).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+          )
+          // Providers read the list this check just received, as after Connect.
+          if (models)
+            yield* cache.get({
+              key: northModelsKey(saved.baseURL, saved.credentialID, value.key),
+              force: true,
+              load: Effect.succeed(models),
+            })
+          yield* ManualModels.add(kv, model)
+          yield* bus.publish(Integration.Event.Updated, {}, { global: true })
+        }),
+        removeModel: Effect.fn("Integration.connection.removeModel")(function* (input) {
+          const ids = yield* ManualModels.list(kv)
+          if (!ids.includes(input.model)) return
+          yield* ManualModels.save(kv, ids.filter((id) => id !== input.model))
+          yield* bus.publish(Integration.Event.Updated, {}, { global: true })
         }),
         activate: Effect.fn("Integration.connection.activate")((credentialID) => credentials.activate(credentialID)),
         remove: Effect.fn("Integration.connection.remove")(function* (credentialID) {
@@ -1119,5 +1166,8 @@ const answerError = (form: ReadonlyArray<Form.Field> | undefined, answer: Form.A
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Credential.node, Bus.node, AppProcess.node, httpClient, EffectFlock.node, SharedCache.node],
+  deps: [Credential.node, Bus.node, AppProcess.node, httpClient, EffectFlock.node, SharedCache.node, KV.node],
 })
+
+const manualOnly = (north: boolean) =>
+  north ? "Enter a model ID." : "Manual model IDs are available only for the installed Cohere North connection."

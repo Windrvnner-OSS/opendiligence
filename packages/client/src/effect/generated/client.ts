@@ -166,6 +166,10 @@ import type {
   IntegrationCommandCancelOutput,
   ExperimentalIntegrationWellknownAddInput,
   ExperimentalIntegrationWellknownAddOutput,
+  ExperimentalIntegrationModelAddInput,
+  ExperimentalIntegrationModelAddOutput,
+  ExperimentalIntegrationModelRemoveInput,
+  ExperimentalIntegrationModelRemoveOutput,
   McpListInput,
   McpListOutput,
   McpResourceCatalogInput,
@@ -1217,7 +1221,12 @@ const EndpointIntegrationConnectKey = (raw: RawClient["server.integration"]) => 
     raw["integration.connect.key"]({
       params: { integrationID: input["integrationID"] },
       query: { location: input["location"] },
-      payload: { key: input["key"], answer: input["answer"], label: input["label"] },
+      payload: {
+        key: input["key"],
+        answer: input["answer"],
+        label: input["label"],
+        experimental: input["experimental"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 
@@ -1320,8 +1329,29 @@ const EndpointExperimentalIntegrationWellknownAdd =
       ),
     )
 
+const EndpointExperimentalIntegrationModelAdd =
+  (raw: RawClient["server.integration"]) => (input: ExperimentalIntegrationModelAddInput) =>
+    preserveEffect<ExperimentalIntegrationModelAddOutput>()(
+      raw["integration.model.add"]({
+        params: { integrationID: input["integrationID"] },
+        query: { location: input["location"] },
+        payload: { model: input["model"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIntegrationModelRemove =
+  (raw: RawClient["server.integration"]) => (input: ExperimentalIntegrationModelRemoveInput) =>
+    preserveEffect<ExperimentalIntegrationModelRemoveOutput>()(
+      raw["integration.model.remove"]({
+        params: { integrationID: input["integrationID"] },
+        query: { location: input["location"] },
+        payload: { model: input["model"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimentalIntegration = (raw: RawClient["server.integration"]) => ({
   wellknown: { add: EndpointExperimentalIntegrationWellknownAdd(raw) },
+  model: { add: EndpointExperimentalIntegrationModelAdd(raw), remove: EndpointExperimentalIntegrationModelRemove(raw) },
 })
 
 const EndpointMcpList = (raw: RawClient["server.mcp"]) => (input?: McpListInput) =>

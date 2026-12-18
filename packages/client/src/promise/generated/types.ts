@@ -2898,7 +2898,7 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string }
+  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string; manual?: boolean }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -4877,6 +4877,7 @@ export type IntegrationConnectKeyInput = {
   readonly key: string
   readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 
 export type IntegrationConnectKeyOutput = void
@@ -4957,6 +4958,22 @@ export type ExperimentalIntegrationWellknownAddInput = {
 }
 
 export type ExperimentalIntegrationWellknownAddOutput = void
+
+export type ExperimentalIntegrationModelAddInput = {
+  readonly integrationID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly model: string
+}
+
+export type ExperimentalIntegrationModelAddOutput = void
+
+export type ExperimentalIntegrationModelRemoveInput = {
+  readonly integrationID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly model: string
+}
+
+export type ExperimentalIntegrationModelRemoveOutput = void
 
 export type McpListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

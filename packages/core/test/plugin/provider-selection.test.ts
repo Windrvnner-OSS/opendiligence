@@ -59,6 +59,8 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await Bun.write(file, JSON.stringify(north))
   await launch("incomplete-north")
   await install()
+  await launch("north-manual")
+  await install()
   await launch("anthropic")
   await install()
   await launch("chatgpt")

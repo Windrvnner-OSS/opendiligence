@@ -180,6 +180,8 @@ const layer = Layer.effect(
         ).pipe(Effect.orElseSucceed(() => undefined)))
       const selected = preferred ?? primary
       if (!selected) return
+      // An entered model ID answers only what the user sends it: no automatic title request.
+      if ((yield* model.get(selected.ref.providerID, selected.ref.id))?.experimental?.manual) return
       return { agent, primary, selected }
     })
 

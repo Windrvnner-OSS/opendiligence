@@ -109,6 +109,8 @@ impl Client {
     endpoint!(" `GET /api/integration/:integrationID/connect/command/:attemptID` (`command.status`)", integration_command_status, integration_command_status_call, json, IntegrationCommandStatusOutput, input: IntegrationCommandStatusInput);
     endpoint!(" `DELETE /api/integration/:integrationID/connect/command/:attemptID` (`command.cancel`)", integration_command_cancel, integration_command_cancel_call, empty, (), input: IntegrationCommandCancelInput);
     endpoint!(" `POST /api/experimental/integration/wellknown` (`wellknown.add`)", experimental_integration_wellknown_add, experimental_integration_wellknown_add_call, empty, (), input: ExperimentalIntegrationWellknownAddInput);
+    endpoint!(" `POST /api/experimental/integration/:integrationID/model` (`model.add`)", experimental_integration_model_add, experimental_integration_model_add_call, empty, (), input: ExperimentalIntegrationModelAddInput);
+    endpoint!(" `POST /api/experimental/integration/:integrationID/model/remove` (`model.remove`)", experimental_integration_model_remove, experimental_integration_model_remove_call, empty, (), input: ExperimentalIntegrationModelRemoveInput);
     endpoint!(" `GET /api/mcp` (`list`)", mcp_list, mcp_list_call, json, McpListOutput, input: McpListInput);
     endpoint!(" `GET /api/mcp/resource` (`resource.catalog`)", mcp_resource_catalog, mcp_resource_catalog_call, json, McpResourceCatalogOutput, input: McpResourceCatalogInput);
     endpoint!(" `PUT /api/experimental/mcp/:server` (`add`)", experimental_mcp_add, experimental_mcp_add_call, empty, (), input: ExperimentalMcpAddInput);
