@@ -28,7 +28,9 @@ export const Input = Schema.Struct({
     description: "File or directory to search. Defaults to the current working directory.",
   }),
   include: FileSystem.GrepInput.fields.include.annotate({
-    description: 'Glob pattern to filter files (for example, "*.js" or "*.{ts,tsx}")',
+    description: Diligence.desktop
+      ? 'Glob pattern to filter selected files, for example "*.txt".'
+      : 'Glob pattern to filter files (for example, "*.js" or "*.{ts,tsx}")',
   }),
   literal: FileSystem.GrepInput.fields.literal.annotate({
     description:
@@ -96,8 +98,9 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description:
-            "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
+          description: scoped
+            ? "Search selected files by regular expression or literal text. Narrow by path or include. Returns matching paths, lines and previews."
+            : "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
           input: Input,
           output: Output,
           execute: (input, context) =>

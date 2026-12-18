@@ -3,6 +3,12 @@ import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionTitle } from "@opencode/core/session/title"
 import { BlobStore } from "@opencode/core/blob-store"
+import { AgentInstructions } from "@opencode/core/instructions/agent"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionHistory } from "@opencode/core/session/history"
+import { InstructionState } from "@opencode/core/session/instruction-state"
+import { Skill } from "@opencode/core/skill"
 import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
@@ -10,7 +16,7 @@ import { expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { Effect, Schema } from "effect"
+import { Effect, Fiber, Schema } from "effect"
 import { Document, Info } from "@opencode/schema/config"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -66,6 +72,7 @@ const it = testEffect(
       PluginSupervisor.node,
       Credential.node,
       Session.node,
+      SessionInbox.node,
       SessionRestart.node,
       SessionTitle.node,
       Project.node,
@@ -410,10 +417,14 @@ it.live("sidecar connection: " + scenario, () =>
           location,
           model,
           title: "Atlas B",
-          permissions: [{ action: "read", resource: "b.txt", effect: "deny" }],
+          permissions: [
+            { action: "read", resource: "b.txt", effect: "deny" },
+            { action: "skill", resource: "diligence", effect: "deny" },
+          ],
         })
         const denied = yield* ask(other.id, "Read pair")
         expect(denied.made).toHaveLength(2)
+        expect(JSON.stringify(denied.turn)).not.toContain("# Deal diligence")
         expect(denied.last).toEqual([
           user("Read pair"),
           pair[0],
@@ -423,20 +434,53 @@ it.live("sidecar connection: " + scenario, () =>
         expect(reads(other.id)).toEqual(once)
 
         // A reviewer gets only its own input. Its report reaches the parent as one synthetic input.
-        const parent = yield* sessions.create({ location, model, title: "Reviewed" })
-        yield* ask(parent.id, "Parent opening")
-        const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
-        const review = yield* ask(child.id, "Child read")
-        expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
-        expect(review.last).toEqual([user("Child read"), ...pair])
-        expect(reads(child.id)).toEqual(once)
-        yield* sessions.wait(parent.id)
-        expect(window(turns.at(-1)!)).toEqual([
-          user("Parent opening"),
-          assistant("Answer to Parent opening"),
-          user(expect.stringContaining(results)),
-        ])
-        expect(reads(parent.id)).toEqual({})
+        for (const [agent, name] of [
+          ["general", "General"],
+          ["explore", "Research"],
+        ] as const) {
+          const parent = yield* sessions.create({ location, model, title: "Reviewed" })
+          yield* sessions.skill({ sessionID: parent.id, skill: Skill.ID.make("diligence"), resume: false })
+          checkDiligence((yield* ask(parent.id, "Parent opening")).turn, "Analyze")
+          const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make(agent) })
+          const review = yield* ask(child.id, "Child read")
+          expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
+          expect(review.last).toEqual([user("Child read"), ...pair])
+          expect(reads(child.id)).toEqual(once)
+          yield* sessions.wait(parent.id)
+          expect(window(turns.at(-1)!)).toEqual([
+            user("Parent opening"),
+            assistant("Answer to Parent opening"),
+            user(expect.stringContaining(results)),
+          ])
+          expect(reads(parent.id)).toEqual({})
+          for (const request of review.made) checkDiligence(request, name)
+        }
+        checkDiligence(opening.turn, "Analyze")
+
+        // Existing chats may have a coding baseline and a later Plan notice. Neither
+        // should reach the deployment after the first diligence turn.
+        const legacyChat = yield* sessions.create({ location, model, title: "Earlier chat" })
+        const oldContext = yield* (yield* SessionContext.Service).select(legacyChat.id)
+        for (const instructions of ["Review the codebase", "Write to .opencode/plan"]) {
+          yield* InstructionState.prepare(
+            (yield* Database.Service).db,
+            bus,
+            AgentInstructions.make({ ...oldContext.agent.info, instructions }),
+            legacyChat.id,
+          )
+        }
+        // Manual compaction previews the conversation before a normal turn can migrate it.
+        const preview = yield* SessionHistory.preview(
+          (yield* Database.Service).db,
+          legacyChat.id,
+          oldContext.instructions,
+          "latest",
+        )
+        expect(JSON.stringify(preview)).not.toMatch(/codebase|\.opencode\/plan/)
+        expect(JSON.stringify(preview.initial)).toContain("Analyze")
+        const upgraded = yield* ask(legacyChat.id, "Continue here")
+        checkDiligence(upgraded.turn, "Analyze")
+        expect(JSON.stringify(upgraded.turn)).not.toContain(".opencode/plan")
 
         // The last allowed step sends no definitions. The settled reads stay visible as history.
         const capped = yield* sessions.create({ location, model, title: "Step limit", agent: Agent.ID.make("capped") })
@@ -730,7 +774,141 @@ it.live("sidecar connection: " + scenario, () =>
           model,
           title: "Beacon",
         })
+        // Hold the lead's next step and a real background reviewer in the transport together.
+        const lead = yield* sessions.create({ location, model, title: "Stop review" })
+        yield* ask(lead.id, "Checkpoint")
+        yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make("plan") })
+        const plan = yield* ask(lead.id, "Outline the review")
+        expect(JSON.stringify(plan.turn)).toContain("Plan mode")
+        expect(JSON.stringify(plan.turn)).not.toContain(".opencode")
+        yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.defaultID })
+        const gate = Promise.withResolvers<void>()
+        const childReady = Promise.withResolvers<void>()
+        const leadReady = Promise.withResolvers<void>()
+        const review = "You are a subagent spawned by another session.\nCheck evidence"
+        onReply = async (body) => {
+          const last = body?.messages.at(-1)
+          if (plain(last?.content) === review) childReady.resolve()
+          else if (last?.role === "tool") leadReady.resolve()
+          else return
+          await gate.promise
+        }
+        yield* sessions.prompt({ sessionID: lead.id, text: "Start review" })
+        yield* Effect.promise(() => Promise.all([childReady.promise, leadReady.promise]))
+        const [reviewer] = (yield* sessions.list({ parentID: lead.id })).data
+        expect((yield* sessions.active).has(reviewer.id)).toBeTrue()
+        const queued = yield* sessions.create({ parentID: lead.id, model, agent: Agent.ID.make("general") })
+        yield* sessions.synthetic({
+          sessionID: lead.id,
+          metadata: { source: "subagent", childID: queued.id, agent: "General", state: "completed" },
+          text: "Pending reviewer report",
+          resume: false,
+        })
+        const beforeStop = turns.length
+        expect(yield* sessions.interrupt(lead.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(lead.id)
+        expect(turns).toHaveLength(beforeStop)
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
         const parallel = yield* ask(beacon.id, "Beacon opening")
+        const active = yield* sessions.active
+        const count = turns.length
+        onReply = undefined
+        gate.resolve()
+        yield* sessions.wait(reviewer.id)
+        yield* sessions.wait(lead.id)
+        expect(active.has(reviewer.id)).toBeFalse()
+        expect(turns).toHaveLength(count)
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
+        const resumed = yield* ask(lead.id, "Resume")
+        checkDiligence(resumed.turn, "Analyze")
+        expect(resumed.last).toContainEqual(assistant("Answer to Checkpoint"))
+        expect(JSON.stringify(resumed.last)).not.toMatch(/Check evidence|Pending reviewer report/)
+        expect(resumed.last.at(-4)).toMatchObject({
+          role: "tool",
+          content: expect.stringContaining("You will receive"),
+        })
+        const cancellations = resumed.last.slice(-3, -1)
+        for (const [id, agent] of [
+          [reviewer.id, "Research"],
+          [queued.id, "General"],
+        ]) {
+          const notice = cancellations.find((m) => m.content?.includes(`sessionID="${id}" state="cancelled"`))
+          expect(notice?.content).toContain(`${agent} will not report`)
+        }
+        expect(resumed.last.at(-1)).toEqual(user("Resume"))
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
+        // A reviewer can still be active when the lead is idle. Rune expects false in
+        // that case because no interrupted event will arrive for the lead.
+        const idle = yield* sessions.create({ location, model, title: "Idle lead" })
+        const waiting = hold(review)
+        yield* sessions.prompt({ sessionID: idle.id, text: "Start review" })
+        yield* waiting.arrived
+        yield* sessions.wait(idle.id)
+        const [background] = (yield* sessions.list({ parentID: idle.id })).data
+        start = turns.length
+        expect(yield* sessions.interrupt(idle.id, { resume: true })).toBeFalse()
+        waiting.release()
+        onReply = undefined
+        yield* sessions.wait(background.id)
+        yield* sessions.wait(idle.id)
+        expect(turns).toHaveLength(start)
+        expect(yield* sessions.inbox(idle.id)).toEqual([])
+        const again = yield* ask(idle.id, "Resume")
+        expect(again.last.slice(-2)).toEqual([
+          user(expect.stringContaining(`sessionID="${background.id}" state="cancelled"`)),
+          user("Resume"),
+        ])
+        expect(again.last.slice(0, -2)).toContainEqual(
+          expect.objectContaining({ role: "tool", content: expect.stringContaining("You will receive") }),
+        )
+        expect(yield* sessions.inbox(idle.id)).toEqual([])
+        // Stopping just one reviewer still sends OpenCode's ordinary report and wakes the lead.
+        const parent = yield* sessions.create({ location, model, title: "Single reviewer" })
+        const single = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
+        const direct = hold("Single review")
+        yield* sessions.prompt({ sessionID: single.id, text: "Single review" })
+        yield* direct.arrived
+        start = turns.length
+        expect(yield* sessions.interrupt(single.id, { resume: true })).toBeTrue()
+        direct.release()
+        onReply = undefined
+        yield* sessions.wait(single.id)
+        yield* sessions.wait(parent.id)
+        expect(turns).toHaveLength(start + 1)
+        expect(plain(turns.at(-1)?.messages.at(-1)?.content)).toContain("Subagent cancelled")
+
+        const child = yield* sessions.create({ parentID: idle.id, model, agent: Agent.ID.make("general") })
+        const pending = hold("Review while idle")
+        yield* sessions.prompt({ sessionID: child.id, text: "Review while idle" })
+        yield* pending.arrived
+        // Hold the old reviewer in cleanup. A new lead request must be accepted, but
+        // cannot run a second review until the first one's stopping mark is gone.
+        yield* sessions.prompt({ sessionID: child.id, text: "Old work", resume: false })
+        const inbox = yield* SessionInbox.Service
+        const testScope = yield* Effect.scope
+        const stopped = yield* inbox.serialized(
+          child.id,
+          Effect.gen(function* () {
+            const stop = yield* sessions.interrupt(idle.id, { resume: true }).pipe(Effect.forkIn(testScope))
+            yield* eventually(
+              Effect.sync(() => CodeModeAgents.isStopping(child.id)),
+              Boolean,
+            )
+            yield* sessions.prompt({ sessionID: idle.id, text: "New review" })
+            yield* ask(beacon.id, "Beacon independent")
+            expect((yield* sessions.inbox(idle.id)).map((item) => item.type)).toEqual(["user"])
+            return stop
+          }),
+        )
+        expect(yield* Fiber.join(stopped)).toBeFalse()
+        pending.release()
+        onReply = undefined
+        yield* sessions.wait(idle.id)
+        expect(window(turns.at(-1)!).slice(-2)).toEqual([
+          user(expect.stringContaining(`sessionID="${child.id}" state="cancelled"`)),
+          user("New review"),
+        ])
+        expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
         expect(parallel.turn.tools.map((t) => t.function.name)).toEqual(["question"])
         expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
@@ -1194,6 +1372,16 @@ interface NorthRequest {
   }[]
 }
 
+function checkDiligence(request: NorthRequest, agent: string) {
+  const system = plain(request.messages[0].content)
+  expect(system).toContain(`You are the ${agent} agent`)
+  expect(system).toContain("<system-update>")
+  expect(system).toContain("<background-result>")
+  const body = JSON.stringify(request)
+  expect(body.match(/# Deal diligence/g)).toHaveLength(1)
+  expect(body).not.toMatch(/codebase|coding agent|specific code|\*\.tsx?|shell commands|OPENCODE_TOOL_GUIDANCE/i)
+}
+
 const turns: NorthRequest[] = []
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>
@@ -1275,6 +1463,27 @@ async function chat(req: Request) {
           state: "pending",
           function: { name: "read", arguments: JSON.stringify({ path: name + ".txt" }) },
         })),
+      },
+      "TOOL_CALL",
+    )
+  if (text === "Start review")
+    return reply(
+      {
+        tool_calls: [
+          {
+            id: "database-review",
+            tool_call_id: "review-1",
+            state: "pending",
+            function: {
+              name: "subagent",
+              arguments: JSON.stringify({
+                agent: "explore",
+                description: "Trace the sources",
+                prompt: "Check evidence",
+              }),
+            },
+          },
+        ],
       },
       "TOOL_CALL",
     )

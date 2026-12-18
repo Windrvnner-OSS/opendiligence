@@ -88,7 +88,7 @@ impl session_view::dock::DockHost for App {
             return Some(title.to_owned());
         }
         let agent = info.agent.trim();
-        (!agent.is_empty()).then(|| opencode_kit::model::capitalize(agent))
+        (!agent.is_empty()).then(|| opencode_kit::model::agent_label(agent))
     }
     fn dock_auto_accept(&self, session: &str) -> bool {
         self.auto_accepts(session)
@@ -159,7 +159,9 @@ impl ComposerHost for App {
         &mut self.composer
     }
     fn composer_busy(&self) -> bool {
-        matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if self.busy(id))
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else { return false; };
+        // Queue and Steer target the lead. Only the empty composer's Stop also targets reviewers.
+        if session_view::composer::ready(self) { self.busy(id) } else { self.review_busy(id) }
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);

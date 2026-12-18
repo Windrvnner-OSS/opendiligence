@@ -4,6 +4,7 @@ import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import type { Bus } from "../bus.js"
+import { AgentInstructions } from "../instructions/agent.js"
 import { Instructions } from "../instructions/index.js"
 import { SessionEvent } from "./event.js"
 import { SessionSchema } from "./schema.js"
@@ -18,6 +19,11 @@ export interface Observation extends Instructions.Admission {
   readonly current: Instructions.Values
 }
 
+// The first diligence turn replaces a coding baseline and its old Plan notices.
+// Later agent switches still produce chronological system updates in the same chat.
+const beginsDiligence = (previous: Instructions.Values, current: Instructions.Values) =>
+  !previous[AgentInstructions.diligenceKey] && !!current[AgentInstructions.diligenceKey]
+
 export const observe = Effect.fn("InstructionState.observe")(function* (
   db: DatabaseService,
   instructions: Instructions.List,
@@ -29,7 +35,7 @@ export const observe = Effect.fn("InstructionState.observe")(function* (
   const result = yield* observeAgainst(observed, stored?.current_values)
   return {
     sessionID,
-    initial: !stored,
+    initial: !stored || beginsDiligence(stored.current_values, result.current),
     previous: stored?.current_values ?? {},
     ...result,
   }
@@ -97,7 +103,11 @@ export const apply = Effect.fn("InstructionState.apply")(function* (
   if (!stored) return yield* initialize(db, sessionID, seq, current)
   yield* db
     .update(InstructionStateTable)
-    .set({ through_seq: seq, current_values: current })
+    .set({
+      through_seq: seq,
+      current_values: current,
+      ...(beginsDiligence(stored.current_values, current) ? { epoch_start: seq, initial_values: current } : {}),
+    })
     .where(eq(InstructionStateTable.session_id, sessionID))
     .run()
     .pipe(Effect.orDie)
@@ -247,6 +257,11 @@ export const preview = Effect.fn("InstructionState.preview")(function* (
   const observedBlobs = new Map<Instructions.Hash, Schema.Json>(
     Object.entries(result.blobs).map(([hash, value]) => [Instructions.Hash.make(hash), value]),
   )
+  if (state && beginsDiligence(state.current_values, result.current)) {
+    // A preview must not publish a new epoch or replay the old coding notices.
+    const values = dereference(Instructions.applyHashDelta({}, result.delta), observedBlobs)
+    return { initial: Instructions.renderInitial(instructions, values), update: "", reset: true }
+  }
   if (!state) {
     const values = dereference(result.current, observedBlobs)
     return { initial: Instructions.renderInitial(instructions, values), update: "" }

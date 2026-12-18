@@ -2,7 +2,7 @@
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
 use crate::focus::FocusExt;
-use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
+use opencode_kit::model::{ModelRef, agent_label, effort_label, is_default_effort};
 use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -433,7 +433,7 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             s,
             p,
             Kind::Agent,
-            &capitalize(&selected.agent),
+            &agent_label(&selected.agent),
             p.muted,
             true,
         ));

@@ -5,7 +5,7 @@ mod keys;
 mod models;
 mod selection;
 
-use opencode_kit::model::{ModelRef, capitalize, effort_label};
+use opencode_kit::model::{ModelRef, agent_label, effort_label};
 use rune::{El, KeyEvent, Side, TextEdit, Tx};
 
 use super::hover::ModelHover;
@@ -208,7 +208,7 @@ pub trait PickerHost: ComposerHost {
                 || models::model_items(pk, &selection.model.key()),
             ),
             Kind::Agent => PickerItems::from_vec(
-                pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
+                pk.catalog.agents.iter().map(|a| Item::new(a.clone(), agent_label(a))).collect(),
             ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);

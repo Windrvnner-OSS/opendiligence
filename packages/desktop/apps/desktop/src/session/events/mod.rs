@@ -454,6 +454,10 @@ impl App {
             // Background results can wake a session without a user prompt or inbox row
             // (packages/client/src/solid/data.ts). Some synthetic messages have no visible notice.
             "session.synthetic" if !sid.is_empty() => {
+                // Reviewer cancellations record the current Stop in history without starting a successor.
+                if crate::dirs::installed() && data["metadata"]["source"] == "subagent" && data["metadata"]["state"] == "cancelled" {
+                    return false;
+                }
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
                 crate::rewind::take_back::forget(self, sid);
                 false
