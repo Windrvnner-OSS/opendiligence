@@ -44,7 +44,7 @@ const catalog = Effect.gen(function* () {
 export const setupModels = Effect.gen(function* () {
   const get = yield* catalog
   const data = snapshots(yield* get)
-  return (provider: string, allowed: (model: Model.Info) => boolean, allowFree = false) =>
+  const usable = (provider: string, allowed: (model: Model.Info) => boolean, allowFree = false) =>
     data
       .find((item) => item.info.id === provider)
       ?.models.some(
@@ -52,9 +52,11 @@ export const setupModels = Effect.gen(function* () {
           model.enabled &&
           Model.isChat(model) &&
           !model.experimental?.speed?.base &&
+          (provider !== "opencode" || model.cost.length > 0) &&
           (allowFree || !Model.isFree(model)) &&
           allowed(model),
       ) ?? false
+  return { usable, get: (id: string) => data.find((item) => item.info.id === id) }
 })
 
 export const ModelsDevPlugin = define({

@@ -391,7 +391,7 @@ const layer = Layer.effect(
         const value = yield* read()
         const models = value.available.filter(
           (model) =>
-            (!Installation.desktop || !isFree(model)) &&
+            (!Installation.desktop || (!isFree(model) && !model.experimental?.manual)) &&
             model.providerID === providerID &&
             model.status === "active" &&
             model.capabilities.input.some((item) => item.startsWith("text")) &&

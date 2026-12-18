@@ -65,9 +65,9 @@ pub fn step(state: &mut State, event: Event) -> Option<String> {
 
 /// The installed, locked connection.
 fn installed(s: &dyn SettingsHost) -> Option<&Integration> {
-    let list = s.integrations(None)?;
-    let found = list.iter().find(|i| matches!(i.installation.as_ref().map(|it| &it.state), Some(InstallationState::Locked { .. })))?;
-    Some(found)
+    s.integrations(None)?.iter().map(AsRef::as_ref).find(|i| {
+        i.installation.as_ref().is_some_and(|it| it.manual_models && matches!(it.state, InstallationState::Locked { .. }))
+    })
 }
 
 fn submit(s: &mut dyn SettingsHost, tx: &mut Tx) {
@@ -90,7 +90,7 @@ pub(super) fn remove(s: &mut dyn SettingsHost, m: &Model, tx: &mut Tx) {
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let integration = installed(s)?;
     // A sign-in confirms from the account's grants only; a key may need a test message.
-    let test = integration.accounts().first().is_none_or(|a| a.method != "oauth");
+    let test = integration.accounts().first().is_some_and(|a| a.method == "key");
     let st = &s.settings_pages().model_entry;
     let adding = matches!(st.phase, Phase::Adding { .. });
     let error = match &st.phase {
@@ -102,7 +102,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .spellcheck(false)
         .disabled(adding)
         .label("Model ID")
-        .placeholder("The exact model ID")
+        .placeholder("Enter the model ID shown by your provider")
         .width(None)
         .selection_style(p.field_selection)
         .invalid(error.is_some())
@@ -125,8 +125,6 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     if let Some(e) = error {
         out = out.child(text(e).role("alert").font(BODY).color(p.danger).wrap());
     }
-    if test {
-        out = out.child(text("Sends a short test message. Your provider may charge for it. No deal data is sent.").font(BODY).color(p.muted).wrap());
-    }
+
     Some(out.child(row().w_full().center_y().child(spacer()).child(action)))
 }

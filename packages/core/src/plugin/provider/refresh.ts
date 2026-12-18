@@ -5,6 +5,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Installation } from "../../diligence/installation.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
+import { Integration } from "@opencode/schema/integration"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { SharedCache } from "../../shared-cache.js"
 
@@ -62,6 +63,15 @@ export const onSwitch = <E, R>(integrationID: string, effect: Effect.Effect<unkn
       Effect.forkScoped({ startImmediately: true }),
     )
   })
+
+/** While the login stays active, propagate model edits from Settings to all open Locations. */
+export const onModelEdit = <R>(refresh: Effect.Effect<void, never, R>) =>
+  Bus.Service.use((bus) =>
+    bus.subscribe(Integration.Event.Updated).pipe(
+      Stream.runForEach(() => refresh),
+      Effect.forkScoped({ startImmediately: true }),
+    ),
+  )
 
 /** Runs `reload` when `load` reports that the derived state changed. */
 export const reloadIfChanged = <E, R>(load: Effect.Effect<boolean, E, R>, reload: Effect.Effect<void>) =>

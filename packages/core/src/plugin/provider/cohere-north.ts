@@ -1,8 +1,10 @@
 import { define } from "@opencode/plugin/effect/plugin"
+import { Model } from "@opencode/schema/model"
 import { Integration } from "@opencode/schema/integration"
-import { Effect, Result, Stream } from "effect"
+import { Effect, Result } from "effect"
 import { HttpClient } from "effect/http"
-import { Bus } from "../../bus.js"
+import { Installation } from "../../diligence/installation.js"
+import { Flag } from "../../flag.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -22,7 +24,7 @@ export const CohereNorthPlugin = define({
     const client = yield* HttpClient.HttpClient
     const cache = yield* SharedCache.Service
     const kv = yield* KV.Service
-    const bus = yield* Bus.Service
+    const enabled = Installation.desktop && (yield* Flag.enabled("manual_models"))
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (item) => {
         item.name = name
@@ -75,6 +77,7 @@ export const CohereNorthPlugin = define({
             baseURL: string
             models: Effect.Success<ReturnType<typeof discover>>
             manual: readonly string[]
+            keys?: ReadonlyMap<string, string>
             connection: NonNullable<Effect.Success<typeof active>>
           }
         | undefined,
@@ -92,21 +95,22 @@ export const CohereNorthPlugin = define({
             keep: () => false,
           })
           .pipe(Effect.result)
-        const manual = yield* ManualModels.settle(
-          kv,
-          Result.isSuccess(listed) ? (id) => listed.success.some((model) => model.modelID === id) : listed.failure,
-        )
-        if (Result.isSuccess(listed)) return { connection, value: { baseURL, models: listed.success, manual, connection } }
-        // During an outage the entered IDs are all there is.
-        if (ManualModels.refused(listed.failure) || !manual.length) return { connection, value: undefined }
-        return { connection, value: { baseURL, models: [], manual, connection } }
+        const answer = Result.isSuccess(listed) ? listed.success : listed.failure
+        const { saved: manual, allowed: keys } = enabled
+          ? yield* ManualModels.settle(kv, answer)
+          : { saved: [], allowed: undefined }
+        if (answer instanceof Error && !manual.length) return { connection, value: undefined }
+        const models =
+          answer instanceof Error
+            ? []
+            : answer.map((model) => {
+                const id = keys?.get(model.modelID ?? model.id)
+                return id && id !== model.id ? { ...model, id: Model.ID.make(id) } : model
+              })
+        return { connection, value: { baseURL, models, manual, keys, connection } }
       }),
     })
-    // An entered ID added or removed in Settings reaches every Location.
-    yield* bus.subscribe(Integration.Event.Updated).pipe(
-      Stream.runForEach(() => inventory.refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
+    if (enabled) yield* ProviderRefresh.onModelEdit(inventory.refresh)
     yield* ctx.provider.transform((editor) => {
       const state = inventory.current
       if (!state) return
@@ -119,15 +123,10 @@ export const CohereNorthPlugin = define({
           package: "@opencode/core/plugin/provider/cohere-north",
           settings: { baseURL: state.baseURL },
         },
-        models: [
-          ...state.models,
-          ...state.manual
-            .filter((id) => !state.models.some((model) => model.modelID === id))
-            .map((id) => ManualModels.record(providerID, id)),
-        ],
+        models: state.models,
         sourceConnection: state.connection,
       })
+      ManualModels.include(editor, providerID, state.manual, undefined, state.keys)
     })
   }),
 })
-

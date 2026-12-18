@@ -827,6 +827,7 @@ fn key_prompt(flow: &Flow, integration: IntegrationInfo, title: String, answer: 
                     key: key.to_owned(),
                     answer: answer.clone(),
                     label: None,
+                    experimental: None,
                 };
                 let (flow, integration, set_error) = (flow.clone(), integration.clone(), set_error.clone());
                 flow.clone().spawn(async move { client.integration_connect_key(&input).await }, move |result| {
@@ -919,6 +920,7 @@ fn oauth_starting(
         method_id: method.id.clone(),
         answer,
         label: None,
+        experimental: None,
     };
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_oauth_connect(&input).await }, move |result| {

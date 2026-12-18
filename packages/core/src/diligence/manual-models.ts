@@ -2,7 +2,9 @@ export * as ManualModels from "./manual-models.js"
 
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
-import { Effect, Option, Result, Schema } from "effect"
+import { Hash } from "@opencode/util/hash"
+import type { ProviderEditor } from "@opencode/plugin/effect/provider"
+import { Effect, Option, Schema } from "effect"
 import type { KV } from "../kv.js"
 import { Installation } from "./installation.js"
 
@@ -40,29 +42,6 @@ export function entry(cause: unknown): Entry | undefined {
 export const refused = (error: Error): error is Error & { status: 401 | 403 } =>
   "status" in error && (error.status === 401 || error.status === 403)
 
-/**
- * Confirms a login and an entered ID from its model list: a complete list must name the ID and a
- * refusal stands. Only while the list is out does `test` decide. Without an ID, a login that kept
- * IDs may sign in during an outage; otherwise the failure offers a tested entry.
- */
-export const confirm = Effect.fnUntraced(function* <A, R>(
-  name: string,
-  listed: Effect.Effect<A, Error, R>,
-  has: (list: A, id: string) => boolean,
-  model: string | undefined,
-  kept: boolean,
-  test: (id: string) => Effect.Effect<void, Error, R> = () => Effect.void,
-) {
-  const result = yield* Effect.result(listed)
-  if (Result.isSuccess(result)) {
-    if (model === undefined || has(result.success, model)) return result.success
-    return yield* Effect.fail(new Error(`${name} does not list ${model} for this login.`))
-  }
-  if (refused(result.failure)) return yield* Effect.fail(result.failure)
-  if (model === undefined && !kept) return yield* Effect.fail(offer(result.failure, "test"))
-  if (model !== undefined) yield* test(model)
-})
-
 export const list = Effect.fnUntraced(function* (kv: KV.Interface) {
   const at = key()
   if (!at) return []
@@ -81,31 +60,69 @@ export const add = Effect.fnUntraced(function* (kv: KV.Interface, id: string) {
   if (!ids.includes(id)) yield* save(kv, [...ids, id])
 })
 
-/**
- * Keeps the entered IDs the provider's latest answer allows: a complete list keeps those it names
- * and a denial keeps none. Both stay settled through a later outage, which keeps them all.
- */
-export const settle = Effect.fnUntraced(function* (kv: KV.Interface, answer: ((id: string) => boolean) | Error) {
+const access = Schema.decodeUnknownOption(
+  Schema.Array(Schema.Union([Schema.String, Schema.Tuple([Schema.String, Schema.String])])),
+)
+
+// The last authoritative answer also binds a later attempt during an outage, even before lock.
+// Keep it separate from preferences: an empty list denies everything and cannot enable a model.
+export const settle = Effect.fnUntraced(function* (
+  kv: KV.Interface,
+  answer: Set<string> | Model.Info[] | Error,
+  login = Installation.current()?.connection,
+) {
+  const marker = Installation.current()
+  if (!marker || !login) return { saved: [] as string[], allowed: undefined }
+  const account = login.providerID === "cohere-north" ? login.northAccount : login.identity
+  const at = `diligence.model-access:${marker.id}:${Hash.sha256(JSON.stringify([login.providerID, login.baseURL, account]))}`
   const saved = yield* list(kv)
-  const kept =
-    typeof answer === "function" ? saved.filter(answer) : refused(answer) && answer.status === 403 ? [] : saved
+  const previous = Option.getOrUndefined(access(yield* kv.get(at)))
+  const prior = previous && new Map(previous.map((row) => (typeof row === "string" ? [row, row] : row)))
+  if (answer instanceof Error && !refused(answer)) return { saved, allowed: prior }
+  // North names a model differently on Chat and in its catalog. Keep an existing picker key
+  // across discovery changes so a selection or visibility toggle continues to identify the same model.
+  const allowed = new Map<string, string>()
+  if (Array.isArray(answer)) {
+    const keys = new Set<string>(answer.map((m) => m.id))
+    for (const m of answer) {
+      const id = m.modelID ?? m.id
+      const key = prior?.get(id) ?? (saved.includes(id) ? id : m.id)
+      allowed.set(id, keys.has(key) ? m.id : key)
+    }
+  } else if (answer instanceof Set) {
+    for (const id of answer) allowed.set(id, id)
+  }
+  yield* kv.set(
+    at,
+    Array.from(allowed, ([id, key]) => (id === key ? id : [id, key])),
+  )
+  const kept = saved.filter((id) => allowed.has(id))
   if (kept.length !== saved.length) yield* save(kv, kept)
-  return kept
+  return { saved: kept, allowed }
 })
 
-/** A catalog model the user entered by ID. Clients offer it only on an explicit pick. */
-export const mark = (model: Model.Info): Model.Info => ({
-  ...model,
-  experimental: { ...model.experimental, manual: true },
-})
-
-/**
- * A record for an entered ID the provider confirmed but the catalog lacks. It takes the provider's
- * own route. Only the provider can establish its limits, price and tools: keep it to plain text.
- */
-export function record(providerID: string, id: string): Model.Info {
-  return mark({
-    ...Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)),
-    capabilities: { tools: false, input: ["text"], output: ["text"] },
-  })
+// Keep the provider's entry (including its routing and capabilities) when discovery recovers.
+// A missing entry gets OpenCode's normal defaults, restricted to text.
+export function include(
+  editor: ProviderEditor,
+  providerID: Provider.ID,
+  ids: readonly string[],
+  listed?: ReadonlySet<string>,
+  keys?: ReadonlyMap<string, string>,
+) {
+  if (!ids.length) return
+  const models = Array.from(editor.get(providerID)?.models.values() ?? [])
+  for (const id of ids) {
+    const key = keys?.get(id) ?? id
+    const known = models.find((m) => (m.modelID ?? m.id) === id && !m.experimental?.speed?.base)
+    if (!known && (providerID === "opencode" || models.some((m) => m.id === key))) continue
+    editor.models.update(providerID, known?.id ?? Model.ID.make(key), (model) => {
+      if (!known) {
+        model.modelID = Model.ID.make(id)
+        model.name = id
+        model.capabilities = { tools: false, input: ["text"], output: ["text"] }
+      }
+      model.experimental = { ...model.experimental, manual: !known || (listed !== undefined && !listed.has(id)) }
+    })
+  }
 }

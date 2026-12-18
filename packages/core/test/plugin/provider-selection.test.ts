@@ -17,6 +17,7 @@ async function launchCore(file: string, scenario: string) {
         ...process.env,
         SCENARIO: scenario,
         OPENCODE_CLIENT: "desktop",
+        OPENCODE_FLAGS: scenario === "off" ? "-manual_models" : "manual_models",
         OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",
@@ -72,7 +73,7 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await launch("chatgpt")
   await install()
   await launch("chatgpt-manual")
-  // Ten cold starts with a migrated SQLite file each, also on Windows CI.
+  // Separate cold starts with a migrated SQLite file each, also on Windows CI.
 }, 150000)
 
 async function northProfile(root: string) {

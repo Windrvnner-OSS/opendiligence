@@ -37,11 +37,14 @@ fn entry_error(c: &Conn, code: bool) -> Option<String> {
 fn submit_entry(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let Some(open) = host.connect_mut().dialog_mut() else { return };
     let value = open.entry.text.clone();
+    let model = open.dialog.provider.as_ref().and_then(|p| p.step.connect())
+        .filter(|c| matches!(conn::signin(c), Some(conn::Signin::Model(_))))
+        .map(|_| open.field.text.trim().to_owned());
     if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
         // Rune wipes the old buffer on replacement or drop (including cancellation).
         open.entry.replace_text("");
     }
-    input(host, Input::EntrySubmitted(value), tx);
+    input(host, Input::EntrySubmitted { value, model }, tx);
 }
 
 fn submit_redirect(host: &mut dyn ConnectHost, tx: &mut Tx) {
@@ -278,21 +281,12 @@ fn destination(c: &Conn) -> Option<String> {
     }
 }
 
-fn submit_model(host: &mut dyn ConnectHost, tx: &mut Tx) {
-    let Some(open) = host.connect_mut().dialog_mut() else { return };
-    let (key, model) = (open.entry.text.clone(), open.field.text.clone());
-    if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
-        open.entry.replace_text("");
-    }
-    input(host, Input::ModelSubmitted { key, model }, tx);
-}
-
 /// Enter model ID manually: the key again for a key method, the exact ID with the provider and
 /// destination it goes to, and one deliberate press. Enter sends nothing: a test can be billed.
 pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let c = current(s);
-    let Some(conn::Signin::Model { method, test }) = conn::signin(c) else { return col() };
+    let Some(conn::Signin::Model(method)) = conn::signin(c) else { return col() };
     let keyed = method.kind == opencode_kit::integration::MethodKind::Key;
     let submitting = conn::submitting(c);
     let name = crate::provider_name(s, &provider_id(s));
@@ -307,27 +301,23 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(input)
     });
     let field = TextInput::new(&open.field).large().spellcheck(false).disabled(submitting).label("Model ID").width(None)
-        .placeholder("The exact model ID").selection_style(p.field_selection).invalid(error.is_some())
+        .placeholder("Enter the model ID shown by your provider").selection_style(p.field_selection).invalid(error.is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut());
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let entered = open.field.text.trim();
     let summary = format!("{name} · {} · {}", destination(c).unwrap_or_default(), if entered.is_empty() { "…" } else { entered });
-    let action = ui::button(if *test { "Test and connect" } else { "Connect" }, ButtonVariant::Submit)
+    let action = ui::button(if keyed { "Test and connect" } else { opencode_i18n::t!("common.connect") }, ButtonVariant::Submit)
         .disabled(submitting)
-        .on_press(|s: &mut H, tx: &mut Tx| submit_model(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
         .key("connect-submit")
         .busy(submitting);
-    let mut form = col().key("connect-model").px(8.0).gap(20.0)
-        .child(col().w_full().gap(4.0).child(text("Enter model ID manually").font(LABEL).color(p.text)).child(step_text(p, summary).key("connect-model-summary")))
+    let field = field.build(&kit(p)).key("connect-model-id");
+    col().key("connect-model").px(8.0).gap(20.0)
+        .child(step_text(p, summary).key("connect-model-summary"))
         .children(secret)
-        .child(col().w_full().gap(8.0).child(text("Model ID").font(LABEL).color(p.text)).child(field.build(&kit(p)).key("connect-model-id")));
-    if let Some(e) = error {
-        form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).wrap().mt(-16.0));
-    }
-    form.child(step_text(p, "Changing the connection requires reinstalling.".into()))
-        .children(test.then(|| step_text(p, "Sends a short test message. Your provider may charge for it. No deal data is sent.".into()).key("connect-test-notice")))
-        .child(row().w_full().center_y().child(spacer()).child(action))
+        .child(build_entry_form_layout(p, "Model ID".into(), field, error, None, action))
+        .child(step_text(p, "Changing the connection requires reinstalling.".into()))
 }
 
 #[inline(never)]

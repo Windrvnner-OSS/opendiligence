@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::integration::{AttemptStatus, Method, MethodKind, Recovery, Refusal};
+use opencode_kit::integration::{AttemptStatus, Method, MethodKind, Refusal};
 use rune::Tx;
 use rune::machine::Attempt;
 use serde_json::Value;
@@ -274,7 +274,7 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             let event = match &signin {
                 Signin::Code { auth, .. } => submit_result_event(attempt, code, srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value)),
                 _ => match srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref(), model.as_deref()) {
-                    Err(Refusal { message, recovery: Some(r) }) => Answer::SubmitOffered { attempt, error: message, test: r == Recovery::Test },
+                    Err(Refusal { message, offer: true }) => Answer::SubmitOffered { attempt, error: message },
                     result => submit_result_event(attempt, code, result.map_err(|r| r.message)),
                 },
             };

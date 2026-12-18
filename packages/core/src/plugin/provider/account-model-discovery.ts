@@ -52,7 +52,10 @@ export const accountModels = Effect.fn("AccountModels.list")(
         return yield* Effect.fail(new Error("Incomplete model list."))
       cursor = page.last_id
     } while (cursor)
-    if (!ids.size) return yield* Effect.fail(new Error("No models available for this API key. Check its model access."))
+    if (!ids.size)
+      return yield* Effect.fail(
+        Object.assign(new Error("No models available for this API key. Check its model access."), { status: 403 }),
+      )
     return ids
   },
   Effect.timeout("15 seconds"),

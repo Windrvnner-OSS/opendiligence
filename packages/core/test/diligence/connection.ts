@@ -48,26 +48,34 @@ const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
 // North's model list in the manual ID scenario, and whether its next test reply is blank.
-let northList: "outage" | "listed" | "refused" = "outage"
+let northList: "outage" | "recovered" | "listed" | "refused" = "outage"
 let blankReply = false
+let echo = false
+let truncated = false
 // A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
-let keyList: "unbundled" | "outage" | "refused" | undefined = ["anthropic-manual", "anthropic-restart"].includes(scenario)
+let keyList: "mixed" | "unbundled" | "outage" | "refused" | undefined = [
+  "anthropic-manual",
+  "anthropic-restart",
+].includes(scenario)
   ? "outage"
   : undefined
+const stream = (events: readonly { type: string; [key: string]: unknown }[]) =>
+  new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  })
 const anthropicReply = (text: string) =>
-  new Response(
-    [
-      { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], usage: {} } },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-      { type: "content_block_stop", index: 0 },
-      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-      { type: "message_stop" },
-    ]
-      .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-      .join(""),
-    { headers: { "content-type": "text/event-stream" } },
-  )
+  stream([
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], usage: {} } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: truncated ? "max_tokens" : "end_turn" },
+      usage: { output_tokens: 1 },
+    },
+    { type: "message_stop" },
+  ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
@@ -152,11 +160,27 @@ const it = testEffect(
               updated_at: "2026-01-01T00:00:00Z",
               id: req.headers.get("authorization") === "Bearer other-token" ? "other" : "original",
             })
+          if (req.url === zen && keyList === "outage" && scenario === "opt-in")
+            return new Response(null, { status: 503 })
+          if (
+            keyList === "outage" &&
+            (req.url === url || req.url === "https://opencode.ai/inference/openai/v1/responses")
+          )
+            return stream([
+              { type: "response.output_item.added", item: { type: "message", id: "result" } },
+              { type: "response.output_text.delta", item_id: "result", delta: "OK" },
+              { type: "response.output_item.done", item: { type: "message", id: "result" } },
+              { type: "response.completed", response: { id: "reply" } },
+            ])
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
+          if (req.url === list && keyList === "mixed")
+            return Response.json({
+              data: ["gpt-unbundled", "gpt-5.4", "gpt-6-luna", "text-embedding-3-small"].map((id) => ({ id })),
+            })
           if (req.url === list && keyList === "unbundled") return Response.json({ data: [{ id: "gpt-unbundled" }] })
           if ((req.url === list || req.url === "https://api.anthropic.com/v1/models") && keyList === "refused")
             return new Response(null, { status: 403 })
-          if (req.url === "https://api.anthropic.com/v1/models" && keyList === "outage")
+          if ((req.url === list || req.url === "https://api.anthropic.com/v1/models") && keyList === "outage")
             return new Response(null, { status: 503 })
           if (req.url.startsWith("https://api.anthropic.com/v1/messages") && scenario.startsWith("anthropic-"))
             return anthropicReply(blankReply ? " " : "OK")
@@ -172,10 +196,31 @@ const it = testEffect(
             return Response.json({ data: [{ id: "claude-sonnet-4-6" }] })
           if (req.method === "POST" && req.url !== url && req.url !== base + "/v1/chat")
             return new Response(null, { status: 400 })
+          if (req.url === base + "/v2/models" && req.headers.get("authorization") === "Bearer policy-test")
+            return new Response(null, { status: 503 })
+          if (req.url === base + "/v2/models" && northList === "recovered")
+            return Response.json({
+              data: ["Team/Trial:V2", "synthetic-model-id"].map((name, i) => ({
+                id: "row-" + i,
+                name,
+                display_name: "Recovered " + i,
+                provider: { instance: "Local", name: "single_container" },
+              })),
+            })
           if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
             return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
+          if (req.url === base + "/v1/chat" && echo)
+            return Response.json({
+              conversation_id: "hidden",
+              messages: [{ role: "user", content: "Reply OK" }],
+              finish_reason: "COMPLETE",
+            })
           if (req.url === base + "/v1/chat" && blankReply)
-            return Response.json({ conversation_id: "hidden", messages: [{ role: "assistant", content: " " }], finish_reason: "COMPLETE" })
+            return Response.json({
+              conversation_id: "hidden",
+              messages: [{ role: "assistant", content: " " }],
+              finish_reason: "COMPLETE",
+            })
           if (req.url === base + "/v2/models" && req.headers.get("authorization") === "Bearer empty")
             return Response.json({ data: [], next_token: null })
           if (req.url === base + "/v2/models")
@@ -201,7 +246,7 @@ const it = testEffect(
           if (req.url === base + "/v1/chat")
             return Response.json({
               conversation_id: "hidden",
-              messages: [{ content: "done" }],
+              messages: [{ role: "assistant", content: "done" }],
               finish_reason: "COMPLETE",
             })
           if (req.headers.has("echo-error"))
@@ -912,14 +957,31 @@ it.live("sidecar connection: " + scenario, () =>
           message: expect.stringContaining("No usable chat"),
           experimental: { entry: "connect" },
         })
-        expect(yield* signIn("gpt-other")).toMatchObject({ status: "failed", message: expect.stringContaining("grant") })
+        expect((yield* signIn("constructor")).status).toBe("failed")
+        entitlement = ["text-embedding-3-small"]
+        expect((yield* signIn("text-embedding-3-small")).status).toBe("failed")
+        entitlement = ["gpt-unbundled"]
+        expect(yield* signIn("gpt-other")).toMatchObject({
+          status: "failed",
+          message: expect.stringContaining("grant"),
+        })
         expect(Installation.current()?.state).toBe("setup")
         expect((yield* signIn(" gpt-unbundled ")).status).toBe("complete")
         const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
         expect(entered).toMatchObject({ id: "gpt-unbundled", experimental: { manual: true } })
         expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
         yield* record(entered)
-        expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([url])
+        const posts = sent.filter((r) => r.method === "POST")
+        expect(posts.map((r) => r.url)).toEqual([url])
+        const body = yield* Effect.promise(async () => zstdDecompressSync(await posts[0].bytes()).toString())
+        expect(JSON.parse(body).model).toBe("gpt-unbundled")
+        const add = (model: string) => integrations.connection.addModel({ integrationID: openai, model })
+        expect((yield* add("gpt-unbundled-fast").pipe(Effect.result))._tag).toBe("Failure")
+        entitlement = ["gpt-second"]
+        yield* add("gpt-second")
+        const updated = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-second"))
+        expect(updated.map((m) => String(m.id))).toEqual(["gpt-second"])
+        expect(sent.filter((r) => r.method === "POST")).toHaveLength(1)
         return
       }
       for (const ids of [[], ["unsupported"], ["gpt-5.5"]]) {
@@ -968,12 +1030,16 @@ it.live("sidecar connection: " + scenario, () =>
     }
     if (scenario === "key-manual") {
       const enter = (id: string, model: string) =>
-        integrations.connection.key({ integrationID: Integration.ID.make(id), key: "fixture-key", model }).pipe(Effect.flip)
+        integrations.connection
+          .key({ integrationID: Integration.ID.make(id), key: "fixture-key", model })
+          .pipe(Effect.flip)
       const posts = () => sent.filter((r) => r.method === "POST")
       // OpenCode needs the catalog's routing and pricing, and consent for a free model.
       entitlement = ["unknown-model", free]
       expect((yield* enter("opencode", "unknown-model")).message).toContain("no known routing and pricing")
       expect((yield* enter("opencode", free)).message).toContain("Allow OpenCode free models")
+      keyList = "mixed"
+      expect((yield* enter("openai", "text-embedding-3-small")).message).toContain("chat model")
       // A complete list without the ID, or a refused list, stands: no test message.
       keyList = "unbundled"
       const unusable = yield* connect("openai").pipe(Effect.flip)
@@ -998,11 +1064,41 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* models.default()).toBeUndefined()
       yield* record(entered)
       expect(posts().map((r) => r.url)).toEqual([url])
+      expect(yield* Effect.promise(() => posts()[0].json())).toMatchObject({ model: "gpt-unbundled" })
+      yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-unbundled" })
+      expect(yield* ManualModels.list(kv)).toEqual(["gpt-unbundled"])
+      keyList = "mixed"
+      yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-5.4" })
+      const mixed = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-6-luna"))
+      const session = yield* sessions.create({
+        location,
+        model: (yield* resolver.resolveModel(mixed.find((m) => m.id === entered.id)!)).ref,
+      })
+      expect(yield* (yield* SessionContext.Service).selectTitle(session)).toBeUndefined()
+      keyList = "outage"
+      const excluded = integrations.connection.addModel({ integrationID: openai, model: "gpt-excluded" })
+      expect((yield* Effect.result(excluded))._tag).toBe("Failure")
+      const fallback = yield* eventually(models.available(), (xs) => !xs.some((m) => m.id === "gpt-6-luna"))
+      expect(fallback.map((m) => String(m.id)).toSorted()).toEqual(["gpt-5.4", "gpt-unbundled"])
+      yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-unbundled" })
+      expect(yield* Effect.promise(() => posts()[1].json())).toMatchObject({
+        model: "gpt-unbundled",
+        max_output_tokens: 16,
+      })
+      expect(yield* models.default()).toBeUndefined()
+      keyList = "refused"
+      const add = integrations.connection.addModel({ integrationID: openai, model: "gpt-other" })
+      expect((yield* Effect.result(add))._tag).toBe("Failure")
+      keyList = "outage"
+      expect((yield* Effect.result(add))._tag).toBe("Failure")
+      expect(posts()).toHaveLength(2)
+      yield* eventually(models.available(), (xs) => xs.length === 0)
       return
     }
     if (scenario === "anthropic-manual") {
       const anthropic = Integration.ID.make("anthropic")
-      const enter = (model?: string) => integrations.connection.key({ integrationID: anthropic, key: "fixture-key", model })
+      const enter = (model?: string) =>
+        integrations.connection.key({ integrationID: anthropic, key: "fixture-key", model })
       const posts = () => sent.filter((r) => r.method === "POST")
       // While the list is out, only a labelled test decides, and a blank reply leaves setup open.
       expect(ManualModels.entry((yield* enter().pipe(Effect.flip)).cause)).toBe("test")
@@ -1027,9 +1123,17 @@ it.live("sidecar connection: " + scenario, () =>
         .pipe(Effect.provide(AI.layer))
       expect(Message.text(reply.message)).toBe("OK")
       expect(posts().at(-1)?.url).toBe("https://api.anthropic.com/v1/messages?beta=true")
-      // A second ID from Settings takes its own test.
+      expect(yield* Effect.promise(() => posts()[2].json())).toMatchObject({ model: "claude-entered" })
+      // A second ID from Settings takes its own test. Partial text cannot confirm it.
+      truncated = true
+      expect(
+        (yield* integrations.connection
+          .addModel({ integrationID: anthropic, model: "claude-second" })
+          .pipe(Effect.result))._tag,
+      ).toBe("Failure")
+      truncated = false
       yield* integrations.connection.addModel({ integrationID: anthropic, model: "claude-second" })
-      expect(posts()).toHaveLength(4)
+      expect(posts()).toHaveLength(5)
       yield* eventually(models.available(), (xs) => xs.length === 2)
       return
     }
@@ -1053,6 +1157,14 @@ it.live("sidecar connection: " + scenario, () =>
         expect(Installation.current()?.state).toBe("setup")
         expect(yield* credentials.all()).toHaveLength(0)
       }
+      const denied = integrations.connection.key({
+        integrationID: Integration.ID.make("cohere-north"),
+        key: "policy-test",
+        model: "chat",
+        answer: { baseURL: base },
+      })
+      expect((yield* denied.pipe(Effect.flip)).message).toContain("policy")
+      expect(sent.filter((r) => r.url === base + "/v1/chat")).toHaveLength(0)
       for (const ids of [[free], ["gemini-3.1-pro"], ["unknown-model"], ["gemini-embedding-001"], []]) {
         entitlement = ids
         const result = yield* connect("opencode").pipe(Effect.result)
@@ -1063,16 +1175,36 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* models.available()).toHaveLength(0)
       }
       entitlement = [free]
-      yield* connect("opencode", "fixture-key", { allowFreeModels: true })
+      const integrationID = Integration.ID.make("opencode")
+      yield* integrations.connection.key({
+        integrationID,
+        key: "fixture-key",
+        answer: { allowFreeModels: true },
+        model: free,
+      })
+      yield* integrations.connection.addModel({ integrationID, model: free })
+      expect(yield* ManualModels.list(kv)).toEqual([free])
       const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
       expect(choice.id).toBe(Model.ID.make(free))
       expect(yield* resolver.fallback()).toBeUndefined()
       yield* record(choice)
       expect(sent.at(-1)?.method).toBe("POST")
+      expect(yield* Effect.promise(() => sent.at(-1)!.json())).toMatchObject({ model: free })
       return
     }
     if (scenario === "off" || scenario === "opt-in") {
       const opted = scenario === "opt-in"
+      if (!opted) {
+        keyList = "outage"
+        expect(ManualModels.entry((yield* connect("openai").pipe(Effect.flip)).cause)).toBeUndefined()
+        const disabled = integrations.connection.key({
+          integrationID: openai,
+          key: "fixture-key",
+          model: "gpt-entered",
+        })
+        expect((yield* Effect.result(disabled))._tag).toBe("Failure")
+        expect(sent.splice(0).map((r) => r.url)).toEqual([list])
+      }
       yield* connect("opencode", "fixture-key", opted ? { allowFreeModels: true } : undefined)
       const choices = yield* eventually(models.available(), (xs) => xs.length > 0)
       expect(sent.filter((r) => r.url === zen)).toHaveLength(1)
@@ -1093,6 +1225,15 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual(
         Array(opted ? 2 : 1).fill("https://opencode.ai/inference/openai/v1/chat/completions"),
       )
+      if (opted) {
+        keyList = "outage"
+        yield* integrations.connection.addModel({ integrationID: Integration.ID.make("opencode"), model: "gpt-5.4" })
+        expect(sent.at(-1)?.url).toBe("https://opencode.ai/inference/openai/v1/responses")
+        expect(yield* Effect.promise(() => sent.at(-1)!.json())).toMatchObject({
+          model: "gpt-5.4",
+          max_output_tokens: 16,
+        })
+      }
       return
     }
     if (scenario === "north") {
@@ -1246,6 +1387,10 @@ it.live("sidecar connection: " + scenario, () =>
       blankReply = true
       expect((yield* add("synthetic-model-id").pipe(Effect.result))._tag).toBe("Failure")
       blankReply = false
+      echo = true
+      expect((yield* add("synthetic-model-id").pipe(Effect.result))._tag).toBe("Failure")
+      expect(yield* ManualModels.list(kv)).toEqual(["Team/Trial:V2"])
+      echo = false
       yield* add("synthetic-model-id")
       yield* eventually(models.available(), (xs) => xs.length === 2)
       // Sign-out keeps the IDs. The same login signs back in during the outage without retyping.
@@ -1255,13 +1400,29 @@ it.live("sidecar connection: " + scenario, () =>
       yield* manual()
       expect(chats()).toHaveLength(before)
       yield* eventually(models.available(), (xs) => xs.length === 2)
+      // Recovery changes the display name, but a previous explicit selection must still resolve.
+      northList = "recovered"
+      yield* add("synthetic-model-id")
+      const recovered = yield* eventually(models.available(), (xs) => xs.some((m) => m.name.startsWith("Recovered")))
+      expect(recovered.map((m) => String(m.id)).toSorted()).toEqual(["Team/Trial:V2", "synthetic-model-id"])
+      expect(chats()).toHaveLength(before)
       // A complete list without an ID drops it for good. A listed ID shows once.
       northList = "listed"
       yield* add("second-chat")
       const listed = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "record"))
       expect(listed.map((m) => String(m.modelID)).toSorted()).toEqual(["chat", "second-chat"])
       const saved = () => kv.scan({ prefix: "diligence.manual-models:" }).pipe(Effect.map((r) => r.entries))
-      expect(yield* eventually(saved(), (xs) => xs.length === 1 && String(xs[0].value) === "second-chat")).toHaveLength(1)
+      expect(yield* eventually(saved(), (xs) => xs.length === 1 && String(xs[0].value) === "second-chat")).toHaveLength(
+        1,
+      )
+      expect(listed.find((m) => m.id === "second")?.experimental?.manual).toBe(false)
+      northList = "outage"
+      const prior = chats().length
+      expect((yield* add("Team/Trial:V2").pipe(Effect.result))._tag).toBe("Failure")
+      expect(chats()).toHaveLength(prior)
+      northList = "listed"
+      yield* add("second-chat")
+      yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "second"))
       // Remove manual ID keeps the listed model.
       yield* integrations.connection.removeModel({ integrationID: north, model: "second-chat" })
       expect(yield* saved()).toEqual([])
@@ -1269,6 +1430,8 @@ it.live("sidecar connection: " + scenario, () =>
       // A refusal stands: no test message is sent.
       northList = "refused"
       const tested = chats().length
+      expect((yield* add("other").pipe(Effect.result))._tag).toBe("Failure")
+      northList = "outage"
       expect((yield* add("other").pipe(Effect.result))._tag).toBe("Failure")
       expect(chats()).toHaveLength(tested)
       return
@@ -1356,6 +1519,11 @@ it.live("sidecar connection: " + scenario, () =>
       value: Credential.Key.make({ type: "key", key: "other" }),
     })
     expect((yield* send(resolved).pipe(Effect.result))._tag).toBe("Failure")
+    const beforeAdd = sent.length
+    expect(
+      (yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-5.4" }).pipe(Effect.result))._tag,
+    ).toBe("Failure")
+    expect(sent).toHaveLength(beforeAdd)
     yield* connect("openai")
     expect(yield* integrations.connection.active(openai)).toMatchObject({ id: saved.credentialID })
     yield* credentials.remove(alternate.id)

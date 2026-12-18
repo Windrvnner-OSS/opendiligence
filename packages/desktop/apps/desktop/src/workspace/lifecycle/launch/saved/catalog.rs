@@ -282,6 +282,7 @@ pub(crate) fn save(s: &App) {
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
             }
+            if m.saved_id() { v["experimental"]["manual"] = json!(m.manual()); }
             if let Some(sp) = catalog.models.speed(&m.key) {
                 v["speed"] = json!({ "base": sp.base, "id": sp.id, "faster": sp.faster });
             }

@@ -464,10 +464,10 @@ map_visitor!('de, WirePromotionObj, WirePromotionObj(None), |map| {
 });
 
 #[derive(Default)]
-struct WireExperimental { default_variant: Option<String>, speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>>, manual: bool }
+struct WireExperimental { default_variant: Option<String>, speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>>, manual: Option<bool> }
 map_fields!('de, WireExperimental, |map, out| {
     "defaultVariant" => out.default_variant = map.next_value::<Atom<'de>>()?.into_string(),
-    "manual" => out.manual = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+    "manual" => out.manual = map.next_value::<Atom<'de>>()?.as_bool(),
     "speed" => out.speed = map.next_value::<WireSpeedObj>()?.0,
     "promotion" => out.promotion = map.next_value::<WirePromotionObj>()?.0,
 });
@@ -493,7 +493,7 @@ struct WireModel {
     exp_promotion: Option<Option<ModelPromotion>>,
     top_promotion: Option<Option<ModelPromotion>>,
     family: Option<String>,
-    manual: bool,
+    manual: Option<bool>,
 }
 
 struct WireModelSeed(bool);

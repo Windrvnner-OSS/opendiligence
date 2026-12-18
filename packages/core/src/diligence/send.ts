@@ -9,7 +9,7 @@ import { Installation } from "./installation.js"
 
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ model: Schema.String })))
 
-function destinations(connection: Installation.Connection, model: LanguageModel) {
+export function destinations(connection: { providerID: string; baseURL: string }, model: LanguageModel) {
   const base = connection.baseURL
   const url = model.api.baseURL
   const api = model.api.name

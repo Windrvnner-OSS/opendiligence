@@ -1,3 +1,5 @@
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { Integration } from "@opencode/core/integration"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -135,7 +137,9 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
-          yield* authorize(service.connection.addModel({ integrationID: ctx.params.integrationID, model: ctx.payload.model }))
+          yield* authorize(
+            service.connection.addModel({ integrationID: ctx.params.integrationID, model: ctx.payload.model }),
+          )
           return HttpApiSchema.NoContent.make()
         }),
       )
@@ -143,7 +147,12 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.model.remove",
         Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
-          yield* service.connection.removeModel({ integrationID: ctx.params.integrationID, model: ctx.payload.model })
+          const integrationID = ctx.params.integrationID
+          yield* requireConnectable(integrationID)
+          // North's picker key identifies the catalog row. The saved ID names the model on Chat.
+          const models = yield* Model.Service
+          const row = yield* models.get(Provider.ID.make(integrationID), Model.ID.make(ctx.payload.model))
+          yield* service.connection.removeModel({ integrationID, model: row?.modelID ?? ctx.payload.model })
           return HttpApiSchema.NoContent.make()
         }),
       )

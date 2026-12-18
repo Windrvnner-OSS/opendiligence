@@ -1,13 +1,13 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore, Stream } from "effect"
+import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
 import { HttpClientRequest } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
-import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
+import { Flag } from "../../flag.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
@@ -268,7 +268,7 @@ export const ChatGPTPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const credentials = yield* Credential.Service
     const kv = yield* KV.Service
-    const bus = yield* Bus.Service
+    const enabled = Installation.desktop && (yield* Flag.enabled("manual_models"))
     const loading = Semaphore.makeUnsafe(1)
     // IDs the user entered for this sign-in. Only the account's current grants decide which are offered.
     let manual: readonly string[] = []
@@ -278,30 +278,14 @@ export const ChatGPTPlugin = define({
     const load = Effect.fn("ChatGPTPlugin.load")(function* () {
       const { connection, credential } = yield* storedCredential(ctx, integrationID)
       chatgpt = credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
-      const entered = chatgpt ? yield* ManualModels.list(kv) : []
-      // Entered IDs never hold control characters.
-      const changed = entered.join("\n") !== manual.join("\n")
+      const entered = enabled && chatgpt ? yield* ManualModels.list(kv) : []
+      const changed = !Equal.equals(entered, manual)
       manual = entered
       const previous = source
       source = chatgpt ? connection : undefined
       return changed || !Equal.equals(previous, source)
     })
 
-    const usable = Installation.desktop ? yield* setupModels : undefined
-    const check = Effect.fnUntraced(function* (grant: Credential.OAuth) {
-      if (!usable) return
-      const listed = yield* account.preflight(grant)
-      if (
-        !listed ||
-        !usable(providerID, (model) => OpenAISubscriptionModels.allowed(listed, model) && !pro(model.body?.reasoning))
-      ) {
-        const error = new Error(
-          "No usable chat models could be verified for this ChatGPT account. Check model access and try again.",
-        )
-        // The account grants models the catalog lacks: one can be entered by ID.
-        return yield* Effect.fail(listed ? ManualModels.offer(error, "connect") : error)
-      }
-    })
     yield* ctx.integration.transform((editor) => {
       editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))
     })
@@ -335,29 +319,35 @@ export const ChatGPTPlugin = define({
     })
     if (Installation.desktop) {
       const integrations = yield* Integration.Service
+      const { usable, get } = yield* setupModels
       yield* integrations.transform((editor) =>
         editor.checkGrant(
-          // Before setup locks, and for each entered ID: only the account's own grants decide, with no test.
           Effect.fnUntraced(function* (grant, model) {
-            if (model === undefined) return yield* check(grant)
             const listed = grant.methodID === methodID ? yield* account.preflight(grant) : undefined
-            // The user can correct the entered ID.
+            if (source) yield* account.refresh
             if (!listed)
               return yield* Effect.fail(
-                ManualModels.offer(new Error("Could not confirm this ChatGPT account's models. Try again."), "connect"),
+                new Error(
+                  "No usable chat models could be verified for this ChatGPT account. Check model access and try again.",
+                ),
               )
-            if (!OpenAISubscriptionModels.allowed(listed, { id: model }))
-              return yield* Effect.fail(
-                ManualModels.offer(new Error(`This ChatGPT account and workspace do not grant ${model}.`), "connect"),
-              )
+            const permitted = (m: Model.Info) => OpenAISubscriptionModels.allowed(listed, m) && !pro(m.body?.reasoning)
+            if (model && !get(providerID)?.models.some((m) => m.id === model)) {
+              if (OpenAISubscriptionModels.allowed(listed, { id: model })) return
+            } else if (usable(providerID, (m) => (!model || m.id === model) && permitted(m))) return
+            const error = new Error(
+              model
+                ? `This ChatGPT account and workspace do not grant ${model}.`
+                : "No usable chat models could be verified for this ChatGPT account.",
+            )
+            return yield* Effect.fail(enabled ? ManualModels.offer(error, "connect") : error)
           }),
         ),
       )
-      // An entered ID added or removed in Settings reaches every Location.
-      yield* bus.subscribe(Integration.Event.Updated).pipe(
-        Stream.runForEach(() => loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload()))),
-        Effect.forkScoped({ startImmediately: true }),
-      )
+      if (enabled)
+        yield* ProviderRefresh.onModelEdit(
+          loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
+        )
     }
     yield* ctx.session.hook(
       "retry",
@@ -404,21 +394,20 @@ export const ChatGPTPlugin = define({
       const catalog = Array.from(item.models.values())
       providers.add({
         info: updated.provider,
-        models: [
-          // Only unbound CLI credentials may fall back to the bundled plan while discovery is pending.
-          ...catalog.filter((model) =>
-            granted
-              ? OpenAISubscriptionModels.allowed(granted, model)
-              : !chatgpt?.metadata?.subject && (plan.current ?? fallbackModels).has(model.id),
-          ),
-          // A granted ID the catalog lacks, which the user entered.
-          ...manual
-            .filter((id) => granted && OpenAISubscriptionModels.allowed(granted, { id }))
-            .filter((id) => !catalog.some((model) => (model.modelID ?? model.id) === id))
-            .map((id) => ManualModels.record(providerID, id)),
-        ],
+        // Only unbound CLI credentials may fall back to the bundled plan.
+        models: catalog.filter((model) =>
+          granted
+            ? OpenAISubscriptionModels.allowed(granted, model)
+            : !chatgpt?.metadata?.subject && (plan.current ?? fallbackModels).has(model.id),
+        ),
         sourceConnection: source,
       })
+      if (granted)
+        ManualModels.include(
+          providers,
+          providerID,
+          manual.filter((id) => OpenAISubscriptionModels.allowed(granted, catalog.find((m) => m.id === id) ?? { id })),
+        )
     })
     yield* ctx.model.transform((models) => {
       for (const model of models.list(providerID)) {

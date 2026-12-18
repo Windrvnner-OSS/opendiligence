@@ -3,6 +3,7 @@ import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Reply } from "./cohere-north-chat.js"
 import { connectionError } from "./cohere-north-auth.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
@@ -56,7 +57,9 @@ export const discover = Effect.fn("North.discover")(
     const ids = Object.groupBy(all, (item) => item.id)
     const unique = all.filter((item) => names[item.name]?.length === 1 && ids[item.id]?.length === 1)
     if (all.length && !unique.length)
-      return yield* Effect.fail(new Error("No unambiguous North Chat models are available."))
+      return yield* Effect.fail(
+        Object.assign(new Error("No unambiguous North Chat models are available."), { status: 403 }),
+      )
     return unique.map((item): Model.Info => {
       const model = Model.Info.default(providerID, Model.ID.make(item.id))
       return {
@@ -78,18 +81,6 @@ export const discover = Effect.fn("North.discover")(
     orElse: () => Effect.fail(new Error("North model discovery timed out.")),
   }),
 )
-
-const Text = Schema.Union([
-  Schema.String,
-  Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) })),
-])
-const Reply = Schema.Struct({
-  finish_reason: Schema.optional(Schema.String),
-  messages: Schema.Array(
-    Schema.Struct({ role: Schema.optional(Schema.String), content: Schema.optional(Schema.NullOr(Text)) }),
-  ),
-  error: Schema.optional(Schema.NullOr(Schema.Unknown)),
-})
 
 /**
  * Checks a model ID the list could not confirm with one hidden, non-streaming `Reply OK`: no
@@ -117,14 +108,19 @@ export const probe = Effect.fn("North.probe")(
       Effect.mapError(() => new Error("Invalid North test reply.")),
     )
     const text = reply.messages
-      .filter((message) => message.role !== "tool")
-      .flatMap((message) =>
-        typeof message.content === "string"
-          ? [message.content]
-          : (message.content ?? []).map((part) => part.text ?? ""),
+      .filter((message) => message.role === "assistant")
+      .flatMap(({ content }) =>
+        typeof content === "string" ? [content] : (content ?? []).map((p) => (p.type === "text" ? p.text : "")),
       )
       .join("")
-    if (reply.finish_reason !== "COMPLETE" || reply.error || !text.trim())
+      .trim()
+    if (
+      reply.finish_reason !== "COMPLETE" ||
+      reply.error ||
+      reply.messages.some((m) => m.error) ||
+      !text ||
+      text === "Reply OK"
+    )
       return yield* Effect.fail(
         new Error(`${model} did not return a complete reply. Check the model ID and try again.`),
       )

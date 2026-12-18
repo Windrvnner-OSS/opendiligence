@@ -152,6 +152,8 @@ const layer = Layer.effect(
       const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
         Effect.orElseSucceed(() => undefined),
       )
+      // A failed title request retries on the primary model. Never let an entered ID serve as that fallback.
+      if (primary && (yield* model.get(primary.ref.providerID, primary.ref.id))?.experimental?.manual) return
       const candidate = yield* Effect.gen(function* () {
         if (agent.model) {
           const info = yield* model.get(agent.model.providerID, agent.model.id)
@@ -180,8 +182,7 @@ const layer = Layer.effect(
         ).pipe(Effect.orElseSucceed(() => undefined)))
       const selected = preferred ?? primary
       if (!selected) return
-      // An entered model ID answers only what the user sends it: no automatic title request.
-      if ((yield* model.get(selected.ref.providerID, selected.ref.id))?.experimental?.manual) return
+      if (preferred && candidate?.info.experimental?.manual) return
       return { agent, primary, selected }
     })
 

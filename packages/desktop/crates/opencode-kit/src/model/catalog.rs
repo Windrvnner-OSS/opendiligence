@@ -14,6 +14,7 @@ const FLAG_PAID: u8 = 1 << 3;
 const FLAG_TOOLS: u8 = 1 << 4;
 const FLAG_IS_SPEED: u8 = 1 << 5;
 const FLAG_MANUAL: u8 = 1 << 6;
+const FLAG_SAVED_ID: u8 = 1 << 7;
 
 /// Which server protocol transports audio (`packages/core/src/session/model-request.ts`
 /// `AUDIO_APIS`). Chat Completions rejects it even on models that advertise audio.
@@ -466,8 +467,13 @@ impl Model {
     /// explicitly, and removable as an entry without touching a listed model.
     #[inline]
     pub const fn manual(&self) -> bool { self.flags & FLAG_MANUAL != 0 }
-    #[inline]
-    pub const fn with_manual(mut self, v: bool) -> Self { self.flags = set_bit(self.flags, FLAG_MANUAL, v); self }
+    /// A saved ID remains removable when the provider also lists the model.
+    pub const fn saved_id(&self) -> bool { self.flags & FLAG_SAVED_ID != 0 }
+    pub const fn with_manual(mut self, v: Option<bool>) -> Self {
+        self.flags = set_bit(self.flags, FLAG_SAVED_ID, v.is_some());
+        self.flags = set_bit(self.flags, FLAG_MANUAL, matches!(v, Some(true)));
+        self
+    }
 
     #[inline]
     pub fn with_variants(mut self, variants: ModelVariants) -> Self {

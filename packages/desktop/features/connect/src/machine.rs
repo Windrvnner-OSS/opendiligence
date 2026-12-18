@@ -25,14 +25,14 @@ pub enum Signin {
     Code { method: Method, auth: Authorization },
     Command { method: Method, attempt: String, output: String },
     External(Method),
-    /// An entered model ID, with the key again for a key method; `test` when a test message decides.
-    Model { method: Method, test: bool },
+    /// An entered model ID, with the key again for a key method.
+    Model(Method),
 }
 
 impl Signin {
     pub fn method(&self) -> &Method {
         match self {
-            Self::Key(m) | Self::External(m) | Self::Model { method: m, .. } => m,
+            Self::Key(m) | Self::External(m) | Self::Model(m) => m,
             Self::Browser { method, .. } | Self::Code { method, .. } | Self::Command { method, .. } => method,
         }
     }
@@ -75,8 +75,8 @@ pub enum Paste {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Retry {
     Start,
-    /// An entered model ID can recover the sign-in; `test` when a test message decides.
-    Offer { test: bool },
+    /// An entered model ID can recover the sign-in.
+    Offer,
     Poll(Signin),
     Refresh(Signin),
 }
@@ -135,11 +135,9 @@ pub enum Event {
     MethodSelected(usize),
     Form(form::Input),
     FormBrowserOpened { attempt: u32, browser: u32, opened: bool },
-    EntrySubmitted(String),
+    EntrySubmitted { value: String, model: Option<String> },
     /// Opens the model ID entry a refusal offered.
     ManualEntry,
-    /// The key again (empty for a sign-in) and the model ID, by one deliberate press.
-    ModelSubmitted { key: String, model: String },
     PasteToggle(bool),
     PasteEdited,
     PasteSubmit(String),
@@ -154,7 +152,7 @@ pub enum Event {
     SubmitSucceeded { attempt: u32 },
     SubmitFailed { attempt: u32, error: String },
     /// A refusal an entered model ID can recover.
-    SubmitOffered { attempt: u32, error: String, test: bool },
+    SubmitOffered { attempt: u32, error: String },
     RefreshSucceeded { attempt: u32 },
     RefreshFailed { attempt: u32, error: String },
     Retry,
@@ -295,23 +293,27 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         },
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
-            Event::EntrySubmitted(value) => {
+            Event::EntrySubmitted { value, model } => {
                 // The password travels only in this submit effect. Whitespace is significant.
                 let value = if s.north_password() { value } else { value.trim().to_owned() };
-                if value.is_empty() {
+                let oauth = matches!(signin, Signin::Model(m) if m.kind == MethodKind::Oauth);
+                if (!oauth && value.is_empty()) || model.as_deref() == Some("") {
                     return (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]);
                 }
                 let attempt = s.attempt + 1;
-                let effect = Effect::Submit { attempt, signin: signin.clone(), value, answer: s.answer.clone(), model: None };
+                if oauth {
+                    let effect = Effect::Start { attempt, method: signin.method().clone(), answer: s.answer.clone(), model };
+                    return (State::Starting(s.at(attempt)), vec![effect]);
+                }
+                let effect = Effect::Submit { attempt, signin: signin.clone(), value, answer: s.answer.clone(), model };
                 (State::Submitting(s.at(attempt), signin.clone()), vec![effect])
             }
-            Event::ModelSubmitted { key, model } => model_submitted(s, signin, key, model),
             _ => same(state, vec![]),
         },
         State::Submitting(s, signin) => match event {
             Event::SubmitSucceeded { .. } => refresh(s, signin.clone()),
             Event::SubmitFailed { error, .. } => (State::Entering(s.clone(), signin.clone(), Some(EntryError::rejected(error))), vec![]),
-            Event::SubmitOffered { error, test, .. } => (State::Failed(s.clone(), error, Retry::Offer { test }), vec![]),
+            Event::SubmitOffered { error, .. } => (State::Failed(s.clone(), error, Retry::Offer), vec![]),
             _ => same(state, vec![]),
         },
         State::Waiting(s, signin) => polled(s, signin, event),
@@ -334,12 +336,12 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
                 }
                 poll(&s.at(s.attempt + 1), next)
             }
-            (Event::ManualEntry, Retry::Offer { test }) => {
+            (Event::ManualEntry, Retry::Offer) => {
                 let method = s.catalog.methods[s.method].clone();
-                (State::Entering(s.at(s.attempt + 1), Signin::Model { method, test: *test }, None), vec![])
+                (State::Entering(s.at(s.attempt + 1), Signin::Model(method), None), vec![])
             }
             // The form was answered, so a retry goes straight back to the server.
-            (Event::Retry, Retry::Start | Retry::Offer { .. }) => select(catalog, s.method, at + 1, Some(s.answer.clone().unwrap_or_default())),
+            (Event::Retry, Retry::Start | Retry::Offer) => select(catalog, s.method, at + 1, Some(s.answer.clone().unwrap_or_default())),
             _ => same(state, vec![]),
         },
         _ => {
@@ -375,7 +377,7 @@ pub fn screen(state: &State) -> Screen {
             Some(Signin::Code { .. }) => Screen::Code,
             Some(Signin::Browser { .. }) => Screen::Browser,
             Some(Signin::Command { .. }) => Screen::Command,
-            Some(Signin::Model { .. }) => Screen::Model,
+            Some(Signin::Model(_)) => Screen::Model,
             _ => Screen::Busy,
         },
     }
@@ -454,24 +456,6 @@ fn select(catalog: Rc<Catalog>, index: usize, attempt: u32, answer: Option<Answe
     (State::Starting(s), vec![Effect::Start { attempt, method, answer, model: None }])
 }
 
-/// One press sends the entry: a key method resubmits its key with the ID, a sign-in starts again with it.
-fn model_submitted(s: &Sel, signin: &Signin, key: String, model: String) -> Transition {
-    let model = model.trim().to_owned();
-    // The password travels only in this submit effect. Whitespace is significant.
-    let key = if s.north_password() { key } else { key.trim().to_owned() };
-    let keyed = signin.method().kind == MethodKind::Key;
-    if model.is_empty() || keyed && key.is_empty() {
-        return (State::Entering(s.clone(), signin.clone(), Some(EntryError::Required)), vec![]);
-    }
-    let attempt = s.attempt + 1;
-    if !keyed {
-        let effect = Effect::Start { attempt, method: signin.method().clone(), answer: s.answer.clone(), model: Some(model) };
-        return (State::Starting(s.at(attempt)), vec![effect]);
-    }
-    let effect = Effect::Submit { attempt, signin: signin.clone(), value: key, answer: s.answer.clone(), model: Some(model) };
-    (State::Submitting(s.at(attempt), signin.clone()), vec![effect])
-}
-
 fn form_step(s: &Sel, f: &form::Form, input: form::Input) -> Transition {
     let (next, open) = form::transition(f, input);
     match next {
@@ -543,7 +527,7 @@ fn polled(s: &Sel, signin: &Signin, event: Event) -> Transition {
         // Only a browser attempt stays open on the server after its status request fails.
         Outcome::Unreachable(error) if matches!(signin, Signin::Browser { .. }) => (State::Failed(s.clone(), error, Retry::Poll(signin.clone())), vec![]),
         Outcome::Unreachable(error) | Outcome::Failed(error) => (State::Failed(s.clone(), error, Retry::Start), vec![]),
-        Outcome::Offered(error) => (State::Failed(s.clone(), error, Retry::Offer { test: false }), vec![]),
+        Outcome::Offered(error) => (State::Failed(s.clone(), error, Retry::Offer), vec![]),
     }
 }
 

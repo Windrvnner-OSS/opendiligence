@@ -12,6 +12,8 @@ use crate::client::{Server, encode_component};
 /// Read-only installation data supplied by the local server in integration metadata.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct Installation {
+    #[serde(rename = "manualModels", default)]
+    pub manual_models: bool,
     pub id: String,
     #[serde(flatten)]
     pub state: InstallationState,
@@ -163,19 +165,11 @@ pub enum AttemptStatus {
     Expired,
 }
 
-/// A refusal an entered model ID can recover (`kind` `integration_model` or `integration_model_test`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recovery {
-    Connect,
-    /// Only after a test message.
-    Test,
-}
-
 /// A failed request, with the recovery the server offered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refusal {
     pub message: String,
-    pub recovery: Option<Recovery>,
+    pub offer: bool,
 }
 
 /// An MCP server of a location (`McpServer`).
@@ -515,19 +509,17 @@ impl Server {
     /// A POST that may wait on a test message, reading the recovery the server offers on refusal.
     fn refusable(&self, path: &str, body: Value) -> Result<(), Refusal> {
         let bytes = body.to_string().into_bytes();
-        let fail = |message: String| Refusal { message, recovery: None };
+        let fail = |message: String| Refusal { message, offer: false };
         let answer = self.exchange("POST", path, Some(&bytes), Some(Duration::from_secs(60)), &[]).map_err(|e| fail(e.to_string()))?;
-        let recovery = match crate::json::from_slice::<Value>(&answer.body).ok().as_ref().and_then(|v| v["kind"].as_str()) {
-            Some("integration_model") => Some(Recovery::Connect),
-            Some("integration_model_test") => Some(Recovery::Test),
-            _ => None,
-        };
+        let offer = crate::json::from_slice::<Value>(&answer.body).is_ok_and(|v| {
+            matches!(v["kind"].as_str(), Some("integration_model" | "integration_model_test"))
+        });
         answer.json("POST", path).map(|_| ()).map_err(|e| Refusal {
             message: match e.kind {
                 crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
                 _ => e.to_string(),
             },
-            recovery,
+            offer,
         })
     }
 

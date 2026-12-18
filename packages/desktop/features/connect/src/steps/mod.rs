@@ -199,7 +199,7 @@ fn methods<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
 /// `ErrorRow` (`dialog.tsx:903-916`, `#63829`): ban sign, error message, right-aligned retry.
 fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
     let (error, offer) = match current(s) {
-        Conn::Failed(_, e, retry) => (e.clone(), matches!(retry, conn::Retry::Offer { .. })),
+        Conn::Failed(_, e, retry) => (e.clone(), matches!(retry, conn::Retry::Offer)),
         _ => (String::new(), false),
     };
     let retry_label = if console {

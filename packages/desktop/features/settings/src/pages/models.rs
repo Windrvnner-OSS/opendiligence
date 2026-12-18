@@ -444,7 +444,7 @@ fn models_digest(s: &dyn SettingsHost, models: &[&Model]) -> u64 {
     let mut h = DefaultHasher::new();
     models.len().hash(&mut h);
     for m in models {
-        (&*m.key, &*m.name, s.model_visible(m)).hash(&mut h);
+        (&*m.key, &*m.name, m.saved_id(), s.model_visible(m)).hash(&mut h);
     }
     h.finish()
 }
@@ -664,7 +664,7 @@ fn build_group<H: SettingsHost + PopupHost + 'static>(
 #[inline(never)]
 fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
     let shown = s.model_visible(m);
-    let version = (&*m.key, &*m.name, shown, m.manual(), super::pal_key(p), opencode_i18n::locale().id());
+    let version = (&*m.key, &*m.name, shown, m.saved_id(), super::pal_key(p), opencode_i18n::locale().id());
     rune::memo(model_row_key(&m.key), version, || build_model_row::<H>(p, m, shown))
 }
 
@@ -688,7 +688,7 @@ fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -
         .build(&kit(p))
         .on_drag_handler(drag.clone());
     // An ID the user entered: forgetting it leaves any model the provider lists.
-    let remove = m.manual().then(|| {
+    let remove = m.saved_id().then(|| {
         let model = m.clone();
         opencode_ui::widgets::button("Remove manual ID", rune_kit::ButtonVariant::Ghost)
             .on_press(move |s: &mut H, tx: &mut Tx| super::model_entry::remove(s, &model, tx))
