@@ -35,7 +35,9 @@ fn product_locales(out: &Path) -> io::Result<PathBuf> {
                     catalog.push_str("  \"settings.about.description\": \"OpenDiligence\",\n");
                 } else if key == "settings.general.row.showCustomAgents.description" {
                     catalog.push_str(&line.replace("Build", "Analyze"));
-                } else if ["desktop.", "rune.crash.", "rune.browser.", "rune.files.", "rune.home.",
+                } else if ["dialog.provider.description", "provider.connect.apiKey.description",
+                    "provider.connect.oauth.paste.description", "provider.connect.chatgptWelcome.description",
+                    "provider.connect.chatgptUsageLimit.request", "desktop.", "rune.crash.", "rune.browser.", "rune.files.", "rune.home.",
                     "rune.renderer.", "rune.sidecar.", "rune.send", "settings.general.", "settings.secrets.",
                     "plugin.browser.", "session.error.", "settings.about.notices.", "ui.secret."]
                     .iter().any(|prefix| key.starts_with(prefix)) && key != "desktop.menu.documentation" {
