@@ -23,9 +23,10 @@ TARGETS = {
     "win32": ("x64", ".exe"),
 }
 UNVERIFIED = [
+    "Finder and LaunchServices on macOS, including downloaded-file quarantine",
     "Accepting setup and using the workspace and manual model picker through the GUI",
     "Interactive Office and PDF viewing, browser navigation, Stop and Resume",
-    "Downloaded-file quarantine behavior, browser publisher checks and production signature policy",
+    "Browser publisher checks and production signature policy",
     "Installer repair, update and uninstall",
     "X workbook proposal and apply through the desktop and service, and reopen in Microsoft Excel",
 ]
@@ -50,8 +51,47 @@ def invoke(purpose, *command, cwd=None, timeout=60, data=None):
     return result
 
 
+def probe_failure(stderr):
+    # Never return raw service output, which can contain registration data.
+    text = stderr.decode("utf-8", errors="replace")
+    labels = {
+        "loopback certificate": "certificate creation",
+        "SSL": "TLS",
+        "Installed backend --installation failed": "receipt check",
+        "fresh credential store": "fresh credential store",
+        "Installed backend --install failed": "installer",
+        "escaped the isolated home": "home directory",
+        "Installed service exited": "service startup",
+        "service did not register": "service registration",
+        "Installed backend --registration failed": "registration lookup",
+        "Registration seal mismatch": "registration seal",
+        "North integration did not": "provider initialization",
+        "synthetic TLS provider": "provider connection",
+        "manual probe": "manual probe",
+        "verified manual model": "model listing",
+        "returned HTTP": "chat API",
+        "missing from the transcript": "chat reply",
+        "clean disposable installation receipts": "cleanup",
+        "timed out": "timeout",
+        "Permission denied": "OS permissions",
+        "Failed to remove service smoke-test directory": "directory cleanup",
+    }
+    stages = [label for marker, label in labels.items() if marker in text]
+    for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
+                  "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
+                  "stop-recovered-service", "replace-installation", "damaged-installation",
+                  "credential-cleanup", "profile-cleanup"):
+        if f"OPENDILIGENCE_SMOKE_STAGE={stage}" in text.splitlines():
+            stages.append(stage)
+    lines = re.findall(r"(service-smoke\.ts:|connection\.py\", line )(\d{1,3})\b", text)
+    stages += [("service-smoke.ts:" if name.startswith("service") else "connection.py:") + n for name, n in lines[:5]]
+    return ", ".join(stages) or "no matching stage"
+
+
 def run(purpose, *command, cwd=None, timeout=60, data=None):
     result = invoke(purpose, *command, cwd=cwd, timeout=timeout, data=data)
+    if result.returncode and purpose in {"controlled installed-service chat", "receipt-aware installed service smoke"}:
+        raise ValueError(f"{purpose} exited with status {result.returncode} ({probe_failure(result.stderr)})")
     require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
     return result.stdout.decode("utf-8", errors="replace").strip()
 
@@ -91,9 +131,9 @@ def artifact(output, system):
     candidate = os.environ.get("OD_CANDIDATE")
     require(candidate in {"F", "X"} and manifest.get("candidate") == candidate,
             "Artifact candidate does not match OD_CANDIDATE")
-    sha = os.environ.get("GITHUB_SHA", "")
+    sha = os.environ.get("OD_BUILD_SHA") or os.environ.get("GITHUB_SHA", "")
     require(re.fullmatch("[0-9a-f]{40}", sha) and manifest.get("sha") == sha,
-            "Artifact commit does not match GITHUB_SHA")
+            "Artifact commit does not match the selected build SHA")
     require(manifest.get("arch") == arch, "Manifest architecture does not match runner")
     name = manifest.get("package", "")
     require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.+~-]+", name)
@@ -269,23 +309,37 @@ def verify_workbook_edit(workbook, office, sample, original):
 
 SETUP_TITLE = "Set up OpenDiligence"
 
-def mac_windows(bundle):
-    probe = bundle.parent / "window-probe"
-    lines = run("macOS window enumeration", probe, bundle, timeout=10).splitlines()
-    require(lines and all(line.isdecimal() for line in lines), "Invalid macOS window ownership result")
-    return int(lines[0]), set(map(int, lines[1:]))
+
+def mac_windows(probe):
+    lines = run("macOS window enumeration", probe, timeout=10).splitlines()
+    require(all(line.isdecimal() for line in lines), "Invalid macOS window ownership result")
+    return set(map(int, lines))
 
 
-def mac_setup_visible(pid, owned, visible):
-    # Rune presents its setup alert in an osascript child. Window titles
-    # can be redacted on macOS. Require both the visible owner and the
-    # specific setup arguments, without asking for screen recording access.
-    for child in (owned & visible) - {pid}:
-        command = run("macOS dialog identity", "ps", "-ww", "-p", str(child), "-o", "command=", timeout=5)
-        if (command.startswith("/usr/bin/osascript -e ") and
-                f" -- {SETUP_TITLE} Create a new installation for this account?" in command):
-            return True
-    return False
+def mac_observation(pid, probe):
+    # Rune displays its alert in a child before the normal application
+    # event loop. Match a live descendant to its visible window, never an
+    # app with a similar name. Only fixed diagnostic strings leave the host.
+    children = mac_process_tree(pid) - {pid}
+    if not children:
+        return "no dialog child"
+    visible = mac_windows(probe)
+    state = "no visible child window" if children.isdisjoint(visible) else "unrecognized child window"
+    for child in children:
+        result = invoke("macOS dialog identity", "ps", "-ww", "-p", str(child), "-o", "command=", timeout=5)
+        if result.returncode != 0:
+            continue  # A short-lived service check can end while we observe it.
+        command = result.stdout.decode("utf-8", errors="replace").strip()
+        if not command.startswith(("/usr/bin/osascript -e ", "osascript -e ")):
+            continue
+        if (f" -- {SETUP_TITLE} Create a new installation for this account?" in command
+                and "display alert" in command):
+            if child in visible:
+                return "visible setup"
+            state = "setup dialog running without a visible window"
+        else:
+            state = "different native alert"
+    return state
 
 
 def mac_process_tree(pid):
@@ -355,21 +409,26 @@ def close_windows_prompt(window):
     return bool(user32.PostMessageW(window, 0x0010, 0, 0))  # WM_CLOSE
 
 
+class WindowNotObserved(ValueError):
+    """The test app closed cleanly but the OS did not confirm the setup window."""
+
+
 def verify_launch(desktop, cli, system):
     require(run("fresh installation state", cli, "--installation") == "new",
             "Desktop launch requires a fresh OS receipt")
     require(system != "linux" or os.environ.get("DISPLAY"), "Desktop launch requires an X11 display")
     bundle = desktop.parents[2] if system == "darwin" else None
     if bundle:
-        # Compile outside the extracted package with the runner's system SDK.
-        run("macOS window probe compilation", "/usr/bin/clang", "-fobjc-arc", "-framework", "AppKit",
+        # Start the executable in the installed bundle directly. The setup
+        # prompt runs before AppKit has registered the main window.
+        probe = bundle.parent / "window-probe"
+        run("macOS window probe compilation", "/usr/bin/clang", "-fobjc-arc", "-framework", "Foundation",
             "-framework", "CoreGraphics", Path(__file__).with_name("macos-window.m"),
-            "-o", bundle.parent / "window-probe", timeout=90)
-    command = ["/usr/bin/open", "-n", "-W", bundle, "--args", "--live"] if bundle else [desktop, "--live"]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               start_new_session=system == "linux")
+            "-o", probe, timeout=90)
+    process = subprocess.Popen([desktop, "--live"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=system != "win32")
     window = None
-    mac_pid = None
+    detail = ""
     observed = None
     try:
         deadline = time.monotonic() + 30
@@ -382,36 +441,19 @@ def verify_launch(desktop, cli, system):
                 if window:
                     observed = "Windows displayed the OpenDiligence setup prompt"
             elif system == "darwin":
-                mac_pid, visible = mac_windows(bundle)
-                if mac_setup_visible(mac_pid, mac_process_tree(mac_pid), visible):
-                    observed = "macOS displayed the OpenDiligence setup prompt via LaunchServices"
+                detail = mac_observation(process.pid, probe)
+                if detail == "visible setup":
+                    observed = "macOS displayed the installed OpenDiligence setup dialog"
             if observed:
                 break
             time.sleep(0.3)
-        require(observed, "Desktop launch had no verifiable visible window within 30 seconds")
     finally:
-        if system == "linux":
-            # The GTK prompt can be a child process. Stop the isolated launch group.
+        if system != "win32":
+            # GTK and AppleScript prompts may outlive the original process.
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        elif system == "darwin":
-            # open -W is a waiter, not the app. Address only the exact bundle's
-            # process and its dialog children, never a process matched by name.
-            if process.poll() is None and not mac_pid:
-                try:
-                    mac_pid, _ = mac_windows(bundle)
-                except (OSError, ValueError):
-                    # The original probe can fail when the runner has no GUI
-                    # session. Stop the LaunchServices waiter in that case.
-                    process.terminate()
-            owned = mac_process_tree(mac_pid)
-            for pid in sorted(owned - {mac_pid}) + ([mac_pid] if mac_pid else []):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
         elif window:
             if not close_windows_prompt(window):
                 process.terminate()
@@ -420,19 +462,16 @@ def verify_launch(desktop, cli, system):
         try:
             process.wait(timeout=8)
         except subprocess.TimeoutExpired:
-            if system == "linux":
+            if system != "win32":
                 os.killpg(process.pid, signal.SIGKILL)
-            elif system == "darwin":
-                for pid in mac_process_tree(mac_pid):
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
             process.kill()
             process.wait(timeout=5)
             raise ValueError("Desktop launch did not close within eight seconds")
     require(run("installation state after desktop launch", cli, "--installation") == "new",
             "Opening and closing the first-run window changed the OS receipt")
+    if not observed:
+        reason = f" ({detail})" if detail else ""
+        raise WindowNotObserved(f"Desktop launch had no verifiable visible window within 30 seconds{reason}")
     return observed
 
 
@@ -443,8 +482,10 @@ def main():
     try:
         package, metadata = artifact(output, sys.platform)
         status.update(metadata)
-        if metadata["candidate"] == "F":
-            status["unverified"] = [item for item in UNVERIFIED if not item.startswith("X ")]
+        status["verification_sha"] = os.environ.get("GITHUB_SHA")
+        status["unverified"] = [item for item in UNVERIFIED
+                                if (metadata["candidate"] == "X" or not item.startswith("X "))
+                                and (sys.platform == "darwin" or not item.startswith("Finder "))]
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
         with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
             desktop, resources, installed = install(package, sys.platform, Path(directory).resolve())
@@ -460,7 +501,12 @@ def main():
             require(handshake.startswith("office: installed sidecar verified"),
                     "Desktop did not report a completed Office handshake")
             status["checks"].append("Installed desktop completed Office handshake")
-            status["checks"].append(verify_launch(desktop, cli, sys.platform))
+            try:
+                status["checks"].append(verify_launch(desktop, cli, sys.platform))
+            except WindowNotObserved as error:
+                # Still exercise the independent service and workbook checks.
+                # The native job must fail even if those succeed.
+                status["window_failure"] = str(error)
             status["checks"].append("First-run launch left the OS installation receipt fresh")
             run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
                 cli, timeout=180)
@@ -479,8 +525,10 @@ def main():
                 verify_workbook_edit(workbook, office, sample, original)
                 status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
             run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
-                "--backend", cli, cwd=REPO / "packages" / "cli", timeout=180)
+                "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
+            if "window_failure" in status:
+                raise ValueError(status["window_failure"])
     except (OSError, ValueError) as error:
         status["failure"] = str(error)
     else:

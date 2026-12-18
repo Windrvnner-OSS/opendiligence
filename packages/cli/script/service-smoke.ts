@@ -44,6 +44,7 @@ let ownsCredentialStoreEntries = false
 const processes: Array<ReturnType<typeof Bun.spawn>> = []
 const errors: Array<Promise<string>> = []
 let failure: unknown
+let stage = "installation-preflight"
 try {
   if (nodeBuild) {
     await fs.mkdir(path.join(root, ".opencode", "plugins"), { recursive: true })
@@ -52,11 +53,13 @@ try {
       throw new Error("Backend smoke requires a fresh credential store and home directory")
     await runBackend(["serve", "--service"], 1)
     await runBackend(["run", "smoke"], 1)
+    stage = "create-installation"
     ownsCredentialStoreEntries = true
     installation = await decodeReceipt(JSON.parse((await runBackend(["--install"])).stdout))
     if (installation.profile !== path.join(root, ".opendiligence", installation.id))
       throw new Error("Compiled backend created an installation outside the smoke directory")
   }
+  stage = "start-service"
   spawnService()
   // The packaged backend holds an exclusive lease for the lifetime of its service.
   // Start its contender once the first process has published the registration.
@@ -67,8 +70,10 @@ try {
   const credential = btoa(`opencode:${info.password}`)
   const headers = { authorization: "Basic " + credential }
   const token = encodeURIComponent(credential)
+  stage = "service-readiness"
   const serverInfo = await waitForReady(info.url, headers)
   if (serverInfo.pid !== info.pid) throw new Error("Server info does not match registration")
+  stage = "service-policy"
   await expectStatus(info.url, "/api/info", 401)
   if (installation) {
     const receipt = await runBackend(["--registration"])
@@ -84,6 +89,7 @@ try {
       await expectStatus(info.url, route, 403, { headers })
     }
     await expectStatus(info.url, "/api/service/stop", 403, { method: "POST", headers })
+    stage = "service-lease"
     const contender = spawnService()
     if (!(await exitsWithin(contender, 10_000)) || contender.exitCode !== 1)
       throw new Error("Compiled backend contender did not exit after losing the service lease")
@@ -127,30 +133,37 @@ try {
   if (!winner || !loser) throw new Error("Compiled contenders did not elect one registered owner")
   if (!(await exitsWithin(loser, 10_000))) throw new Error("Losing compiled contender did not exit")
 
+  stage = "stop-service"
   await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
   if (!(await exitsWithin(winner, 10_000))) throw new Error("Compiled service did not stop")
   for (let attempt = 0; attempt < 200 && (await Bun.file(registration).exists()); attempt++) await Bun.sleep(25)
   if (await Bun.file(registration).exists()) throw new Error("Compiled service registration was not removed")
   if (installation) {
+    // On Windows a service stop terminates the process outright. The caller
+    // removes the registration, but the service cannot release its lease.
+    if (process.platform === "win32") await waitForLeaseExpiry(installation.profile)
+    stage = "crash-service"
     const crashed = spawnService()
     await waitForRegistration(crashed.pid)
     crashed.kill("SIGKILL")
     if (!(await exitsWithin(crashed, 10_000))) throw new Error("Compiled backend did not exit after crash")
 
-    const leases = (await fs.readdir(installation.profile)).filter((name) => name.endsWith(".lock"))
-    if (leases.length !== 1) throw new Error("Crashed backend did not leave exactly one lease")
-    const stale = new Date(Date.now() - 120_000)
-    await fs.utimes(path.join(installation.profile, leases[0], "heartbeat"), stale, stale)
+    stage = "recover-stale-lease"
+    await ageLease(installation.profile)
     const recovered = spawnService()
     await waitForRegistration(recovered.pid)
+    stage = "stop-recovered-service"
     await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
     if (!(await exitsWithin(recovered, 10_000))) throw new Error("Recovered backend did not stop")
+    if (process.platform === "win32") await waitForLeaseExpiry(installation.profile)
 
+    stage = "replace-installation"
     await runBackend(["--reinstall", installation.id])
     const replacement = await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))
     if (replacement.id === installation.id || replacement.profile !== path.join(root, ".opendiligence", replacement.id))
       throw new Error("Idle reinstall did not create a fresh installation profile")
 
+    stage = "damaged-installation"
     const marker = path.join(root, ".opendiligence", "installation.json")
     await fs.rename(marker, marker + ".saved")
     await runBackend(["--installation"], 1)
@@ -167,7 +180,10 @@ try {
       ...(installation ? [Bun.secrets.delete({ ...key, name: `service-${installation.id}` })] : []),
     ]).then((results) => {
       for (const result of results) {
-        if (result.status === "rejected") failure ??= result.reason
+        if (result.status === "rejected" && !failure) {
+          stage = "credential-cleanup"
+          failure = result.reason
+        }
       }
     })
   }
@@ -182,13 +198,39 @@ try {
 const output = await Promise.all(errors)
 // Windows can retain directory handles briefly after the service processes exit.
 await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch((cause: unknown) => {
-  console.error("Failed to remove service smoke-test directory", cause)
-  failure ??= cause
+  if (process.platform !== "win32") console.error("Failed to remove service smoke-test directory", cause)
+  if (!failure) {
+    stage = "profile-cleanup"
+    failure = cause
+  }
 })
-if (failure)
-  throw new Error(output.filter(Boolean).join("\n") || "Compiled service lifecycle smoke test failed", {
-    cause: failure,
-  })
+if (failure) {
+  console.error("OPENDILIGENCE_SMOKE_STAGE=" + stage)
+  if (process.platform === "win32") process.exitCode = 1
+  else
+    throw new Error(output.filter(Boolean).join("\n") || "Compiled service lifecycle smoke test failed", {
+      cause: failure,
+    })
+}
+
+async function waitForLeaseExpiry(profile: string) {
+  const leases = (await fs.readdir(profile)).filter((name) => name.endsWith(".lock"))
+  if (leases.length === 0) return
+  if (leases.length !== 1) throw new Error("Stopped backend left multiple leases")
+  const heartbeat = await fs.stat(path.join(profile, leases[0], "heartbeat"))
+  // The backend's Flock considers a heartbeat stale after 60 seconds.
+  // Bound the wait separately so unexpected timestamps remain a failure.
+  const wait = Math.max(0, heartbeat.mtimeMs + 60_100 - Date.now())
+  if (wait > 65_000) throw new Error("Stopped backend lease heartbeat is in the future")
+  await Bun.sleep(wait)
+}
+
+async function ageLease(profile: string) {
+  const leases = (await fs.readdir(profile)).filter((name) => name.endsWith(".lock"))
+  if (leases.length !== 1) throw new Error("Stopped backend did not leave exactly one lease")
+  const stale = new Date(Date.now() - 120_000)
+  await fs.utimes(path.join(profile, leases[0], "heartbeat"), stale, stale)
+}
 
 async function runBackend(args: string[], expectedStatus = 0) {
   const process = Bun.spawn([binary, ...args], { env, stdout: "pipe", stderr: "pipe", timeout: 15_000 })
