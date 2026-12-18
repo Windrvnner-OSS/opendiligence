@@ -407,6 +407,10 @@ impl Pickers {
     /// Free models require an explicit pick where [`PickersState::free_needs_pick`] is on. A cold
     /// catalog cannot confirm whether an OpenCode agent default is paid yet.
     pub(crate) fn automatic_model(&self, model: &ModelRef) -> bool {
+        // An entered model ID is never chosen for the user, even as an agent's default.
+        if self.catalog.models.find_ref(&model.provider, &model.id).is_some_and(Model::manual) {
+            return false;
+        }
         if self.free_needs_pick && model.provider == "opencode" && self.catalog.models.find_ref(&model.provider, &model.id).is_none_or(Model::free) {
             return false;
         }
@@ -421,7 +425,7 @@ impl Pickers {
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
         let free_ok = !self.free_needs_pick;
-        let allowed = |m: &Model| free_ok || !m.free();
+        let allowed = |m: &Model| (free_ok || !m.free()) && !m.manual();
         let eligible = |m: &&Model| allowed(m) && connected(m.provider());
         let find = |provider: &str, id: &str| cat.models.find_ref(provider, id).filter(eligible);
         let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };

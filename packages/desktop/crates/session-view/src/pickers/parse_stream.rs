@@ -464,9 +464,10 @@ map_visitor!('de, WirePromotionObj, WirePromotionObj(None), |map| {
 });
 
 #[derive(Default)]
-struct WireExperimental { default_variant: Option<String>, speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>> }
+struct WireExperimental { default_variant: Option<String>, speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>>, manual: bool }
 map_fields!('de, WireExperimental, |map, out| {
     "defaultVariant" => out.default_variant = map.next_value::<Atom<'de>>()?.into_string(),
+    "manual" => out.manual = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
     "speed" => out.speed = map.next_value::<WireSpeedObj>()?.0,
     "promotion" => out.promotion = map.next_value::<WirePromotionObj>()?.0,
 });
@@ -492,6 +493,7 @@ struct WireModel {
     exp_promotion: Option<Option<ModelPromotion>>,
     top_promotion: Option<Option<ModelPromotion>>,
     family: Option<String>,
+    manual: bool,
 }
 
 struct WireModelSeed(bool);
@@ -528,6 +530,7 @@ impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
                             m.default_variant = exp.default_variant;
                             m.exp_speed = exp.speed;
                             m.exp_promotion = exp.promotion;
+                            m.manual = exp.manual;
                         }
                         "speed" => m.top_speed = map.next_value::<WireSpeedObj>()?.0,
                         "promotion" => m.top_promotion = map.next_value::<WirePromotionObj>()?.0,
@@ -633,7 +636,8 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                             .with_released(entry.released.map_or(0, |r| r as i64))
                             .with_inputs(entry.capabilities.inputs)
                             .with_audio_package(entry.package.as_deref())
-                            .with_tools(entry.capabilities.tools);
+                            .with_tools(entry.capabilities.tools)
+                            .with_manual(entry.manual);
                         let idx = models.len();
                         models.push(model);
                         listed_aux.push(ListedAux {
