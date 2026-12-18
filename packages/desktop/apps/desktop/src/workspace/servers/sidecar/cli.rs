@@ -12,7 +12,7 @@ pub(super) fn version() -> Option<&'static str> {
     option_env!("OPENCODE_CLI_VERSION").filter(|v| !v.is_empty())
 }
 
-fn bundled() -> Option<PathBuf> {
+fn bundled() -> Option<(PathBuf, std::fs::Metadata)> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     #[cfg(target_os = "macos")]
@@ -24,9 +24,25 @@ fn bundled() -> Option<PathBuf> {
     if recorded.trim() != version()? || file.is_symlink() {
         return None;
     }
+    let mut input = std::fs::File::open(&file).ok()?;
+    let meta = input.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    // An unchanged mtime alone cannot establish identity after a replacement.
+    #[cfg(unix)]
+    if let Some((path, old)) = VERIFIED.get() {
+        use std::os::unix::fs::MetadataExt;
+        if path == &file && old.dev() == meta.dev() && old.ino() == meta.ino()
+            && old.len() == meta.len() && old.mtime() == meta.mtime() && old.mtime_nsec() == meta.mtime_nsec()
+            && old.ctime() == meta.ctime() && old.ctime_nsec() == meta.ctime_nsec()
+        {
+            return Some((file, meta));
+        }
+    }
     let mut digest = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(&file).ok()?, &mut digest).ok()?;
-    (format!("{:x}", digest.finalize()) == option_env!("OPENDILIGENCE_BACKEND_SHA256")?).then_some(file)
+    std::io::copy(&mut input, &mut digest).ok()?;
+    (format!("{:x}", digest.finalize()) == option_env!("OPENDILIGENCE_BACKEND_SHA256")?).then_some((file, meta))
 }
 
 fn run(file: &Path, args: &[&str]) -> Result<String, String> {
@@ -44,24 +60,40 @@ fn run(file: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-static VERIFIED: OnceLock<PathBuf> = OnceLock::new();
+static VERIFIED: OnceLock<(PathBuf, std::fs::Metadata)> = OnceLock::new();
 
 pub(crate) fn resolve() -> Result<PathBuf, String> {
-    let path = bundled().ok_or(ERR_CLI_NOT_FOUND)?;
-    if VERIFIED.get() != Some(&path) {
+    let (path, meta) = bundled().ok_or(ERR_CLI_NOT_FOUND)?;
+    if VERIFIED.get().is_none_or(|(file, _)| file != &path) {
         let os = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
         let expected = format!("OpenDiligence {} {os}-{arch}", version().ok_or(ERR_CLI_NOT_FOUND)?);
         if run(&path, &["--version"])? != expected {
             return Err(ERR_CLI_NOT_FOUND.into());
         }
-        VERIFIED.set(path.clone()).ok();
+        VERIFIED.set((path.clone(), meta)).ok();
     }
     Ok(path)
 }
 
 pub(super) fn cached() -> Option<Vec<String>> {
-    Some(vec![VERIFIED.get()?.to_str()?.to_owned()])
+    Some(vec![VERIFIED.get()?.0.to_str()?.to_owned()])
+}
+
+fn confirm_reinstall() -> bool {
+    opencode_feature_updater::dialog::confirm("Reinstall OpenDiligence", "Start over with a new connection? Existing history and backups will stay in the previous installation. Close all other windows first.", "Reinstall", "Cancel")
+}
+
+pub(crate) fn reinstall() -> Result<bool, String> {
+    let id = crate::dirs::installation_id().ok_or(ERR_CLI_NOT_FOUND)?;
+    let file = super::registration_file().ok_or(ERR_CLI_NOT_FOUND)?;
+    if !confirm_reinstall() {
+        return Ok(false);
+    }
+    super::dispose();
+    super::service::stop(&file, super::service::PtyMode::Clear, super::service::DEFAULT_TIMING)?;
+    run(&resolve()?, &["--reinstall", id])?;
+    Ok(true)
 }
 
 pub(crate) fn prepare(reinstall: bool) -> Result<bool, String> {
@@ -74,7 +106,7 @@ pub(crate) fn prepare(reinstall: bool) -> Result<bool, String> {
         }
         raw = run(&file, &["--install"])?;
     } else if reinstall {
-        if !confirm("Reinstall OpenDiligence", "Start over with a new connection? Existing history and backups will stay in the previous installation. Close all other windows first.", "Reinstall", "Cancel") {
+        if !confirm_reinstall() {
             return Ok(false);
         }
         let previous: serde_json::Value = serde_json::from_str(&raw).map_err(|_| ERR_CLI_NOT_FOUND)?;

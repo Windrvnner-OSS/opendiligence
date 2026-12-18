@@ -19,7 +19,7 @@ mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
-pub(crate) use cli::{prepare, resolve};
+pub(crate) use cli::{prepare, reinstall, resolve};
 #[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;

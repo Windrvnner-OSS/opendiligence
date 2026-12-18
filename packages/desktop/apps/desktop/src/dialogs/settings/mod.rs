@@ -192,6 +192,24 @@ impl SettingsHost for App {
         crate::appearance::renderer_override()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reinstall(&mut self, tx: &mut Tx) {
+        if !self.persists() || self.sessions.iter().any(|session| self.busy(&session.id)) {
+            crate::status_toast::say(self, "Reinstall OpenDiligence", "Finish active chats and use the main window to reinstall.");
+            return;
+        }
+        match crate::servers::sidecar::reinstall() {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(message) => {
+                use opencode_feature_updater::dialog::{alert, Kind};
+                alert(Kind::Error, "OpenDiligence", &message);
+            }
+        }
+        // Reopen the verified profile, including after a failed stop or replacement.
+        self.relaunch(tx);
+    }
+
     fn relaunch(&mut self, tx: &mut Tx) {
         #[cfg(not(target_arch = "wasm32"))]
         {

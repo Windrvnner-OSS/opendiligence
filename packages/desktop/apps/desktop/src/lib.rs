@@ -508,6 +508,10 @@ pub fn run_native() {
     servers::sidecar::trampoline::run_if_asked();
     stdio::sanitize_and_attach_console();
     launch::print_version_if_asked();
+    if std::env::args().skip(1).eq(["--backend-sha256"]) {
+        println!("{}", option_env!("OPENDILIGENCE_BACKEND_SHA256").unwrap_or_default());
+        return;
+    }
     #[cfg(feature = "office")]
     office::check_if_asked();
     launch::unwind_check_if_asked();
@@ -515,6 +519,13 @@ pub fn run_native() {
     install::run_if_asked();
     #[cfg(windows)]
     launch::warm_gpu_if_asked();
+    // Drive runs a headless remote-control server even without a headless flag.
+    // Decide once, before reading an installation or starting a service.
+    let drive = launch::drive::requested();
+    if drive && dirs::installed() {
+        eprintln!("OpenDiligence does not support Drive automation.");
+        std::process::exit(1);
+    }
     let reinstall = flag("--reinstall");
     if std::env::args().skip(1).any(|arg| !matches!(arg.as_str(), "--live" | "--reinstall")) || headless() {
         eprintln!("OpenDiligence requires a local desktop session.");
@@ -574,8 +585,6 @@ pub fn run_native() {
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
     storage::start();
-    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
-    let drive = launch::drive::requested();
     if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
         return launch::trace::finish(0);
     }

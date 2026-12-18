@@ -649,7 +649,7 @@ if [ -n "$ICON_DIR" ] && [ -z "${OPENCODE_RUNE_ICON:-}" ] && [ -d "$ICON_DIR/ico
 fi
 cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
 bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
-    --target "$cli_target" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
+    --target "$cli_target" --desktop "$APP_EXE" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
 cp -R "$ROOT/apps/desktop/assets/fonts" "$ROOT/apps/desktop/assets/sounds" "$APP/Contents/Resources/"
 # Every language but English: the i18n crate's build wrote them beside the exe (crates/opencode-i18n/build.rs).
 rm -rf "$APP/Contents/Resources/i18n"
@@ -677,7 +677,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to devices on your local network for SSH servers you add, commands you run in its terminals, and sites you open in the browser pane.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to its local service and to sites you open in the browser pane.</string>
   <key>NSMicrophoneUsageDescription</key><string>$ESC_PRODUCT uses the microphone when you dictate prompts or join voice sessions.</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>

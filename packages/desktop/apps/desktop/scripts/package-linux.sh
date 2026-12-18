@@ -79,7 +79,7 @@ if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
   check_elf_glibc "$root/usr/bin/$slug" "$OPENCODE_RUNE_MAX_GLIBC"
 fi
 bash "$repo_root/scripts/guardrails/run-js.sh" "$repo_root/scripts/fetch-cli.mjs" \
-  --target "linux-$arch" --dest "$root/usr/share/$slug"
+  --target "linux-$arch" --desktop "$root/usr/bin/$slug" --dest "$root/usr/share/$slug"
 if [ -n "${OPENCODE_RUNE_MAX_GLIBC:-}" ]; then
   check_elf_glibc "$root/usr/share/$slug/opencode-cli" "$OPENCODE_RUNE_MAX_GLIBC"
 fi
@@ -132,6 +132,11 @@ Icon=$slug
 StartupWMClass=$wm_class
 Categories=Office;Finance;
 Terminal=false
+Actions=Reinstall;
+
+[Desktop Action Reinstall]
+Name=Reinstall OpenDiligence…
+Exec=/usr/bin/$slug --reinstall
 EOF
 chmod 0644 "$root/usr/$desktop"
 # Normalize directory modes under $root/usr so a restrictive umask (e.g. 0077) cannot leak 0700 dirs.

@@ -3,7 +3,7 @@
 // npm resolution, cross-platform execution, or runtime component installation.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -12,6 +12,7 @@ const { values: args } = parseArgs({
   options: {
     target: { type: "string" },
     dest: { type: "string" },
+    desktop: { type: "string" },
     channel: { type: "string" },
     version: { type: "string" },
   },
@@ -28,20 +29,28 @@ function required(file) {
   if (!lstatSync(file).isFile() || !lstatSync(file).size) throw new Error("Missing package file " + file);
 }
 
-function stageBinary(sourceBin, destDir, version) {
+function stageBinary(bytes, destDir, version) {
   mkdirSync(destDir, { recursive: true });
   const destBin = join(destDir, "opencode-cli" + exe);
-  copyFileSync(sourceBin, destBin);
+  writeFileSync(destBin, bytes, { flag: "wx" });
   if (platform !== "win32") chmodSync(destBin, 0o755);
   writeFileSync(join(destDir, "opencode-cli.version"), version + "\n", "utf8");
+  return destBin;
 }
 
 if (!args.dest || args.target !== target || !/^(darwin|windows|linux)-(arm64|x64)$/.test(target))
   throw new Error("Package the native target " + target + " with --target and --dest");
 if (!localBin || !isAbsolute(localBin) || !version || version !== version.trim() || (args.version && args.version !== version))
   throw new Error("Set absolute OPENCODE_RUNE_CLI_BIN and matching OPENCODE_CLI_VERSION");
+if (!args.desktop) throw new Error("Pass the matching native executable with --desktop");
+required(args.desktop);
 required(localBin);
-const identity = execFileSync(localBin, ["--version"], { encoding: "utf8", timeout: 30000 }).trim();
+const pin = execFileSync(args.desktop, ["--backend-sha256"], { encoding: "utf8", timeout: 30000 }).trim();
+const bytes = readFileSync(localBin);
+if (createHash("sha256").update(bytes).digest("hex") !== pin)
+  throw new Error("OpenDiligence backend does not match the desktop SHA-256 pin");
+const staged = stageBinary(bytes, args.dest, version);
+const identity = execFileSync(staged, ["--version"], { encoding: "utf8", timeout: 30000 }).trim();
 if (identity !== "OpenDiligence " + version + " " + platform + "-" + process.arch)
   throw new Error("Wrong OpenDiligence service, version or architecture");
 if (!engines || !isAbsolute(engines)) throw new Error("Set OPENDILIGENCE_ENGINES to the local renderer bundles");
@@ -92,5 +101,4 @@ for (const [, file, size, sha] of files) {
     throw new Error("Wrong Office font file " + file);
   writeFileSync(join(output, file), data);
 }
-stageBinary(localBin, args.dest, version);
 console.error("Staged " + identity + " with local browser, Office and fonts");

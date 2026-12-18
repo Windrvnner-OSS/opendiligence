@@ -328,6 +328,9 @@ fn go() -> Vec<MenuItem<App>> {
 }
 
 fn help() -> Vec<MenuItem<App>> {
+    if crate::dirs::installed() {
+        return Vec::new();
+    }
     let m = Some("Help");
     vec![
         act_item(m, "Help/Documentation", t!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs")),

@@ -209,7 +209,6 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
     code_area_on(s, p, session_id, ws, path, artifact, notes, Route::Panel)
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Render an internet shortcut as a destination, never as a program or a live page.
 fn shortcut(path: &str, contents: &str) -> Option<String> {
     let ext = path.rsplit_once('.')?.1;
@@ -236,6 +235,7 @@ fn shortcut(path: &str, contents: &str) -> Option<String> {
     browser_policy::normalize_url(&target, &[]).ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn code_area_on<H: FilesHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
