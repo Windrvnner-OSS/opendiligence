@@ -1,3 +1,4 @@
+import { Installation } from "../../diligence/installation.js"
 export * as OpenAISubscriptionModels from "./openai-subscription-models.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -98,8 +99,14 @@ export const live = Effect.fnUntraced(function* (
         ...options,
         // Never reuse a previous entitlement list after a failed refresh for a bound grant.
         keep: () => !credential.metadata?.subject,
-        load: http
-          .execute(input.request(credential).pipe(HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app))))
+        load: Installation.authorize("openai", "oauth", Installation.keyBases.openai)
+          .pipe(
+            Effect.andThen(
+              http.execute(
+                input.request(credential).pipe(HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app))),
+              ),
+            ),
+          )
           .pipe(
             Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
             Effect.flatMap(HttpClientResponse.schemaBodyJson(Listed)),
@@ -149,7 +156,7 @@ const speeds: Readonly<Record<string, string>> = { fast: "priority", ultrafast: 
 export function allowed(listed: Readonly<Record<string, readonly string[]>>, model: { id: string; modelID?: string }) {
   const base = model.modelID ?? model.id
   const tiers = listed[base]
-  if (!tiers) return false
+  if (!Object.hasOwn(listed, base)) return false
   if (model.id === base) return true
   const tier = speeds[model.id.slice(base.length + 1)]
   return model.id.startsWith(`${base}-`) && tier !== undefined && tiers.includes(tier)

@@ -652,7 +652,14 @@ impl App {
     /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
     /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
     /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(inbox_active) }
+    pub(crate) fn inbox_busy(&self, id: &str) -> bool {
+        if crate::dirs::installed() && self.session_untracked(id).is_some_and(|info| {
+            info.outcome == opencode_kit::model::SessionOutcome::Interrupted
+        }) {
+            return false;
+        }
+        self.inboxes.get(id).is_some_and(inbox_active)
+    }
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
@@ -725,6 +732,11 @@ impl App {
         }
         let is_perm = |p: &Pending| matches!(p, Pending::Permission { .. });
         self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
+    }
+
+    /// Keep Stop available when the lead has ended its step but a reviewer is still working.
+    pub(crate) fn review_busy(&self, id: &str) -> bool {
+        if dirs::installed() { self.subtree_busy(id) } else { self.session_busy(id) }
     }
 
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus

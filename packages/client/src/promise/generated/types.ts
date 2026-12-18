@@ -310,10 +310,24 @@ export type ConnectionStatus = { status: "needs_auth"; message: string; url?: st
 export type IntegrationAttemptID = string
 
 export type IntegrationAttemptStatus =
-  | { status: "pending"; time: { created: number; expires: number } }
-  | { status: "complete"; time: { created: number; expires: number } }
-  | { status: "failed"; message: string; time: { created: number; expires: number } }
-  | { status: "expired"; time: { created: number; expires: number } }
+  | {
+      status: "pending"
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+    }
+  | {
+      status: "complete"
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+    }
+  | {
+      status: "failed"
+      message: string
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+      experimental?: { entry?: "connect" | "test" }
+    }
+  | {
+      status: "expired"
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+    }
 
 export type IntegrationCommandAttemptStatus =
   | {
@@ -376,7 +390,12 @@ export type ProjectIcon = { url?: string; override?: string; color?: string }
 
 export type ProjectCommands = { start?: string }
 
-export type ProjectSavedSelection = { folders: Array<string>; files: Array<string>; revision: string }
+export type ProjectSavedSelection = {
+  folders: Array<string>
+  files: Array<string>
+  qa?: { file: string; sheet: string; create: boolean; revision: string }
+  revision: string
+}
 
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
 
@@ -2898,7 +2917,7 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string }
+  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string; manual?: boolean }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -3170,6 +3189,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -4244,6 +4264,10 @@ export type SessionCompactInput = {
 
 export type SessionCompactOutput = { data: SessionInboxCompaction }["data"]
 
+export type SessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
+
+export type SessionRestoreWorkbookOutput = { status: "restored" | "changed" | "locked" | "stale" | "unavailable" }
+
 export type SessionRevertStageInput = {
   readonly sessionID: string
   readonly messageID: string
@@ -4877,6 +4901,7 @@ export type IntegrationConnectKeyInput = {
   readonly key: string
   readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 
 export type IntegrationConnectKeyOutput = void
@@ -4897,6 +4922,7 @@ export type IntegrationOauthConnectInput = {
   readonly methodID: string
   readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 
 export type IntegrationOauthConnectOutput = { location: LocationPublicRef; data: IntegrationAttempt }
@@ -4957,6 +4983,22 @@ export type ExperimentalIntegrationWellknownAddInput = {
 }
 
 export type ExperimentalIntegrationWellknownAddOutput = void
+
+export type ExperimentalIntegrationModelAddInput = {
+  readonly integrationID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly model: string
+}
+
+export type ExperimentalIntegrationModelAddOutput = void
+
+export type ExperimentalIntegrationModelRemoveInput = {
+  readonly integrationID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly model: string
+}
+
+export type ExperimentalIntegrationModelRemoveOutput = void
 
 export type McpListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
@@ -5094,7 +5136,13 @@ export type ProjectListOutput = Array<Project>
 
 export type ProjectUpdateInput = {
   readonly projectID: string
-  readonly selection?: { readonly folders: ReadonlyArray<string>; readonly files: ReadonlyArray<string> } | undefined
+  readonly selection?:
+    | {
+        readonly folders: ReadonlyArray<string>
+        readonly files: ReadonlyArray<string>
+        readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null
+      }
+    | undefined
   readonly canonical?: string | undefined
   readonly name?: string | undefined
   readonly icon?: { readonly url?: string; readonly override?: string; readonly color?: string } | undefined
@@ -5102,6 +5150,10 @@ export type ProjectUpdateInput = {
 }
 
 export type ProjectUpdateOutput = Project
+
+export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
+
+export type ExperimentalProjectWorkbookSheetsOutput = { sheets: Array<{ name: string; eligible: boolean }> }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

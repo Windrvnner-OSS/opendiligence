@@ -2,7 +2,7 @@
 //! open the workspace. Drafts and queued prompts are already isolated at storage open.
 
 use opencode_i18n::t;
-use opencode_kit::integration::{InstallationState, Integration};
+use opencode_kit::integration::{InstallationState, Integration, MethodKind};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{El, Tx};
@@ -31,11 +31,18 @@ pub(crate) fn required(s: &App) -> bool {
 
 pub(crate) fn view(s: &App, p: &Pal) -> El {
     let (title, description, action, provider) = match connection(s) {
-        Some((_, InstallationState::Setup)) => (
+        Some((_, InstallationState::Setup { .. })) => (
             "Choose your connection",
             "Connect before opening a project. You can switch models in a chat. Changing the provider, deployment or login requires reinstalling OpenDiligence.".to_owned(),
             t!("common.connect"),
             None,
+        ),
+        Some((i, InstallationState::Unavailable { base_url, .. }))
+            if i.id != "cohere-north" && i.methods.iter().any(|m| m.kind == MethodKind::Key) => (
+            "Replace API key",
+            format!("{} · {base_url}\nEnter a new API key for this provider.", i.name),
+            "Replace API key",
+            Some(i.id.clone()),
         ),
         Some((i, InstallationState::Unavailable { base_url, message })) => (
             "Restore your connection",

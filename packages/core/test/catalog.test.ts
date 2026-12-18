@@ -595,6 +595,8 @@ describe("Provider and Model", () => {
           (id, index) =>
             editor.models.update(Provider.ID.opencode, Model.ID.make(id), (model) => {
               model.time.released = 4000 - index * 1000
+              const zero = Money.USDPerMillionTokens.zero
+              model.cost = [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
             }),
         )
       })
@@ -616,6 +618,8 @@ describe("Provider and Model", () => {
       yield* providers.transform((editor) => {
         editor.update(Provider.ID.opencode, () => {})
         editor.models.update(Provider.ID.opencode, Model.ID.make("big-pickle"), (model) => {
+          const zero = Money.USDPerMillionTokens.zero
+          model.cost = [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
           model.time.released = 1000
         })
         editor.models.update(Provider.ID.opencode, Model.ID.make("paid"), (model) => {

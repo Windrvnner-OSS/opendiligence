@@ -386,6 +386,11 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
             out.push(e);
         }
     }
+    if cfg!(not(target_arch = "wasm32")) {
+        out.retain(|e| e.page.available() && !e.target.as_deref().is_some_and(|id|
+            id.starts_with("terminal-") || matches!(id, "settings-terminal-font" | "settings-code-font" |
+                "settings-new-session-worktree" | "settings-mobile-diff-wrap")));
+    }
     out
 }
 

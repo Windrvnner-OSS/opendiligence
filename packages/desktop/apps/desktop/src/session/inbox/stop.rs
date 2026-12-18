@@ -221,8 +221,7 @@ impl Stops {
 }
 
 impl App {
-    /// Stops only the open session, as Desktop does. The server cancels its blocking work;
-    /// detached background helpers keep running and can be stopped from their own pages.
+    /// The native sidecar also stops the open session's reviewers.
     pub fn stop(&mut self) {
         self.stop_tx(&mut rune::Tx::default());
     }
@@ -234,7 +233,7 @@ impl App {
         if self.cancel_start(&sid, tx) {
             return;
         }
-        if !self.busy(&sid) || self.stops.pending(&sid) {
+        if !self.review_busy(&sid) || self.stops.pending(&sid) {
             return;
         }
         // The fixture and the storybook answer as a server would, a little later.
@@ -315,7 +314,7 @@ pub fn escape_stops(s: &App) -> bool {
     if !session_view::composer::is_stop_shortcut(&rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }) {
         return false;
     }
-    (s.has_composer() && s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has_rollback(id)
+    (s.has_composer() && s.composer.focused && (s.review_busy(id) || s.stopping(id))) || s.queue.starts.has_rollback(id)
 }
 
 /// Esc or ⌃G in the composer while the open session runs, as Desktop's: stops it. Also cancels a
@@ -333,7 +332,7 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if !s.has_composer() || !s.composer.focused {
         return false;
     }
-    if s.busy(&id) {
+    if s.review_busy(&id) {
         press(s, tx);
         return true;
     }

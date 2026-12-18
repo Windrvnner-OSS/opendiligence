@@ -196,7 +196,7 @@ mod native {
             mut visit: impl FnMut(&'a str, &'a str, &'a BrowserTab),
         ) {
             let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
-            if browser.session_tabs.is_empty() || browser.host.tabs().is_empty() {
+            if crate::dirs::installed() || browser.session_tabs.is_empty() || browser.host.tabs().is_empty() {
                 return;
             }
             let side = self.kernel.slots.untracked(&SIDE);
@@ -243,7 +243,8 @@ mod native {
         }
 
         fn restore_browser_tabs_from_value(&mut self, value: &Value) -> bool {
-            if value.is_null() {
+            // Restoring a chat is not permission to revisit its old web destinations.
+            if crate::dirs::installed() || value.is_null() {
                 return false;
             }
             let Ok(doc) = serde_json::from_value::<PersistedBrowserTabs>(value.clone()) else {

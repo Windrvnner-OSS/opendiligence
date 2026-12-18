@@ -249,7 +249,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     );
     let head = shortcuts_head_frame(p, reset, search);
     let mut cards = Vec::with_capacity(Section::ALL.len() + 1);
-    if let Some(leader_card) = leader_section::<H>(s, p, &query) {
+    if cfg!(target_arch = "wasm32") && let Some(leader_card) = leader_section::<H>(s, p, &query) {
         cards.push(leader_card);
     }
     for section in Section::ALL {

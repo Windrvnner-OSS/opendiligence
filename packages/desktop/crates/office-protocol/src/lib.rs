@@ -77,6 +77,10 @@ pub struct PageInfo {
     pub height: f64,
     pub hidden: bool,
     pub notes: String,
+    /// Text bounds in the same CSS page coordinates as the renderer. A link
+    /// remains inert until the user presses its visible region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<([f64; 4], String)>,
 }
 
 /// A sheet's extent, frozen panes, used range, merged cells, and hidden tracks. CSS px.

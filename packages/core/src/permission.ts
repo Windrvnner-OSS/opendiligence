@@ -8,6 +8,8 @@ import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
+import { Database } from "./database/database.js"
+import { Diligence } from "./diligence/scope.js"
 import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
 import { Machines } from "./machine/machines.js"
@@ -193,6 +195,7 @@ const layer = Layer.effect(
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
+    const db = Diligence.desktop ? Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db : undefined
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
@@ -274,6 +277,10 @@ const layer = Layer.effect(
           policy: effective,
         }
       }
+      // Q&A batches always use a fresh Rune decision. Firm policy above can
+      // additionally require a manual decision even when Auto Accept is on.
+      if (input.action === "qa_write" && event.effect !== "deny")
+        return { effect: unattended === undefined ? ("ask" as const) : ("deny" as const), policy: effective }
       const save = saveDenied ? undefined : input.save
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, policy: effective, save }
@@ -393,14 +400,20 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
-          if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
+          if (!existing || (existing.request.action === "qa_write" && input.reply === "always"))
+            return yield* new NotFoundError({ requestID: input.requestID })
+          // A late approval must not save a project rule after this chat lost access.
+          const decision =
+            db && input.reply !== "reject" && !(yield* Diligence.scopeFor(db, existing.request.sessionID))
+              ? "reject"
+              : input.reply
           yield* bus.publish(Permission.Event.Replied, {
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
-            reply: input.reply,
+            reply: decision,
           })
 
-          if (input.reply === "reject") {
+          if (decision === "reject") {
             yield* Deferred.fail(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
@@ -424,7 +437,7 @@ const layer = Layer.effect(
             return
           }
 
-          if (input.reply === "always" && existing.request.save?.length) {
+          if (decision === "always" && existing.request.save?.length) {
             yield* saved.add({
               projectID: location.project.id,
               action: existing.request.action,
@@ -433,10 +446,11 @@ const layer = Layer.effect(
           }
           yield* Deferred.succeed(existing.deferred, undefined)
           pending.delete(input.requestID)
-          if (input.reply !== "always" || !existing.request.save?.length) return
+          if (decision !== "always" || !existing.request.save?.length) return
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
+            if (db && !(yield* Diligence.scopeFor(db, item.request.sessionID))) continue
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
@@ -500,5 +514,7 @@ export const node = makeLocationNode({
     SessionStore.node,
     PermissionSaved.node,
     PluginHooks.node,
+    // A non-desktop location can supply its own session and permission stores without opening a database.
+    ...(Diligence.desktop ? [Database.node] : []),
   ],
 })

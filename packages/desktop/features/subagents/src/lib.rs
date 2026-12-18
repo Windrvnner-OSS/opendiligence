@@ -62,6 +62,10 @@ pub struct SubagentModel {
 /// Object-safe host boundary for the subagents activity capsule, background shells, shell output
 /// followers, and subagent reply bar.
 pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
+    fn activity_agent_label(&self, id: &str) -> Option<String> {
+        session_view::activity::events::agent_name(Some(id))
+    }
+
     /// Background shells state (tracked read).
     fn shells(&self) -> &Shells;
     /// Background shells state (tracked write — callers only invoke when mutating).
@@ -572,7 +576,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     for it in &layout.items {
         let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
         let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
-        let name = subagent_name(it);
+        let name = host.activity_agent_label(&it.agent).unwrap_or_default();
         let model = host.subagent_model(&it.session);
         let ms = (it.started > 0).then(|| clock - it.started);
         let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, layout.time_w);
@@ -626,7 +630,7 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     let width = |t: &str, style| if t.is_empty() { 0.0 } else { rune::text::measure(t, &[], style, None).0 };
     // A named agent's badge and its gap, then the task: each row's own, with no shared column.
     let task_w = |it: &Running| {
-        let name = subagent_name(it);
+        let name = host.activity_agent_label(&it.agent).unwrap_or_default();
         let badge = if name.is_empty() { 0.0 } else { shells_view::badge_w(&name) + 6.0 };
         badge + width(&it.label, UI)
     };
@@ -646,11 +650,6 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
     let label = activity::summary(items.len(), scripts.len(), shell_items.len()).label;
     Some(PanelLayout { items, scripts, shell_items, time_w, width, h, label })
-}
-
-/// The agent's name in its column: none for the default `general` agent (`events::agent_name`).
-fn subagent_name(it: &Running) -> String {
-    session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
 }
 
 fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&SubagentModel>, leading: El, end_el: El) -> El {

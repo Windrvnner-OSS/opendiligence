@@ -1474,6 +1474,7 @@ declare module "opencode:plugin" {
       codemode_vm?: boolean
       session_tools?: boolean
       all_flags?: boolean
+      document_readers?: boolean
       todo?: boolean
       media_blob?: boolean
       session_asset?: boolean
@@ -2301,6 +2302,9 @@ declare module "opencode:plugin" {
       created: number | "Infinity" | "-Infinity" | "NaN"
       expires: number | "Infinity" | "-Infinity" | "NaN"
     }
+    experimental?: {
+      entry?: "connect" | "test"
+    }
   } | {
     status: "expired"
     time: {
@@ -2754,6 +2758,7 @@ declare module "opencode:plugin" {
       speed?: ModelSpeed
       promotion?: ModelPromotion
       defaultVariant?: string
+      manual?: boolean
     }
     time: {
       released: number
@@ -3035,6 +3040,12 @@ declare module "opencode:plugin" {
   export type ProjectSavedSelection = {
     folders: string[]
     files: string[]
+    qa?: {
+      file: string
+      sheet: string
+      create: boolean
+      revision: string
+    }
     revision: string
   }
 
@@ -5213,6 +5224,18 @@ declare module "opencode:plugin" {
         }
       }
       integration: {
+        model: {
+          add: (input: {
+            integrationID: string
+            location?: { directory?: string }
+            model: string
+          }) => Promise<void>
+          remove: (input: {
+            integrationID: string
+            location?: { directory?: string }
+            model: string
+          }) => Promise<void>
+        }
         wellknown: {
           add: (input: {
             location?: { directory?: string }
@@ -5380,6 +5403,17 @@ declare module "opencode:plugin" {
           }
           title?: string | null
         }) => Promise<PersistentPtyInfo>
+      }
+      project: {
+        workbookSheets: (input: {
+          projectID: string
+          file: string
+        }) => Promise<{
+          sheets: Array<{
+            name: string
+            eligible: boolean
+          }>
+        }>
       }
       push: {
         device: {
@@ -5644,6 +5678,9 @@ declare module "opencode:plugin" {
           key: string
           answer?: FormAnswer | null
           label?: string | null
+          experimental?: {
+            model?: string | null
+          } | null
         }) => Promise<void>
       }
       get: (input: {
@@ -5677,6 +5714,9 @@ declare module "opencode:plugin" {
           methodID: IntegrationMethodID
           answer?: FormAnswer | null
           label?: string | null
+          experimental?: {
+            model?: string | null
+          } | null
         }) => Promise<{
           location: LocationPublicRef
           data: IntegrationAttemptEncoded
@@ -5821,6 +5861,11 @@ declare module "opencode:plugin" {
         selection?: {
           folders: string[]
           files: string[]
+          qa?: {
+            file: string
+            sheet: string
+            create: boolean
+          } | null
         }
         canonical?: AbsolutePath
         name?: string
@@ -6057,6 +6102,12 @@ declare module "opencode:plugin" {
       remove: (input: {
         sessionID: string
       }) => Promise<void>
+      restoreWorkbook: (input: {
+        sessionID: string
+        saveID: string
+      }) => Promise<{
+        status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+      }>
       revert: {
         clear: (input: {
           sessionID: string

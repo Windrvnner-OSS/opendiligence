@@ -91,6 +91,7 @@ import { MachineTools } from "../tool/plugin/machine.js"
 import { McpEventTools } from "../tool/plugin/mcp-events.js"
 import { McpResourceTools } from "../tool/plugin/mcp-resource.js"
 import { OpenCodeTools } from "../tool/plugin/opencode.js"
+import { WorkbookTools } from "../tool/plugin/qa.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
@@ -333,9 +334,11 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
         ? [
             AgentPlugin.Plugin,
             PlanPlugin.Plugin,
+            SkillPlugin.Plugin,
             ModelsDevPlugin,
             ...DesktopProviders,
             QuestionTool.Plugin,
+            WorkbookTools.Plugin,
             ReadTool.Plugin,
             GlobTool.Plugin,
             GrepTool.Plugin,

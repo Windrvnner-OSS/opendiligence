@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import { WorkbookEngine } from "../diligence/qa/engine.js"
 import { Diligence } from "../diligence/scope.js"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
@@ -31,6 +32,7 @@ import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
 import { EnvSecretInstructions } from "../env-secret/instructions.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
+import { Skill } from "../skill.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
 import { modelTools } from "../tool/model-policy.js"
@@ -44,6 +46,7 @@ import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
 import { SessionBlob } from "./blob.js"
@@ -127,6 +130,7 @@ const layer = Layer.effect(
     const request = yield* SessionModelRequest.Service
     const envSecretInstructions = yield* EnvSecretInstructions.Service
     const referenceInstructions = yield* ReferenceInstructions.Service
+    const skills = yield* Skill.Service
     const skillInstructions = yield* SkillInstructions.Service
     const store = yield* SessionStore.Service
     const registry = yield* Tool.Service
@@ -234,7 +238,14 @@ const layer = Layer.effect(
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: scope
-          ? { ...available, allowed: Diligence.tools(scope, !!session.parentID || agent.info.mode === "subagent") }
+          ? {
+              ...available,
+              allowed: Diligence.tools(
+                scope,
+                !!session.parentID || agent.info.mode === "subagent",
+                WorkbookEngine.enabled && agent.id === Agent.defaultID,
+              ),
+            }
           : available,
       })
       if (scope) {
@@ -243,17 +254,25 @@ const layer = Layer.effect(
             ? "Use read on . to list the selected files and folders."
             : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
         const instructions = agent.info.instructions
+        const skill = Skill.available(yield* skills.list(), policy).find((item) => item.id === "diligence")
+        const system = SessionSystemPrompt.make(
+          tools.definitions.map((tool) => tool.name),
+          skill?.content,
+        )
         return {
           session,
-          agent: { ...agent, info: agent.info },
+          agent: { ...agent, info: { ...agent.info, system } },
           tools,
-          instructions: AgentInstructions.make({
-            ...agent.info,
-            instructions:
-              typeof instructions === "object"
-                ? { ...instructions, selected: instructions.selected + "\n\n" + hint }
-                : [instructions, hint].filter(Boolean).join("\n\n"),
-          }),
+          instructions: AgentInstructions.make(
+            {
+              ...agent.info,
+              instructions:
+                typeof instructions === "object"
+                  ? { ...instructions, selected: instructions.selected + "\n\n" + hint }
+                  : [instructions, hint].filter(Boolean).join("\n\n"),
+            },
+            AgentInstructions.diligenceKey,
+          ),
         }
       }
       const cwd = yield* sessionCwd.current(session.id)
@@ -368,6 +387,7 @@ export const node = makeLocationNode({
     SessionRunnerModel.node,
     SessionModelRequest.node,
     SessionStore.node,
+    Skill.node,
     SkillInstructions.node,
     ThinkingSignature.node,
     Tool.node,

@@ -2,13 +2,15 @@ import { expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 
-async function launchCore(file: string, scenario: string) {
+async function launchCore(file: string, scenario: string, timeout = 25000) {
   const child = Bun.spawn(
     [
       process.execPath,
       "test",
+      "--preload",
+      "./test/diligence/preload.ts",
       "--timeout",
-      "25000",
+      String(timeout),
       "./test/diligence/connection.ts",
       ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
     ],
@@ -17,6 +19,7 @@ async function launchCore(file: string, scenario: string) {
         ...process.env,
         SCENARIO: scenario,
         OPENCODE_CLIENT: "desktop",
+        OPENCODE_FLAGS: undefined,
         OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",
@@ -25,7 +28,7 @@ async function launchCore(file: string, scenario: string) {
     },
   )
   const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(scenario === "north-crash" ? 78 : 0)
+  expect(await child.exited, output).toBe(scenario.endsWith("-crash") ? 78 : 0)
 }
 
 // Startup sets the profile before loading Core. Separate processes also exercise real DB recovery.
@@ -39,6 +42,8 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await launch("repair")
   await install()
   await launch("free-only")
+  await install()
+  await launch("unknown-price")
   await install()
   await launch("off")
   await install()
@@ -59,11 +64,21 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await Bun.write(file, JSON.stringify(north))
   await launch("incomplete-north")
   await install()
+  await launch("north-manual")
+  await install()
+  await launch("key-manual")
+  await install()
+  await launch("anthropic-manual")
+  await launch("anthropic-restart")
+  await launch("anthropic-denied")
+  await install()
   await launch("anthropic")
   await install()
   await launch("chatgpt")
-  // Ten cold starts with a migrated SQLite file each, also on Windows CI.
-}, 90000)
+  await install()
+  await launch("chatgpt-manual")
+  // Separate cold starts with a migrated SQLite file each, also on Windows CI.
+}, 150000)
 
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")
@@ -89,3 +104,16 @@ test("North follows the ordinary restart path after Core exits during delivery",
   await launchCore(file, "north-recovered")
   // As above, allow for two cold Core starts with the same SQLite file.
 }, 60000)
+
+test("Replacing a key discards the held reply and completes in the same chat", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "anthropic-rotation")
+}, 30000)
+
+test("Installed recovery parks a North review after Core exits during delivery", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "north-pause-crash", 60000)
+  await launchCore(file, "north-parked", 60000)
+}, 150000)

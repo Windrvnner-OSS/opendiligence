@@ -17,6 +17,7 @@ export const register = Effect.fnUntraced(function* (options: {
   readonly id: string
   readonly file: string
   readonly shutdown: Effect.Effect<void>
+  readonly seal?: (text: string) => Promise<void>
   readonly checkInterval?: Duration.Input
 }) {
   const fs = yield* FileSystem.FileSystem
@@ -30,6 +31,8 @@ export const register = Effect.fnUntraced(function* (options: {
     password: options.password,
   }
   const encoded = yield* encodeInfo(info)
+  const seal = options.seal
+  if (seal) yield* Effect.tryPromise(() => seal(encoded))
   const current = fs.readFileString(options.file).pipe(Effect.flatMap(decodeInfo))
   const owns = (found: Info) =>
     found.id === info.id &&

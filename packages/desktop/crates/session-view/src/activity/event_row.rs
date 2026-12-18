@@ -467,7 +467,7 @@ fn item_tile(p: &Pal, k: usize, e: &Event) -> El {
 
 /// A subagent's event, a row of its own (`TimelineEventItem`, anomalyco/opencode #65164):
 /// a 3x10 rounded coloured bar and its status word in the state's colour, its agent's name in
-/// muted ("Explore", none for `general`: [`events::agent_name`]), and its task when it names
+/// muted (when provided by [`TimelineHost::subagent_label`]), and its task when it names
 /// one. 28 tall around its 16 pt line like the timeline's other rows; no hover fill or title
 /// underline, keeping focus ring and click-to-open.
 pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> El {
@@ -524,7 +524,7 @@ fn subagent_tile<S: TimelineHost>(
     call: Option<(&str, &opencode_kit::model::ToolStatus)>,
     stagger: usize,
 ) -> El {
-    let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
+    let name = s.subagent_label(e.agent.as_deref()).unwrap_or_default();
     let title = e.title.clone().unwrap_or_default();
     let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
     let (stage, raw_time, run_err) = if let Some((call_id, tool_status)) = call {
@@ -635,7 +635,7 @@ fn subagent_classic<S: TimelineHost>(
 ) -> El {
     let animate = s.smooth_timeline() && !s.reduced_motion();
     let m = Mark::of(e);
-    let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
+    let name = s.subagent_label(e.agent.as_deref()).unwrap_or_default();
     let status = events::subagent_status(e);
     let ink = state_ink(p, m);
     let title = e.title.clone().unwrap_or_default();

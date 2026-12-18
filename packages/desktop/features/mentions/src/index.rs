@@ -400,7 +400,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         content: format!("@{}", r.name),
         recent: false,
     });
-    let skills = m.skills(server).iter().map(|s| Item {
+    let skills = m.skills(server).iter().filter(|s| host.mention_skill_visible(&s.id)).map(|s| Item {
         key: format!("skill:{}", s.id),
         kind: Kind::Skill,
         label: format!("@{}", s.id),
@@ -408,13 +408,16 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         content: format!("@{}", s.id),
         recent: false,
     });
-    let agents = m.agents(server).iter().map(|(name, _)| Item {
-        key: format!("agent:{name}"),
-        kind: Kind::Agent,
-        label: format!("@{name}"),
-        description: String::new(),
-        content: format!("@{name}"),
-        recent: false,
+    let agents = m.agents(server).iter().map(|(id, _)| {
+        let name = host.mention_agent_label(id);
+        Item {
+            key: format!("agent:{id}"),
+            kind: Kind::Agent,
+            label: format!("@{name}"),
+            description: String::new(),
+            content: format!("@{name}"),
+            recent: false,
+        }
     });
     let file = |path: &str, recent: bool| Item {
         key: ["file:", path].concat(),

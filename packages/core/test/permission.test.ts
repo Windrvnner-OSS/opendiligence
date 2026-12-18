@@ -300,6 +300,23 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("requires one explicit decision for a workbook batch even with an allow rule", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "qa_write", resource: "*", effect: "allow" }])
+      const input = { action: "qa_write", resources: ["Requests.xlsx"], metadata: { required: true } }
+      const { service, fiber, request } = yield* waitForRequest(input)
+      expect(request.metadata?.required).toBe(true)
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.result))._tag).toBe("Failure")
+      expect(yield* service.get(request.id)).toBeDefined()
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+      expect(yield* service.get(request.id)).toBeUndefined()
+      yield* setRules([{ action: "qa_write", resource: "*", effect: "deny" }])
+      expect(yield* service.ask(assertion(input))).toMatchObject({ effect: "deny" })
+    }),
+  )
+
   it.effect("denies when Unattended is empty and an evaluate hook downgrades allow to ask", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "read", resource: "*", effect: "allow" }])

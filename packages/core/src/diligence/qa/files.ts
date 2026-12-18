@@ -1,0 +1,308 @@
+export * as WorkbookFiles from "./files.js"
+
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { createHash, randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
+import type { Diligence } from "../scope.js"
+
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
+const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino].join("/")
+const changed = "The workbook or selection changed. Compare the current files again."
+const exists = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined
+
+// Re-check the grant at the final synchronous commit point as well as using
+// resolveRead and FileAccess for the initial banker-selected sources.
+export function read(scope: Diligence.Scope, file: string, create = false) {
+  const parts = file.split("/")
+  if (
+    !/\.xlsx$/i.test(file) ||
+    parts.some((p) => !p || p === "." || p === ".." || /[\\:\0]/.test(p)) ||
+    (parts.length > 1 ? !scope.folders.includes(parts[0]!) : create || !scope.files.includes(file))
+  )
+    throw new Error("Choose an XLSX workbook in the current selection.")
+  const absolute = path.join(scope.root, file)
+  const dir = path.dirname(absolute)
+  const parent = fs.lstatSync(dir, { bigint: true })
+  if (!parent.isDirectory() || fs.realpathSync(dir) !== dir) throw new Error(changed)
+  const base = { file, absolute, create, parent: identity(parent) }
+  if (create) {
+    if (exists(absolute)) throw new Error("Save As requires a new filename.")
+    return { pin: { ...base, stamp: "missing" }, bytes: Buffer.alloc(0) }
+  }
+  const { stamp, bytes } = readFile(absolute)
+  return { pin: { ...base, stamp }, bytes }
+}
+
+function readFile(absolute: string) {
+  const stat = fs.lstatSync(absolute, { bigint: true })
+  if (
+    !stat.isFile() ||
+    stat.nlink !== 1n ||
+    stat.size > 20n * 1024n * 1024n ||
+    stat.size === 0n ||
+    fs.realpathSync(absolute) !== absolute
+  )
+    throw new Error("Use a local XLSX file up to 20 MiB. Linked files are excluded.")
+  const fd = fs.openSync(absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  try {
+    const actual = fs.fstatSync(fd, { bigint: true })
+    if (!actual.isFile() || identity(actual) !== identity(stat) || actual.size !== stat.size) throw new Error(changed)
+    const bytes = fs.readFileSync(fd)
+    const stamp = [
+      identity(actual),
+      actual.mtimeNs,
+      actual.ctimeNs,
+      actual.size,
+      digest(bytes),
+      actual.birthtimeNs,
+    ].join("/")
+    const latest = fs.lstatSync(absolute, { bigint: true })
+    if (
+      identity(latest) !== identity(actual) ||
+      latest.nlink !== 1n ||
+      latest.ctimeNs !== actual.ctimeNs ||
+      latest.mtimeNs !== actual.mtimeNs
+    )
+      throw new Error(changed)
+    return { stamp, bytes, mode: Number(actual.mode & 0o777n), uid: Number(actual.uid) }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+export type Pin = ReturnType<typeof read>["pin"]
+
+class Locked extends Error {}
+
+export function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
+  const original = pins.map((pin) => {
+    const current = read(scope, pin.file, pin.create)
+    if (!isDeepStrictEqual(current.pin, pin)) throw new Error(changed)
+    return current.bytes
+  })
+  const target = pins[0]!
+  const folder = path.dirname(target.absolute)
+  const name = path.basename(target.absolute)
+  if ([`~$${name}`, `.~lock.${name}#`].some((lock) => exists(path.join(folder, lock))))
+    throw new Locked("Close the open workbook and compare again.")
+  fs.accessSync(target.create ? folder : target.absolute, fs.constants.W_OK)
+  return original[0]!
+}
+
+function exclusive(file: string, bytes: Buffer, original?: string) {
+  const fd = fs.openSync(file, "wx+", 0o600)
+  try {
+    try {
+      if (original && process.platform === "darwin") preserveAccess(original, file)
+      fs.ftruncateSync(fd, 0)
+      fs.writeFileSync(fd, bytes)
+      const copy = Buffer.alloc(bytes.length)
+      let offset = 0
+      while (offset < copy.length) {
+        const count = fs.readSync(fd, copy, offset, copy.length - offset, offset)
+        if (count === 0) break
+        offset += count
+      }
+      if (offset !== bytes.length || !copy.equals(bytes)) throw new Error("Failed to verify saved bytes.")
+      if (original && process.platform !== "darwin") preserveAccess(original, file)
+      fs.fsyncSync(fd)
+      return fs.fstatSync(fd, { bigint: true })
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch (error) {
+    try {
+      fs.unlinkSync(file)
+    } catch (cleanup) {
+      throw new AggregateError([error, cleanup], "Could not stage the workbook or remove its temporary file.")
+    }
+    throw error
+  }
+}
+
+function preserveAccess(original: string, file: string) {
+  const result =
+    process.platform === "win32"
+      ? spawnSync(
+          path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference='Stop'; $acl=Get-Acl -LiteralPath $env:OPENCODE_QA_ORIGINAL; " +
+              "Set-Acl -LiteralPath $env:OPENCODE_QA_TEMP -AclObject $acl; " +
+              "if ((Get-Acl -LiteralPath $env:OPENCODE_QA_TEMP).Sddl -ne $acl.Sddl) { exit 1 }",
+          ],
+          { env: { ...process.env, OPENCODE_QA_ORIGINAL: original, OPENCODE_QA_TEMP: file }, windowsHide: true },
+        )
+      : spawnSync("/bin/cp", [
+          ...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]),
+          original,
+          file,
+        ])
+  if (result.status !== 0) throw new Error("Could not preserve workbook permissions.")
+}
+
+function lockTarget(target: Pin) {
+  // Windows refuses replacement of a workbook opened without delete sharing.
+  if (target.create || process.platform === "win32") return
+  const fd = fs.openSync(target.absolute, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  const stdio = ["ignore", "ignore", "ignore", fd] as const
+  // The child locks the same open file description. Closing our descriptor
+  // releases it only after the final verification and replacement.
+  const options = { stdio: [...stdio] }
+  const result =
+    process.platform === "darwin"
+      ? spawnSync(
+          "/usr/bin/perl",
+          ["-MFcntl=:flock", "-e", 'open($f, "<&=3") or exit 1; flock($f, LOCK_EX|LOCK_NB) or exit 75;'],
+          options,
+        )
+      : spawnSync("/usr/bin/flock", ["-n", "-E", "75", "3"], options)
+  if (result.status === 0 && identity(fs.fstatSync(fd, { bigint: true })) === target.stamp.split("/", 2).join("/"))
+    return fd
+  fs.closeSync(fd)
+  if (result.status === 0) throw new Error(changed)
+  if (result.status === 75) throw new Locked("Close the open workbook and compare again.")
+  throw new Error("Could not obtain a workbook lock.")
+}
+
+function backupFile(data: string, name: string, create = false) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.xlsx$/.test(name)) throw new Error("Invalid backup name.")
+  const dir = path.join(data, "qa-backups")
+  if (create) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stat = fs.lstatSync(dir)
+  if (
+    !stat.isDirectory() ||
+    fs.realpathSync(dir) !== dir ||
+    (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0))
+  )
+    throw new Error("Private backup location unavailable.")
+  return path.join(dir, name)
+}
+
+function readBackup(data: string, saved: { backup: string; hash: string }) {
+  const file = backupFile(data, saved.backup)
+  const copy = readFile(file)
+  if (
+    (process.getuid && (copy.uid !== process.getuid() || (copy.mode & 0o077) !== 0)) ||
+    digest(copy.bytes) !== saved.hash
+  )
+    throw new Error("Private backup copy could not be verified.")
+  return { file, bytes: copy.bytes }
+}
+
+export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">) =>
+  JSON.stringify(["qa.lastSave", scope.projectId, scope.root])
+
+export function discard(data: string, saved: unknown) {
+  if (
+    !saved ||
+    typeof saved !== "object" ||
+    !("backup" in saved) ||
+    typeof saved.backup !== "string" ||
+    !("hash" in saved) ||
+    typeof saved.hash !== "string"
+  )
+    return false
+  try {
+    fs.unlinkSync(readBackup(data, { backup: saved.backup, hash: saved.hash }).file)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// FileMutation.withLock serializes the approved commit by canonical filename.
+// No await between final hash check and atomic rename or exclusive link.
+export function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer, data: string) {
+  const original = verify(scope, pins)
+  const target = pins[0]!
+  if (target.create) {
+    replace(scope, pins, staged)
+    return
+  }
+  const saved = { backup: randomUUID() + ".xlsx", hash: digest(original) }
+  exclusive(backupFile(data, saved.backup, true), original)
+  try {
+    const stamp = replace(scope, pins, staged)!
+    return { ...saved, parent: target.parent, stamp }
+  } catch (error) {
+    if (!discard(data, saved))
+      throw new Error("The workbook was not saved. Its private recovery copy could not be removed.", { cause: error })
+    throw error
+  }
+}
+
+function replace(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer) {
+  const target = pins[0]!
+  const temp = path.join(path.dirname(target.absolute), ".qa-" + randomUUID() + ".tmp")
+  const lock = lockTarget(target)
+  try {
+    const before = exclusive(temp, staged, target.create ? undefined : target.absolute)
+    try {
+      // Use the staged file's identity and bytes, never a later writer's.
+      const stamp = [
+        identity(before),
+        before.mtimeNs,
+        before.ctimeNs,
+        before.size,
+        digest(staged),
+        before.birthtimeNs,
+      ].join("/")
+      verify(scope, pins)
+      if (target.create) {
+        fs.linkSync(temp, target.absolute)
+        fs.unlinkSync(temp)
+        return
+      }
+      try {
+        fs.renameSync(temp, target.absolute)
+      } catch (error) {
+        if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EBUSY")
+          throw new Locked("Close the open workbook and compare again.", { cause: error })
+        throw error
+      }
+      return stamp
+    } catch (error) {
+      try {
+        fs.rmSync(temp, { force: true })
+      } catch (cleanup) {
+        throw new AggregateError([error, cleanup], "Could not replace the workbook or remove its temporary file.")
+      }
+      throw error
+    }
+  } finally {
+    if (lock !== undefined) fs.closeSync(lock)
+  }
+}
+
+type Saved = NonNullable<ReturnType<typeof install>>
+
+function sameSavedFile(current: string, saved: string) {
+  const [dev, ino, mtime, ctime, size, hash, birth] = saved.split("/")
+  const actual = current.split("/")
+  if (!birth) return [dev, ino, mtime, ctime, size, hash].join("/") === actual.slice(0, 6).join("/")
+  return dev === actual[0] && ino === actual[1] && size === actual[4] && hash === actual[5] && birth === actual[6]
+}
+
+export function restore(
+  scope: Diligence.Scope,
+  saved: Saved,
+  data: string,
+): "changed" | "locked" | "restored" | "unavailable" {
+  const log = scope.qa
+  if (!log || log.create) return "unavailable"
+  try {
+    const original = readBackup(data, saved)
+    const current = read(scope, log.file).pin
+    if (current.parent !== saved.parent || !sameSavedFile(current.stamp, saved.stamp)) return "changed"
+    // Strictly recheck the newly read pin, including metadata, before rename.
+    replace(scope, [current], original.bytes)
+    return "restored"
+  } catch (error) {
+    if (error instanceof Locked) return "locked"
+    return error instanceof Error && error.message === changed ? "changed" : "unavailable"
+  }
+}

@@ -49,6 +49,10 @@
       "workerd": "./src/plugin/provider/claude-agent/claude/agent-sdk.workerd.ts",
       "default": "./src/plugin/provider/claude-agent/claude/agent-sdk.ts"
     },
+    "#pdfjs": {
+      "workerd": "./src/diligence/pdfjs.workerd.ts",
+      "default": "./src/diligence/pdfjs.ts"
+    },
     "#persistent-pty-binary": {
       "workerd": "./src/persistent-pty/binary.workerd.ts",
       "bun": "./src/persistent-pty/binary.bun.ts",
@@ -164,6 +168,7 @@
     "jose": "6.0.11",
     "jsonc-parser": "3.3.1",
     "mime-types": "3.0.2",
+    "pdfjs-serverless": "0.6.0",
     "undici": "8.12.3",
     "which": "6.0.1",
     "zod": "catalog:"

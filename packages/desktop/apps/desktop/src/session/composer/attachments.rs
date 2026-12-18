@@ -293,7 +293,7 @@ impl Feature<App> for ComposerInputFeature {
         builder.add_command(
             CommandEntry::<App>::from_key("prompt.stop", opencode_i18n::key!("command.prompt.stop"), crate::commands::order::PROMPT_STOP, |s, tx| crate::stop::press(s, tx))
                 .bind_id(Bind::Stop.id())
-                .when(|s| matches!(&*s.route, crate::Route::Session { id, .. } if s.busy(id))),
+                .when(|s| matches!(&*s.route, crate::Route::Session { id, .. } if s.review_busy(id))),
         );
         // The composer's modes (`composer/model.ts:579-599`).
         builder.add_command(
@@ -307,7 +307,7 @@ impl Feature<App> for ComposerInputFeature {
                 },
             )
             .bind_id(Bind::PromptModeToggle.id())
-            .when(App::has_composer),
+            .when(|s| !crate::dirs::installed() && s.has_composer()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(
@@ -319,7 +319,7 @@ impl Feature<App> for ComposerInputFeature {
                     s.enter_shell(tx);
                 },
             )
-            .when(|s| s.has_composer() && !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()),
+            .when(|s| !crate::dirs::installed() && s.has_composer() && !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(
@@ -331,7 +331,7 @@ impl Feature<App> for ComposerInputFeature {
                     s.exit_shell();
                 },
             )
-            .when(|s| s.has_composer() && s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()),
+            .when(|s| !crate::dirs::installed() && s.has_composer() && s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(

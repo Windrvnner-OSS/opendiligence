@@ -103,6 +103,9 @@ type Catalog = (ServerKey, Attempt, Option<Vec<(String, String)>>, Option<Vec<Sk
 /// Object-safe host boundary for the `@` mentions popover, search polling, mention badges, and
 /// session chips.
 pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
+    fn mention_agent_label(&self, id: &str) -> String { id.to_owned() }
+    fn mention_skill_visible(&self, _id: &str) -> bool { true }
+
     fn mentions(&self) -> &Mentions;
     fn mentions_mut(&mut self) -> &mut Mentions;
 

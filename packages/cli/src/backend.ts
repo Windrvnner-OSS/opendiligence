@@ -1,0 +1,180 @@
+// The native package has one entry, distinct from the upstream OpenCode CLI.
+// Do not import the application graph before verifying the installation.
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { realpath, stat } from "node:fs/promises"
+import { homedir } from "node:os"
+import path from "node:path"
+import { Hash } from "@opencode/util/hash"
+import { Flock } from "@opencode/util/flock"
+import { Installation } from "@opencode/server/installation"
+import { OPENCODE_VERSION } from "./version"
+
+declare const OPENDILIGENCE_OFFICE_SHA256: string
+declare const OPENDILIGENCE_WORKBOOK_SHA256: string
+const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENCE_OFFICE_SHA256 : ""
+
+const root = path.join(realpathSync(homedir()), ".opendiligence")
+const file = path.join(root, "installation.json")
+const key = { service: "app.opendiligence.desktop", name: "installation" }
+const store = {
+  async read() {
+    const value = await Bun.secrets.get(key)
+    if (value === null) return
+    if (!value.startsWith(root + "\n")) throw new Error(Installation.restore)
+    return value.slice(root.length + 1)
+  },
+  async save(digest: string) {
+    await Bun.secrets.set({ ...key, value: root + "\n" + digest })
+    if ((await this.read()) !== digest) throw new Error(Installation.restore)
+  },
+}
+
+export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
+  // Never import the shell's config, access tokens, tracing or service
+  // settings. Derive every OpenCode storage root from the verified profile.
+  for (const name of Object.keys(env)) {
+    if (
+      /^(OPENCODE_|OPENDILIGENCE_|OTEL_|SENTRY_|.*_API_KEY$|.*_PROXY$|NODE_EXTRA_CA_CERTS$|SSL_CERT_|BUN_CONFIG_|NODE_TLS_)/i.test(
+        name,
+      )
+    )
+      delete env[name]
+  }
+  Object.assign(env, {
+    XDG_DATA_HOME: path.join(profile, "data"),
+    XDG_CACHE_HOME: path.join(profile, "cache"),
+    XDG_STATE_HOME: profile,
+    XDG_CONFIG_HOME: path.join(profile, "config"),
+    OPENCODE_CLIENT: "desktop",
+    OPENCODE_FLAGS: "document_readers",
+  })
+}
+
+// Resolve relative to the actual service executable on every launch, including
+// independent starts. A relocated service must not trust a substitute renderer.
+export async function officeEngine(executable: string, pin: string) {
+  if (!/^[0-9a-f]{64}$/.test(pin)) return
+  const file = path.join(
+    path.dirname(await realpath(executable)),
+    "engines",
+    "office",
+    process.platform === "darwin" ? "OpenCode Office Engine.app/Contents/MacOS" : "OpenCode Office Engine",
+    process.platform === "win32" ? "opencode-office-engine.exe" : "opencode-office-engine",
+  )
+  if ((await realpath(file)) !== file || !(await stat(file)).isFile()) return
+  const hash = createHash("sha256")
+  for await (const chunk of Bun.file(file).stream()) hash.update(chunk)
+  if (hash.digest("hex") === pin) return file
+}
+
+async function main(args: string[]) {
+  const command = args.join(" ")
+  const reinstall = args.length === 2 && args[0] === "--reinstall"
+  if (args.length === 1 && command === "--workbook-sha256")
+    return console.log(typeof OPENDILIGENCE_WORKBOOK_SHA256 === "string" ? OPENDILIGENCE_WORKBOOK_SHA256 : "")
+  if (args.length === 1 && command === "--office-sha256") return console.log(officePin)
+  if (args.length === 1 && command === "--version")
+    return console.log(`OpenDiligence ${OPENCODE_VERSION} ${process.platform}-${process.arch}`)
+  if (
+    !reinstall &&
+    !(args.length === 2 && args[0] === "serve" && args[1] === "--service") &&
+    !(args.length === 1 && ["--installation", "--install", "--registration"].includes(command))
+  ) {
+    process.exitCode = 1
+    return console.error("Only the OpenDiligence local service is available.")
+  }
+
+  // Only an explicit first install can create a marker. A lost receipt or
+  // directory alone is damage, never evidence of a fresh installation.
+  if (command === "--install") {
+    if ((await store.read()) !== undefined) throw new Error(Installation.restore)
+    mkdirSync(root, { mode: 0o700 })
+    const text = JSON.stringify({ id: randomUUID(), state: "setup" })
+    writeFileSync(file, text, { mode: 0o600, flag: "wx" })
+    await store.save(Hash.sha256(text))
+  }
+  const marker = await Installation.protect(file, store)
+  if (!marker) {
+    if (command === "--installation" && !existsSync(root) && (await store.read()) === undefined)
+      return console.log("new")
+    throw new Error(Installation.restore)
+  }
+  if (realpathSync(root) !== root || realpathSync(file) !== file) throw new Error(Installation.restore)
+  const profile = path.join(root, marker.id)
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  if (realpathSync(profile) !== profile) throw new Error(Installation.restore)
+  if (reinstall) {
+    // A deliberate reset names the installation it replaces. Never transfer
+    // its database, credentials, selections or pending work to the new UUID.
+    if (args[1] !== marker.id) throw new Error(Installation.restore)
+    const lease = await Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+    try {
+      if (!(await Installation.verified())) throw new Error(Installation.restore)
+      const id = randomUUID()
+      const text = JSON.stringify({ id, state: "setup" })
+      const next = file + "." + id
+      writeFileSync(next, text, { mode: 0o600, flag: "wx" })
+      await store.save(Hash.sha256(text))
+      renameSync(next, file)
+      return
+    } finally {
+      await lease.release()
+    }
+  }
+  if (command === "--installation" || command === "--install")
+    return console.log(JSON.stringify({ id: marker.id, profile }))
+  const registration = { ...key, name: "service-" + marker.id }
+  if (command === "--registration") {
+    const hash = await Bun.secrets.get(registration)
+    if (!hash) throw new Error(Installation.restore)
+    return console.log(hash)
+  }
+
+  process.chdir(profile)
+  configureEnvironment(process.env, profile)
+  const engine = await officeEngine(process.execPath, officePin).catch(() => undefined)
+  if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
+  const { start } = await import("@opencode/server/process")
+  const { ServiceRegistration } = await import("./services/service-registration")
+  const { Effect } = await import("effect")
+  const { NodeRuntime, NodeServices } = await import("@effect/platform-node")
+  const password = randomBytes(32).toString("base64url")
+  const service = Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.tryPromise(() => Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })),
+      (lease) => Effect.promise(() => lease.release()),
+    )
+    const server = yield* start(
+      {
+        app: { name: "OpenDiligence", version: OPENCODE_VERSION, channel: "latest" },
+        hostname: "127.0.0.1",
+        port: 0,
+        password,
+        database: { path: "opendiligence.db" },
+        models: { fetch: false },
+        instructions: { claude: false },
+        fs: { fff: false },
+      },
+      {
+        onListen: (address, shutdown) =>
+          ServiceRegistration.register({
+            address,
+            password,
+            id: randomUUID(),
+            shutdown,
+            file: path.join(profile, "opencode", "service.json"),
+            seal: (text) => Bun.secrets.set({ ...registration, value: Hash.sha256(text) }),
+          }),
+      },
+    )
+    return yield* server.shutdown
+  })
+  NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+}
+
+if (import.meta.main)
+  await main(process.argv.slice(2)).catch(() => {
+    console.error("OpenDiligence cannot start. Check the installation and unlock the system credential store.")
+    process.exitCode = 1
+  })

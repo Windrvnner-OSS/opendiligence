@@ -344,6 +344,15 @@ pub fn session_compact(input: &SessionCompactInput) -> Call<SessionCompactOutput
     call
 }
 
+/// `POST /api/session/:sessionID/workbook/restore` (`restoreWorkbook`)
+pub fn session_restore_workbook(input: &SessionRestoreWorkbookInput) -> Call<SessionRestoreWorkbookOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/session/{}/workbook/restore", call.param(&input.session_id));
+    call.object();
+    call.field("saveID", &input.save_id);
+    call
+}
+
 /// `POST /api/session/:sessionID/revert/stage` (`revert.stage`)
 pub fn session_revert_stage(input: &SessionRevertStageInput) -> Call<SessionRevertStageOutput> {
     let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409, 500]);
@@ -964,6 +973,9 @@ pub fn integration_connect_key(input: &IntegrationConnectKeyInput) -> Call<()> {
     if let Some(value) = &input.label {
         call.field("label", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -999,6 +1011,9 @@ pub fn integration_oauth_connect(input: &IntegrationOauthConnectInput) -> Call<I
     }
     if let Some(value) = &input.label {
         call.field("label", value);
+    }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
     }
     call
 }
@@ -1101,6 +1116,30 @@ pub fn experimental_integration_wellknown_add(input: &ExperimentalIntegrationWel
         call.query("location", value);
     }
     call.field("url", &input.url);
+    call
+}
+
+/// `POST /api/experimental/integration/:integrationID/model` (`model.add`)
+pub fn experimental_integration_model_add(input: &ExperimentalIntegrationModelAddInput) -> Call<()> {
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    call.path = format!("/api/experimental/integration/{}/model", call.param(&input.integration_id));
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("model", &input.model);
+    call
+}
+
+/// `POST /api/experimental/integration/:integrationID/model/remove` (`model.remove`)
+pub fn experimental_integration_model_remove(input: &ExperimentalIntegrationModelRemoveInput) -> Call<()> {
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    call.path = format!("/api/experimental/integration/{}/model/remove", call.param(&input.integration_id));
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("model", &input.model);
     call
 }
 
@@ -1268,7 +1307,7 @@ pub fn project_list(input: &ProjectListInput) -> Call<ProjectListOutput> {
 
 /// `PATCH /api/project/:projectID` (`update`)
 pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
-    let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404, 503]);
     call.path = format!("/api/project/{}", call.param(&input.project_id));
     call.object();
     if let Some(value) = &input.selection {
@@ -1286,6 +1325,16 @@ pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
     if let Some(value) = &input.commands {
         call.field("commands", value);
     }
+    call
+}
+
+/// `GET /api/experimental/project/:projectID/workbook/sheets` (`workbookSheets`)
+pub fn experimental_project_workbook_sheets(
+    input: &ExperimentalProjectWorkbookSheetsInput,
+) -> Call<ExperimentalProjectWorkbookSheetsOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404, 503]);
+    call.path = format!("/api/experimental/project/{}/workbook/sheets", call.param(&input.project_id));
+    call.query("file", &input.file);
     call
 }
 
@@ -2750,6 +2799,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "session.restoreWorkbook" => Some((|| {
+            Ok(session_restore_workbook(&SessionRestoreWorkbookInput {
+                session_id: field(input, "sessionID")?,
+                save_id: field(input, "saveID")?,
+            })
+            .cast())
+        })()),
         "session.revert.stage" => Some((|| {
             Ok(session_revert_stage(&SessionRevertStageInput {
                 session_id: field(input, "sessionID")?,
@@ -3082,6 +3138,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 key: field(input, "key")?,
                 answer: field(input, "answer")?,
                 label: field(input, "label")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),
@@ -3102,6 +3159,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 method_id: field(input, "methodID")?,
                 answer: field(input, "answer")?,
                 label: field(input, "label")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),
@@ -3159,6 +3217,22 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_integration_wellknown_add(&ExperimentalIntegrationWellknownAddInput {
                 location: field(input, "location")?,
                 url: field(input, "url")?,
+            })
+            .cast())
+        })()),
+        "experimental.integration.model.add" => Some((|| {
+            Ok(experimental_integration_model_add(&ExperimentalIntegrationModelAddInput {
+                integration_id: field(input, "integrationID")?,
+                location: field(input, "location")?,
+                model: field(input, "model")?,
+            })
+            .cast())
+        })()),
+        "experimental.integration.model.remove" => Some((|| {
+            Ok(experimental_integration_model_remove(&ExperimentalIntegrationModelRemoveInput {
+                integration_id: field(input, "integrationID")?,
+                location: field(input, "location")?,
+                model: field(input, "model")?,
             })
             .cast())
         })()),
@@ -3260,6 +3334,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 name: field(input, "name")?,
                 icon: field(input, "icon")?,
                 commands: field(input, "commands")?,
+            })
+            .cast())
+        })()),
+        "experimental.project.workbookSheets" => Some((|| {
+            Ok(experimental_project_workbook_sheets(&ExperimentalProjectWorkbookSheetsInput {
+                project_id: field(input, "projectID")?,
+                file: field(input, "file")?,
             })
             .cast())
         })()),

@@ -63,6 +63,7 @@ pub enum SettingsRequest {
     CheckProjectLocation {
         dir: String,
     },
+    LoadWorkbookSheets { id: String, file: String, attempt: u64 },
     PatchProject {
         id: String,
         field: ProjectField,
@@ -94,6 +95,17 @@ pub enum SettingsRequest {
         server: ServerKey,
         credential: String,
         label: String,
+    },
+    AddModel {
+        server: ServerKey,
+        provider: String,
+        model: String,
+        attempt: u64,
+    },
+    RemoveModel {
+        server: ServerKey,
+        provider: String,
+        model: String,
     },
     LoadServerShells {
         key: ServerKey,
@@ -211,10 +223,15 @@ pub enum SettingsReply {
         /// `Some(true)` only on server-reported `LocationNotFoundError`; `None` leaves prior state intact.
         missing: Option<bool>,
     },
+    WorkbookSheetsLoaded {
+        id: String,
+        attempt: u64,
+        result: Result<Vec<SheetCandidate>, String>,
+    },
     ProjectPatched {
         id: String,
         field: ProjectField,
-        updated: Option<Project>,
+        result: Result<Option<Project>, WireError>,
     },
     ProjectRenamed {
         result: Result<Option<Project>, WireError>,
@@ -228,6 +245,11 @@ pub enum SettingsReply {
         server: ServerKey,
         title: String,
         description: String,
+        result: Result<(), String>,
+    },
+    ModelAdded {
+        attempt: u64,
+        model: String,
         result: Result<(), String>,
     },
     ServerShellsLoaded {
@@ -303,6 +325,33 @@ fn load_plugins(srv: &Server, dir: Option<&str>) -> Result<Vec<PluginInfo>, ()> 
 
 fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
     srv.list_skills(dir).ok().map(|ep| ep.into_option().unwrap_or_default())
+}
+
+#[derive(Clone, Debug)]
+pub struct SheetCandidate {
+    pub name: String,
+    pub eligible: bool,
+}
+
+fn workbook_service_unavailable(error: &WireError) -> bool {
+    matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError")
+}
+
+const WORKBOOK_UNAVAILABLE: &str = "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.";
+
+fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
+    let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
+    let invalid = || "Could not read the workbook’s sheets. Check file access and try again.".to_owned();
+    let value = srv.get(&path).map_err(|error| {
+        if workbook_service_unavailable(&error) { return WORKBOOK_UNAVAILABLE.to_owned(); }
+        error.message().map_or_else(invalid, str::to_owned)
+    })?;
+    let rows = value.get("sheets").and_then(Value::as_array).ok_or_else(invalid)?;
+    rows.iter().map(|row| {
+        let name = row.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).ok_or_else(invalid)?;
+        let eligible = row.get("eligible").and_then(Value::as_bool).ok_or_else(invalid)?;
+        Ok(SheetCandidate { name: name.to_owned(), eligible })
+    }).collect()
 }
 
 fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>, WireError> {
@@ -388,8 +437,11 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             };
             SettingsReply::ProjectLocationChecked { entries: access::entries(srv, &dir), dir, missing }
         }
+        SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
+            SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
+        }
         SettingsRequest::PatchProject { id, field, body } => {
-            SettingsReply::ProjectPatched { field, updated: patch_project(srv, &id, body).ok().flatten(), id }
+            SettingsReply::ProjectPatched { field, result: patch_project(srv, &id, body), id }
         }
         SettingsRequest::RenameProject { id, name } => {
             SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
@@ -426,6 +478,13 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         }
         SettingsRequest::RenameAccount { server, credential, label } => {
             account_write(server, srv.credential_rename(&credential, &label), String::new(), String::new())
+        }
+        SettingsRequest::AddModel { provider, model, attempt, .. } => {
+            let result = srv.model_add(&provider, None, &model).map_err(|r| r.message);
+            SettingsReply::ModelAdded { attempt, model, result }
+        }
+        SettingsRequest::RemoveModel { server, provider, model } => {
+            account_write(server, srv.model_remove(&provider, None, &model), String::new(), String::new())
         }
         SettingsRequest::LoadServerShells { key } => {
             let list = srv.get_json_with("/api/config/shell", parse_shells_bytes).ok().flatten();
@@ -586,8 +645,11 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 host.settings_pages_mut().project.missing = missing;
             }
         }
-        SettingsReply::ProjectPatched { field, updated, id } => {
-            if field == ProjectField::Access {
+        SettingsReply::WorkbookSheetsLoaded { id, attempt, result } => {
+            crate::pages::project::sheets_loaded(host, &id, attempt, result, tx);
+        }
+        SettingsReply::ProjectPatched { field, result, id } => {
+            if matches!(field, ProjectField::Access | ProjectField::Workbook) {
                 let st = &host.settings_pages().project;
                 if st.server.as_ref() != Some(&host.active_server_key()) || host.project_at(&st.dir).is_none_or(|p| p.id != id) { return; }
                 let state = &mut host.settings_pages_mut().project.access;
@@ -596,9 +658,17 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 }
             }
             tx.instant();
-            match updated {
-                Some(project) => host.apply_project(project),
-                None => {
+            match result {
+                Ok(Some(project)) => host.apply_project(project),
+                Err(error) if field == ProjectField::Workbook => {
+                    let message = if workbook_service_unavailable(&error) {
+                        WORKBOOK_UNAVAILABLE
+                    } else {
+                        error.message().unwrap_or("Check the workbook and choose the sheet again.")
+                    };
+                    host.toast_say("Could not save the Q&A log selection".into(), message.into());
+                }
+                Ok(None) | Err(_) => {
                     host.settings_pages_mut().project.failed.push(field);
                     host.toast_say(t!("common.requestFailed").into(), t!("rune.settings.project.saveFailed").into());
                 }
@@ -624,6 +694,14 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             if ok {
                 crate::pages::go_usage::invalidate(host, &server);
             }
+            host.sync_catalogs(None);
+        }
+        SettingsReply::ModelAdded { attempt, model, result } => {
+            tx.instant();
+            if result.is_ok() {
+                host.toast_succeed("Model added".into(), model);
+            }
+            crate::pages::model_entry::step(&mut host.settings_pages_mut().model_entry, crate::pages::model_entry::Event::Settled { attempt, result });
             host.sync_catalogs(None);
         }
         SettingsReply::AccountWriteSettled { server, title, description, result } => {

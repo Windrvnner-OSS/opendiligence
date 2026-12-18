@@ -104,6 +104,7 @@ pub fn step(state: &mut QueueState, event: QueueEvent<'_>) -> bool {
 /// Desktop has none for `shell` (its key is still `bash`), so a command shows the tool's name.
 pub fn description(action: &str) -> Option<&'static str> {
     Some(match action {
+        "qa_write" => "Review the changes to your Q&A log. Approval applies only to this batch.",
         "read" => opencode_i18n::t!("settings.permissions.tool.read.description"),
         "edit" => opencode_i18n::t!("settings.permissions.tool.edit.description"),
         "glob" => opencode_i18n::t!("settings.permissions.tool.glob.description"),
@@ -618,7 +619,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             Variant::Ghost,
             "reject",
         ),
-        can_save.then(|| {
+        (can_save && action != "qa_write").then(|| {
             answer(
                 "perm-always",
                 opencode_i18n::t!("ui.permission.allowAlways"),

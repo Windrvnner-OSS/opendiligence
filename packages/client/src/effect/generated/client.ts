@@ -53,6 +53,8 @@ import type {
   SessionShellOutput,
   SessionCompactInput,
   SessionCompactOutput,
+  SessionRestoreWorkbookInput,
+  SessionRestoreWorkbookOutput,
   SessionRevertStageInput,
   SessionRevertStageOutput,
   SessionRevertClearInput,
@@ -166,6 +168,10 @@ import type {
   IntegrationCommandCancelOutput,
   ExperimentalIntegrationWellknownAddInput,
   ExperimentalIntegrationWellknownAddOutput,
+  ExperimentalIntegrationModelAddInput,
+  ExperimentalIntegrationModelAddOutput,
+  ExperimentalIntegrationModelRemoveInput,
+  ExperimentalIntegrationModelRemoveOutput,
   McpListInput,
   McpListOutput,
   McpResourceCatalogInput,
@@ -197,6 +203,8 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  ExperimentalProjectWorkbookSheetsInput,
+  ExperimentalProjectWorkbookSheetsOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -684,6 +692,14 @@ const EndpointSessionCompact = (raw: RawClient["server.session"]) => (input: Ses
     ),
   )
 
+const EndpointSessionRestoreWorkbook = (raw: RawClient["server.session"]) => (input: SessionRestoreWorkbookInput) =>
+  preserveEffect<SessionRestoreWorkbookOutput>()(
+    raw["session.restoreWorkbook"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { saveID: input["saveID"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointSessionRevertStage = (raw: RawClient["server.session"]) => (input: SessionRevertStageInput) =>
   preserveEffect<SessionRevertStageOutput>()(
     raw["session.revert.stage"]({
@@ -852,6 +868,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   synthetic: EndpointSessionSynthetic(raw),
   shell: EndpointSessionShell(raw),
   compact: EndpointSessionCompact(raw),
+  restoreWorkbook: EndpointSessionRestoreWorkbook(raw),
   revert: {
     stage: EndpointSessionRevertStage(raw),
     clear: EndpointSessionRevertClear(raw),
@@ -1217,7 +1234,12 @@ const EndpointIntegrationConnectKey = (raw: RawClient["server.integration"]) => 
     raw["integration.connect.key"]({
       params: { integrationID: input["integrationID"] },
       query: { location: input["location"] },
-      payload: { key: input["key"], answer: input["answer"], label: input["label"] },
+      payload: {
+        key: input["key"],
+        answer: input["answer"],
+        label: input["label"],
+        experimental: input["experimental"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 
@@ -1237,7 +1259,12 @@ const EndpointIntegrationOauthConnect =
       raw["integration.oauth.connect"]({
         params: { integrationID: input["integrationID"] },
         query: { location: input["location"] },
-        payload: { methodID: input["methodID"], answer: input["answer"], label: input["label"] },
+        payload: {
+          methodID: input["methodID"],
+          answer: input["answer"],
+          label: input["label"],
+          experimental: input["experimental"],
+        },
       }).pipe(Effect.mapError(mapClientError)),
     )
 
@@ -1320,8 +1347,29 @@ const EndpointExperimentalIntegrationWellknownAdd =
       ),
     )
 
+const EndpointExperimentalIntegrationModelAdd =
+  (raw: RawClient["server.integration"]) => (input: ExperimentalIntegrationModelAddInput) =>
+    preserveEffect<ExperimentalIntegrationModelAddOutput>()(
+      raw["integration.model.add"]({
+        params: { integrationID: input["integrationID"] },
+        query: { location: input["location"] },
+        payload: { model: input["model"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalIntegrationModelRemove =
+  (raw: RawClient["server.integration"]) => (input: ExperimentalIntegrationModelRemoveInput) =>
+    preserveEffect<ExperimentalIntegrationModelRemoveOutput>()(
+      raw["integration.model.remove"]({
+        params: { integrationID: input["integrationID"] },
+        query: { location: input["location"] },
+        payload: { model: input["model"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimentalIntegration = (raw: RawClient["server.integration"]) => ({
   wellknown: { add: EndpointExperimentalIntegrationWellknownAdd(raw) },
+  model: { add: EndpointExperimentalIntegrationModelAdd(raw), remove: EndpointExperimentalIntegrationModelRemove(raw) },
 })
 
 const EndpointMcpList = (raw: RawClient["server.mcp"]) => (input?: McpListInput) =>
@@ -1478,6 +1526,18 @@ const EndpointProjectUpdate = (raw: RawClient["server.project"]) => (input: Proj
 const adaptGroupProject = (raw: RawClient["server.project"]) => ({
   list: EndpointProjectList(raw),
   update: EndpointProjectUpdate(raw),
+})
+
+const EndpointExperimentalProjectWorkbookSheets =
+  (raw: RawClient["server.project"]) => (input: ExperimentalProjectWorkbookSheetsInput) =>
+    preserveEffect<ExperimentalProjectWorkbookSheetsOutput>()(
+      raw["project.workbookSheets"]({ params: { projectID: input["projectID"] }, query: { file: input["file"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const adaptGroupExperimentalProject = (raw: RawClient["server.project"]) => ({
+  workbookSheets: EndpointExperimentalProjectWorkbookSheets(raw),
 })
 
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
@@ -2562,6 +2622,7 @@ const adaptClient = (raw: RawClient) => {
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
+      project: adaptGroupExperimentalProject(raw["server.project"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),

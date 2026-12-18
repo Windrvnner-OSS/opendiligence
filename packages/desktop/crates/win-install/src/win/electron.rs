@@ -16,7 +16,7 @@ use windows::core::HRESULT;
 use windows_registry::CURRENT_USER;
 
 use super::link_name;
-use crate::{DEV_ID, Product, STABLE_ID};
+use crate::Product;
 
 const SHARED: &str = "@opencodedesktop";
 
@@ -28,20 +28,8 @@ pub(super) struct ChannelSpec {
     pub guid: &'static str,
 }
 
-pub(super) const CHANNELS: &[ChannelSpec] = &[
-    ChannelSpec {
-        app_id: STABLE_ID,
-        exe: "OpenCode.exe",
-        uninstaller: "Uninstall OpenCode.exe",
-        guid: "d074f30d-5f88-5885-b075-be1348cc7676",
-    },
-    ChannelSpec {
-        app_id: DEV_ID,
-        exe: "OpenCode Dev.exe",
-        uninstaller: "Uninstall OpenCode Dev.exe",
-        guid: "b82a3793-6cb8-5d2a-9ed8-4e6f2297ac4b",
-    },
-];
+// The fork never replaces or migrates an upstream Electron installation.
+pub(super) const CHANNELS: &[ChannelSpec] = &[];
 
 impl ChannelSpec {
     pub(super) fn for_id(id: &str) -> Option<Self> {

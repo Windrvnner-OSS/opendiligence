@@ -60,12 +60,16 @@ pub struct SheetFrame {
     pub links: Vec<HyperlinkRegion>,
 }
 
+pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<Workbook> {
+    Ok(Workbook::open_recalculated(bytes, CalculationOptions { now_serial })?)
+}
+
 impl Xlsx {
     /// Opens `bytes` and calculates its formulas as Desktop's engine does at open
     /// (`Session::open`), so formulas the file stored no result for show one; `now_serial` is the
     /// local time as a 1900-system serial, for `NOW()` and `TODAY()`.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let workbook = Workbook::open_recalculated(bytes, CalculationOptions { now_serial })?;
+        let workbook = open_workbook(bytes, now_serial)?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());

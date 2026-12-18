@@ -35,6 +35,7 @@ features/settings/src/pages/console_link.rs | Pointer | 1 | Console's name and "
 features/settings/src/pages/project.rs | Pointer | 1 | Retry after a failed save: packages/app/src/settings/workspaces/project.css:298
 features/settings/src/pages/providers.rs | Pointer | 2 | Console's provider toggle and items: packages/app/src/settings/settings.css:1138 and :1185
 features/office/src/sheet/mod.rs | Pointer | 1 | a link in a cell: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870
+features/office/src/pages.rs | Pointer | 1 | Word web links share the Office hyperlink gesture: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870, packages/desktop/src/renderer/styles.css:1-45
 crates/session-view/src/images/mod.rs | Pointer | 1 | a failed tool-result image retry tile: packages/session-ui/src/components/message-part.css:821 pointer
 crates/session-view/src/media/tools.rs | Pointer | 1 | a failed tool-result image retry tile (gallery_for_tool): packages/session-ui/src/components/message-part.css:821 pointer
 

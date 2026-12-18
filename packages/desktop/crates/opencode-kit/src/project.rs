@@ -158,6 +158,9 @@ pub(crate) fn estimated_bytes() -> usize {
             let names = meta.selection.iter().flat_map(|s| s.files.iter().chain(&s.folders));
             meta.name.capacity().saturating_add(meta.start.capacity())
                 .saturating_add(names.map(String::capacity).sum::<usize>())
+                .saturating_add(meta.selection.as_ref().and_then(|s| s.qa.as_ref()).map_or(0, |target| {
+                    size_of::<SelectedSheet>() + target.file.capacity() + target.sheet.capacity()
+                }))
         }))
 }
 
@@ -348,6 +351,16 @@ pub fn parse_location(v: &Value) -> Option<LocationInfo> {
 pub struct ProjectSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
+    // Ordinary access changes must never resend a previously selected destination.
+    #[serde(skip_serializing)]
+    pub qa: Option<Box<SelectedSheet>>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct SelectedSheet {
+    pub file: String,
+    pub sheet: String,
+    pub create: bool,
 }
 
 /// Fields edited in Project Settings. A saved sidebar placeholder has no live selection yet.

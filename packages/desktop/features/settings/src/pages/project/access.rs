@@ -1,12 +1,25 @@
 //! Readable entries are loaded on the settings worker. Only the banker sees the full list.
 use opencode_kit::client::Server;
-use opencode_ui::palette::Pal;
-use rune::{El, Tx, col, row, text};
+use opencode_ui::palette::{Pal, kit};
+use opencode_ui::widgets::button;
+use rune::{El, TextEdit, Tx, col, row, text};
+use rune_kit::ButtonVariant;
 use serde_json::json;
 use std::sync::Arc;
 
 use super::{COPY, Field, Project, SettingsHost, TITLE, patch, project_meta};
 use crate::switch;
+use super::workbook;
+use crate::pages::{filter_field, ghost_button};
+
+const PAGE_SIZE: usize = 6;
+
+#[derive(Default)]
+pub(super) struct Filter {
+    query: TextEdit,
+    start: usize,
+    selected: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -19,6 +32,7 @@ pub enum Access {
     #[default]
     Loading,
     Ready(Vec<Entry>),
+    ConfirmRemoval { items: Vec<Entry>, index: usize },
     Saving(Vec<Entry>),
     Unavailable,
 }
@@ -37,34 +51,100 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
     Some(items)
 }
 
-pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
+pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
     let body = col().w_full().py(16.0).gap(8.0)
         .child(text("Agent file access").font(TITLE).color(p.text))
-        .child(text("Choose folders and files the agent can read. Folders include their contents. Start a new chat after changing access.").font(COPY).color(p.muted).wrap());
+        .child(text("Select what the agent can read. Folder access includes new files. Adding access keeps chats and reviews running. Removing access stops work in this project. You can still read past chats. Start a new chat to continue.").font(COPY).color(p.muted).wrap());
     let settings = &s.settings_pages().project;
     if project.directory != settings.dir { return body; }
     let state = &settings.access;
     let items = match state {
         Access::Loading => return body.child(text("Loading…").font(COPY).color(p.muted)),
         Access::Unavailable => return body.child(text("Could not load file access.").font(COPY).color(p.danger)),
-        Access::Ready(items) | Access::Saving(items) => items,
+        Access::Ready(items) | Access::ConfirmRemoval { items, .. } | Access::Saving(items) => items,
     };
     let Some(selection) = project_meta(&project.id).selection else {
         return body.child(text("Loading…").font(COPY).color(p.muted));
     };
-    body.children(items.iter().enumerate().map(|(i, item)| {
-        let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
+    let log = workbook::view(s, p, &selection);
+    let enabled = s.can_write() && matches!(state, Access::Ready(_));
+    let filter = &settings.access_filter;
+    let large = items.len() > PAGE_SIZE;
+    let query = if large { filter.query.text.trim().to_lowercase() } else { String::new() };
+    let selected = |item: &Entry| {
         let names = if item.folder { &selection.folders } else { &selection.files };
-        let control = switch(p, &format!("access-{i}"), names.contains(&item.name)).label(name.clone());
-        let control = if matches!(state, Access::Ready(_)) {
-            control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))
-        } else { control };
+        names.contains(&item.name)
+    };
+    // Keep the original index so a filtered row still toggles the correct grant.
+    let matches: Vec<_> = items.iter().enumerate().filter(|(_, item)| {
+        (!large || !filter.selected || selected(item)) && (query.is_empty() || item.name.to_lowercase().contains(&query))
+    }).collect();
+    let count = matches.len();
+    let start = if filter.start < count { filter.start } else { 0 };
+    let end = (start + PAGE_SIZE).min(count);
+    let mut body = body;
+    if large {
+        let search = filter_field::<H>(p, "access-search", "Find files and folders", &filter.query, |pages| {
+            pages.project.access_filter.start = 0;
+            &mut pages.project.access_filter.query
+        });
+        let mode = if filter.selected { "Show all" } else { "Selected only" };
+        let label = if count == 0 { "No matches".to_owned() } else { format!("{}–{end} of {count}", start + 1) };
+        body = body.child(search).child(
+            row().w_full().center_y().gap(6.0)
+                .child(text(label).font(COPY).color(p.muted).grow(1.0))
+                .child(ghost_button::<H>(p, "access-selected", mode, None, false, true, |s, tx| {
+                    let filter = &mut s.settings_pages_mut().project.access_filter;
+                    filter.selected = !filter.selected;
+                    filter.start = 0;
+                    tx.instant();
+                }))
+                .child(ghost_button::<H>(p, "access-back", "Previous", None, false, start > 0, move |s, tx| {
+                    s.settings_pages_mut().project.access_filter.start = start.saturating_sub(PAGE_SIZE);
+                    tx.instant();
+                }))
+                .child(ghost_button::<H>(p, "access-next", "Next", None, false, end < count, move |s, tx| {
+                    s.settings_pages_mut().project.access_filter.start = end;
+                    tx.instant();
+                })),
+        );
+    }
+    if let Access::ConfirmRemoval { items, index } = state {
+        if s.can_write() && let Some(item) = items.get(*index) {
+            let cancel = button("Cancel", ButtonVariant::Ghost)
+                .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, false, tx))
+                .build(&kit(p));
+            let confirm = button("Remove access", ButtonVariant::Danger)
+                .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
+                .build(&kit(p));
+            let message = format!("Removing access to {} stops work in this project. Past chats stay readable. Start a new chat to continue.", item.name);
+            body = body.child(text(message).font(COPY).color(p.muted).wrap())
+                .child(row().gap(8.0).child(cancel).child(confirm));
+        }
+    }
+    let access = body.children(matches[start..end].iter().map(|&(i, item)| {
+        let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
+        let control = switch(p, &format!("access-{i}"), selected(item)).label(format!("Allow reading {name}"));
+        let control = if enabled {
+            control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, false, tx))
+        } else { control.disabled(true) };
         row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
-            .child(text(name).font(COPY).color(p.text).grow(1.0).truncate()).child(control)
-    }))
+            .child(text(name).font(COPY).color(p.text).grow(1.0).truncate())
+            .child(control)
+    }));
+    col().w_full().child(log).child(access)
 }
 
-fn toggle(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
+fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {
+    let state = &mut s.settings_pages_mut().project.access;
+    let Access::ConfirmRemoval { items, index } = state else { return };
+    let index = *index;
+    *state = Access::Ready(std::mem::take(items));
+    if confirmed { toggle(s, index, true, tx); }
+}
+
+fn toggle(s: &mut dyn SettingsHost, index: usize, confirmed_removal: bool, tx: &mut Tx) {
+    if !s.can_write() { return; }
     let Some(id) = super::active_project_id(s) else { return };
     let Some(mut selection) = project_meta(&id).selection else { return };
     let state = &mut s.settings_pages_mut().project.access;
@@ -72,8 +152,18 @@ fn toggle(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
     let Some(item) = items.get(index) else { return };
     let selected = Arc::make_mut(&mut selection);
     let names = if item.folder { &mut selected.folders } else { &mut selected.files };
-    if names.contains(&item.name) { names.retain(|name| name != &item.name); }
-    else { names.push(item.name.clone()); }
+    if names.contains(&item.name) {
+        if !confirmed_removal {
+            *state = Access::ConfirmRemoval { items: std::mem::take(items), index };
+            return;
+        }
+        names.retain(|name| name != &item.name);
+    } else if confirmed_removal {
+        // The grant may already have disappeared while confirmation was open.
+        return;
+    } else {
+        names.push(item.name.clone());
+    }
     let body = json!({ "selection": selected });
     *state = Access::Saving(std::mem::take(items));
     patch(s, &id, Field::Access, body, tx);

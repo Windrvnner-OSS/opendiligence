@@ -59,6 +59,15 @@ pub mod registry {
 }
 
 impl opencode_feature_office::OfficeHost for App {
+    fn open_office_link(&mut self, url: &str, tx: &mut rune::Tx) {
+        use crate::surfaces::browser::links::{LinkOpen, LinkSource};
+        if !self.live() || browser_policy::is_http_with_credentials(url) {
+            return;
+        }
+        let sid = self.active_session_id().map(str::to_owned);
+        self.route_web_or_app_link(sid.as_deref(), url, LinkSource::FileViewer, LinkOpen::Click, tx);
+    }
+
     fn check_for_updates(&mut self) {
         if crate::updater::shared_enabled() {
             crate::updater::check_with_dialog(self);
@@ -88,6 +97,10 @@ pub fn check_if_asked() {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--office-check") {
         return;
+    }
+    if let Err(error) = crate::servers::sidecar::resolve() {
+        eprintln!("{error}");
+        std::process::exit(1);
     }
     if let Some(dirs) = crate::dirs::engine() {
         engine::set_home(dirs);
@@ -167,13 +180,7 @@ impl Feature<App> for OfficeFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
-        // Precaution: both `updater.poll` and `office.poll` can push toasts via `App::toast`.
-        let office_poll = builder
-            .schedule(crate::tick::stage::INGEST_LOCAL, "office.poll", |s, _, tx| poll(s, tx));
-        #[cfg(not(target_arch = "wasm32"))]
-        office_poll.after("updater.poll");
-        #[cfg(target_arch = "wasm32")]
-        let _ = office_poll;
+        builder.schedule(crate::tick::stage::INGEST_LOCAL, "office.poll", |s, _, tx| poll(s, tx));
         builder.add_rest("office.rest", |_, _| {
             let _ = on_rest();
         });

@@ -283,7 +283,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         t.family = family;
         t
     };
-    let rows = vec![
+    let mut rows = vec![
         preferences::render_row(s, p, &COLOR_SCHEME),
         (
             "settings-theme",
@@ -392,6 +392,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             ),
         ),
     ];
+    if cfg!(not(target_arch = "wasm32")) {
+        rows.retain(|(id, _)| !matches!(*id, "settings-terminal-font" | "settings-code-font"));
+    }
     let card = list(p, "appearance-list", super::rows(s, p, 20.0, rows));
     page(p, "settings-appearance-page", header(p, t!("settings.general.section.appearance"), t!("settings.appearance.description")), card)
 }

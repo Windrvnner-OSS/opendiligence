@@ -35,6 +35,19 @@ fn main() {
             self_check(args.next());
             return;
         }
+        Some("--extract") => {
+            use std::io::Read;
+            let kind = args.next().and_then(|extension| office_preview::Kind::of(&extension));
+            let now = args.next().and_then(|value| value.parse().ok());
+            let mut bytes = Vec::new();
+            let mut input = io::stdin().lock().take(office_protocol::MAX_BIN_BYTES as u64 + 1);
+            if input.read_to_end(&mut bytes).is_err() || bytes.len() > office_protocol::MAX_BIN_BYTES
+                || kind.is_none_or(|kind| office_preview::extract::write(kind, &bytes, now, &mut io::stdout().lock()).is_err())
+            {
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("--stdio") | None => {}
         Some(other) => {
             eprintln!("opencode-office-engine: unknown argument {other}");

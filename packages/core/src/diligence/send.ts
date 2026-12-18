@@ -6,10 +6,31 @@ import { Integration } from "../integration.js"
 import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import { Installation } from "./installation.js"
+import { toolNames } from "./scope.js"
 
-const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ model: Schema.String })))
+// Keep only local function definitions in every wire format, including
+// definitions recovered from history. Hosted search and remote MCP run at
+// the provider, outside the local tool permission loop.
+const name = Schema.Literals(toolNames)
+const tool = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
+  Schema.Struct({ type: Schema.Literal("function"), name }),
+  Schema.Struct({ type: Schema.optionalKey(Schema.Never), name, input_schema: Schema.Unknown }),
+])
+const absent = Schema.optionalKey(Schema.Never)
+const decode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      model: Schema.String,
+      tools: Schema.optional(Schema.Array(tool)),
+      web_search_options: absent,
+      mcp_servers: absent,
+      computer_use: absent,
+    }),
+  ),
+)
 
-function destinations(connection: Installation.Connection, model: LanguageModel) {
+export function destinations(connection: { providerID: string; baseURL: string }, model: LanguageModel) {
   const base = connection.baseURL
   const url = model.api.baseURL
   const api = model.api.name
@@ -69,14 +90,16 @@ export function guarded(
         : await request.clone().text()
       const data = Option.getOrUndefined(decode(body))
       if (data?.model !== model.id) throw new Error("Choose a model available on the saved connection.")
+      login.throwIfAborted()
       const token = await Effect.runPromise(current, { signal: request.signal })
+      const authorized = token && (await Installation.verified())
+      login.throwIfAborted()
       const headers = request.headers
       const auth = headers.get("authorization")
       const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")
       if (
         !token ||
-        login.aborted ||
-        !Installation.active() ||
+        !authorized ||
         (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
         headers.has("openai-organization") ||
         headers.has("openai-project") ||
@@ -84,8 +107,13 @@ export function guarded(
       )
         throw new Error(Installation.restore)
       const signal = AbortSignal.any([login, request.signal])
-      const response = await send(request, { redirect: "error", signal })
-      if (signal.aborted || !Installation.active()) throw new Error(Installation.restore)
+      const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+        login.throwIfAborted()
+        throw error
+      })
+      const verified = !login.aborted && !request.signal.aborted && (await Installation.verified())
+      login.throwIfAborted()
+      if (request.signal.aborted || !verified) throw new Error(Installation.restore)
       if (response.status >= 300 && response.status < 400)
         throw new Error("The installed provider cannot redirect a request.")
       if (response.ok) return response
@@ -99,7 +127,10 @@ export function guarded(
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
       if (status === 401 || status === 403) {
         await response.body?.cancel().catch(() => undefined)
-        return Response.json({ error: { message: Installation.restore } }, { status, headers: headersOut })
+        return Response.json(
+          { error: { message: Installation.credentialRecovery(saved) } },
+          { status, headers: headersOut },
+        )
       }
       const message = await response.text().catch(() => "")
       return new Response(message.replaceAll(token, "[redacted]"), { status, headers: headersOut })
