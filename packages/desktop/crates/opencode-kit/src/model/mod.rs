@@ -218,6 +218,15 @@ impl ModelRef {
     }
 }
 
+/// Display names only. Selections and service requests retain the original agent IDs.
+pub fn agent_label(id: &str) -> String {
+    match id {
+        "build" => "Analyze".into(),
+        "explore" => "Research".into(),
+        _ => capitalize(id),
+    }
+}
+
 pub fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())

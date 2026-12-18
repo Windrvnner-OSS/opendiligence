@@ -19,7 +19,7 @@ mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
-mod staging;
+pub(crate) use cli::{prepare, resolve};
 #[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;
@@ -164,13 +164,7 @@ pub fn disable() {
             wake_all();
         }
     }
-    let (reuse, isolated) = server_flags();
-    // Never stop a reused development server (`background-service.ts:123`).
-    if reuse {
-        return;
-    }
-    let env = shell_env::cached_service_env(isolated);
-    let Some(file) = registration_file(false, Some(&env)) else { return };
+    let Some(file) = registration_file() else { return };
     let _ = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
         let _guard = STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !super::local_server_disabled() {
@@ -199,46 +193,25 @@ pub fn reconnect_with_tokens() -> Result<(Server, (u64, u64)), String> {
     request(true)
 }
 
-/// Resolves the OpenCode CLI command and service environment identically to [`ensure_service`]:
-/// bundled/staged `opencode-cli` first, then login-shell `PATH`, standard install locations, and
-/// official Desktop's CLI (mirroring official Desktop's `ctx.cli` in
-/// `packages/gui-plugins/src/pairing/main.ts:76-81`).
+/// Only expose the same pinned executable used for startup.
 pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) {
-    let (_, isolated) = server_flags();
-    let env = shell_env::service_env(isolated);
-    let command = cli::resolve(&env, isolated).ok().map(|c| c.command).filter(|c| !c.is_empty());
-    (command, env)
+    (cli::resolve().ok().and_then(|_| cli::cached()), shell_env::service_env())
 }
 
-/// Non-blocking CLI command resolution for `App:CliCommand()`: uses the cached resolved CLI or
-/// fast path lookup without spawning `--version` on the UI thread.
 pub fn cached_cli_command() -> Option<Vec<String>> {
-    let (_, isolated) = server_flags();
-    let env = shell_env::service_env(isolated);
-    cli::resolve_fast(&env, isolated).filter(|c| !c.is_empty())
+    cli::cached()
 }
 
-/// Non-blocking CLI version lookup for `Server.Version()` when the local sidecar's `/api/info`
-/// probe has not settled yet: uses the cached resolved CLI version or a cached read of the
-/// bundled `opencode-cli.version` without spawning `--version` on the UI thread.
 pub fn cached_cli_version() -> Option<String> {
-    let (reuse, isolated) = server_flags();
-    if reuse {
-        return None;
-    }
-    cli::resolve_version_fast(isolated)
+    cli::version().map(str::to_owned)
 }
 
-/// Full user environment merged with the cached Unix login-shell environment, or `None` on
-/// Windows or when the login shell probe is unavailable.
 pub fn login_env() -> Option<BTreeMap<String, String>> {
-    shell_env::login_env()
+    None
 }
 
-/// Bundled CLI version required before adopting `service.json` ahead of [`connection`].
 pub(crate) fn bundled_probe_version() -> Option<String> {
-    let (reuse, isolated) = server_flags();
-    if reuse || isolated { None } else { cli::bundled_probe_version() }
+    cached_cli_version()
 }
 
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
@@ -246,8 +219,8 @@ pub(crate) fn head_start_matches(candidate: &Server) -> bool {
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
-    let Some(required) = bundled_probe_version() else { return true };
-    registration_file(server_flags().0, None)
+    let Some(required) = bundled_probe_version() else { return false };
+    registration_file()
         .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
 }
 
@@ -285,10 +258,6 @@ pub fn observe_running_service(pid: Option<u32>, version: &str, expected_gen: u6
     if !managed() {
         return;
     }
-    let (reuse, isolated) = server_flags();
-    if reuse {
-        return;
-    }
     let Some(m) = MANAGER.get() else { return };
     let ready = {
         let inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -297,7 +266,7 @@ pub fn observe_running_service(pid: Option<u32>, version: &str, expected_gen: u6
     if !ready {
         return;
     }
-    let bundled = cli::resolve_version_fast(isolated);
+    let bundled = cached_cli_version();
     let adopted = version_notice::AdoptedService { pid, version: version.trim().to_owned() };
     if version_notice::observe(adopted, bundled, Some(expected_gen)).0 {
         wake_all();
@@ -410,13 +379,7 @@ pub fn shutdown_on_quit(stop_service: bool) {
     if !stop_service || !managed() {
         return;
     }
-    let (reuse, isolated) = server_flags();
-    // A reused development server belongs to whoever started it (`background-service.ts:123`).
-    if reuse {
-        return;
-    }
-    let env = shell_env::cached_service_env(isolated);
-    let Some(file) = registration_file(false, Some(&env)) else { return };
+    let Some(file) = registration_file() else { return };
     if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::QUIT_TIMING) {
         eprintln!("opencode-rune: failed to stop local background service on quit: {err}");
     }
@@ -652,13 +615,11 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
-    let (reuse, isolated) = server_flags();
-    let file = registration_file(reuse, None)?;
-    let required = bundled_probe_version();
-    let found = service::discover(&file, required.as_deref())?;
+    let file = registration_file()?;
+    let found = service::discover(&file, Some(cli::version()?))?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;
     let origin = service::normalize_origin(&found.endpoint.url)?;
-    let bundled_version = if reuse { None } else { cli::resolve_version_fast(isolated) };
+    let bundled_version = cached_cli_version();
     let adopted = found.version.map(|version| version_notice::AdoptedService {
         pid: Some(found.pid),
         version,
@@ -670,110 +631,30 @@ fn probe_initial() -> Option<ConnectedService> {
     })
 }
 
-fn server_flags() -> (bool, bool) {
-    let packaged = !cfg!(debug_assertions);
-    let flag = |k: &str| std::env::var_os(k).is_some_and(|v| v == "1");
-    let reuse = !packaged && !crate::dirs::installed() && flag("OPENCODE_DESKTOP_REUSE_SERVER");
-    let isolated = !packaged && !reuse && flag("OPENCODE_DESKTOP_ISOLATED_SERVER");
-    (reuse, isolated)
+fn registration_file() -> Option<PathBuf> {
+    Some(crate::dirs::installation_data()?.join("opencode/service.json"))
 }
 
-fn registration_file(reuse: bool, env: Option<&BTreeMap<String, String>>) -> Option<PathBuf> {
-    let var = |k: &str| shell_env::lookup_env(env, k);
-    if reuse {
-        if let Some(custom) = var("OPENCODE_DESKTOP_REUSE_SERVICE_FILE").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(custom));
-        }
-        return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
+fn ensure_service(_mode: ConnectMode, _policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
+    let file = registration_file().ok_or("Restore the OpenDiligence installation.")?;
+    let binary = cli::resolve()?;
+    let command = [binary.to_str().ok_or(cli::ERR_CLI_NOT_FOUND)?.to_owned(), "serve".into(), "--service".into()];
+    let bundled_version = cached_cli_version();
+    let version = bundled_version.as_deref().ok_or(cli::ERR_CLI_NOT_FOUND)?;
+    let discovered = service::ensure(
+        &service::EnsureOptions {
+            file: &file,
+            version: Some(version),
+            command: &command,
+            env: &shell_env::service_env(),
+            timing: service::DEFAULT_TIMING,
+            on_retry: &report_retry_notice,
+        },
+        disposed,
+    )?;
+    if discovered.version.as_deref() != Some(version) {
+        return Err(cli::ERR_CLI_NOT_FOUND.to_owned());
     }
-    // Only the installation's own namespace: without its marker there is no registration to
-    // probe, adopt or stop, never the standalone CLI's shared one.
-    let state = crate::dirs::installation_data()?;
-    let name = opencode_kit::local_service::registration_filename(var);
-    Some(state.join("opencode").join(name))
-}
-
-/// BackgroundService.ensure (packages/desktop/src/main/service/background-service.ts:52-156).
-fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBool) -> Result<ConnectedService, String> {
-    // The registration and Core's data live under the marker's ID: without it there is no
-    // service of this installation's own to start.
-    if crate::dirs::installation_id().is_none() {
-        return Err("Restore the OpenDiligence installation settings or reinstall.".into());
-    }
-    let (reuse, isolated) = server_flags();
-    let mut env = shell_env::service_env(isolated);
-    let resolved = cli::resolve(&env, isolated)?;
-    if !resolved.bundled {
-        return Err("Restore the local OpenDiligence service or reinstall.".into());
-    }
-    let file =
-        registration_file(reuse, Some(&env)).ok_or_else(|| "Could not resolve service registration path".to_owned())?;
-    if let Some(saved) = shell_env::saved_service_env(&file, &env)
-        && !saved.is_empty()
-    {
-        let keys: Vec<&str> = saved.keys().map(String::as_str).collect();
-        eprintln!(
-            "opencode-rune: applying saved background service env keys: {}",
-            keys.join(", ")
-        );
-        shell_env::apply_saved_service_env(&mut env, saved);
-    }
-
-    let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
-    let version = match policy {
-        VersionPolicy::Standard => {
-            bundled_version.as_deref().and_then(|v| cli::service_version(isolated, mode, v))
-        }
-        VersionPolicy::RequireBundled => {
-            if reuse {
-                None
-            } else {
-                let Some(v) = bundled_version.as_deref() else {
-                    return Err(version_notice::ERR_NO_BUNDLED.to_owned());
-                };
-                Some(v.to_owned())
-            }
-        }
-    };
-
-    let mut command = resolved.command.clone();
-    command.push("serve".into());
-    command.push("--service".into());
-    if isolated {
-        // 0x0c0c = 3084 (background-service.ts:67): fixed port prevents two isolated servers
-        // from booting against the same database.
-        command.push("--hostname".into());
-        command.push("0.0.0.0".into());
-        command.push("--port".into());
-        command.push(0x0c0c_u16.to_string());
-    }
-
-    let run = |req_version: Option<&str>| {
-        service::ensure(
-            &service::EnsureOptions {
-                file: &file,
-                version: req_version,
-                command: &command,
-                env: &env,
-                timing: service::DEFAULT_TIMING,
-                on_retry: &report_retry_notice,
-            },
-            disposed,
-        )
-    };
-
-    let discovered = match run(version.as_deref()) {
-        Ok(found) => found,
-        Err(err)
-            if resolved.bundled
-                && cli::should_retry_ensure(version.as_deref(), &err)
-                && resolved.version.is_some() =>
-        {
-            run(resolved.version.as_deref())?
-        }
-        Err(err) => return Err(err),
-    };
-
     let password = discovered
         .endpoint
         .password
@@ -782,9 +663,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
     let origin = service::normalize_origin(&discovered.endpoint.url)
         .ok_or_else(|| format!("Invalid background service URL: {}", discovered.endpoint.url))?;
 
-    let running_version = discovered.version.or_else(|| service::read_info(&file).and_then(|i| i.version));
-    cli::spawn_clean_stages(mode, &resolved, running_version.as_deref(), discovered.pid, discovered.adopted_existing);
-
+    let running_version = discovered.version;
     let adopted = running_version.map(|version| version_notice::AdoptedService {
         pid: Some(discovered.pid),
         version,

@@ -103,13 +103,7 @@ pub fn unwind_check_if_asked() {
 }
 
 /// Window title (`"OpenCode"` on stable, `"OpenCode Dev"` on dev/local, or `OPENCODE_RUNE_WINDOW_TITLE`).
-pub fn window_title() -> &'static str {
-    #[cfg(not(target_arch = "wasm32"))]
-    let fallback = win_install::default_name(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"));
-    #[cfg(target_arch = "wasm32")]
-    let fallback = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") { Some("stable") => "OpenCode", Some("beta") => "OpenCode (Rune) Beta", _ => "OpenCode Dev" };
-    option_env!("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or(fallback)
-}
+pub fn window_title() -> &'static str { "OpenDiligence" }
 
 /// The build's identity: its name, its app id (the Windows AppUserModelID, the uninstall
 /// entry's key and the single-instance pipe's name) and its own URL scheme, from the same
@@ -171,11 +165,7 @@ pub fn apply_app_icon() {
     {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());
         if !bundled {
-            let icon: &[u8] = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) {
-                include_bytes!("../../../../assets/icon-prod/icon.icns")
-            } else {
-                include_bytes!("../../../../assets/icon-dev/icon.icns")
-            };
+            let icon: &[u8] = include_bytes!("../../../../assets/opendiligence/icon.icns");
             rune::set_app_icon(icon).ok();
         }
     }
@@ -304,7 +294,13 @@ impl First {
                         })
                     }).collect::<Vec<_>>()
                 });
-                let projects = get(projects_path).map_err(|e| e.to_string())?;
+                let projects = match get(projects_path) {
+                    Ok(projects) => projects,
+                    // During setup only Connect is accessible. Never ask the service to open
+                    // a project or a previous session to populate the initial window.
+                    Err(error) if crate::dirs::installed() && error.status() == Some(403) => serde_json::json!([]),
+                    Err(error) => return Err(error.to_string()),
+                };
                 let (sessions, active) = (optional_index(join(s)?)?, optional_index(join(ac)?)?);
                 let tier1 = match t1 {
                     Some(handles) => {
@@ -587,7 +583,7 @@ pub(super) fn spawn_probe_waking(s: &App, beta_tabs: bool, fallback_fixture: boo
             if fallback {
                 Ready::default()
             } else {
-                let msg = start_err.unwrap_or_else(|| format!("No OpenCode server responded at {}", actual.base));
+                let msg = start_err.unwrap_or_else(|| format!("The local OpenDiligence service did not respond at {}", actual.base));
                 Ready { server: Some(actual), first: Some(Err(msg)), ..Default::default() }
             }
         } else {
@@ -658,7 +654,7 @@ impl App {
                 let encoded = crate::review::data::encode_fs_path(path);
                 files.get_bytes(&format!("/api/fs/read/{encoded}?location%5Bdirectory%5D={}", crate::switcher::encode(directory))).map_err(|e| e.kind.to_string())
             }),
-            std::sync::Arc::new(crate::web_fetch::get),
+            std::sync::Arc::new(|_| Err("Remote document images are disabled.".to_owned())),
         );
     }
 

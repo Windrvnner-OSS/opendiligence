@@ -163,7 +163,12 @@ pub(super) fn registration_matches(
 /// Reads and parses `service.json`.
 pub(super) fn read_info(file: &Path) -> Option<Info> {
     let text = std::fs::read_to_string(file).ok()?;
-    serde_json::from_str::<Info>(&text).ok()
+    let info = serde_json::from_str::<Info>(&text).ok()?;
+    let port = info.url.strip_prefix("http://127.0.0.1:")?.parse::<u16>().ok()?;
+    if port == 0 || info.password.as_ref()?.is_empty() || !super::cli::registered(&text) {
+        return None;
+    }
+    Some(info)
 }
 
 fn build_probe_agent(origin: &str, timeout: Duration) -> ureq::Agent {

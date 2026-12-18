@@ -15,8 +15,45 @@ fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
     ((hash >> 64) as u64, hash as u64)
 }
 
+// Only product-owned messages change. Provider names, model catalogs,
+// attribution and license text keep their original translations.
+fn product_locales(out: &Path) -> io::Result<PathBuf> {
+    println!("cargo:rerun-if-changed=locales");
+    let root = out.join("product-locales");
+    std::fs::create_dir_all(&root)?;
+    std::fs::copy("locales/locales.json", root.join("locales.json"))?;
+    for group in ["official", "rune", "fill", "intl"] {
+        let dir = root.join(group);
+        std::fs::create_dir_all(&dir)?;
+        for file in std::fs::read_dir(Path::new("locales").join(group))? {
+            let file = file?;
+            let input = std::fs::read_to_string(file.path())?;
+            let mut catalog = String::with_capacity(input.len());
+            for line in input.split_inclusive('\n') {
+                let key = line.split('"').nth(1).unwrap_or("");
+                if key == "settings.about.description" {
+                    catalog.push_str("  \"settings.about.description\": \"OpenDiligence\",\n");
+                } else if ["desktop.", "rune.crash.", "rune.browser.", "rune.files.", "rune.home.",
+                    "rune.renderer.", "rune.sidecar.", "rune.send", "settings.general.", "settings.secrets.",
+                    "plugin.browser.", "session.error.", "settings.about.notices.", "ui.secret."]
+                    .iter().any(|prefix| key.starts_with(prefix)) && key != "desktop.menu.documentation" {
+                    let (name, value) = line.split_once(':').unwrap_or((line, ""));
+                    catalog.push_str(name);
+                    catalog.push(':');
+                    catalog.push_str(&value.replace("OpenCode Desktop", "OpenDiligence").replace("OpenCode", "OpenDiligence"));
+                } else {
+                    catalog.push_str(line);
+                }
+            }
+            std::fs::write(dir.join(file.file_name()), catalog)?;
+        }
+    }
+    Ok(root)
+}
+
 fn main() -> io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    let locales = product_locales(&out)?;
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_I18N");
@@ -33,7 +70,7 @@ fn main() -> io::Result<()> {
         && ((bundle_assets && is_macos_or_windows)
             || (bundle_i18n && (is_macos_or_windows || is_linux)));
     if !bundled {
-        return rune_i18n::codegen::generate(Path::new("locales"), &out);
+        return rune_i18n::codegen::generate(&locales, &out);
     }
     // Packaged macOS (`apps/desktop/scripts/build-app.sh`) and Windows
     // (`apps/installer/scripts/package.ps1`) builds (`OPENCODE_RUNE_BUNDLE_ASSETS=1`), as well as
@@ -49,7 +86,7 @@ fn main() -> io::Result<()> {
     let generated = out.join("i18n");
     // Clear previous outputs first so dropped or renamed locales do not linger across rebuilds.
     std::fs::remove_dir_all(&generated).ok();
-    rune_i18n::codegen::generate_later(Path::new("locales"), &out)?;
+    rune_i18n::codegen::generate_later(&locales, &out)?;
 
     // In dev-only `OPENCODE_RUNE_BUNDLE_I18N=1` builds (never in `OPENCODE_RUNE_BUNDLE_ASSETS=1`
     // packaged builds), expose `OUT_DIR/i18n` so binaries built with a split Cargo `build.build-dir`

@@ -63,7 +63,7 @@ use self::session::SessionAttachment;
 pub use self::tunnel::grant_remote_navigation;
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
-use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
+use self::suppression::{maybe_start_capability_probe, sync_mcp_suppression};
 use crate::{App, Source};
 
 pub static BROWSER_RPC: Slot<BrowserRpcState> = Slot::new();
@@ -77,6 +77,7 @@ impl Feature<App> for BrowserRpcFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&BROWSER_RPC);
+        if crate::dirs::installed() { return; }
         builder.add_setup("browser_rpc.waker", |s, w| {
             s.kernel.slots.get_mut(&BROWSER_RPC).waker = Some(w);
         });
@@ -210,20 +211,8 @@ impl Default for BrowserRpcState {
     }
 }
 
-/// Whether legacy local `browser_*` MCP tools must be suppressed on `server_key` / `session_id`:
-/// per-session when `session_id` is known (only attached/reconnecting/`BrowserGrant::Held`
-/// sessions), falling back to fail-closed server suppression when `session_id` is `None`.
-pub fn is_mcp_browser_suppressed(app: &App, server_key: &ServerKey, session_id: Option<&str>) -> bool {
-    if !app.live() {
-        return false;
-    }
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    let _ = &*st.ui_tracked;
-    match session_id {
-        Some(sid) => session_suppressed(app, st, server_key, sid),
-        None => server_suppressed(st, server_key),
-    }
-}
+/// The browser is reserved for the person using the app, even with Auto Accept.
+pub fn is_mcp_browser_suppressed(_: &App, _: &ServerKey, _: Option<&str>) -> bool { true }
 
 /// Returns the owning `ServerKey` of any session tracked in `BROWSER_RPC` (including background
 /// remote-server sessions not currently active in the window).
@@ -280,6 +269,7 @@ fn collect_and_apply_session_effects(
 
 /// Called when `/api/event` opens or reconnects (`Incoming::Opened` / `Incoming::Reconnected`).
 pub fn on_sse_connected(app: &mut App, server_key: &ServerKey) {
+    if crate::dirs::installed() { return; }
     let srv = resolve_server(app, server_key);
     if let Some(s) = &srv {
         mark_base_connected(&s.base);
@@ -315,6 +305,7 @@ pub fn on_sse_connected(app: &mut App, server_key: &ServerKey) {
 /// capability verdict and immediately re-probes `Unavailable` / `Unsupported` / `Backoff`
 /// attachments (or the server itself when no session is open) on `server_key`.
 pub fn on_plugin_updated(app: &mut App, server_key: &ServerKey) {
+    if crate::dirs::installed() { return; }
     {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         st.probe_gen = st.probe_gen.saturating_add(1);
@@ -328,6 +319,7 @@ pub fn on_plugin_updated(app: &mut App, server_key: &ServerKey) {
 
 /// Routes an SSE `rpc.experimental.browser.control` frame to the owning attachment in O(1) via `EventRouter`.
 pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
+    if crate::dirs::installed() { return; }
     if !app.browser_rpc_enabled() {
         return;
     }
@@ -373,6 +365,7 @@ pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
 
 /// Called when `session.created`, `session.moved`, or `session.deleted` arrives over SSE.
 pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, session_id: &str) {
+    if crate::dirs::installed() { return; }
     if !app.browser_rpc_enabled() {
         return;
     }

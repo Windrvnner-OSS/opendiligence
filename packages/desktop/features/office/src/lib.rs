@@ -92,7 +92,7 @@ pub fn memory_bytes() -> (usize, usize) {
 /// Takes the sidecar's and CJK font fetch's news, and runs any grid UI effects; true when a view
 /// should draw again.
 pub fn poll(app: &mut dyn OfficeHost, tx: &mut rune::Tx) -> bool {
-    let changed = registry::poll() | cjk::poll();
+    let changed = registry::poll();
     let effects = registry::take_ui();
     let has_ui = !effects.is_empty();
     for effect in effects {

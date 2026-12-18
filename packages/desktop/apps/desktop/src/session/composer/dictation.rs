@@ -271,6 +271,7 @@ impl Feature<App> for DictationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&DICTATION);
+        if crate::dirs::installed() { return; }
         builder.add_visibility("dictation.visibility", |s, shown, tx| {
             if !shown { window_left(s, true, tx); }
         });

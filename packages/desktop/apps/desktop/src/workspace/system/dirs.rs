@@ -1,27 +1,4 @@
-//! Where this app keeps its files, resolved once from the environment through `rune::dirs`.
-//!
-//! | What | macOS | Windows |
-//! | --- | --- | --- |
-//! | The app's database (`opencode.sqlite`: settings, windows, tabs, drafts, prompt history) | `~/Library/Application Support/rune-opencode` | `%APPDATA%\rune-opencode` |
-//! | Caches (Office fonts, updates) | `~/Library/Caches/rune-opencode` | `%LOCALAPPDATA%\rune-opencode\Cache` |
-//! | Motion log, historical `perf/` logs | `~/Library/Logs/opencode-rune` (`opencode-rune.stable`, `.beta`, `.pr-<N>`, `.debug` on those channels) | `%LOCALAPPDATA%\rune-opencode\Logs` |
-//! | Update downloads and records | `~/Library/Caches/<team bundle id>/Updates` | `%LOCALAPPDATA%\rune-opencode\Cache\Updates` |
-//! | Browser engine: installed versions, browser profiles (shared with every app with a browser pane) | `~/Library/Application Support/co.anomaly.opencode` | `%LOCALAPPDATA%\co.anomaly.opencode` |
-//!
-//! Linux follows XDG. The folder names differ from OpenCode Desktop's (`ai.opencode.desktop*`),
-//! so the two apps never share files. `RUNE_DIRS_ROOT=<root>` moves every folder this app writes
-//! under `<root>` for an isolated run.
-//!
-//! A debug build keeps its own folders, `rune-opencode.debug` in place of `rune-opencode`, unless
-//! `RUNE_DIRS_ROOT` places them: a development or harness run never reads or writes the profile a
-//! release build keeps, as OpenCode Desktop's unpackaged runs keep `ai.opencode.desktop.dev`
-//! apart from the release's (`packages/desktop/src/main/constants.ts`, `APP_ID`). A pull
-//! request's build (`anomaly.opencode-rune.pr.<N>`) keeps `rune-opencode.pr-<N>`, as each of
-//! OpenCode Desktop's channels has its own `userData`: installing, running or uninstalling one
-//! never touches another's profile (a `RUNE_DIRS_ROOT` run, apart already, keeps `rune-opencode`
-//! under its root). Stable and beta builds keep `rune-opencode.stable` and `rune-opencode.beta`
-//! (apps of their own beside dev's, as OpenCode Desktop's Dev, Beta and production apps are);
-//! dev keeps `rune-opencode`. The browser engine's folder stays shared.
+//! All mutable native state is scoped to the verified installation.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -30,74 +7,37 @@ use rune::dirs::AppDirs;
 
 use crate::App;
 
-const APP_ID: &str = "rune-opencode";
-const DEBUG_APP_ID: &str = "rune-opencode.debug";
+const APP_ID: &str = "opendiligence";
+static INSTALLATION: OnceLock<(String, PathBuf)> = OnceLock::new();
 
-/// The app's folders, for code that removes them (`install`).
-pub(crate) fn app() -> Option<&'static AppDirs> {
-    static DIRS: OnceLock<Option<AppDirs>> = OnceLock::new();
-    DIRS.get_or_init(|| {
-        let dirs = AppDirs::new(APP_ID)?;
-        // A `RUNE_DIRS_ROOT` run is apart already, and the harness seeds `rune-opencode` there.
-        if dirs.is_rooted() {
-            return Some(dirs);
-        }
-        AppDirs::new(if cfg!(debug_assertions) { DEBUG_APP_ID } else { release_id() })
-    })
-    .as_ref()
-}
-
-/// A release build's folders' name: `rune-opencode`, or a pull request's build's own
-/// `rune-opencode.pr-<N>` (its bundle id, `anomaly.opencode-rune.pr.<N>`, is set at build time).
-fn release_id() -> &'static str {
-    static ID: OnceLock<String> = OnceLock::new();
-    ID.get_or_init(pr_id)
-}
-
-fn pr_id() -> String {
-    let pr = option_env!("OPENCODE_RUNE_BUNDLE_ID").and_then(|id| {
-        id.strip_prefix("ai.opencode.desktop.pr.")
-            .or_else(|| id.strip_prefix("anomaly.opencode-rune.pr."))
-    });
-    match pr {
-        Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => format!("{APP_ID}.pr-{n}"),
-        // Stable and beta are apps of their own beside dev's (`win_install::side_by_side`), each
-        // with its own `userData` as OpenCode Desktop's channels have; dev keeps `rune-opencode`.
-        _ => match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-            Some(c @ ("stable" | "beta")) => format!("{APP_ID}.{c}"),
-            _ => APP_ID.to_owned(),
-        },
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_installation(raw: &str) -> Result<(), String> {
+    let error = "Invalid OpenDiligence installation.";
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| error)?;
+    let id = value["id"].as_str().ok_or(error)?;
+    let path = PathBuf::from(value["profile"].as_str().ok_or(error)?);
+    if !path.is_absolute() || !path.ends_with(id) || id.len() != 36 {
+        return Err(error.to_owned());
     }
+    INSTALLATION.set((id.to_owned(), path)).map_err(|_| error.to_owned())
 }
 
-/// Whether `RUNE_DIRS_ROOT` put every folder this app writes under one scratch root.
-pub fn rooted() -> bool {
-    app().is_some_and(AppDirs::is_rooted)
+pub(crate) fn app() -> Option<&'static AppDirs> {
+    static DIRS: OnceLock<AppDirs> = OnceLock::new();
+    let root = installation_data()?;
+    Some(DIRS.get_or_init(|| AppDirs::rooted(root, APP_ID)))
 }
 
-/// Every native build is one OpenDiligence installation, also when its marker is lost or
-/// damaged: then it stays closed instead of using another client's server, registration or data.
+pub fn rooted() -> bool { app().is_some_and(AppDirs::is_rooted) }
+
 pub(crate) fn installed() -> bool { cfg!(not(target_arch = "wasm32")) }
 
-/// The installer chooses the storage namespace before the first frame. Never
-/// open the previous installation's outbox or drafts when this marker is lost.
 pub(crate) fn installation_id() -> Option<&'static str> {
-    static ID: OnceLock<Option<String>> = OnceLock::new();
-    ID.get_or_init(|| {
-        let path = PathBuf::from(std::env::var_os("OPENDILIGENCE_INSTALLATION")?);
-        if !path.is_absolute() { return None; }
-        let marker: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        let id = marker["id"].as_str()?;
-        (id.len() == 36 && id.bytes().enumerate().all(|(i, c)| match i {
-            8 | 13 | 18 | 23 => c == b'-',
-            _ => c.is_ascii_digit() || matches!(c, b'a'..=b'f'),
-        })).then(|| id.to_owned())
-    }).as_deref()
+    Some(INSTALLATION.get()?.0.as_str())
 }
 
-/// Share the installation namespace with the sidecar's registration.
 pub(crate) fn installation_data() -> Option<PathBuf> {
-    Some(data()?.join(installation_id()?))
+    Some(INSTALLATION.get()?.1.clone())
 }
 
 /// The app's database (`opencode.sqlite`) and the files it imported from, retired beside it.
@@ -116,17 +56,8 @@ pub fn cache() -> Option<PathBuf> {
     Some(app()?.cache().to_owned())
 }
 
-/// The log folder: the motion log (and any historical `perf/` logs), what Export logs packs.
-/// macOS keeps the folder it always had on dev (and under `RUNE_DIRS_ROOT`); each other channel's
-/// app id (`stable`, `beta`, `pr-<N>`, `debug`) names its own beside it, so two running channels
-/// never share one `motion.jsonl`.
 pub fn logs() -> Option<PathBuf> {
-    let app = app()?;
-    #[cfg(target_os = "macos")]
-    let logs = app.sibling(&format!("opencode-rune{}", app.id().strip_prefix(APP_ID).unwrap_or_default())).logs().to_owned();
-    #[cfg(not(target_os = "macos"))]
-    let logs = app.logs().to_owned();
-    Some(logs)
+    Some(app()?.logs().to_owned())
 }
 
 /// The motion log (`motion.jsonl`).
@@ -153,32 +84,12 @@ pub fn updates() -> Option<PathBuf> {
     Some(cache)
 }
 
-/// OpenCode Desktop's Electron `userData` folders in deterministic channel priority order
-/// (`packages/desktop/src/main/identity.ts:12-31`):
-/// - `stable` release: strictly production (`ai.opencode.desktop`) — never cross-imports beta/dev.
-/// - `beta` release: strictly Beta (`ai.opencode.desktop.beta`).
-/// - `dev` / PR / debug / `RUNE_DIRS_ROOT`: Dev first (`ai.opencode.desktop.dev`), falling back
-///   to production (`ai.opencode.desktop`) only when Dev is confirmed absent (also matches
-///   `perf/launch.bench.ts`, which places its fixture under `config/ai.opencode.desktop`).
-pub fn official() -> Vec<PathBuf> {
-    let Some(app) = app() else { return Vec::new() };
-    let names: &[&str] = if app.is_rooted() || cfg!(debug_assertions) {
-        &["ai.opencode.desktop.dev", "ai.opencode.desktop"]
-    } else {
-        match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-            Some("stable") => &["ai.opencode.desktop"],
-            Some("beta") => &["ai.opencode.desktop.beta"],
-            _ => &["ai.opencode.desktop.dev", "ai.opencode.desktop"],
-        }
-    };
-    names.iter().map(|n| app.sibling(n).config().to_owned()).collect()
-}
+/// Never import an upstream profile.
+pub fn official() -> Vec<PathBuf> { Vec::new() }
 
-/// The browser and office engines' folders (installed versions, profiles, sockets), shared
-/// with every Rune app: beside this app's, so `RUNE_DIRS_ROOT` moves them too.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn engine() -> Option<AppDirs> {
-    Some(app()?.sibling("co.anomaly.opencode"))
+    Some(app()?.sibling("opendiligence-engines"))
 }
 
 /// The folder the Hex dictation app writes its endpoint file to.

@@ -172,21 +172,13 @@ pub struct Installed {
 }
 
 /// Finds the office engine to start: debug `OPENCODE_OFFICE_ENGINE_BIN` override first, then
-/// the newest complete trusted version in `<state>/office-engine/` matching `OFFICE_ENGINE_REVISION`.
+/// only the complete, matching Office bundle inside this application.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn installed() -> Option<Installed> {
-    if let Some(bin) = dev_override("OPENCODE_OFFICE_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
-        return Some(Installed { version: None, bin });
-    }
-    let root = try_engines_root()?;
-    installed_versions(&root)
-        .into_iter()
-        .filter(|v| {
-            let dir = root.join(v.to_string());
-            v.accepted() && is_complete(&dir) && super::source::accepts_install(&dir)
-        })
-        .max()
-        .map(|version| Installed { version: Some(version), bin: bin_in(&root.join(version.to_string())) })
+    let dir = net_trust::sidecar::bundled_resources()?.join("office");
+    let version = Version::parse(&std::fs::read_to_string(dir.join("version")).ok()?)?;
+    // A bundled version needs no mutable download-cache lock or garbage collection.
+    (version.accepted() && is_complete(&dir)).then(|| Installed { version: None, bin: bin_in(&dir) })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

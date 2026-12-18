@@ -239,6 +239,7 @@ fn eval_host_gate(decision: Decision) -> HostGate {
 }
 
 fn host_gate() -> HostGate {
+    if cfg!(not(target_arch = "wasm32")) { return HostGate::EnvDisabled; }
     static GATE: OnceLock<HostGate> = OnceLock::new();
     if crate::registered_config().is_none() {
         return eval_host_gate(start_decision());

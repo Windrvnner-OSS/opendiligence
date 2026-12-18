@@ -210,6 +210,32 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Render an internet shortcut as a destination, never as a program or a live page.
+fn shortcut(path: &str, contents: &str) -> Option<String> {
+    let ext = path.rsplit_once('.')?.1;
+    let raw = contents.trim_start_matches('\u{feff}').trim();
+    let target = if ext.eq_ignore_ascii_case("url") {
+        let mut lines = raw.lines();
+        if !lines.next()?.trim().eq_ignore_ascii_case("[InternetShortcut]") { return None; }
+        let mut urls = lines.take_while(|line| !line.trim().starts_with('['))
+            .filter_map(|line| line.split_once('='))
+            .filter(|(key, _)| key.trim().eq_ignore_ascii_case("URL"));
+        let (_, url) = urls.next()?;
+        if urls.next().is_some() { return None; }
+        url.trim().to_owned()
+    } else if ext.eq_ignore_ascii_case("webloc") {
+        let value = raw.split_once("<key>URL</key>")?.1.trim_start().strip_prefix("<string>")?;
+        value.split_once("</string>")?.0.replace("&amp;", "&")
+    } else {
+        return None;
+    };
+    if !target.get(..8).is_some_and(|v| v.eq_ignore_ascii_case("https://"))
+        && !target.get(..7).is_some_and(|v| v.eq_ignore_ascii_case("http://")) { return None; }
+    if target.contains(['<', '>', '\\']) || target.chars().any(char::is_control)
+        || browser_policy::is_http_with_credentials(&target) { return None; }
+    browser_policy::normalize_url(&target, &[]).ok()
+}
+
 fn code_area_on<H: FilesHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
@@ -220,6 +246,14 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
     route: Route,
 ) -> El {
+    if let Some(url) = ws.docs.get(path).and_then(|doc| shortcut(path, doc.text())) {
+        let sid = session_id.to_owned();
+        return rune::col().padding(18.0).gap(8.0).child(
+            rune::text(url.clone()).wrap().color(p.text).role("button")
+                .help(opencode_i18n::t!("plugin.file.view.openInBrowser"))
+                .on_press(move |host: &mut H, tx: &mut Tx| host.route_web_link(Some(&sid), &url, true, tx)),
+        );
+    }
     code_area_inner(
         s,
         p,

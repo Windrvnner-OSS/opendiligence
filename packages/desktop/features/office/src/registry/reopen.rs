@@ -66,9 +66,6 @@ pub(super) fn apply_reopened(
     opened: Opened,
 ) -> bool {
     *wants_cjk = opened.wants_cjk;
-    if opened.wants_cjk {
-        crate::cjk::want();
-    }
     open.pages = opened.pages;
     open.sheets = opened.sheets;
     #[cfg(target_os = "macos")]

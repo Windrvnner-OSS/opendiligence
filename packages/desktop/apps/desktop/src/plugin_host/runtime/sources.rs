@@ -217,7 +217,15 @@ const EXCLUDED: &[&str] = &["pairing"];
 
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
+fn allowed(id: &str) -> bool {
+    matches!(id, "browser" | "file" | "microsoft-office" | "media" | "context" | "details" | "rune-ui")
+}
+
 pub fn builtins() -> Vec<Found> {
+    all_builtins().into_iter().filter(|f| allowed(&f.manifest.id)).collect()
+}
+
+fn all_builtins() -> Vec<Found> {
     let mut out = shipped();
     out.retain(|f| !EXCLUDED.contains(&f.manifest.id.as_str()));
     out
@@ -254,6 +262,7 @@ fn shipped() -> Vec<Found> {
 /// Looks up a single built-in plugin by manifest `id`, preferring the repository folder in debug
 /// builds and cloning only the matched cached embedded manifest otherwise.
 pub fn builtin_by_id(id: &str) -> Option<Found> {
+    if !allowed(id) { return None; }
     if EXCLUDED.contains(&id) {
         return None;
     }
@@ -279,6 +288,7 @@ pub fn builtin_by_id(id: &str) -> Option<Found> {
 /// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
 /// off the app's thread.
 pub fn folders() -> Vec<Found> {
+    if crate::dirs::installed() { return Vec::new(); }
     #[cfg(target_arch = "wasm32")]
     {
         Vec::new()
