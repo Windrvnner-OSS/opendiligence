@@ -147,6 +147,8 @@ export const confirm = Effect.fnUntraced(function* (
       return yield* Effect.fail(new Error(`North does not list ${model} for this login.`))
     return listed.success
   }
-  if (ManualModels.refused(listed.failure) || (model === undefined && !saved)) return yield* Effect.fail(listed.failure)
+  if (ManualModels.refused(listed.failure)) return yield* Effect.fail(listed.failure)
+  // Without its list, a login can still be used through a tested model ID.
+  if (model === undefined && !saved) return yield* Effect.fail(ManualModels.offer(listed.failure, "test"))
   if (model !== undefined) yield* probe(baseURL, key, model)
 })

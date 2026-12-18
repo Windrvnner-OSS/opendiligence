@@ -294,12 +294,13 @@ export const ChatGPTPlugin = define({
       if (
         !listed ||
         !usable(providerID, (model) => OpenAISubscriptionModels.allowed(listed, model) && !pro(model.body?.reasoning))
-      )
-        return yield* Effect.fail(
-          new Error(
-            "No usable chat models could be verified for this ChatGPT account. Check model access and try again.",
-          ),
+      ) {
+        const error = new Error(
+          "No usable chat models could be verified for this ChatGPT account. Check model access and try again.",
         )
+        // The account grants models the catalog lacks: one can be entered by ID.
+        return yield* Effect.fail(listed ? ManualModels.offer(error, "connect") : error)
+      }
     })
     yield* ctx.integration.transform((editor) => {
       editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))

@@ -310,10 +310,24 @@ export type ConnectionStatus = { status: "needs_auth"; message: string; url?: st
 export type IntegrationAttemptID = string
 
 export type IntegrationAttemptStatus =
-  | { status: "pending"; time: { created: number; expires: number } }
-  | { status: "complete"; time: { created: number; expires: number } }
-  | { status: "failed"; message: string; time: { created: number; expires: number } }
-  | { status: "expired"; time: { created: number; expires: number } }
+  | {
+      status: "pending"
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+    }
+  | {
+      status: "complete"
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+    }
+  | {
+      status: "failed"
+      message: string
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+      experimental?: { entry?: "connect" | "test" }
+    }
+  | {
+      status: "expired"
+      time: { created: number | "Infinity" | "-Infinity" | "NaN"; expires: number | "Infinity" | "-Infinity" | "NaN" }
+    }
 
 export type IntegrationCommandAttemptStatus =
   | {

@@ -2301,6 +2301,9 @@ declare module "opencode:plugin" {
       created: number | "Infinity" | "-Infinity" | "NaN"
       expires: number | "Infinity" | "-Infinity" | "NaN"
     }
+    experimental?: {
+      entry?: "connect" | "test"
+    }
   } | {
     status: "expired"
     time: {

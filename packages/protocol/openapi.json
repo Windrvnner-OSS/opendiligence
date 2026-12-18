@@ -25490,6 +25490,16 @@
                 },
                 "required": ["created", "expires"],
                 "additionalProperties": false
+              },
+              "experimental": {
+                "type": "object",
+                "properties": {
+                  "entry": {
+                    "type": "string",
+                    "enum": ["connect", "test"]
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "required": ["status", "message", "time"],

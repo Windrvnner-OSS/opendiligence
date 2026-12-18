@@ -331,6 +331,7 @@ type TerminalAttempt = {
   status: "complete" | "failed" | "expired"
   integrationID: ID
   message?: string
+  entry?: ManualModels.Entry
   removeAt: number
   time: AttemptTime
 }
@@ -534,7 +535,9 @@ const layer = Layer.effect(
         const name = state.get().integrations.get(integrationID)?.ref.name ?? integrationID
         return yield* Effect.fail(new Error(`${name} does not list ${model} for this key.`))
       }
-      if (ManualModels.refused(listed.failure) || (model === undefined && !kept)) return yield* Effect.fail(listed.failure)
+      if (ManualModels.refused(listed.failure)) return yield* Effect.fail(listed.failure)
+      // Without its list, a key can still be used through a tested model ID.
+      if (model === undefined && !kept) return yield* Effect.fail(ManualModels.offer(listed.failure, "test"))
     })
 
     // A sign-in is checked, and confirms an entered ID, only from its account's own grants.
@@ -643,6 +646,12 @@ const layer = Layer.effect(
     const close = (attemptScope: Scope.Closeable) =>
       Scope.close(attemptScope, Exit.void).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
 
+    // Whether an entered model ID can recover a failed sign-in.
+    const recovery = (cause: Cause.Cause<unknown>) => {
+      const error = Cause.squash(cause)
+      return ManualModels.entry(error instanceof AuthorizationError ? error.cause : error)
+    }
+
     const message = (cause: Cause.Cause<unknown>) => {
       const error = Cause.squash(cause)
       return error instanceof Error ? error.message : String(error)
@@ -664,6 +673,7 @@ const layer = Layer.effect(
               status: "failed",
               integrationID: match.integrationID,
               message: message(exit.cause),
+              entry: recovery(exit.cause),
               time: match.time,
               removeAt: now + terminalRetention,
             }
@@ -691,6 +701,7 @@ const layer = Layer.effect(
             status: "failed",
             integrationID: attempt.integrationID,
             message: message(persistence.cause),
+            entry: recovery(persistence.cause),
             time: attempt.time,
             removeAt: settledAt + terminalRetention,
           }
@@ -1150,7 +1161,12 @@ const layer = Layer.effect(
           const attempt = (yield* SynchronizedRef.get(attempts)).get(input.attemptID)
           if (!attempt || attempt.integrationID !== input.integrationID) return yield* new AttemptNotFoundError(input)
           if (attempt.status === "failed") {
-            return { status: attempt.status, message: attempt.message ?? "Authorization failed", time: attempt.time }
+            return {
+              status: attempt.status,
+              message: attempt.message ?? "Authorization failed",
+              time: attempt.time,
+              ...(attempt.entry ? { experimental: { entry: attempt.entry } } : {}),
+            }
           }
           return { status: attempt.status, time: attempt.time }
         }),

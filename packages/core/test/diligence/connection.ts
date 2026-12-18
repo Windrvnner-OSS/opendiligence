@@ -22,6 +22,7 @@ import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ManualModels } from "@opencode/core/diligence/manual-models"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -906,7 +907,11 @@ it.live("sidecar connection: " + scenario, () =>
           })
         // The account grants only a model the catalog lacks. Its grants alone decide an entered ID: no test.
         entitlement = ["gpt-unbundled"]
-        expect(yield* signIn()).toMatchObject({ status: "failed", message: expect.stringContaining("No usable chat") })
+        expect(yield* signIn()).toMatchObject({
+          status: "failed",
+          message: expect.stringContaining("No usable chat"),
+          experimental: { entry: "connect" },
+        })
         expect(yield* signIn("gpt-other")).toMatchObject({ status: "failed", message: expect.stringContaining("grant") })
         expect(Installation.current()?.state).toBe("setup")
         expect((yield* signIn(" gpt-unbundled ")).status).toBe("complete")
@@ -971,7 +976,10 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* enter("opencode", free)).message).toContain("Allow OpenCode free models")
       // A complete list without the ID, or a refused list, stands: no test message.
       keyList = "unbundled"
-      expect((yield* connect("openai").pipe(Effect.flip)).message).toContain("No usable chat models")
+      const unusable = yield* connect("openai").pipe(Effect.flip)
+      expect(unusable.message).toContain("No usable chat models")
+      // Connect offers an entered ID the list names, with no test.
+      expect(ManualModels.entry(unusable.cause)).toBe("connect")
       expect((yield* enter("openai", "gpt-other")).message).toContain("does not list gpt-other")
       keyList = "refused"
       expect((yield* enter("openai", "gpt-unbundled")).message).toContain("HTTP 403")
@@ -997,7 +1005,7 @@ it.live("sidecar connection: " + scenario, () =>
       const enter = (model?: string) => integrations.connection.key({ integrationID: anthropic, key: "fixture-key", model })
       const posts = () => sent.filter((r) => r.method === "POST")
       // While the list is out, only a labelled test decides, and a blank reply leaves setup open.
-      expect((yield* enter().pipe(Effect.result))._tag).toBe("Failure")
+      expect(ManualModels.entry((yield* enter().pipe(Effect.flip)).cause)).toBe("test")
       blankReply = true
       expect((yield* enter("claude-entered").pipe(Effect.flip)).message).toContain("did not return a complete reply")
       expect(Installation.current()?.state).toBe("setup")
@@ -1211,7 +1219,7 @@ it.live("sidecar connection: " + scenario, () =>
         integrations.connection.key({ integrationID: north, key: "fixture-key", answer: { baseURL: base }, model })
       const chats = () => sent.filter((r) => r.url === base + "/v1/chat")
       // An unavailable list alone never connects, and a blank test reply leaves setup open.
-      expect((yield* manual().pipe(Effect.result))._tag).toBe("Failure")
+      expect(ManualModels.entry((yield* manual().pipe(Effect.flip)).cause)).toBe("test")
       blankReply = true
       expect((yield* manual(" Team/Trial:V2 ").pipe(Effect.result))._tag).toBe("Failure")
       expect(Installation.current()?.state).toBe("setup")

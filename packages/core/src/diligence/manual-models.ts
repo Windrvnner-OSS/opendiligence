@@ -24,6 +24,18 @@ export function normalize(input: string) {
   if (id && id.length <= 256 && !/\p{Cc}/u.test(id)) return id
 }
 
+/** How an entered model ID can recover a failed sign-in: added as the list names it, or after a test. */
+export type Entry = "connect" | "test"
+
+/** Marks a sign-in failure an entered model ID can recover. */
+export const offer = (error: Error, entry: Entry) => Object.assign(error, { entry })
+
+/** The recovery a sign-in failure offers, if any. */
+export function entry(cause: unknown): Entry | undefined {
+  if (!(cause instanceof Error) || !("entry" in cause)) return
+  if (cause.entry === "connect" || cause.entry === "test") return cause.entry
+}
+
 /** The provider answered that this login may not make the request: a denial, not an outage. */
 export const refused = (error: Error): error is Error & { status: 401 | 403 } =>
   "status" in error && (error.status === 401 || error.status === 403)

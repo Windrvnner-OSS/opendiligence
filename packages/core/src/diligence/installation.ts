@@ -205,7 +205,8 @@ export function project(info: Integration.Info): Integration.Info {
   const installation = {
     id: marker?.id,
     state,
-    baseURL: saved?.baseURL,
+    // Before setup locks, the fixed destination a key or sign-in would be pinned to.
+    baseURL: saved?.baseURL ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
     ...(state === "unavailable" ? { message: restore } : {}),
   }

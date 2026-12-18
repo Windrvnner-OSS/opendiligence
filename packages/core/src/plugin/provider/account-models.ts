@@ -98,7 +98,9 @@ export const AccountModelsPlugin = define({
               provider === "opencode" && !free
                 ? "Check model access or select “Allow OpenCode free models”."
                 : "Check model access or choose another connection."
-            return yield* Effect.fail(new Error("No usable chat models are available. " + hint))
+            const error = new Error("No usable chat models are available. " + hint)
+            // The key lists models the catalog lacks. OpenCode needs the catalog's routing and pricing.
+            return yield* Effect.fail(provider === "opencode" ? error : ManualModels.offer(error, "connect"))
           }),
         ),
       )

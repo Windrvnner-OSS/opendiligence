@@ -12,6 +12,7 @@ import { response } from "../location"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Config } from "@opencode/core/config"
 import { ManagedPolicy } from "@opencode/core/managed-policy"
+import { ManualModels } from "@opencode/core/diligence/manual-models"
 
 const statements = Effect.fnUntraced(function* () {
   const config = yield* Config.Service
@@ -43,7 +44,12 @@ const authorize = <A, R>(effect: Effect.Effect<A, Integration.AuthorizationError
         new InvalidRequestError({
           message:
             error.cause instanceof Error && error.cause.message.trim() ? error.cause.message : "Authentication failed",
-          kind: "integration_authorization",
+          // Experimental: an entered model ID can recover the sign-in, as the list names it or after a test message.
+          kind: {
+            connect: "integration_model",
+            test: "integration_model_test",
+            none: "integration_authorization",
+          }[ManualModels.entry(error.cause) ?? "none"],
         }),
     ),
   )
