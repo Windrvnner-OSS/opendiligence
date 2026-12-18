@@ -258,7 +258,7 @@ fn open_doc(
             let pages = document
                 .pages()
                 .into_iter()
-                .map(|p| PageInfo { width: finite_dim(p.width), height: finite_dim(p.height), hidden: p.hidden, notes: p.notes })
+                .map(|p| PageInfo { width: finite_dim(p.width), height: finite_dim(p.height), ..p })
                 .collect();
             let opened = Opened { pages, sheets, wants_cjk: document.wants_cjk() };
             out.send((Response::Opened { doc_id, opened }, Vec::new())).ok()?;

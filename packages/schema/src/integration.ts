@@ -115,7 +115,18 @@ export class Attempt extends Schema.Class<Attempt>("Integration.Attempt")({
 export const AttemptStatus = Schema.Union([
   Schema.Struct({ status: Schema.Literal("pending"), time: AttemptTime }),
   Schema.Struct({ status: Schema.Literal("complete"), time: AttemptTime }),
-  Schema.Struct({ status: Schema.Literal("failed"), message: Schema.String, time: AttemptTime }),
+  Schema.Struct({
+    status: Schema.Literal("failed"),
+    message: Schema.String,
+    time: AttemptTime,
+    /** Experimental: may change without compatibility guarantees. */
+    experimental: optional(
+      Schema.Struct({
+        /** An entered model ID can recover the sign-in: `connect` as the account lists it, `test` after a test message. */
+        entry: optional(Schema.Literals(["connect", "test"])),
+      }),
+    ),
+  }),
   Schema.Struct({ status: Schema.Literal("expired"), time: AttemptTime }),
 ])
   .pipe(Schema.toTaggedUnion("status"))

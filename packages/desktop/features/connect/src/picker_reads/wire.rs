@@ -182,6 +182,11 @@ fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool
 pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) -> ConnectReply {
     let path = list.path(dir.as_deref());
     let (value, client_error) = match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+        // On cold start the first list can be empty and integration.updated can
+        // precede the event subscription. Retry only that initial local catalog.
+        Ok(Some(ref p)) if cfg!(not(target_arch = "wasm32")) && server.is_local() && dir.is_none()
+            && !matches!(read, PickerRead::Retry(3..))
+            && matches!(&p.catalog, PreparsedCatalog::Integrations(items) if items.is_empty()) => (None, false),
         Ok(Some(preparsed)) => (Some(stash_preparsed(list, preparsed)), false),
         Ok(None) => (None, false),
         Err(e) => (None, !is_retryable_catalog_error(&e)),

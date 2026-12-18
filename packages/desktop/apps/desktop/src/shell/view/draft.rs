@@ -187,7 +187,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .key("draft-content")
         .w_full()
         .max_w(880.0)
-        .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
+        .child(text("OpenDiligence").key("wordmark").w_full().align(Align::Center)
+            .font(TextStyle::new(26.0, 560.0).lh(36.0)).color(p.muted))
         .child(wrap)
         .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
     let above = match above_h {

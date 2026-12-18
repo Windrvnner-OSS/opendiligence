@@ -141,8 +141,7 @@ fn inputs() -> (String, String) {
 
 /// Whether this build has both a source and a trust rule to download an office engine.
 pub fn configured() -> bool {
-    let (source, trust) = inputs();
-    TARGET != "unsupported" && !source.trim().is_empty() && !trust.trim().is_empty()
+    false
 }
 
 /// The configured source URL (for diagnostics and `--office-check`).

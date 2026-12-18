@@ -139,7 +139,7 @@ impl ToolbarModelMeta {
                 };
                 narrow::text_w(effort.as_ref(), UI)
             });
-            let agent = self.show_agent.then(|| model::capitalize(&self.selected.agent));
+            let agent = self.show_agent.then(|| session_view::TimelineHost::agent_label(s, &self.selected.agent));
             let model_name = s.composer_ext.pickers.model_name(model);
             let provider = s.composer_ext.pickers.provider_label(model);
             let model_w = if self.presets {

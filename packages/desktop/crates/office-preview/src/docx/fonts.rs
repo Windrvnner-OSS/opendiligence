@@ -185,6 +185,10 @@ struct CssFont<'a> {
     small_caps: bool,
 }
 
+pub(super) fn font_size(font: &str) -> Option<f64> {
+    parse_css_font(font).ok().map(|spec| f64::from(spec.size))
+}
+
 fn parse_css_font(font: &str) -> Result<CssFont<'_>> {
     let mut size_match = None;
     let mut cursor = 0usize;

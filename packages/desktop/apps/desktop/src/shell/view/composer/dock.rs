@@ -299,7 +299,7 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
         Route::Session { id, .. } => (true, Some(id.as_str())),
         _ => (false, None),
     };
-    let busy = session_id.is_some_and(|id| s.busy(id));
+    let busy = s.composer_busy();
     let has_queued = session_id
         .is_some_and(|id| s.inbox_for(id).is_some_and(|i| i.queued().next().is_some()));
     // Native desktop never uses the touch composer dock (`packages/app/src/composer/editor/editor.tsx:121-124`).

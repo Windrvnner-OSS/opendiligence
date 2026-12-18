@@ -289,7 +289,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
         }
         match placement {
             Placement::Hidden => {}
-            Placement::Grouped if rule.layout != rules::Layout::Event || !failed => {
+            Placement::Grouped if !failed || rule.layout != rules::Layout::Event => {
                 self.push_grouped(|| format!("c-{}", group_id.unwrap_or(&id)), step, loc);
             }
             _ if rule.layout == rules::Layout::Event => {

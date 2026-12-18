@@ -797,6 +797,7 @@ fn key_login(
         key,
         answer,
         label: None,
+        experimental: None,
     };
     saving("Saving credential...", &format!("Connected to {}", integration.name), || {
         server.run(server.client().integration_connect_key(&input))
@@ -865,6 +866,7 @@ pub(super) fn oauth_login(
         method_id: method.id.clone(),
         answer,
         label,
+        experimental: None,
     };
     let mut progress = prompt::spinner();
     progress.start("Starting authorization...");

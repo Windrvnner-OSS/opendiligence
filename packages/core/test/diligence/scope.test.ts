@@ -7,12 +7,12 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Effect } from "effect"
+import { Effect, Scheduler } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Diligence } from "@opencode/core/diligence/scope"
-import { tmpdirScoped } from "../fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(
@@ -122,15 +122,43 @@ it.live("ordinary folders keep independent selections and revisions", () =>
     expect(list.find((p) => p.id === atlas.id)?.selection).toBeUndefined()
     const cleared = yield* projects.update({ projectID: beacon.id, selection: { files: [], folders: [] } })
     expect(cleared.selection?.revision).not.toBe(saved.selection?.revision)
+    const restored = yield* projects.update({ projectID: beacon.id, selection })
+    expect(restored.selection?.revision).toBe(cleared.selection?.revision)
+    // Whichever edit lands second drops the other folder, so the old binding must retire.
+    const changes = yield* Effect.all(
+      ["VDR", "Fees"].map((folder) =>
+        projects.update({ projectID: beacon.id, selection: { files: selection.files, folders: [folder] } }),
+      ),
+      { concurrency: "unbounded" },
+    ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 6))
+    expect(changes[0].selection?.revision).not.toBe(changes[1].selection?.revision)
   }),
 )
 
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
-test("Rune sidecar enforces project access during a session", async () => {
-  const child = Bun.spawn([process.execPath, "test", "--timeout", "25000", "./test/diligence/sidecar.ts"], {
-    env: { ...process.env, OPENCODE_CLIENT: "desktop" },
-    stderr: "pipe",
-  })
-  const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(0)
-}, 30000)
+test.each(["document_readers", "-document_readers"])(
+  "Rune sidecar enforces project access with %s",
+  async (flags) => {
+    await using dir = await tmpdir()
+    const file = path.join(dir.path, "installation.json")
+    await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "test",
+        "--preload",
+        "./test/diligence/preload.ts",
+        "--timeout",
+        "25000",
+        "./test/diligence/sidecar.ts",
+      ],
+      {
+        env: { ...process.env, OPENCODE_CLIENT: undefined, OPENCODE_FLAGS: flags, OPENDILIGENCE_INSTALLATION: file },
+        stderr: "pipe",
+      },
+    )
+    const output = await new Response(child.stderr).text()
+    expect(await child.exited, output).toBe(0)
+  },
+  30000,
+)

@@ -14,7 +14,7 @@ import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
 import { SessionTable } from "../session/sql.js"
 
-// Rune sets this on its sidecar before startup. Room config and permissions cannot change it.
+// The backend binds its installation before importing the service graph.
 export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
 export type Scope = typeof Project.SavedSelection.Type & { projectId: string; root: string }
@@ -55,7 +55,13 @@ export const update = Effect.fn("Scope.update")(function* (
       isDeepStrictEqual(input.files.toSorted(), saved.selection?.files.toSorted() ?? []))
   )
     return saved
-  const value = { folders: [...input.folders], files: [...input.files], revision: crypto.randomUUID() }
+  // Reads resolve the latest selection. Retire the binding only when a grant disappears,
+  // even if the same edit also adds access. The initial empty selection is bound to key.
+  const removed =
+    saved.selection?.folders.some((name) => !input.folders.includes(name)) ||
+    saved.selection?.files.some((name) => !input.files.includes(name))
+  const revision = removed ? crypto.randomUUID() : (saved.selection?.revision ?? key)
+  const value = { folders: [...input.folders], files: [...input.files], revision }
   yield* kv.set(key, value)
   return { ...project, selection: value }
 })
@@ -75,7 +81,7 @@ const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string,
   return { projectId, root, ...selected, revision }
 })
 
-// A conversation belongs to exactly one selection, including queued work and restored children.
+// A conversation, its queued work and restored children share one binding across additions.
 export const bind = Effect.fn("Scope.bind")(function* (
   db: DB,
   id: Session.ID,
@@ -164,13 +170,17 @@ export async function searchTargets(scope: Scope, input: string, pattern?: strin
   })
 }
 
+export const toolNames = ["read", "glob", "grep", "question", "subagent"] as const
+
 export function tools(scope: Scope, reviewer: boolean) {
   const selected = scope.files.length + scope.folders.length > 0
-  return new Set([
-    ...(selected ? ["read", "glob", "grep"] : []),
-    ...(reviewer ? [] : ["question"]),
-    ...(selected && !reviewer ? ["subagent"] : []),
-  ])
+  return new Set<string>(
+    toolNames.filter((name) => {
+      if (name === "question") return !reviewer
+      if (name === "subagent") return selected && !reviewer
+      return selected
+    }),
+  )
 }
 
 // Built-ins capture the sidecar database at plugin activation, like FileAccess and Permission.

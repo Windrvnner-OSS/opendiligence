@@ -299,7 +299,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         CommandEntry::<App>::from_key("config.reload", opencode_i18n::key!("command.config.reload"), order::RELOAD, reload)
             .describe(opencode_i18n::key!("command.config.reload.description"))
             .slash("reload")
-            .when(is_live),
+            .when(|s| !crate::dirs::installed() && is_live(s)),
     );
     b.add_command(
         CommandEntry::<App>::from_key(
@@ -412,7 +412,8 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             crate::open_in::open_external(tx, "https://opencode.ai/desktop-feedback");
         })
         .describe(opencode_i18n::key!("rune.command.feedback.description"))
-        .slash("feedback"),
+        .slash("feedback")
+        .when(|_| !crate::dirs::installed()),
     );
     // Desktop's `logs.export` (`shell/commands/desktop.tsx`), beside the app menu's Export Logs….
     #[cfg(not(target_arch = "wasm32"))]

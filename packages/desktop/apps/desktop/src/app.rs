@@ -727,6 +727,11 @@ impl App {
         self.pending.iter().any(is_perm) && { let root = self.root_of(id); self.pending.iter().any(|p| is_perm(p) && self.root_of(p.session()) == root) }
     }
 
+    /// Keep Stop available when the lead has ended its step but a reviewer is still working.
+    pub(crate) fn review_busy(&self, id: &str) -> bool {
+        if dirs::installed() { self.subtree_busy(id) } else { self.session_busy(id) }
+    }
+
     /// The composer's own session, as Desktop's session status (`sessionBusy` for `id`, plus
     /// unsettled-turn fallback while `/api/session/active` has not yet synced). Detached
     /// background helpers keep the activity chip busy, not this session's Send button.

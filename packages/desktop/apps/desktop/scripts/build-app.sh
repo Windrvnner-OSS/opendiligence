@@ -1,34 +1,21 @@
 #!/usr/bin/env bash
-# Builds OpenCode.app / OpenCode Dev.app into OUT, ad-hoc signed, for the desktop release and PR
-# workflows. opencode-rune-sign-macos.sh signs it with the Developer ID afterwards. Local dev
-# installs (ai.opencode.desktop.local) use apps/desktop/scripts/bundle.sh and are never touched here.
+# Assembles OpenDiligence.app using the matching service and bundled renderers.
+# Developer ID distribution requires separately approved signing.
 #
 #   apps/desktop/scripts/build-app.sh OUT
 #
 # Environment:
 #   OPENCODE_RUNE_VERSION        (stamped into apps/desktop/Cargo.toml first)
 #   OPENCODE_RUNE_BUILD_CHANNEL  (compiled in; `opencode-desktop --version` prints both)
-#   OPENCODE_RUNE_APP_NAME       (default: "OpenCode" on stable, "OpenCode Dev" on dev/other)
-#   OPENCODE_RUNE_EXECUTABLE     (default: "OpenCode" on stable, "OpenCode Dev" on dev, "opencode-desktop" on other)
-#   OPENCODE_RUNE_SQUIRREL_BRIDGE (1 bundles the minimal Squirrel.framework ShipIt relaunch shim for
-#                                 Electron -> Rune cutover; default: 1 on stable/dev, 0 on beta/other)
-#   OPENCODE_RUNE_LEGACY_MACOS_TRAMPOLINE (1 bundles a signed Mach-O exec trampoline at
-#                                 Contents/MacOS/opencode-desktop when CFBundleExecutable differs so
-#                                 live dev Rune builds such as 0.0.0-dev-1450 can stage and apply
-#                                 in-place updates; default: 1 on dev, 0 on stable/beta/other)
-#   OPENCODE_RUNE_BUNDLE_ID      (default: "ai.opencode.desktop" on stable, "ai.opencode.desktop.dev" on dev,
-#                                 "ai.opencode.desktop.local" on other)
-#   OPENCODE_RUNE_ICON           (default: "$ROOT/apps/desktop/assets/icon-prod/icon.icns" on stable, plus its
-#                                 Liquid Glass icon.icon compiled to Assets.car when actool is there;
-#                                 "$ROOT/apps/desktop/assets/icon-dev/icon.icns" on dev/other)
-#   OPENCODE_RUNE_URL_SCHEME     (default: "opencode" on stable/dev; "opencode-local" on other)
+#   OPENCODE_RUNE_CLI_BIN        (absolute path to the native service pinned at build time)
+#   OPENCODE_CLI_VERSION         (must match the native service)
+#   OPENDILIGENCE_ENGINES        (native browser, Office and font resources)
 #   OPENCODE_RUNE_TARGET         (optional Cargo target triple, e.g. x86_64-apple-darwin)
 #   OPENCODE_RUNE_PROFILE        (default: "release"; e.g. "release-thin" for faster dev CI; a pull request
 #                                 from a branch with "thin-build" in its name builds release-thin)
 #   OPENCODE_RUNE_SYMBOLS        (folder for opencode-desktop.dSYM.zip; default: $RUNNER_TEMP/macos, else OUT)
+#   OPENCODE_RUNE_STAGE_ONLY     (1 assembles the one-file app without explicit bundle signing)
 #   OPENCODE_RUNE_KEEP_SYMBOLS   (1 ships the exe with its symbol names and writes no dSYM)
-#   OPENCODE_RUNE_BUNDLE_CLI     (0 skips bundling Contents/Resources/opencode-cli + opencode-cli.version from npm;
-#                                 default 1, matching official Desktop)
 #   OPENCODE_RUNE_LAYERS         (1 ships part of the app's code as a library in Contents/Frameworks beside a
 #                                 smaller exe (apps/desktop/layers/layers.txt), so the first launch of a new
 #                                 build waits for the largest file and not for all the code; so does a pull
@@ -57,56 +44,14 @@ OUT=${1:?usage: build-app.sh OUT}
 : "${OPENCODE_RUNE_VERSION:?Set OPENCODE_RUNE_VERSION}"
 : "${OPENCODE_RUNE_BUILD_CHANNEL:?Set OPENCODE_RUNE_BUILD_CHANNEL}"
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
-# Match official OpenCode channel identities, executables, and icons (packages/desktop/src/main/identity.ts).
-# Squirrel.Mac renames the installed bundle to <CFBundleExecutable>.app on update, so packaged stable/dev
-# channels keep Electron's CFBundleExecutable ("OpenCode" / "OpenCode Dev") and ship a minimal
-# Squirrel.framework ShipIt relaunch shim for the one-time Electron -> Rune cutover.
-case "$OPENCODE_RUNE_BUILD_CHANNEL" in
-  stable)
-    PRODUCT_NAME=OpenCode
-    DEFAULT_EXE_NAME=OpenCode
-    DEFAULT_BUNDLE_ID=ai.opencode.desktop
-    DEFAULT_URL_SCHEME=opencode
-    ICON_DIR=$ROOT/apps/desktop/assets/icon-prod
-    DEFAULT_SQUIRREL_BRIDGE=1
-    DEFAULT_LEGACY_MACOS_TRAMPOLINE=0
-    ;;
-  dev)
-    PRODUCT_NAME="OpenCode Dev"
-    DEFAULT_EXE_NAME="OpenCode Dev"
-    DEFAULT_BUNDLE_ID=ai.opencode.desktop.dev
-    DEFAULT_URL_SCHEME=opencode
-    ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
-    DEFAULT_SQUIRREL_BRIDGE=1
-    DEFAULT_LEGACY_MACOS_TRAMPOLINE=1
-    ;;
-  beta)
-    PRODUCT_NAME="OpenCode (Rune) Beta"
-    DEFAULT_EXE_NAME=opencode-desktop
-    DEFAULT_BUNDLE_ID=anomaly.opencode-rune.beta
-    DEFAULT_URL_SCHEME=opencode-rune-beta
-    ICON_DIR=$ROOT/apps/desktop/assets
-    DEFAULT_SQUIRREL_BRIDGE=0
-    DEFAULT_LEGACY_MACOS_TRAMPOLINE=0
-    ;;
-  *)
-    PRODUCT_NAME="OpenCode Dev"
-    DEFAULT_EXE_NAME=opencode-desktop
-    DEFAULT_BUNDLE_ID=ai.opencode.desktop.local
-    DEFAULT_URL_SCHEME=opencode-local
-    ICON_DIR=$ROOT/apps/desktop/assets/icon-dev
-    DEFAULT_SQUIRREL_BRIDGE=0
-    DEFAULT_LEGACY_MACOS_TRAMPOLINE=0
-    ;;
-esac
-DEFAULT_ICON=$ICON_DIR/icon.icns
-APP_NAME=${OPENCODE_RUNE_APP_NAME:-$PRODUCT_NAME}
-EXE_NAME=${OPENCODE_RUNE_EXECUTABLE:-$DEFAULT_EXE_NAME}
-BUNDLE_ID=${OPENCODE_RUNE_BUNDLE_ID:-$DEFAULT_BUNDLE_ID}
-ICON_PATH=${OPENCODE_RUNE_ICON:-$DEFAULT_ICON}
-URL_SCHEME=${OPENCODE_RUNE_URL_SCHEME:-$DEFAULT_URL_SCHEME}
-SQUIRREL_BRIDGE=${OPENCODE_RUNE_SQUIRREL_BRIDGE:-$DEFAULT_SQUIRREL_BRIDGE}
-LEGACY_MACOS_TRAMPOLINE=${OPENCODE_RUNE_LEGACY_MACOS_TRAMPOLINE:-$DEFAULT_LEGACY_MACOS_TRAMPOLINE}
+PRODUCT_NAME=OpenDiligence
+APP_NAME=$PRODUCT_NAME
+EXE_NAME=$PRODUCT_NAME
+BUNDLE_ID=app.opendiligence.desktop
+ICON_DIR=$ROOT/apps/desktop/assets/opendiligence
+ICON_PATH=$ICON_DIR/icon.icns
+SQUIRREL_BRIDGE=0
+LEGACY_MACOS_TRAMPOLINE=0
 case "$EXE_NAME" in
   ""|*/*|*\"*|*\\*) echo "Invalid OPENCODE_RUNE_EXECUTABLE: '$EXE_NAME'" >&2; exit 1 ;;
 esac
@@ -130,6 +75,14 @@ esac
 # sidecar rather than in the app bundle.
 LAYERS=${OPENCODE_RUNE_LAYERS:-0}
 case "${GITHUB_HEAD_REF:-}" in *code-layers*) LAYERS=1 ;; esac
+if [ "${OPENCODE_RUNE_STAGE_ONLY:-0}" = 1 ]; then
+  if [ "$LAYERS" = 1 ] || [ "$SQUIRREL_BRIDGE" = 1 ] || [ "$LEGACY_MACOS_TRAMPOLINE" = 1 ]; then
+    echo "OPENCODE_RUNE_STAGE_ONLY requires a one-file app without compatibility shims" >&2
+    exit 1
+  fi
+  # Preserve the linker-signed bytes so arm64 executables remain runnable.
+  export OPENCODE_RUNE_KEEP_SYMBOLS=1
+fi
 if [ "$LAYERS" = 1 ]; then
   export OPENCODE_RUNE_LAYERS=1
 fi
@@ -689,11 +642,11 @@ if [ -n "$ICON_DIR" ] && [ -z "${OPENCODE_RUNE_ICON:-}" ] && [ -d "$ICON_DIR/ico
   fi
   rm -rf "$icon_build"
 fi
-if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
-  cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
-  bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
-    --target "$cli_target" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
-fi
+cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
+# Use the same native binary as the version check. The staged copy has
+# been stripped and may have changed load paths before the package is signed.
+bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
+    --target "$cli_target" --desktop "$BIN" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
 cp -R "$ROOT/apps/desktop/assets/fonts" "$ROOT/apps/desktop/assets/sounds" "$APP/Contents/Resources/"
 # Every language but English: the i18n crate's build wrote them beside the exe (crates/opencode-i18n/build.rs).
 rm -rf "$APP/Contents/Resources/i18n"
@@ -706,7 +659,6 @@ ESC_NAME=$(xml_escape "$APP_NAME")
 ESC_PRODUCT=$(xml_escape "$PRODUCT_NAME")
 ESC_EXE=$(xml_escape "$EXE_NAME")
 ESC_ID=$(xml_escape "$BUNDLE_ID")
-ESC_SCHEME=$(xml_escape "$URL_SCHEME")
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -722,23 +674,24 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>$ESC_ID</string><key>CFBundleURLSchemes</key><array><string>$ESC_SCHEME</string></array></dict></array>
-  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to devices on your local network for SSH servers you add, commands you run in its terminals, and sites you open in the browser pane.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>$ESC_PRODUCT connects to its local service and to sites you open in the browser pane.</string>
   <key>NSMicrophoneUsageDescription</key><string>$ESC_PRODUCT uses the microphone when you dictate prompts or join voice sessions.</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.business</string>
   <key>NSHumanReadableCopyright</key><string>Copyright © $(date +%Y) OpenCode</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-  <key>NSDesktopFolderUsageDescription</key><string>$ESC_PRODUCT uses files on your Desktop for projects you open and commands you run there.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>$ESC_PRODUCT uses files in your Documents folder for projects you open and commands you run there.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>$ESC_PRODUCT uses files in your Downloads folder for projects you open and commands you run there.</string>
-  <key>NSNetworkVolumesUsageDescription</key><string>$ESC_PRODUCT uses files on network volumes for projects you open and commands you run there.</string>
-  <key>NSRemovableVolumesUsageDescription</key><string>$ESC_PRODUCT uses files on removable volumes for projects you open and commands you run there.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>$ESC_PRODUCT uses files on your Desktop for projects you open.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>$ESC_PRODUCT uses files in your Documents folder for projects you open.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>$ESC_PRODUCT uses files in your Downloads folder for projects you open.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>$ESC_PRODUCT uses files on network volumes for projects you open.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>$ESC_PRODUCT uses files on removable volumes for projects you open.</string>
 </dict></plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
-codesign --force --sign - "$APP"
-codesign --verify --deep --strict "$APP"
+if [ "${OPENCODE_RUNE_STAGE_ONLY:-0}" != 1 ]; then
+  codesign --force --sign - "$APP"
+  codesign --verify --deep --strict "$APP"
+fi
 if [ "$LAYERS" = 1 ] && [ "$cross" = "0" ]; then
   # The packaged exe finds its libraries in the bundle (the check above ran it where cargo built it).
   if [ "$pgo_mode" = train ]; then

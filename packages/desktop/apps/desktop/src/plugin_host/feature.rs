@@ -224,8 +224,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     dialog_view_in(s, p, cx, opencode_plugin_spec::DialogLayer::Standard)
-                })
-                .above(crate::mcp::SIGN_IN_OVERLAY_ID),
+                }),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::inspector::OVERLAY_ID)

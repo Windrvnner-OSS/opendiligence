@@ -1,0 +1,86 @@
+import { expect, test } from "bun:test"
+import path from "node:path"
+import { realpath } from "node:fs/promises"
+import { Hash } from "@opencode/util/hash"
+import { configureEnvironment, officeEngine } from "../src/backend"
+import { isolatedEnv } from "./fixture/environment"
+import { tmpdir } from "./fixture/tmpdir"
+
+test("backend keeps the OS session and isolates application state from inherited settings", () => {
+  const home = path.resolve("fixture")
+  const profile = path.join(home, "profile")
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    OPENCODE_CLIENT: "cli",
+    OPENCODE_SERVER_URL: "http://127.0.0.1:4096",
+    OPENCODE_DB: "foreign",
+    OPENCODE_CONFIG_CONTENT: "{}",
+    OPENCODE_FLAGS: "all",
+    OPENDILIGENCE_OFFICE_ENGINE: "foreign",
+    OPENDILIGENCE_OFFICE_RESOLVER: "foreign",
+    OPENDILIGENCE_OFFICE_SHA256: "foreign",
+    OPENDILIGENCE_INSTALLATION: "foreign",
+    OPENAI_API_KEY: "unused",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "unused",
+    HTTPS_PROXY: "unused",
+    NODE_TLS_REJECT_UNAUTHORIZED: "0",
+    XDG_STATE_HOME: home,
+  }
+  configureEnvironment(env, profile)
+  expect(env).toEqual({
+    HOME: home,
+    OPENCODE_CLIENT: "desktop",
+    OPENCODE_FLAGS: "document_readers",
+    XDG_CONFIG_HOME: path.join(profile, "config"),
+    XDG_DATA_HOME: path.join(profile, "data"),
+    XDG_CACHE_HOME: path.join(profile, "cache"),
+    XDG_STATE_HOME: profile,
+  })
+})
+
+test("only the matching bundled Office engine is trusted before a preview", async () => {
+  await using dir = await tmpdir()
+  const service = path.join(dir.path, "service")
+  const engine = path.join(
+    dir.path,
+    "engines",
+    "office",
+    process.platform === "darwin" ? "OpenCode Office Engine.app/Contents/MacOS" : "OpenCode Office Engine",
+    process.platform === "win32" ? "opencode-office-engine.exe" : "opencode-office-engine",
+  )
+  await Bun.write(service, "service")
+  await Bun.write(engine, "engine")
+  expect(await officeEngine(service, "")).toBeUndefined()
+  expect(await officeEngine(service, Hash.sha256("engine"))).toBe(await realpath(engine))
+  await Bun.write(engine, "other")
+  expect(await officeEngine(service, Hash.sha256("engine"))).toBeUndefined()
+})
+
+test.each([
+  "",
+  "web",
+  "run",
+  "serve",
+  "serve --stdio",
+  "serve --service --port 4096",
+  "service start",
+  "acp",
+  "mcp",
+  "auth login",
+  "pair",
+])("backend refuses unsupported entry %j before installation", async (args) => {
+  await using dir = await tmpdir()
+  const child = Bun.spawn(
+    [process.execPath, path.join(import.meta.dir, "../src/backend.ts"), ...args.split(" ").filter(Boolean)],
+    {
+      cwd: dir.path,
+      env: isolatedEnv(dir.path),
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  expect(await child.exited).toBe(1)
+  expect(await new Response(child.stdout).text()).toBe("")
+  expect(await new Response(child.stderr).text()).toContain("Only the OpenDiligence local service is available.")
+  expect(await Bun.file(path.join(dir.path, ".opendiligence", "installation.json")).exists()).toBe(false)
+})

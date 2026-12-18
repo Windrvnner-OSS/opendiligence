@@ -5875,6 +5875,8 @@ pub struct ModelInfoExperimental {
     pub promotion: Option<ModelPromotion>,
     #[serde(rename = "defaultVariant", default, skip_serializing_if = "Option::is_none")]
     pub default_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -7261,6 +7263,12 @@ pub struct IntegrationGetOutput {
     pub data: IntegrationInfo,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct IntegrationConnectKeyInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// Input of `Client::integration_connect_key`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct IntegrationConnectKeyInput {
@@ -7269,6 +7277,7 @@ pub struct IntegrationConnectKeyInput {
     pub key: String,
     pub answer: Option<FormAnswer>,
     pub label: Option<String>,
+    pub experimental: Option<IntegrationConnectKeyInputExperimental>,
 }
 
 /// Input of `Client::integration_connect_external`.
@@ -7289,6 +7298,7 @@ pub struct IntegrationOauthConnectInput {
     pub method_id: IntegrationMethodID,
     pub answer: Option<FormAnswer>,
     pub label: Option<String>,
+    pub experimental: Option<IntegrationConnectKeyInputExperimental>,
 }
 
 string_type!(IntegrationAttemptID, "`Integration.AttemptID`");
@@ -7336,29 +7346,50 @@ pub struct IntegrationOauthStatusInput {
     pub location: Option<LocationQueryInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IntegrationAttemptStatusPendingTime {
+    pub created: SessionMessageShellExit,
+    pub expires: SessionMessageShellExit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationAttemptStatusPending {
     pub status: tag::Pending,
-    pub time: IntegrationAttemptTime,
+    pub time: IntegrationAttemptStatusPendingTime,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationAttemptStatusComplete {
     pub status: tag::Complete,
-    pub time: IntegrationAttemptTime,
+    pub time: IntegrationAttemptStatusPendingTime,
+}
+
+literal_enum! {
+IntegrationAttemptStatusFailedExperimentalEntry {
+    Connect => "connect",
+    Test => "test",
+}
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct IntegrationAttemptStatusFailedExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<IntegrationAttemptStatusFailedExperimentalEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationAttemptStatusFailed {
     pub status: tag::Failed,
     pub message: String,
-    pub time: IntegrationAttemptTime,
+    pub time: IntegrationAttemptStatusPendingTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<IntegrationAttemptStatusFailedExperimental>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationAttemptStatusExpired {
     pub status: tag::Expired,
-    pub time: IntegrationAttemptTime,
+    pub time: IntegrationAttemptStatusPendingTime,
 }
 
 /// `Integration.AttemptStatus`, tagged by `status`.
@@ -7404,7 +7435,7 @@ impl IntegrationAttemptStatus {
     }
 
     /// The `time` field, of the members that have it.
-    pub fn time(&self) -> Option<&IntegrationAttemptTime> {
+    pub fn time(&self) -> Option<&IntegrationAttemptStatusPendingTime> {
         match self {
             Self::Pending(value) => Some(&value.time),
             Self::Complete(value) => Some(&value.time),
@@ -7414,29 +7445,25 @@ impl IntegrationAttemptStatus {
         }
     }
 
-    /// The `time.created` field, also of an unknown member.
-    pub fn time_created(&self) -> f64 {
+    /// The `time.created` field, of the members that have it.
+    pub fn time_created(&self) -> Option<&SessionMessageShellExit> {
         match self {
-            Self::Pending(value) => value.time.created,
-            Self::Complete(value) => value.time.created,
-            Self::Failed(value) => value.time.created,
-            Self::Expired(value) => value.time.created,
-            Self::Unknown(value) => {
-                value.pointer("/time/created").and_then(serde_json::Value::as_f64).unwrap_or_default()
-            }
+            Self::Pending(value) => Some(&value.time.created),
+            Self::Complete(value) => Some(&value.time.created),
+            Self::Failed(value) => Some(&value.time.created),
+            Self::Expired(value) => Some(&value.time.created),
+            Self::Unknown(_) => None,
         }
     }
 
-    /// The `time.expires` field, also of an unknown member.
-    pub fn time_expires(&self) -> f64 {
+    /// The `time.expires` field, of the members that have it.
+    pub fn time_expires(&self) -> Option<&SessionMessageShellExit> {
         match self {
-            Self::Pending(value) => value.time.expires,
-            Self::Complete(value) => value.time.expires,
-            Self::Failed(value) => value.time.expires,
-            Self::Expired(value) => value.time.expires,
-            Self::Unknown(value) => {
-                value.pointer("/time/expires").and_then(serde_json::Value::as_f64).unwrap_or_default()
-            }
+            Self::Pending(value) => Some(&value.time.expires),
+            Self::Complete(value) => Some(&value.time.expires),
+            Self::Failed(value) => Some(&value.time.expires),
+            Self::Expired(value) => Some(&value.time.expires),
+            Self::Unknown(_) => None,
         }
     }
 }
@@ -7495,36 +7522,30 @@ pub struct IntegrationCommandStatusInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IntegrationCommandAttemptStatusPendingTime {
-    pub created: SessionMessageShellExit,
-    pub expires: SessionMessageShellExit,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationCommandAttemptStatusPending {
     pub status: tag::Pending,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    pub time: IntegrationCommandAttemptStatusPendingTime,
+    pub time: IntegrationAttemptStatusPendingTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationCommandAttemptStatusComplete {
     pub status: tag::Complete,
-    pub time: IntegrationCommandAttemptStatusPendingTime,
+    pub time: IntegrationAttemptStatusPendingTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationCommandAttemptStatusFailed {
     pub status: tag::Failed,
     pub message: String,
-    pub time: IntegrationCommandAttemptStatusPendingTime,
+    pub time: IntegrationAttemptStatusPendingTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntegrationCommandAttemptStatusExpired {
     pub status: tag::Expired,
-    pub time: IntegrationCommandAttemptStatusPendingTime,
+    pub time: IntegrationAttemptStatusPendingTime,
 }
 
 /// `Integration.CommandAttemptStatus`, tagged by `status`.
@@ -7570,7 +7591,7 @@ impl IntegrationCommandAttemptStatus {
     }
 
     /// The `time` field, of the members that have it.
-    pub fn time(&self) -> Option<&IntegrationCommandAttemptStatusPendingTime> {
+    pub fn time(&self) -> Option<&IntegrationAttemptStatusPendingTime> {
         match self {
             Self::Pending(value) => Some(&value.time),
             Self::Complete(value) => Some(&value.time),
@@ -7622,6 +7643,22 @@ pub struct IntegrationCommandCancelInput {
 pub struct ExperimentalIntegrationWellknownAddInput {
     pub location: Option<LocationQueryInput>,
     pub url: String,
+}
+
+/// Input of `Client::experimental_integration_model_add`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalIntegrationModelAddInput {
+    pub integration_id: IntegrationID,
+    pub location: Option<LocationQueryInput>,
+    pub model: String,
+}
+
+/// Input of `Client::experimental_integration_model_remove`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalIntegrationModelRemoveInput {
+    pub integration_id: IntegrationID,
+    pub location: Option<LocationQueryInput>,
+    pub model: String,
 }
 
 /// Input of `Client::mcp_list`.
@@ -14936,6 +14973,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub session_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_readers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

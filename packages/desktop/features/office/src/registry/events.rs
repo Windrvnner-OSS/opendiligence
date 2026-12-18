@@ -123,9 +123,6 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
     match (&mut doc.state, resp) {
         (State::Opening { waiters }, Response::Opened { opened, .. }) => {
             doc.wants_cjk = opened.wants_cjk;
-            if opened.wants_cjk {
-                crate::cjk::want();
-            }
             let record = OpenedDocument { id, kind: doc.kind, pages: opened.pages.len(), sheets: opened.sheets.clone() };
             for (done, size) in waiters.drain(..) {
                 done(OpenAnswer { size, document: Some(record.clone()), error: None });

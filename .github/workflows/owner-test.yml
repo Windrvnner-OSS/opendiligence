@@ -1,0 +1,166 @@
+name: OpenDiligence owner tests
+
+on:
+  push:
+    branches: [owner-test-f, owner-test-x]
+    paths:
+      - packages/**
+      - script/owner-test/**
+      - bun.lock
+      - .github/workflows/owner-test.yml
+
+permissions:
+  contents: read
+
+env:
+  OD_CANDIDATE: ${{ github.ref_name == 'owner-test-x' && 'X' || 'F' }}
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: macos-arm64 }
+          - { os: windows-2025, target: windows-x64 }
+          - { os: ubuntu-24.04, target: linux-x64 }
+    steps:
+      - name: Use repository line endings and support long paths
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: bash script/owner-test/linux.sh setup
+      - name: Install the pinned Rust toolchain
+        working-directory: packages/desktop
+        shell: bash
+        run: |
+          rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: owner-${{ matrix.target }}-${{ hashFiles('packages/desktop/rust-toolchain.toml', 'packages/**/Cargo.lock', 'bun.lock') }}
+      - name: Compile engines, backend and desktop, then package
+        shell: pwsh
+        env:
+          OD_OUTPUT: ${{ runner.temp }}/packages
+          OD_TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_THIN_LTO: 'false'
+          CARGO_PROFILE_RELEASE_THIN_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_THIN_CODEGEN_UNITS: '16'
+        run: |
+          if ($IsWindows) {
+            $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (!$vs) { throw 'Visual Studio x64 tools are required' }
+            & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          }
+          if ($IsLinux) { bash script/owner-test/linux.sh run python3 script/owner-test/build.py }
+          elseif ($IsMacOS) { python3 script/owner-test/build.py }
+          else { python script/owner-test/build.py }
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: OpenDiligence-${{ env.OD_CANDIDATE }}-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/packages/OpenDiligence-*.deb
+            ${{ runner.temp }}/packages/OpenDiligence-*.zip
+            ${{ runner.temp }}/packages/OpenDiligence-*-setup.exe
+            ${{ runner.temp }}/packages/result.json
+            ${{ runner.temp }}/packages/SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+  installed:
+    name: Verify installed ${{ matrix.target }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: macos-arm64 }
+          - { os: windows-2025, target: windows-x64 }
+          - { os: ubuntu-24.04, target: linux-x64 }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: OpenDiligence-${{ env.OD_CANDIDATE }}-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/packages
+      - uses: ./.github/actions/setup-bun
+      - name: Install and verify the exact downloaded package
+        env:
+          OD_OUTPUT: ${{ runner.temp }}/packages
+          OD_TARGET: ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          if ($IsLinux) {
+            bash script/owner-test/linux.sh setup
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            bash script/owner-test/linux.sh run python3 script/owner-test/verify.py
+          } elseif ($IsMacOS) { python3 script/owner-test/verify.py }
+          else { python script/owner-test/verify.py }
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/packages/verification.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
+
+  checks:
+    name: Check ${{ matrix.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [core, server, desktop, cli-rs]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run repository checks
+        working-directory: packages/${{ matrix.package }}
+        shell: bash
+        run: |
+          echo "Checking $GITHUB_SHA"
+          case "${{ matrix.package }}" in
+            core|server) bun run test ;;
+            desktop) rustup toolchain install && bash scripts/guardrails.sh ;;
+            cli-rs)
+              rustup toolchain install
+              bun run cargo fmt --check
+              bun run cargo clippy --locked --workspace --all-targets -- -D warnings
+              bun run cargo test --locked --workspace --no-fail-fast
+              bun run check:drift ;;
+          esac

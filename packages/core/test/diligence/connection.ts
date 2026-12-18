@@ -3,6 +3,12 @@ import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionTitle } from "@opencode/core/session/title"
 import { BlobStore } from "@opencode/core/blob-store"
+import { AgentInstructions } from "@opencode/core/instructions/agent"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionHistory } from "@opencode/core/session/history"
+import { InstructionState } from "@opencode/core/session/instruction-state"
+import { Skill } from "@opencode/core/skill"
 import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
@@ -10,21 +16,24 @@ import { expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { Effect, Schema } from "effect"
+import { Effect, Fiber, Layer, Schema } from "effect"
 import { Document, Info } from "@opencode/schema/config"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
+import { App } from "@opencode/core/app"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ManualModels } from "@opencode/core/diligence/manual-models"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -46,12 +55,57 @@ const stateful = ["north-sessions", "north-restored", "north-crash", "north-reco
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
+let loseReceipt = false
+// North's model list in the manual ID scenario, and whether its next test reply is blank.
+let northList: "empty" | "expired" | "outage" | "recovered" | "listed" | "refused" = "outage"
+let blankReply = false
+let echo = false
+let truncated = false
+// A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
+let keyList: "empty" | "expired" | "mixed" | "unbundled" | "outage" | "refused" | undefined = [
+  "anthropic-manual",
+  "anthropic-restart",
+].includes(scenario)
+  ? "outage"
+  : undefined
+const stream = (events: readonly { type: string; [key: string]: unknown }[]) =>
+  new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  })
+const anthropicReply = (text: string) =>
+  stream([
+    { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", content: [], usage: {} } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: truncated ? "max_tokens" : "end_turn" },
+      usage: { output_tokens: 1 },
+    },
+    { type: "message_stop" },
+  ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
 const free = "seaglass-alpha-free"
+// A supported OpenCode route with no published price, isolated from the production catalog.
+const unpriced = {
+  id: "unpriced",
+  name: "Unpriced",
+  type: "chat",
+  release_date: "2026-01-01",
+  modalities: { input: ["text"], output: ["text"] },
+  capabilities: { tools: { supported: true }, reasoning: { supported: false }, temperature: true },
+  api: {
+    responses: {
+      base_url: "https://opencode.ai/inference/openai/v1",
+      sdk: { opencodeai: "@opencode/ai/providers/openai/responses" },
+    },
+  },
+}
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -66,6 +120,7 @@ const it = testEffect(
       PluginSupervisor.node,
       Credential.node,
       Session.node,
+      SessionInbox.node,
       SessionRestart.node,
       SessionTitle.node,
       Project.node,
@@ -75,6 +130,24 @@ const it = testEffect(
       KV.node,
     ]),
     [
+      App.node.replace(App.configured({ channel: "latest" })),
+      ...(scenario === "unknown-price"
+        ? [
+            ModelsDev.node.replace(
+              Layer.effect(
+                ModelsDev.Service,
+                Effect.gen(function* () {
+                  const data = yield* ModelsDev.decodeSnapshot(
+                    JSON.stringify({
+                      opencode: { id: "opencode", name: "OpenCode", env: ["OPENCODE_API_KEY"], models: { unpriced } },
+                    }),
+                  ).pipe(Effect.orDie)
+                  return ModelsDev.Service.of({ get: () => Effect.succeed(data), refresh: () => Effect.void })
+                }),
+              ),
+            ),
+          ]
+        : []),
       Database.node.replace(Database.configured({ path: "shared.db" })),
       Global.node.replace(Global.layerWith({ data: path.dirname(file) })),
       Config.node.replace(
@@ -98,7 +171,7 @@ const it = testEffect(
               : [],
         ),
       ),
-      ...(stateful
+      ...(stateful || scenario === "anthropic-rotation"
         ? [
             Bus.node.replace(Bus.configured({ persist: true })),
             Location.node.replace(
@@ -114,9 +187,14 @@ const it = testEffect(
         LayerNodePlatform.fetchLayer(async (input, init) => {
           const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
           sent.push(req)
+          if (loseReceipt && (req.url === list || req.url === base + "/v2/models")) {
+            await Bun.write(file, "{}")
+            return new Response(null, { status: 403 })
+          }
           if (req.url === base + "/v1/chat" && stateful) return chat(req)
           if (req.method === "POST") await onReply?.()
-          if (req.headers.get("authorization") === "Bearer invalid") return new Response(null, { status: 401 })
+          if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
+            return new Response(null, { status: 401 })
           if (req.url === base + "/v1/signin") {
             const { email, password } = JSON.parse(await req.text())
             if (password !== " synthetic password ") return Response.json({ message: password }, { status: 401 })
@@ -130,8 +208,36 @@ const it = testEffect(
               updated_at: "2026-01-01T00:00:00Z",
               id: req.headers.get("authorization") === "Bearer other-token" ? "other" : "original",
             })
+          if (req.url === zen && keyList === "outage" && scenario === "opt-in")
+            return new Response(null, { status: 503 })
+          if (
+            keyList === "outage" &&
+            (req.url === url || req.url === "https://opencode.ai/inference/openai/v1/responses")
+          )
+            return stream([
+              { type: "response.output_item.added", item: { type: "message", id: "result" } },
+              { type: "response.output_text.delta", item_id: "result", delta: "OK" },
+              { type: "response.output_item.done", item: { type: "message", id: "result" } },
+              { type: "response.completed", response: { id: "reply" } },
+            ])
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
-          if (req.url === list && scenario === "chatgpt")
+          if (req.url === url && keyList === "empty")
+            return Response.json({ error: { message: "Bad key: fixture-key" } }, { status: 401 })
+          if (req.url === url && keyList === "refused") return new Response(null, { status: 403 })
+          if (req.url === list && keyList === "expired") return new Response(null, { status: 401 })
+          if (req.url === list && keyList === "empty") return Response.json({ data: [] })
+          if (req.url === list && keyList === "mixed")
+            return Response.json({
+              data: ["gpt-unbundled", "gpt-5.4", "gpt-6-luna", "text-embedding-3-small"].map((id) => ({ id })),
+            })
+          if (req.url === list && keyList === "unbundled") return Response.json({ data: [{ id: "gpt-unbundled" }] })
+          if ((req.url === list || req.url === "https://api.anthropic.com/v1/models") && keyList === "refused")
+            return new Response(null, { status: 403 })
+          if ((req.url === list || req.url === "https://api.anthropic.com/v1/models") && keyList === "outage")
+            return new Response(null, { status: 503 })
+          if (req.url.startsWith("https://api.anthropic.com/v1/messages") && scenario.startsWith("anthropic-"))
+            return anthropicReply(blankReply ? " " : req.headers.get("x-api-key") === "third" ? "New reply" : "OK")
+          if (req.url === list && scenario.startsWith("chatgpt"))
             return Response.json({
               models: entitlement?.map((slug) => ({ slug, visibility: "list", supported_in_api: true })),
             })
@@ -143,6 +249,33 @@ const it = testEffect(
             return Response.json({ data: [{ id: "claude-sonnet-4-6" }] })
           if (req.method === "POST" && req.url !== url && req.url !== base + "/v1/chat")
             return new Response(null, { status: 400 })
+          if (req.url === base + "/v2/models" && req.headers.get("authorization") === "Bearer policy-test")
+            return new Response(null, { status: 503 })
+          if (req.url === base + "/v2/models" && northList === "expired") return new Response(null, { status: 401 })
+          if (req.url === base + "/v2/models" && northList === "empty") return Response.json({ data: [] })
+          if (req.url === base + "/v2/models" && northList === "recovered")
+            return Response.json({
+              data: ["Team/Trial:V2", "synthetic-model-id"].map((name, i) => ({
+                id: "row-" + i,
+                name,
+                display_name: "Recovered " + i,
+                provider: { instance: "Local", name: "single_container" },
+              })),
+            })
+          if (req.url === base + "/v2/models" && scenario === "north-manual" && northList !== "listed")
+            return northList === "refused" ? new Response(null, { status: 403 }) : Response.json(null)
+          if (req.url === base + "/v1/chat" && echo)
+            return Response.json({
+              conversation_id: "hidden",
+              messages: [{ role: "user", content: "Reply OK" }],
+              finish_reason: "COMPLETE",
+            })
+          if (req.url === base + "/v1/chat" && blankReply)
+            return Response.json({
+              conversation_id: "hidden",
+              messages: [{ role: "assistant", content: " " }],
+              finish_reason: "COMPLETE",
+            })
           if (req.url === base + "/v2/models" && req.headers.get("authorization") === "Bearer empty")
             return Response.json({ data: [], next_token: null })
           if (req.url === base + "/v2/models")
@@ -168,7 +301,7 @@ const it = testEffect(
           if (req.url === base + "/v1/chat")
             return Response.json({
               conversation_id: "hidden",
-              messages: [{ content: "done" }],
+              messages: [{ role: "assistant", content: "done" }],
               finish_reason: "COMPLETE",
             })
           if (req.headers.has("echo-error"))
@@ -207,7 +340,8 @@ it.live("sidecar connection: " + scenario, () =>
       const atlas = yield* projects.resolve(location.directory)
       if (scenario === "north-sessions" || scenario === "north-crash") {
         yield* connect("cohere-north", "fixture-key", { baseURL: base })
-        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
+        if (scenario === "north-crash")
+          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
       }
       const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
       const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
@@ -336,6 +470,10 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* kv.get("north.session." + id)).toEqual(legacy)
       }
       if (scenario === "north-sessions") {
+        const empty = yield* sessions.create({ location, model, title: "Empty" })
+        yield* kv.set("empty", empty.id)
+        expect((yield* ask(empty.id, "Empty opening")).turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
         yield* kv.set("north.session." + lead.id, legacy)
@@ -346,6 +484,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(opening.turn.messages[0].role).toBe("system")
         expect(opening.turn.tools.map((t) => t.function.name)).toContain("read")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
 
         // Identical text is two inputs. Nothing deduplicates by content.
         const repeat = yield* sessions.create({ location, model, title: "Repeated" })
@@ -410,10 +549,14 @@ it.live("sidecar connection: " + scenario, () =>
           location,
           model,
           title: "Atlas B",
-          permissions: [{ action: "read", resource: "b.txt", effect: "deny" }],
+          permissions: [
+            { action: "read", resource: "b.txt", effect: "deny" },
+            { action: "skill", resource: "diligence", effect: "deny" },
+          ],
         })
         const denied = yield* ask(other.id, "Read pair")
         expect(denied.made).toHaveLength(2)
+        expect(JSON.stringify(denied.turn)).not.toContain("# Deal diligence")
         expect(denied.last).toEqual([
           user("Read pair"),
           pair[0],
@@ -423,20 +566,82 @@ it.live("sidecar connection: " + scenario, () =>
         expect(reads(other.id)).toEqual(once)
 
         // A reviewer gets only its own input. Its report reaches the parent as one synthetic input.
+        for (const [agent, name] of [
+          ["general", "General"],
+          ["explore", "Research"],
+        ] as const) {
+          const parent = yield* sessions.create({ location, model, title: "Reviewed" })
+          yield* sessions.skill({ sessionID: parent.id, skill: Skill.ID.make("diligence"), resume: false })
+          checkDiligence((yield* ask(parent.id, "Parent opening")).turn, "Analyze")
+          const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make(agent) })
+          const review = yield* ask(child.id, "Read pair")
+          expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
+          expect(review.last).toEqual([user("Read pair"), ...pair])
+          expect(reads(child.id)).toEqual(once)
+          yield* sessions.wait(parent.id)
+          expect(window(turns.at(-1)!)).toEqual([
+            user("Parent opening"),
+            assistant("Answer to Parent opening"),
+            user(expect.stringContaining(results)),
+          ])
+          expect(reads(parent.id)).toEqual({})
+          for (const request of review.made) checkDiligence(request, name)
+        }
+        checkDiligence(opening.turn, "Analyze")
+
+        // Existing chats may have a coding baseline and a later Plan notice. Neither
+        // should reach the deployment after the first diligence turn.
+        const legacyChat = yield* sessions.create({ location, model, title: "Earlier chat" })
+        const oldContext = yield* (yield* SessionContext.Service).select(legacyChat.id)
+        for (const instructions of ["Review the codebase", "Write to .opencode/plan"]) {
+          yield* InstructionState.prepare(
+            (yield* Database.Service).db,
+            bus,
+            AgentInstructions.make({ ...oldContext.agent.info, instructions }),
+            legacyChat.id,
+          )
+        }
+        // Manual compaction previews the conversation before a normal turn can migrate it.
+        const preview = yield* SessionHistory.preview(
+          (yield* Database.Service).db,
+          legacyChat.id,
+          oldContext.instructions,
+          "latest",
+        )
+        expect(JSON.stringify(preview)).not.toMatch(/codebase|\.opencode\/plan/)
+        expect(JSON.stringify(preview.initial)).toContain("Analyze")
+        const upgraded = yield* ask(legacyChat.id, "Continue here")
+        checkDiligence(upgraded.turn, "Analyze")
+        expect(JSON.stringify(upgraded.turn)).not.toContain(".opencode/plan")
+
         const parent = yield* sessions.create({ location, model, title: "Reviewed" })
         yield* ask(parent.id, "Parent opening")
         const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
+        // Expand while the reviewer is already running. Its very next tool call uses the new folder.
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "Fees/a.txt"), "First selection from Fees"))
+        yield* kv.set("reviewer", child.id)
+        yield* kv.set("parent", parent.id)
+        onReply = () => {
+          onReply = undefined
+          return Effect.runPromise(
+            projects
+              .update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: ["Fees"] } })
+              .pipe(Effect.asVoid),
+          )
+        }
         const review = yield* ask(child.id, "Child read")
         expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
         expect(review.last).toEqual([user("Child read"), ...pair])
-        expect(reads(child.id)).toEqual(once)
+        expect(reads(child.id)).toEqual({ "Fees/a.txt": 1, "b.txt": 1 })
         yield* sessions.wait(parent.id)
         expect(window(turns.at(-1)!)).toEqual([
           user("Parent opening"),
           assistant("Answer to Parent opening"),
-          user(expect.stringContaining(results)),
+          user(expect.stringContaining("Results 1: First selection from Fees | 1: Second selection")),
         ])
         expect(reads(parent.id)).toEqual({})
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "Fees/new.txt"), "New arrival"))
+        yield* projects.update({ projectID: atlas.id, selection: { files: ["b.txt", "a.txt"], folders: ["Fees"] } })
 
         // The last allowed step sends no definitions. The settled reads stay visible as history.
         const capped = yield* sessions.create({ location, model, title: "Step limit", agent: Agent.ID.make("capped") })
@@ -662,6 +867,18 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-restored") {
         // This process has a new recorder. Only OpenCode's own history can answer.
         const id = Session.ID.make(String(yield* kv.get("atlas")))
+        const restoredReviewer = Session.ID.make(String(yield* kv.get("reviewer")))
+        const restoredParent = Session.ID.make(String(yield* kv.get("parent")))
+        expect((yield* sessions.get(restoredReviewer)).parentID).toBe(restoredParent)
+        const restoredReview = yield* ask(restoredReviewer, "After restart")
+        expect(restoredReview.last.slice(1, 4)).toEqual(pair)
+        expect(reads(restoredReviewer)).toEqual({})
+        yield* sessions.wait(restoredParent)
+        const empty = Session.ID.make(String(yield* kv.get("empty")))
+        const opened = yield* ask(empty, "Read arrival")
+        expect(opened.last[0]).toEqual(user("Empty opening"))
+        expect(opened.last.at(-1)).toMatchObject({ role: "tool", content: expect.stringContaining("New arrival") })
+        expect(reads(empty)).toEqual({ "Fees/new.txt": 1 })
         const notices = [
           user("Image only"),
           assistant(expect.stringMatching(/image.*display/i)),
@@ -717,6 +934,10 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* sessions.context(id)).toContainEqual(
           expect.objectContaining({ type: "compaction", summary: expect.stringContaining("Atlas checkpoint") }),
         )
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["b.txt", "a.txt"], folders: ["Fees", "VDR"] },
+        })
         const after = yield* ask(id, "After compaction")
         expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer renewed-token")
         expect(after.last.at(-1)).toEqual(user("After compaction"))
@@ -730,7 +951,141 @@ it.live("sidecar connection: " + scenario, () =>
           model,
           title: "Beacon",
         })
+        // Hold the lead's next step and a real background reviewer in the transport together.
+        const lead = yield* sessions.create({ location, model, title: "Stop review" })
+        yield* ask(lead.id, "Checkpoint")
+        yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make("plan") })
+        const plan = yield* ask(lead.id, "Outline the review")
+        expect(JSON.stringify(plan.turn)).toContain("Plan mode")
+        expect(JSON.stringify(plan.turn)).not.toContain(".opencode")
+        yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.defaultID })
+        const gate = Promise.withResolvers<void>()
+        const childReady = Promise.withResolvers<void>()
+        const leadReady = Promise.withResolvers<void>()
+        const review = "You are a subagent spawned by another session.\nCheck evidence"
+        onReply = async (body) => {
+          const last = body?.messages.at(-1)
+          if (plain(last?.content) === review) childReady.resolve()
+          else if (last?.role === "tool") leadReady.resolve()
+          else return
+          await gate.promise
+        }
+        yield* sessions.prompt({ sessionID: lead.id, text: "Start review" })
+        yield* Effect.promise(() => Promise.all([childReady.promise, leadReady.promise]))
+        const [reviewer] = (yield* sessions.list({ parentID: lead.id })).data
+        expect((yield* sessions.active).has(reviewer.id)).toBeTrue()
+        const queued = yield* sessions.create({ parentID: lead.id, model, agent: Agent.ID.make("general") })
+        yield* sessions.synthetic({
+          sessionID: lead.id,
+          metadata: { source: "subagent", childID: queued.id, agent: "General", state: "completed" },
+          text: "Pending reviewer report",
+          resume: false,
+        })
+        const beforeStop = turns.length
+        expect(yield* sessions.interrupt(lead.id, { resume: true })).toBeTrue()
+        yield* sessions.wait(lead.id)
+        expect(turns).toHaveLength(beforeStop)
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
         const parallel = yield* ask(beacon.id, "Beacon opening")
+        const active = yield* sessions.active
+        const count = turns.length
+        onReply = undefined
+        gate.resolve()
+        yield* sessions.wait(reviewer.id)
+        yield* sessions.wait(lead.id)
+        expect(active.has(reviewer.id)).toBeFalse()
+        expect(turns).toHaveLength(count)
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
+        const resumed = yield* ask(lead.id, "Resume")
+        checkDiligence(resumed.turn, "Analyze")
+        expect(resumed.last).toContainEqual(assistant("Answer to Checkpoint"))
+        expect(JSON.stringify(resumed.last)).not.toMatch(/Check evidence|Pending reviewer report/)
+        expect(resumed.last.at(-4)).toMatchObject({
+          role: "tool",
+          content: expect.stringContaining("You will receive"),
+        })
+        const cancellations = resumed.last.slice(-3, -1)
+        for (const [id, agent] of [
+          [reviewer.id, "Research"],
+          [queued.id, "General"],
+        ]) {
+          const notice = cancellations.find((m) => m.content?.includes(`sessionID="${id}" state="cancelled"`))
+          expect(notice?.content).toContain(`${agent} will not report`)
+        }
+        expect(resumed.last.at(-1)).toEqual(user("Resume"))
+        expect(yield* sessions.inbox(lead.id)).toEqual([])
+        // A reviewer can still be active when the lead is idle. Rune expects false in
+        // that case because no interrupted event will arrive for the lead.
+        const idle = yield* sessions.create({ location, model, title: "Idle lead" })
+        const waiting = hold(review)
+        yield* sessions.prompt({ sessionID: idle.id, text: "Start review" })
+        yield* waiting.arrived
+        yield* sessions.wait(idle.id)
+        const [background] = (yield* sessions.list({ parentID: idle.id })).data
+        start = turns.length
+        expect(yield* sessions.interrupt(idle.id, { resume: true })).toBeFalse()
+        waiting.release()
+        onReply = undefined
+        yield* sessions.wait(background.id)
+        yield* sessions.wait(idle.id)
+        expect(turns).toHaveLength(start)
+        expect(yield* sessions.inbox(idle.id)).toEqual([])
+        const again = yield* ask(idle.id, "Resume")
+        expect(again.last.slice(-2)).toEqual([
+          user(expect.stringContaining(`sessionID="${background.id}" state="cancelled"`)),
+          user("Resume"),
+        ])
+        expect(again.last.slice(0, -2)).toContainEqual(
+          expect.objectContaining({ role: "tool", content: expect.stringContaining("You will receive") }),
+        )
+        expect(yield* sessions.inbox(idle.id)).toEqual([])
+        // Stopping just one reviewer still sends OpenCode's ordinary report and wakes the lead.
+        const parent = yield* sessions.create({ location, model, title: "Single reviewer" })
+        const single = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
+        const direct = hold("Single review")
+        yield* sessions.prompt({ sessionID: single.id, text: "Single review" })
+        yield* direct.arrived
+        start = turns.length
+        expect(yield* sessions.interrupt(single.id, { resume: true })).toBeTrue()
+        direct.release()
+        onReply = undefined
+        yield* sessions.wait(single.id)
+        yield* sessions.wait(parent.id)
+        expect(turns).toHaveLength(start + 1)
+        expect(plain(turns.at(-1)?.messages.at(-1)?.content)).toContain("Subagent cancelled")
+
+        const child = yield* sessions.create({ parentID: idle.id, model, agent: Agent.ID.make("general") })
+        const pending = hold("Review while idle")
+        yield* sessions.prompt({ sessionID: child.id, text: "Review while idle" })
+        yield* pending.arrived
+        // Hold the old reviewer in cleanup. A new lead request must be accepted, but
+        // cannot run a second review until the first one's stopping mark is gone.
+        yield* sessions.prompt({ sessionID: child.id, text: "Old work", resume: false })
+        const inbox = yield* SessionInbox.Service
+        const testScope = yield* Effect.scope
+        const stopped = yield* inbox.serialized(
+          child.id,
+          Effect.gen(function* () {
+            const stop = yield* sessions.interrupt(idle.id, { resume: true }).pipe(Effect.forkIn(testScope))
+            yield* eventually(
+              Effect.sync(() => CodeModeAgents.isStopping(child.id)),
+              Boolean,
+            )
+            yield* sessions.prompt({ sessionID: idle.id, text: "New review" })
+            yield* ask(beacon.id, "Beacon independent")
+            expect((yield* sessions.inbox(idle.id)).map((item) => item.type)).toEqual(["user"])
+            return stop
+          }),
+        )
+        expect(yield* Fiber.join(stopped)).toBeFalse()
+        pending.release()
+        onReply = undefined
+        yield* sessions.wait(idle.id)
+        expect(window(turns.at(-1)!).slice(-2)).toEqual([
+          user(expect.stringContaining(`sessionID="${child.id}" state="cancelled"`)),
+          user("New review"),
+        ])
+        expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
         expect(parallel.turn.tools.map((t) => t.function.name)).toEqual(["question"])
         expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
@@ -751,10 +1106,12 @@ it.live("sidecar connection: " + scenario, () =>
         // Withdrawing the selection mid-request ends that chat at the existing scope boundary.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
-        onReply = () =>
-          Effect.runPromise(
-            projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }).pipe(Effect.asVoid),
+        onReply = async () => {
+          await Effect.runPromise(
+            sessions.prompt({ sessionID: scoped.id, text: "Queued", delivery: "queue", resume: false }),
           )
+          await Effect.runPromise(projects.update({ projectID: atlas.id, selection: { files: [], folders: [] } }))
+        }
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
         expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
@@ -766,6 +1123,20 @@ it.live("sidecar connection: " + scenario, () =>
         const narrowed = yield* ask(current.id, "New Atlas")
         expect(narrowed.turn.tools.map((t) => t.function.name)).toEqual(["question"])
         expect(narrowed.last).toEqual([user("New Atlas")])
+        const history = JSON.stringify(yield* sessions.messages({ sessionID: scoped.id }))
+        expect(history).toContain("Answer to Scoped opening")
+        expect(history).not.toContain("Answer to Late Atlas")
+        expect(yield* sessions.inbox(scoped.id)).toHaveLength(1)
+        const beforeRegrant = turns.length
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["a.txt", "b.txt"], folders: ["Fees", "VDR"] },
+        })
+        yield* sessions.resume(scoped.id)
+        expect(turns).toHaveLength(beforeRegrant)
+        expect((yield* sessions.prompt({ sessionID: restoredReviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
+          "Failure",
+        )
       }
       // Every request stands alone, including retries, titles and summaries.
       expect(violations).toEqual([])
@@ -775,7 +1146,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(body).not.toHaveProperty("conversation")
         expect(body).not.toHaveProperty("conversation_id")
         expect(body).not.toHaveProperty("stateless")
-        // No scenario changes instructions mid-chat, so each request carries them once, first.
+        // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
         expect(body.tools.every((t) => t.type === "function")).toBe(true)
@@ -793,15 +1164,64 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent).toHaveLength(0)
       return
     }
+    const replaceKeys = Effect.fnUntraced(function* (provider: string) {
+      const installed = Installation.current()!
+      const saved = installed.connection!
+      const ids = yield* ManualModels.list(kv)
+      const prior = Installation.loginSignal()
+      const original = yield* credentials.all()
+      expect((yield* connect(provider, "invalid").pipe(Effect.result))._tag).toBe("Failure")
+      expect(
+        (yield* connect(provider, "redirect", { baseURL: "https://other.example" }).pipe(Effect.result))._tag,
+      ).toBe("Failure")
+      expect(yield* credentials.all()).toEqual(original)
+      expect(yield* Effect.promise(Installation.verified)).toEqual(installed)
+      expect(prior.aborted).toBeFalse()
+      for (const key of ["first", "second", "third"]) {
+        const old = Installation.loginSignal()
+        yield* connect(provider, key)
+        expect(old.aborted).toBeTrue()
+        const current = yield* Effect.promise(Installation.verified)
+        expect(current?.id).toBe(installed.id)
+        expect(current?.connection).toMatchObject({
+          baseURL: saved.baseURL,
+          credentialID: saved.credentialID,
+          providerID: provider,
+          method: "key",
+        })
+        expect(current?.connection?.allowFreeModels).toBe(saved.allowFreeModels)
+        const rows = yield* credentials.all()
+        expect(rows).toMatchObject([{ id: saved.credentialID, value: { key } }])
+        expect(Installation.matches(provider, saved.credentialID, rows[0].value)).toBeTrue()
+        expect(Installation.matches(provider, saved.credentialID, original[0].value)).toBeFalse()
+        expect(yield* ManualModels.list(kv)).toEqual(ids)
+      }
+    })
+    if (scenario === "anthropic-restart" || scenario === "anthropic-denied") {
+      if (scenario === "anthropic-restart") {
+        expect(yield* credentials.all()).toMatchObject([{ value: { key: "third" } }])
+        // A restart during the outage keeps both IDs without a new test.
+        const entered = yield* eventually(models.available(), (xs) => xs.length === 2)
+        expect(entered.every((m) => m.experimental?.manual)).toBe(true)
+        expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
+        return
+      }
+      // The recovered list omits both saved IDs.
+      const rows = yield* eventually(models.available(), (xs) => xs.length === 3)
+      expect(rows.filter((m) => m.experimental?.manual)).toHaveLength(2)
+      expect(yield* ManualModels.list(kv)).toEqual(["claude-entered", "claude-second"])
+      return
+    }
     if (scenario !== "repair") {
       expect((yield* models.available()).length).toBe(0)
       expect(yield* resolver.resolve()).toBeUndefined()
       expect(yield* credentials.all()).toHaveLength(0)
       expect(yield* kv.get("prior-session")).toBeUndefined()
       expect(sent).toHaveLength(0)
-      expect((yield* integrations.get(Integration.ID.make("opencode")))?.methods).toMatchObject([
-        { type: "key", form: [{ default: false }] },
-      ])
+      expect(yield* integrations.get(Integration.ID.make("opencode"))).toMatchObject({
+        methods: [{ type: "key", form: [{ default: false }] }],
+        metadata: { installation: { manualModels: true } },
+      })
     }
     // Exercise the bundled transport's actual wire path. Stop at the recorder with a controlled rejection.
     const record = (model: Model.Info, prompt = "synthetic") =>
@@ -814,7 +1234,7 @@ it.live("sidecar connection: " + scenario, () =>
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
-    if (scenario === "chatgpt") {
+    if (scenario === "chatgpt" || scenario === "chatgpt-manual") {
       const methodID = Integration.MethodID.make("chatgpt-token-sharing")
       const clientID = "oaiapp_issued"
       const keys = yield* Effect.promise(() => generateKeyPair("RS256"))
@@ -844,6 +1264,55 @@ it.live("sidecar connection: " + scenario, () =>
         },
         { preconnect: () => {} },
       )
+      if (scenario === "chatgpt-manual") {
+        const signIn = (model?: string) =>
+          Effect.gen(function* () {
+            const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID, model })
+            const params = new URL(attempt.url).searchParams
+            nonce = params.get("nonce")!
+            const callback = new URL(params.get("redirect_uri")!)
+            callback.searchParams.set("state", params.get("state")!)
+            callback.searchParams.set("code", "fixture")
+            callback.searchParams.set("client_id", clientID)
+            const target = { integrationID: openai, attemptID: attempt.attemptID }
+            yield* integrations.oauth.complete({ ...target, code: callback.href })
+            return yield* eventually(integrations.oauth.status(target), (value) => value.status !== "pending")
+          })
+        // The account grants only a model the catalog lacks. Its grants alone decide an entered ID: no test.
+        entitlement = ["gpt-unbundled"]
+        expect(yield* signIn()).toMatchObject({
+          status: "failed",
+          message: expect.stringContaining("No usable chat"),
+          experimental: { entry: "connect" },
+        })
+        expect((yield* signIn("constructor")).status).toBe("failed")
+        entitlement = ["text-embedding-3-small"]
+        expect((yield* signIn("text-embedding-3-small")).status).toBe("failed")
+        entitlement = ["gpt-unbundled"]
+        expect(yield* signIn("gpt-other")).toMatchObject({
+          status: "failed",
+          message: expect.stringContaining("grant"),
+        })
+        expect(Installation.current()?.state).toBe("setup")
+        expect((yield* signIn(" gpt-unbundled ")).status).toBe("complete")
+        const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+        expect(entered).toMatchObject({ id: "gpt-unbundled", experimental: { manual: true } })
+        expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
+        yield* record(entered)
+        const posts = sent.filter((r) => r.method === "POST")
+        expect(posts.map((r) => r.url)).toEqual([url])
+        const body = yield* Effect.promise(async () => zstdDecompressSync(await posts[0].bytes()).toString())
+        expect(JSON.parse(body).model).toBe("gpt-unbundled")
+        const add = (model: string) => integrations.connection.addModel({ integrationID: openai, model })
+        expect((yield* add("gpt-unbundled-fast").pipe(Effect.result))._tag).toBe("Failure")
+        entitlement = ["gpt-second"]
+        yield* add("gpt-second")
+        const updated = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-second"))
+        expect(updated.map((m) => String(m.id))).toEqual(["gpt-second"])
+        expect(yield* ManualModels.list(kv)).toEqual(["gpt-unbundled", "gpt-second"])
+        expect(sent.filter((r) => r.method === "POST")).toHaveLength(1)
+        return
+      }
       for (const ids of [[], ["unsupported"], ["gpt-5.5"]]) {
         entitlement = ids
         const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID })
@@ -888,6 +1357,212 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.every((r) => r.url === list || r.url === url)).toBe(true)
       return
     }
+    if (scenario === "key-manual") {
+      const enter = (id: string, model: string) =>
+        integrations.connection
+          .key({ integrationID: Integration.ID.make(id), key: "fixture-key", model })
+          .pipe(Effect.flip)
+      const posts = () => sent.filter((r) => r.method === "POST")
+      // OpenCode needs the catalog's routing, and consent for a free model.
+      entitlement = ["unknown-model", free]
+      expect((yield* enter("opencode", "unknown-model")).message).toContain("no known routing")
+      expect((yield* enter("opencode", free)).message).toContain("Allow OpenCode free models")
+      keyList = "mixed"
+      expect((yield* enter("openai", "text-embedding-3-small")).message).toContain("chat model")
+      // A refused or incomplete list allows a test. An invalid credential does not.
+      keyList = "unbundled"
+      const unusable = yield* connect("openai").pipe(Effect.flip)
+      expect(unusable.message).toContain("No usable chat models")
+      expect(ManualModels.entry(unusable.cause)).toBe("test")
+      keyList = "expired"
+      expect((yield* enter("openai", "gpt-other")).message).toContain("HTTP 401")
+      expect(posts()).toHaveLength(0)
+      for (const state of ["unbundled", "refused", "empty"] as const) {
+        keyList = state
+        const failure = yield* enter("openai", "gpt-other")
+        expect(failure.message).toContain(state === "empty" ? "API key" : "did not return a complete reply")
+        expect(failure.message).not.toContain("fixture-key")
+      }
+      expect(posts()).toHaveLength(3)
+      sent.length = 0
+      expect(Installation.current()?.state).toBe("setup")
+      // A listed ID the catalog lacks connects without a test, using OpenCode's normal capabilities.
+      keyList = "unbundled"
+      yield* integrations.connection.key({ integrationID: openai, key: "fixture-key", model: " gpt-unbundled " })
+      expect(posts()).toHaveLength(0)
+      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(entered).toMatchObject({
+        id: "gpt-unbundled",
+        experimental: { manual: true },
+        capabilities: Model.Capabilities.default(),
+      })
+      expect(yield* models.default()).toEqual(entered)
+      expect(yield* resolver.fallback()).toEqual(entered)
+      yield* record(entered)
+      expect(posts().map((r) => r.url)).toEqual([url])
+      expect(yield* Effect.promise(() => posts()[0].json())).toMatchObject({ model: "gpt-unbundled" })
+      yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-unbundled" })
+      expect(yield* ManualModels.list(kv)).toEqual(["gpt-unbundled"])
+      keyList = "mixed"
+      yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-5.4" })
+      const mixed = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-6-luna"))
+      const session = yield* sessions.create({
+        location,
+        model: (yield* resolver.resolveModel(mixed.find((m) => m.id === entered.id)!)).ref,
+      })
+      expect(yield* (yield* SessionContext.Service).selectTitle(session)).toBeDefined()
+      const add = (model: string) => integrations.connection.addModel({ integrationID: openai, model })
+      keyList = "outage"
+      yield* add("gpt-excluded")
+      const fallback = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-excluded"))
+      expect(fallback.map((m) => String(m.id)).toSorted()).toEqual(["gpt-5.4", "gpt-excluded", "gpt-unbundled"])
+      expect(yield* Effect.promise(() => posts()[1].json())).toMatchObject({
+        model: "gpt-excluded",
+        max_output_tokens: 1024,
+      })
+      expect((yield* sessions.get(session.id)).model?.id).toBe(entered.id)
+      expect((yield* models.default())?.enabled).toBe(true)
+      keyList = "refused"
+      expect((yield* add("gpt-unbundled").pipe(Effect.result))._tag).toBe("Failure")
+      expect(posts()).toHaveLength(3)
+      expect(yield* ManualModels.list(kv)).toEqual(["gpt-unbundled", "gpt-5.4", "gpt-excluded"])
+      keyList = "outage"
+      yield* add("gpt-unbundled")
+      expect(posts()).toHaveLength(4)
+      yield* add("gpt-6-luna")
+      const small = yield* eventually(models.small(Provider.ID.openai), (m) => m?.id === "gpt-6-luna")
+      expect(small?.experimental?.manual).toBe(true)
+      expect(small?.capabilities).toEqual(mixed.find((m) => m.id === "gpt-6-luna")?.capabilities)
+      keyList = "refused"
+      const current = (yield* models.available()).find((m) => m.id === entered.id)!
+      yield* record(current)
+      expect(yield* Effect.promise(() => posts().at(-1)!.json())).toMatchObject({ model: "gpt-unbundled" })
+      expect(yield* ManualModels.list(kv)).toContain("gpt-unbundled")
+      keyList = "outage"
+      yield* add("gpt-unbundled")
+      expect((yield* models.available()).filter((m) => m.id === entered.id)).toHaveLength(1)
+      const saved = yield* ManualModels.list(kv)
+      yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
+      yield* eventually(models.available(), (xs) => xs.length === 0)
+      const count = posts().length
+      keyList = "expired"
+      expect((yield* connect("openai").pipe(Effect.flip)).message).toContain("401")
+      expect(yield* ManualModels.list(kv)).toEqual(saved)
+      keyList = "refused"
+      yield* connect("openai")
+      yield* eventually(models.available(), (xs) => xs.length === saved.length)
+      expect(posts()).toHaveLength(count)
+      keyList = "mixed"
+      yield* add("gpt-5.4")
+      yield* integrations.connection.removeModel({ integrationID: openai, model: "gpt-5.4" })
+      const listed = yield* eventually(models.available(), (xs) =>
+        xs.some((m) => m.id === "gpt-5.4" && !m.experimental?.manual),
+      )
+      expect(listed.filter((m) => m.id === "gpt-5.4")).toHaveLength(1)
+      keyList = "outage"
+      expect((yield* connect("openai", "unverified").pipe(Effect.result))._tag).toBe("Failure")
+      keyList = "unbundled"
+      yield* replaceKeys("openai")
+      yield* eventually(models.available(), (xs) => !!xs.length && !xs.some((m) => m.id === "gpt-5.4"))
+      expect((yield* sessions.get(session.id)).model?.id).toBe(entered.id)
+      expect(posts()).toHaveLength(count)
+      // Loss of the installation during discovery must prevent even a deliberate test message.
+      loseReceipt = true
+      expect((yield* add("test-blocked").pipe(Effect.result))._tag).toBe("Failure")
+      expect(posts()).toHaveLength(count)
+      return
+    }
+    if (scenario === "anthropic-rotation") {
+      yield* connect("anthropic")
+      const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
+      const model = Model.Ref.make({ providerID: choice.providerID, id: choice.id })
+      const chat = yield* sessions.create({ location, model, title: "Rotation" })
+      const previous = yield* resolver.resolveModel(choice)
+      const arrived = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      onReply = () => {
+        arrived.resolve()
+        return held.promise
+      }
+      const prompt = yield* sessions.prompt({ sessionID: chat.id, text: "Keep this question" })
+      yield* Effect.promise(() => arrived.promise)
+      expect(sent.at(-1)?.headers.get("x-api-key")).toBe("fixture-key")
+      yield* connect("anthropic", "third")
+      onReply = undefined
+      held.resolve()
+      yield* sessions.wait(chat.id)
+      const recovered = yield* sessions.messages({ sessionID: chat.id })
+      expect(recovered.filter((m) => m.type === "user").map((m) => m.id)).toEqual([prompt.id])
+      const transcript = JSON.stringify(recovered)
+      expect(transcript).toContain("New reply")
+      expect(transcript).not.toContain(Installation.restore)
+      expect(transcript).not.toContain('"text":"OK"')
+      yield* Effect.promise(async () => {
+        await expect(
+          previous.fetch!("https://api.anthropic.com/v1/messages?beta=true", {
+            method: "POST",
+            headers: { "x-api-key": "fixture-key" },
+            body: JSON.stringify({ model: previous.model.id }),
+          }),
+        ).rejects.toThrow("The API key was replaced")
+      })
+      expect((yield* sessions.get(chat.id)).model?.id).toBe(model.id)
+      expect(sent.filter((r) => r.method === "POST").map((r) => r.headers.get("x-api-key"))).toEqual([
+        "fixture-key",
+        "third",
+      ])
+      return
+    }
+    if (scenario === "anthropic-manual") {
+      const anthropic = Integration.ID.make("anthropic")
+      const enter = (model?: string) =>
+        integrations.connection.key({ integrationID: anthropic, key: "fixture-key", model })
+      const posts = () => sent.filter((r) => r.method === "POST")
+      // While the list is out, only a labelled test decides, and a blank reply leaves setup open.
+      expect(ManualModels.entry((yield* enter().pipe(Effect.flip)).cause)).toBe("test")
+      blankReply = true
+      expect((yield* enter("claude-entered").pipe(Effect.flip)).message).toContain("did not return a complete reply")
+      expect(Installation.current()?.state).toBe("setup")
+      blankReply = false
+      yield* enter("claude-entered")
+      expect(Installation.current()?.state).toBe("locked")
+      expect(posts()).toHaveLength(2)
+      const body = yield* Effect.promise(() => posts()[1].text())
+      expect(JSON.parse(body)).toMatchObject({
+        model: "claude-entered",
+        max_tokens: 1024,
+        messages: [{ role: "user" }],
+      })
+      expect(JSON.parse(body).messages).toHaveLength(1)
+      expect(body).toContain("Reply OK")
+      expect(body).not.toContain('"tools"')
+      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(entered).toMatchObject({ id: "claude-entered", experimental: { manual: true } })
+      // A normal chat on the picked ID goes through the guarded send path.
+      const resolved = yield* resolver.resolveModel(entered)
+      const reply = yield* ai
+        .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Hello" })
+        .pipe(Effect.provide(AI.layer))
+      expect(Message.text(reply.message)).toBe("OK")
+      expect(posts().at(-1)?.url).toBe("https://api.anthropic.com/v1/messages?beta=true")
+      expect(yield* Effect.promise(() => posts()[2].json())).toMatchObject({ model: "claude-entered" })
+      // A second ID from Settings takes its own test. Partial text cannot confirm it.
+      truncated = true
+      expect(
+        (yield* integrations.connection
+          .addModel({ integrationID: anthropic, model: "claude-second" })
+          .pipe(Effect.result))._tag,
+      ).toBe("Failure")
+      truncated = false
+      yield* integrations.connection.addModel({ integrationID: anthropic, model: "claude-second" })
+      expect(posts()).toHaveLength(5)
+      yield* eventually(models.available(), (xs) => xs.length === 2)
+      yield* integrations.connection.key({ integrationID: anthropic, key: "checked", model: "claude-entered" })
+      expect(posts().at(-1)?.headers.get("x-api-key")).toBe("checked")
+      keyList = undefined
+      yield* replaceKeys("anthropic")
+      return
+    }
     if (scenario === "anthropic") {
       yield* connect("anthropic")
       const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
@@ -908,6 +1583,14 @@ it.live("sidecar connection: " + scenario, () =>
         expect(Installation.current()?.state).toBe("setup")
         expect(yield* credentials.all()).toHaveLength(0)
       }
+      const denied = integrations.connection.key({
+        integrationID: Integration.ID.make("cohere-north"),
+        key: "policy-test",
+        model: "chat",
+        answer: { baseURL: base },
+      })
+      expect((yield* denied.pipe(Effect.flip)).message).toContain("policy")
+      expect(sent.filter((r) => r.url === base + "/v1/chat")).toHaveLength(0)
       for (const ids of [[free], ["gemini-3.1-pro"], ["unknown-model"], ["gemini-embedding-001"], []]) {
         entitlement = ids
         const result = yield* connect("opencode").pipe(Effect.result)
@@ -918,12 +1601,39 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* models.available()).toHaveLength(0)
       }
       entitlement = [free]
-      yield* connect("opencode", "fixture-key", { allowFreeModels: true })
+      const integrationID = Integration.ID.make("opencode")
+      yield* integrations.connection.key({
+        integrationID,
+        key: "fixture-key",
+        answer: { allowFreeModels: true },
+        model: free,
+      })
+      yield* integrations.connection.addModel({ integrationID, model: free })
+      expect(yield* ManualModels.list(kv)).toEqual([free])
       const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
       expect(choice.id).toBe(Model.ID.make(free))
       expect(yield* resolver.fallback()).toBeUndefined()
       yield* record(choice)
       expect(sent.at(-1)?.method).toBe("POST")
+      expect(yield* Effect.promise(() => sent.at(-1)!.json())).toMatchObject({ model: free })
+      return
+    }
+    if (scenario === "unknown-price") {
+      entitlement = ["unpriced", "unrouted"]
+      yield* connect("opencode")
+      const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(choice.id).toBe(Model.ID.make("unpriced"))
+      expect(choice.cost).toEqual([])
+      expect(Model.isFree(choice)).toBe(false)
+      expect(yield* resolver.fallback()).toEqual(choice)
+      const add = (model: string) =>
+        integrations.connection.addModel({ integrationID: Integration.ID.make("opencode"), model })
+      yield* add("unpriced")
+      expect((yield* add("unrouted").pipe(Effect.flip)).message).toContain("no known routing")
+      expect(sent.every((r) => r.url === zen)).toBe(true)
+      const [saved] = yield* eventually(models.available(), (xs) => xs[0]?.experimental?.manual === true)
+      yield* record(saved)
+      expect(sent.at(-1)?.url).toBe("https://opencode.ai/inference/openai/v1/responses")
       return
     }
     if (scenario === "off" || scenario === "opt-in") {
@@ -938,6 +1648,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe("Failure")
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
+        manualModels: true,
       })
       expect((yield* connect("opencode", "fixture-key", { allowFreeModels: !opted }).pipe(Effect.result))._tag).toBe(
         "Failure",
@@ -948,6 +1659,17 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual(
         Array(opted ? 2 : 1).fill("https://opencode.ai/inference/openai/v1/chat/completions"),
       )
+      yield* replaceKeys("opencode")
+      expect(Installation.free()).toBe(opted)
+      if (opted) {
+        keyList = "outage"
+        yield* integrations.connection.addModel({ integrationID: Integration.ID.make("opencode"), model: "gpt-5.4" })
+        expect(sent.at(-1)?.url).toBe("https://opencode.ai/inference/openai/v1/responses")
+        expect(yield* Effect.promise(() => sent.at(-1)!.json())).toMatchObject({
+          model: "gpt-5.4",
+          max_output_tokens: 1024,
+        })
+      }
       return
     }
     if (scenario === "north") {
@@ -1061,11 +1783,154 @@ it.live("sidecar connection: " + scenario, () =>
         "Failure",
       )
       expect((yield* credentials.get(id))?.value).toMatchObject({ key: "renewed-token" })
+      // A slow password response may finish after a newer token has already won.
+      const rotate = (key: string) => connect(north, key, { authentication: "token" })
+      onReply = () => Effect.runPromise(rotate("latest"))
+      expect((yield* connect(north, password, login).pipe(Effect.result))._tag).toBe("Failure")
+      onReply = undefined
+      expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "latest" } }])
+      const beforeFailure = Installation.current()
+      const signal = Installation.loginSignal()
+      expect((yield* rotate("empty").pipe(Effect.result))._tag).toBe("Failure")
+      const db = (yield* Database.Service).db
+      yield* db.run("CREATE TRIGGER refuse BEFORE UPDATE ON credential BEGIN SELECT RAISE(ABORT, 'full'); END")
+      expect((yield* rotate("failed").pipe(Effect.exit))._tag).toBe("Failure")
+      yield* db.run("DROP TRIGGER refuse")
+      expect(yield* Effect.promise(Installation.verified)).toEqual(beforeFailure)
+      expect(signal.aborted).toBeFalse()
+      expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "latest" } }])
+      for (let index = 0; index < 12; index++) {
+        const token = "replacement-" + index
+        const old = Installation.loginSignal()
+        yield* rotate(token)
+        expect(old.aborted).toBeTrue()
+        const rows = yield* credentials.all()
+        expect(rows).toMatchObject([{ id, value: { key: token } }])
+        expect(Installation.matches(north, id, rows[0].value)).toBeTrue()
+        expect((yield* Effect.promise(Installation.verified))?.connection).toEqual({
+          ...beforeFailure!.connection!,
+          identity: Installation.current()!.connection!.identity,
+        })
+      }
       expect(
         sent.every((r) =>
           ["/v1/signin", "/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path),
         ),
       ).toBe(true)
+      return
+    }
+    if (scenario === "north-manual") {
+      const north = Integration.ID.make("cohere-north")
+      const manual = (model?: string) =>
+        integrations.connection.key({ integrationID: north, key: "fixture-key", answer: { baseURL: base }, model })
+      const chats = () => sent.filter((r) => r.url === base + "/v1/chat")
+      // An unavailable list alone never connects, and a blank test reply leaves setup open.
+      expect(ManualModels.entry((yield* manual().pipe(Effect.flip)).cause)).toBe("test")
+      blankReply = true
+      expect((yield* manual(" Team/Trial:V2 ").pipe(Effect.result))._tag).toBe("Failure")
+      expect(Installation.current()?.state).toBe("setup")
+      blankReply = false
+      yield* manual(" Team/Trial:V2 ")
+      expect(Installation.current()?.state).toBe("locked")
+      expect(chats()).toHaveLength(2)
+      expect(yield* Effect.promise(() => chats()[1].json())).toEqual({
+        model: "Team/Trial:V2",
+        messages: [{ role: "user", content: "Reply OK" }],
+        tools: [],
+        stream: false,
+        visibility: "hidden",
+        max_tokens: 1024,
+      })
+      const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      expect(entered).toMatchObject({
+        modelID: "Team/Trial:V2",
+        experimental: { manual: true },
+        capabilities: Model.Capabilities.default(),
+      })
+      // A saved ID can supply the default, an agent's model and the session title.
+      expect(yield* models.default()).toEqual(entered)
+      expect((yield* SubagentTool.resolveModelRef(models, "cohere-north/Team/Trial:V2")).id).toBe(entered.id)
+      const session = yield* sessions.create({ location, model: (yield* resolver.resolveModel(entered)).ref })
+      expect(yield* (yield* SessionContext.Service).selectTitle(session)).toBeDefined()
+      // A second ID from Settings: a blank reply is refused, an explicit retry adds it.
+      const add = (model: string) => integrations.connection.addModel({ integrationID: north, model })
+      blankReply = true
+      expect((yield* add("synthetic-model-id").pipe(Effect.result))._tag).toBe("Failure")
+      blankReply = false
+      echo = true
+      expect((yield* add("synthetic-model-id").pipe(Effect.result))._tag).toBe("Failure")
+      expect(yield* ManualModels.list(kv)).toEqual(["Team/Trial:V2"])
+      echo = false
+      yield* add("synthetic-model-id")
+      yield* eventually(models.available(), (xs) => xs.length === 2)
+      // Sign-out keeps the IDs. The same login signs back in during the outage without retyping.
+      yield* integrations.connection.remove(Installation.current()!.connection!.credentialID)
+      yield* eventually(models.available(), (xs) => xs.length === 0)
+      const before = chats().length
+      yield* manual()
+      expect(chats()).toHaveLength(before)
+      yield* eventually(models.available(), (xs) => xs.length === 2)
+      // Recovery changes the display name, but a previous explicit selection must still resolve.
+      northList = "recovered"
+      yield* add("synthetic-model-id")
+      const recovered = yield* eventually(models.available(), (xs) => xs.some((m) => m.name.startsWith("Recovered")))
+      expect(recovered.map((m) => String(m.id)).toSorted()).toEqual(["Team/Trial:V2", "synthetic-model-id"])
+      expect(chats()).toHaveLength(before)
+      // Discovery is additive. Saving a listed ID preserves its catalog key.
+      northList = "listed"
+      yield* add("second-chat")
+      const listed = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "record"))
+      expect(listed.map((m) => String(m.modelID)).toSorted()).toEqual([
+        "Team/Trial:V2",
+        "chat",
+        "second-chat",
+        "synthetic-model-id",
+      ])
+      expect(listed.find((m) => m.id === "second")?.experimental?.manual).toBe(true)
+      const ids = ["Team/Trial:V2", "synthetic-model-id", "second-chat"]
+      northList = "expired"
+      expect((yield* add("Team/Trial:V2").pipe(Effect.flip)).message).toContain("401")
+      expect(chats()).toHaveLength(before)
+      expect(yield* ManualModels.list(kv)).toEqual(ids)
+      for (const state of ["empty", "refused", "outage", "listed"] as const) {
+        northList = state
+        const prior = chats().length
+        yield* add("Team/Trial:V2")
+        expect(chats()).toHaveLength(prior + 1)
+        expect(yield* ManualModels.list(kv)).toEqual(ids)
+      }
+      yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "second"))
+      // A previously listed model retains its picker identity if it is saved while absent.
+      northList = "outage"
+      yield* add("chat")
+      yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "record" && !!m.experimental?.manual))
+      northList = "listed"
+      yield* add("chat")
+      yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "record" && m.name.startsWith("Chat")))
+      // A new Chat name can equal an existing row ID. Never redirect a remembered pick.
+      yield* add("record")
+      const collision = yield* eventually(models.available(), (xs) => xs.some((m) => m.modelID === "record"))
+      expect(collision.find((m) => m.id === "record")?.modelID).toBe(Model.ID.make("chat"))
+      const key = collision.find((m) => m.modelID === "record")!.id
+      expect(key).not.toBe(Model.ID.make("record"))
+      expect(Model.Ref.parse(`cohere-north/${key}`).id).toBe(key)
+      yield* integrations.connection.removeModel({ integrationID: north, model: "record" })
+      yield* integrations.connection.removeModel({ integrationID: north, model: "chat" })
+      // A renewed token for the same account restores the same IDs, even with an empty list.
+      northList = "empty"
+      yield* connect(north, "renewed-token", { authentication: "token" })
+      expect(yield* ManualModels.list(kv)).toEqual(ids)
+      yield* eventually(models.available(), (xs) => xs.length === 3)
+      northList = "listed"
+      yield* add("second-chat")
+      yield* integrations.connection.removeModel({ integrationID: north, model: "second-chat" })
+      expect(yield* ManualModels.list(kv)).toEqual(ids.slice(0, 2))
+      yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "second" && !m.experimental?.manual))
+      const final = chats().length
+      // Loss of the installation during discovery must prevent even a deliberate test message.
+      loseReceipt = true
+      expect((yield* add("test-blocked").pipe(Effect.result))._tag).toBe("Failure")
+      expect(chats()).toHaveLength(final)
       return
     }
     if (scenario === "setup") {
@@ -1084,7 +1949,7 @@ it.live("sidecar connection: " + scenario, () =>
     const choices = yield* eventually(models.available(), (xs) => xs.length >= 2)
     expect(choices.every((m) => m.providerID === "openai")).toBe(true)
     expect((yield* integrations.list()).map((i) => i.id)).toEqual([openai])
-    expect((yield* connect("openai", "alternate").pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* connect("openai", "invalid").pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* connect("opencode").pipe(Effect.result))._tag).toBe("Failure")
     const saved = Installation.current()!.connection!
     const send = (
@@ -1126,6 +1991,18 @@ it.live("sidecar connection: " + scenario, () =>
       yield* runner.resolve(child, models.available, { kind: "primary", agent: child.agent ?? Agent.defaultID }),
     )
     const resolved = yield* resolver.resolveModel(choices[0])
+    const beforeTools = sent.length
+    for (const tool of [{ type: "web_search" }, { type: "mcp" }, { type: "function", name: "browser" }]) {
+      const result = yield* Effect.tryPromise(() =>
+        resolved.fetch!(url, {
+          method: "POST",
+          headers: { authorization: "Bearer fixture-key" },
+          body: JSON.stringify({ model: resolved.model.id, tools: [tool] }),
+        }),
+      ).pipe(Effect.result)
+      expect(result._tag).toBe("Failure")
+    }
+    expect(sent).toHaveLength(beforeTools)
     const rejected = yield* Effect.promise(() =>
       resolved.fetch!(url, {
         method: "POST",
@@ -1134,7 +2011,9 @@ it.live("sidecar connection: " + scenario, () =>
       }),
     )
     expect(rejected.status).toBe(401)
-    expect(yield* Effect.promise(() => rejected.text())).not.toContain("fixture-key")
+    expect(yield* Effect.promise(() => rejected.json())).toEqual({
+      error: { message: Installation.replaceKey },
+    })
     const altered = { ...choices[0], settings: { baseURL: "https://elsewhere.example" } }
     expect((yield* resolver.resolveModel(altered).pipe(Effect.result))._tag).toBe("Failure")
     for (const bad of [
@@ -1151,6 +2030,11 @@ it.live("sidecar connection: " + scenario, () =>
       value: Credential.Key.make({ type: "key", key: "other" }),
     })
     expect((yield* send(resolved).pipe(Effect.result))._tag).toBe("Failure")
+    const beforeAdd = sent.length
+    expect(
+      (yield* integrations.connection.addModel({ integrationID: openai, model: "gpt-5.4" }).pipe(Effect.result))._tag,
+    ).toBe("Failure")
+    expect(sent).toHaveLength(beforeAdd)
     yield* connect("openai")
     expect(yield* integrations.connection.active(openai)).toMatchObject({ id: saved.credentialID })
     yield* credentials.remove(alternate.id)
@@ -1168,6 +2052,17 @@ it.live("sidecar connection: " + scenario, () =>
     const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())
     expect(locked).not.toContain("fixture-key")
+    expect(yield* Effect.promise(Installation.verified)).toBeDefined()
+    const authorize = (base: string, key: string) =>
+      Installation.authorize("openai", "key", base, key).pipe(Effect.result)
+    expect((yield* authorize(saved.baseURL, "fixture-key"))._tag).toBe("Success")
+    expect((yield* authorize(saved.baseURL, "other"))._tag).toBe("Failure")
+    expect((yield* authorize("https://example.invalid/v1", "fixture-key"))._tag).toBe("Failure")
+    // A syntactically valid new marker still lacks the original receipt.
+    yield* Effect.promise(() => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" })))
+    expect(Installation.active()).toBeUndefined()
+    expect(yield* Effect.promise(Installation.verified)).toBeUndefined()
+    expect((yield* authorize(saved.baseURL, "fixture-key"))._tag).toBe("Failure")
     yield* Effect.promise(() => Bun.write(file, "{}"))
     expect((yield* send(current).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
@@ -1192,6 +2087,16 @@ interface NorthRequest {
     tool_call_id?: string
     tool_calls?: { tool_call_id: string }[]
   }[]
+}
+
+function checkDiligence(request: NorthRequest, agent: string) {
+  const system = plain(request.messages[0].content)
+  expect(system).toContain(`You are the ${agent} agent`)
+  expect(system).toContain("<system-update>")
+  expect(system).toContain("<background-result>")
+  const body = JSON.stringify(request)
+  expect(body.match(/# Deal diligence/g)).toHaveLength(1)
+  expect(body).not.toMatch(/codebase|coding agent|specific code|\*\.tsx?|shell commands|OPENCODE_TOOL_GUIDANCE/i)
 }
 
 const turns: NorthRequest[] = []
@@ -1273,8 +2178,32 @@ async function chat(req: Request) {
           id: "database-" + name,
           tool_call_id: "read-" + name,
           state: "pending",
-          function: { name: "read", arguments: JSON.stringify({ path: name + ".txt" }) },
+          function: {
+            name: "read",
+            arguments: JSON.stringify({ path: text === "Child read" && name === "a" ? "Fees/a.txt" : name + ".txt" }),
+          },
         })),
+      },
+      "TOOL_CALL",
+    )
+  if (text === "Start review")
+    return reply(
+      {
+        tool_calls: [
+          {
+            id: "database-review",
+            tool_call_id: "review-1",
+            state: "pending",
+            function: {
+              name: "subagent",
+              arguments: JSON.stringify({
+                agent: "explore",
+                description: "Trace the sources",
+                prompt: "Check evidence",
+              }),
+            },
+          },
+        ],
       },
       "TOOL_CALL",
     )
@@ -1299,7 +2228,7 @@ async function chat(req: Request) {
       },
       "TOOL_CALL",
     )
-  if (text === "Read again" || text === "Reuse call")
+  if (text === "Read again" || text === "Reuse call" || text === "Read arrival")
     return reply(
       {
         tool_calls: [
@@ -1307,7 +2236,10 @@ async function chat(req: Request) {
             id: "database-again",
             tool_call_id: text === "Read again" ? "read-a-2" : "read-a",
             state: "pending",
-            function: { name: "read", arguments: JSON.stringify({ path: "a.txt" }) },
+            function: {
+              name: "read",
+              arguments: JSON.stringify({ path: text === "Read arrival" ? "Fees/new.txt" : "a.txt" }),
+            },
           },
         ],
       },

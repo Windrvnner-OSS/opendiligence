@@ -4,6 +4,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Service } from "@opencode/client/effect/service"
 import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { ServerInfo } from "@opencode/protocol/groups/server"
+import { createHash } from "node:crypto"
 import { Effect, Schema } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -12,11 +13,14 @@ import path from "node:path"
 const nodeBuild = process.argv.includes("--node")
 const target = `cli${nodeBuild ? "-node" : ""}-${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`
 const directory = path.join(import.meta.dir, "..", "dist", ...(nodeBuild ? ["node"] : []), target, "bin")
-const binary = path.join(
-  directory,
-  `${nodeBuild ? "opencode2-node" : "opencode"}${process.platform === "win32" ? ".exe" : ""}`,
-)
-if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI in ${directory}`)
+const backendFlag = process.argv.indexOf("--backend")
+const backend = backendFlag === -1 ? undefined : process.argv[backendFlag + 1]
+if (backendFlag !== -1 && (!backend || !path.isAbsolute(backend) || nodeBuild))
+  throw new Error("--backend requires an absolute path and cannot be combined with --node")
+const binary =
+  backend ??
+  path.join(directory, `${nodeBuild ? "opencode2-node" : "opencode"}${process.platform === "win32" ? ".exe" : ""}`)
+if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI at ${binary}`)
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-smoke-")))
 const env: Record<string, string | undefined> = {
@@ -32,13 +36,31 @@ const env: Record<string, string | undefined> = {
 }
 // Smoke tests must verify the binary's embedded web archive, never a staged OPENCODE_WEB_DIR on disk.
 delete env.OPENCODE_WEB_DIR
+const InstallReceipt = Schema.Struct({ id: Schema.String, profile: Schema.String })
+const decodeReceipt = Schema.decodeUnknownPromise(InstallReceipt)
+const key = { service: "app.opendiligence.desktop", name: "installation" }
+let installation: { id: string; profile: string } | undefined
+let ownsCredentialStoreEntries = false
 const processes: Array<ReturnType<typeof Bun.spawn>> = []
 const errors: Array<Promise<string>> = []
 let failure: unknown
 try {
-  await fs.mkdir(path.join(root, ".opencode", "plugins"), { recursive: true })
+  if (nodeBuild) {
+    await fs.mkdir(path.join(root, ".opencode", "plugins"), { recursive: true })
+  } else {
+    if ((await runBackend(["--installation"])).stdout !== "new")
+      throw new Error("Backend smoke requires a fresh credential store and home directory")
+    await runBackend(["serve", "--service"], 1)
+    await runBackend(["run", "smoke"], 1)
+    ownsCredentialStoreEntries = true
+    installation = await decodeReceipt(JSON.parse((await runBackend(["--install"])).stdout))
+    if (installation.profile !== path.join(root, ".opendiligence", installation.id))
+      throw new Error("Compiled backend created an installation outside the smoke directory")
+  }
   spawnService()
-  spawnService()
+  // The packaged backend holds an exclusive lease for the lifetime of its service.
+  // Start its contender once the first process has published the registration.
+  if (nodeBuild) spawnService()
   const registration = await waitForRegistration()
   const info = await Schema.decodeUnknownPromise(Service.Info)(await Bun.file(registration).json())
   if (info.id === undefined || info.password === undefined) throw new Error("Registration is missing service identity")
@@ -47,37 +69,58 @@ try {
   const token = encodeURIComponent(credential)
   const serverInfo = await waitForReady(info.url, headers)
   if (serverInfo.pid !== info.pid) throw new Error("Server info does not match registration")
-  await verifyClientMcpSocket(info.url, token)
-  const tokenInfo = await fetch(new URL(`/api/info?auth_token=${token}`, info.url), {
-    signal: AbortSignal.timeout(5_000),
-  })
-  if (tokenInfo.status !== 200) throw new Error("Compiled service rejected query authentication")
-  const tokenOpenApi = await fetch(new URL(`/openapi.json?auth_token=${token}`, info.url), {
-    signal: AbortSignal.timeout(5_000),
-  })
-  if (tokenOpenApi.status !== 200) throw new Error("Compiled application rejected query authentication")
-  await verifyWebUi(info.url)
-  if ((await pluginIDs(info.url, headers)).includes("smoke")) throw new Error("Smoke plugin existed before creation")
-  const plugin = path.join(root, ".opencode", "plugins", "smoke.ts")
-  await fs.writeFile(plugin, pluginSource())
-  await waitForPlugin(info.url, headers, plugin)
+  await expectStatus(info.url, "/api/info", 401)
+  if (installation) {
+    const receipt = await runBackend(["--registration"])
+    const digest = createHash("sha256")
+      .update(await Bun.file(registration).bytes())
+      .digest("hex")
+    if (receipt.stdout !== digest)
+      throw new Error("Compiled backend registration does not match its credential-store seal")
+    await expectStatus(info.url, `/api/info?auth_token=${token}`, 200)
+    await expectStatus(info.url, "/api/info", 403, { headers: { ...headers, origin: info.url } })
+    await expectStatus(info.url, "/api/session", 403, { headers })
+    for (const route of ["/", "/openapi.json", MCP_CLIENT_PATH, "/api/plugin"]) {
+      await expectStatus(info.url, route, 403, { headers })
+    }
+    await expectStatus(info.url, "/api/service/stop", 403, { method: "POST", headers })
+    const contender = spawnService()
+    if (!(await exitsWithin(contender, 10_000)) || contender.exitCode !== 1)
+      throw new Error("Compiled backend contender did not exit after losing the service lease")
+    await runBackend(["--reinstall", installation.id], 1)
+    if ((await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))).id !== installation.id)
+      throw new Error("Busy reinstall changed installation identity")
+    if ((await waitForReady(info.url, headers)).pid !== info.pid)
+      throw new Error("Compiled backend contender replaced the registered service")
+  } else {
+    await verifyClientMcpSocket(info.url, token)
+    const tokenInfo = await fetch(new URL(`/api/info?auth_token=${token}`, info.url), {
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (tokenInfo.status !== 200) throw new Error("Compiled service rejected query authentication")
+    const tokenOpenApi = await fetch(new URL(`/openapi.json?auth_token=${token}`, info.url), {
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (tokenOpenApi.status !== 200) throw new Error("Compiled application rejected query authentication")
+    await verifyWebUi(info.url)
+    if ((await pluginIDs(info.url, headers)).includes("smoke")) throw new Error("Smoke plugin existed before creation")
+    const plugin = path.join(root, ".opencode", "plugins", "smoke.ts")
+    await fs.writeFile(plugin, pluginSource())
+    await waitForPlugin(info.url, headers, plugin)
 
-  const unauthorizedInfo = await fetch(new URL("/api/info", info.url), {
-    signal: AbortSignal.timeout(5_000),
-  })
-  if (unauthorizedInfo.status !== 401) throw new Error("Compiled service exposed info without authentication")
-  const unauthorizedOpenApi = await fetch(new URL("/openapi.json", info.url), {
-    signal: AbortSignal.timeout(5_000),
-  })
-  if (unauthorizedOpenApi.status !== 401)
-    throw new Error("Compiled service exposed application routes without authentication")
-  const stopRoute = await fetch(new URL("/api/service/stop", info.url), {
-    method: "POST",
-    headers: { ...headers, "content-type": "application/json" },
-    body: JSON.stringify({ instanceID: info.id }),
-    signal: AbortSignal.timeout(5_000),
-  })
-  if (stopRoute.status !== 404) throw new Error("Compiled service exposed the removed HTTP stop route")
+    const unauthorizedOpenApi = await fetch(new URL("/openapi.json", info.url), {
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (unauthorizedOpenApi.status !== 401)
+      throw new Error("Compiled service exposed application routes without authentication")
+    const stopRoute = await fetch(new URL("/api/service/stop", info.url), {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ instanceID: info.id }),
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (stopRoute.status !== 404) throw new Error("Compiled service exposed the removed HTTP stop route")
+  }
 
   const winner = processes.find((process) => process.pid === info.pid)
   const loser = processes.find((process) => process.pid !== info.pid)
@@ -88,13 +131,52 @@ try {
   if (!(await exitsWithin(winner, 10_000))) throw new Error("Compiled service did not stop")
   for (let attempt = 0; attempt < 200 && (await Bun.file(registration).exists()); attempt++) await Bun.sleep(25)
   if (await Bun.file(registration).exists()) throw new Error("Compiled service registration was not removed")
+  if (installation) {
+    const crashed = spawnService()
+    await waitForRegistration(crashed.pid)
+    crashed.kill("SIGKILL")
+    if (!(await exitsWithin(crashed, 10_000))) throw new Error("Compiled backend did not exit after crash")
+
+    const leases = (await fs.readdir(installation.profile)).filter((name) => name.endsWith(".lock"))
+    if (leases.length !== 1) throw new Error("Crashed backend did not leave exactly one lease")
+    const stale = new Date(Date.now() - 120_000)
+    await fs.utimes(path.join(installation.profile, leases[0], "heartbeat"), stale, stale)
+    const recovered = spawnService()
+    await waitForRegistration(recovered.pid)
+    await Effect.runPromise(Service.stop({ file: registration }).pipe(Effect.provide(NodeFileSystem.layer)))
+    if (!(await exitsWithin(recovered, 10_000))) throw new Error("Recovered backend did not stop")
+
+    await runBackend(["--reinstall", installation.id])
+    const replacement = await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))
+    if (replacement.id === installation.id || replacement.profile !== path.join(root, ".opendiligence", replacement.id))
+      throw new Error("Idle reinstall did not create a fresh installation profile")
+
+    const marker = path.join(root, ".opendiligence", "installation.json")
+    await fs.rename(marker, marker + ".saved")
+    await runBackend(["--installation"], 1)
+    await runBackend(["serve", "--service"], 1)
+  }
 } catch (cause) {
   failure = cause
 } finally {
   processes.forEach((process) => process.kill())
   await Promise.all(processes.map((process) => process.exited))
+  if (ownsCredentialStoreEntries) {
+    await Promise.allSettled([
+      Bun.secrets.delete(key),
+      ...(installation ? [Bun.secrets.delete({ ...key, name: `service-${installation.id}` })] : []),
+    ]).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") failure ??= result.reason
+      }
+    })
+  }
   if (failure)
-    errors.push(fs.readFile(path.join(root, "data", "opencode", "log", "opencode.log"), "utf8").catch(() => ""))
+    errors.push(
+      fs
+        .readFile(path.join(installation?.profile ?? root, "data", "opencode", "log", "opencode.log"), "utf8")
+        .catch(() => ""),
+    )
 }
 
 const output = await Promise.all(errors)
@@ -108,6 +190,24 @@ if (failure)
     cause: failure,
   })
 
+async function runBackend(args: string[], expectedStatus = 0) {
+  const process = Bun.spawn([binary, ...args], { env, stdout: "pipe", stderr: "pipe", timeout: 15_000 })
+  const [stdout, stderr, status] = await Promise.all([
+    new Response(process.stdout).text(),
+    new Response(process.stderr).text(),
+    process.exited,
+  ])
+  if (status !== expectedStatus) throw new Error(`Backend ${args.join(" ")} exited ${status}: ${stderr.trim()}`)
+  return { stdout: stdout.trim(), stderr }
+}
+
+async function expectStatus(url: string, route: string, status: number, options?: RequestInit) {
+  const response = await fetch(new URL(route, url), { ...options, signal: AbortSignal.timeout(5_000) })
+  await response.body?.cancel()
+  if (response.status !== status)
+    throw new Error(`Compiled service returned ${response.status} for ${route.split("?")[0]}, expected ${status}`)
+}
+
 function spawnService() {
   const process = Bun.spawn([binary, "serve", "--service"], { env, stdout: "ignore", stderr: "pipe" })
   processes.push(process)
@@ -115,14 +215,25 @@ function spawnService() {
   return process
 }
 
-async function waitForRegistration() {
-  const directory = path.join(root, "state", "opencode")
+async function waitForRegistration(pid?: number) {
+  const directory = path.join(installation?.profile ?? path.join(root, "state"), "opencode")
   for (let attempt = 0; attempt < 400; attempt++) {
     const files = await fs.readdir(directory).catch(() => [])
     const file = files.find(
       (file) => file === "service.json" || (file.startsWith("service-") && file.endsWith(".json")),
     )
-    if (file) return path.join(directory, file)
+    if (file) {
+      const registration = path.join(directory, file)
+      if (
+        pid === undefined ||
+        (
+          await Bun.file(registration)
+            .json()
+            .catch(() => undefined)
+        )?.pid === pid
+      )
+        return registration
+    }
     await Bun.sleep(25)
   }
   throw new Error("Compiled service did not publish registration")

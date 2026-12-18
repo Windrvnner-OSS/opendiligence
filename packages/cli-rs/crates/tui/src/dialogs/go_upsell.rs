@@ -515,6 +515,7 @@ impl Connect {
             method_id: IntegrationMethodID("device".into()),
             answer: (!answer.is_empty()).then(|| serde_json::from_value(Value::Object(answer)).ok()).flatten(),
             label: None,
+            experimental: None,
         };
         let client = self.local.client.clone();
         self.local.app.spawn(

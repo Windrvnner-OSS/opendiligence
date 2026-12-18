@@ -7,6 +7,8 @@ async function launchCore(file: string, scenario: string) {
     [
       process.execPath,
       "test",
+      "--preload",
+      "./test/diligence/preload.ts",
       "--timeout",
       "25000",
       "./test/diligence/connection.ts",
@@ -17,6 +19,7 @@ async function launchCore(file: string, scenario: string) {
         ...process.env,
         SCENARIO: scenario,
         OPENCODE_CLIENT: "desktop",
+        OPENCODE_FLAGS: undefined,
         OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",
@@ -40,6 +43,8 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await install()
   await launch("free-only")
   await install()
+  await launch("unknown-price")
+  await install()
   await launch("off")
   await install()
   await launch("opt-in")
@@ -59,11 +64,21 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   await Bun.write(file, JSON.stringify(north))
   await launch("incomplete-north")
   await install()
+  await launch("north-manual")
+  await install()
+  await launch("key-manual")
+  await install()
+  await launch("anthropic-manual")
+  await launch("anthropic-restart")
+  await launch("anthropic-denied")
+  await install()
   await launch("anthropic")
   await install()
   await launch("chatgpt")
-  // Ten cold starts with a migrated SQLite file each, also on Windows CI.
-}, 90000)
+  await install()
+  await launch("chatgpt-manual")
+  // Separate cold starts with a migrated SQLite file each, also on Windows CI.
+}, 150000)
 
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")
@@ -89,3 +104,9 @@ test("North follows the ordinary restart path after Core exits during delivery",
   await launchCore(file, "north-recovered")
   // As above, allow for two cold Core starts with the same SQLite file.
 }, 60000)
+
+test("Replacing a key discards the held reply and completes in the same chat", async () => {
+  await using dir = await tmpdir()
+  const file = await northProfile(dir.path)
+  await launchCore(file, "anthropic-rotation")
+}, 30000)

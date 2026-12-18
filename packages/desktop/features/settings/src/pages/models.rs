@@ -396,6 +396,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             sections.push(group(s, p, &free.category, &free.items, true, is_section_open(s, &free.category, searching), searching));
         }
     }
+    if let Some(entry) = super::model_entry::view(s, p) {
+        sections.insert(0, entry);
+    }
     let filter = filter_field::<H>(p, "settings-models-search", t!("dialog.model.search.placeholder"), &s.settings_pages().search, |st| &mut st.search);
     models_page_frame(p, super::servers::switcher(s, p), filter, sections)
 }
@@ -439,9 +442,10 @@ fn section_header_trigger<H: SettingsHost + 'static>(
 #[inline(never)]
 fn models_digest(s: &dyn SettingsHost, models: &[&Model]) -> u64 {
     let mut h = DefaultHasher::new();
+    s.can_write().hash(&mut h);
     models.len().hash(&mut h);
     for m in models {
-        (&*m.key, &*m.name, s.model_visible(m)).hash(&mut h);
+        (&*m.key, &*m.name, m.saved_id(), s.model_visible(m)).hash(&mut h);
     }
     h.finish()
 }
@@ -661,19 +665,21 @@ fn build_group<H: SettingsHost + PopupHost + 'static>(
 #[inline(never)]
 fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
     let shown = s.model_visible(m);
-    let version = (&*m.key, &*m.name, shown, super::pal_key(p), opencode_i18n::locale().id());
-    rune::memo(model_row_key(&m.key), version, || build_model_row::<H>(p, m, shown))
+    let writable = s.can_write();
+    let version = (&*m.key, &*m.name, shown, writable, m.saved_id(), super::pal_key(p), opencode_i18n::locale().id());
+    rune::memo(model_row_key(&m.key), version, || build_model_row::<H>(p, m, shown, writable))
 }
 
 #[inline(never)]
-fn model_row_frame(p: &Pal, name: &str, switch: El) -> El {
-    row().w_full().py(16.0).gap(16.0).center_y().cursor(Cursor::Pointer)
-        .child(text(name.to_owned()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(name.to_owned()).help_above())
+fn model_row_frame(name: El, remove: Option<El>, switch: El) -> El {
+    row().w_full().py(16.0).gap(16.0).center_y()
+        .child(name)
+        .children(remove)
         .child(switch)
 }
 
 #[inline(never)]
-fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -> El {
+fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool, writable: bool) -> El {
     let key: Rc<str> = Rc::from(m.key.as_ref());
     let (press_key, layout_key, drag_key) = (key.clone(), key.clone(), key.clone());
     // Rune delivers the drag to the innermost press target. Cover the switch itself as
@@ -683,8 +689,17 @@ fn build_model_row<H: SettingsHost + 'static>(p: &Pal, m: &Model, shown: bool) -
         .on_toggle_tx(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &key, !shown, tx))
         .build(&kit(p))
         .on_drag_handler(drag.clone());
-    model_row_frame(p, &m.name, switch)
-        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| record_model_rect(s, &layout_key, rect, tx))
+    // An ID the user entered: forgetting it leaves any model the provider lists.
+    let remove = m.saved_id().then(|| {
+        let model = m.clone();
+        super::ghost_button::<H>(p, &format!("settings-model-remove-{}", m.key), "Remove", None, true, writable,
+            move |s, tx| super::model_entry::remove(s, &model, tx))
+    });
+    // The Remove button is a sibling of both visibility targets.
+    let name = text(m.name.to_string()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0)
+        .truncate().help_when_truncated(m.name.to_string()).help_above().cursor(Cursor::Pointer)
         .on_drag_handler(drag)
-        .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx));
+    model_row_frame(name, remove, switch)
+        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| record_model_rect(s, &layout_key, rect, tx))
 }

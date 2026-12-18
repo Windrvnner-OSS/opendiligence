@@ -178,7 +178,7 @@ mod imp {
     /// saves, retries, `sidecar_stamp` changes, or unapplied cross-window snapshots break
     /// quiescence immediately, while settled `Synced` and `Unavailable` windows stay quiescent.
     pub(crate) fn has_pending_work(app: &App) -> bool {
-        if crate::flag("--no-plugins") || !app.live() || !window_ready_for_packages(app) {
+        if crate::dirs::installed() || crate::flag("--no-plugins") || !app.live() || !window_ready_for_packages(app) {
             return false;
         }
         if fetch::has_pending_outcomes() {
@@ -345,7 +345,7 @@ mod imp {
     /// Polls local-sidecar GUI plugin synchronization and reconciles this window's `Tier::Package`
     /// plugins with the coordinator's resolved snapshot.
     pub(crate) fn poll_window(app: &mut App, tx: &mut Tx) -> bool {
-        if crate::flag("--no-plugins") || !app.live() || !window_ready_for_packages(app) {
+        if crate::dirs::installed() || crate::flag("--no-plugins") || !app.live() || !window_ready_for_packages(app) {
             return false;
         }
         let mut changed = false;
