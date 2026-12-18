@@ -341,10 +341,15 @@ export const ChatGPTPlugin = define({
           Effect.fnUntraced(function* (grant, model) {
             if (model === undefined) return yield* check(grant)
             const listed = grant.methodID === methodID ? yield* account.preflight(grant) : undefined
+            // The user can correct the entered ID.
             if (!listed)
-              return yield* Effect.fail(new Error("Could not confirm this ChatGPT account's models. Try again."))
+              return yield* Effect.fail(
+                ManualModels.offer(new Error("Could not confirm this ChatGPT account's models. Try again."), "connect"),
+              )
             if (!OpenAISubscriptionModels.allowed(listed, { id: model }))
-              return yield* Effect.fail(new Error(`This ChatGPT account and workspace do not grant ${model}.`))
+              return yield* Effect.fail(
+                ManualModels.offer(new Error(`This ChatGPT account and workspace do not grant ${model}.`), "connect"),
+              )
           }),
         ),
       )

@@ -307,7 +307,7 @@ impl App {
     pub fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx) {
         if installation::applies(self) {
             match installation::connection(self) {
-                Some((_, InstallationState::Setup)) => open(self, None, true, tx),
+                Some((_, InstallationState::Setup { .. })) => open(self, None, true, tx),
                 Some((i, _)) if from_settings && provider == Some(i.id.as_str()) && !i.methods.is_empty() => {
                     open(self, provider, true, tx);
                 }

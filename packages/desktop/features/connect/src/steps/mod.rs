@@ -132,6 +132,7 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
         Body::Screen(Screen::Key) => auth::key(s, p),
         Body::Screen(Screen::Code) => auth::code(s, p),
         Body::Screen(Screen::Browser) => auth::browser(s, p),
+        Body::Screen(Screen::Model) => auth::model(s, p),
         Body::Picker => col(),
     };
     let (viewport, body_el) = body_scroll_parts(console, frame, is_methods, content);
@@ -197,9 +198,9 @@ fn methods<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
 
 /// `ErrorRow` (`dialog.tsx:903-916`, `#63829`): ban sign, error message, right-aligned retry.
 fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
-    let error = match current(s) {
-        Conn::Failed(_, e, _) => e.clone(),
-        _ => String::new(),
+    let (error, offer) = match current(s) {
+        Conn::Failed(_, e, retry) => (e.clone(), matches!(retry, conn::Retry::Offer { .. })),
+        _ => (String::new(), false),
     };
     let retry_label = if console {
         opencode_i18n::t!("provider.connect.console.retry")
@@ -210,11 +211,18 @@ fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
         .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::Retry, tx))
         .build(&kit(p))
         .key("connect-retry");
-    build_failed_layout(p, console, error, retry)
+    // A refusal an entered model ID can recover, before setup locks.
+    let manual = offer.then(|| {
+        ui::button("Enter model ID manually", ButtonVariant::Ghost)
+            .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::ManualEntry, tx))
+            .build(&kit(p))
+            .key("connect-manual")
+    });
+    build_failed_layout(p, console, error, manual, retry)
 }
 
 #[inline(never)]
-fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
+fn build_failed_layout(p: &Pal, console: bool, error: String, manual: Option<El>, retry: El) -> El {
     let words = if console { error } else { opencode_i18n::t!("provider.connect.status.failed", error = error) };
     col()
         .key("connect-failed")
@@ -226,7 +234,7 @@ fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
                 .child(icon(&ic::CIRCLE_BAN_SIGN, 14.0).color(p.danger).mt(3.0))
                 .child(text(words).role("alert").font(BODY).color(p.text).wrap().grow(1.0).shrink()),
         )
-        .child(ui::step_actions().child(retry))
+        .child(ui::step_actions().children(manual).child(retry))
 }
 
 #[inline(never)]

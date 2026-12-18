@@ -20,7 +20,11 @@ pub struct Installation {
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum InstallationState {
-    Setup,
+    /// Experimental: `baseURL` names where setup sends the connection's requests.
+    Setup {
+        #[serde(rename = "baseURL", default)]
+        base_url: Option<String>,
+    },
     Locked {
         #[serde(rename = "baseURL")]
         base_url: String,
@@ -154,7 +158,24 @@ pub enum AttemptStatus {
     Pending(String),
     Complete,
     Failed(String),
+    /// Experimental: failed, and an entered model ID can recover the sign-in.
+    Offered(String),
     Expired,
+}
+
+/// A refusal an entered model ID can recover (`kind` `integration_model` or `integration_model_test`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Connect,
+    /// Only after a test message.
+    Test,
+}
+
+/// A failed request, with the recovery the server offered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub message: String,
+    pub recovery: Option<Recovery>,
 }
 
 /// An MCP server of a location (`McpServer`).
@@ -325,6 +346,7 @@ fn parse_status(v: &Value) -> AttemptStatus {
     let d = if v["data"].is_object() { &v["data"] } else { v };
     match d["status"].as_str() {
         Some("complete") => AttemptStatus::Complete,
+        Some("failed") if d["experimental"]["entry"].is_string() => AttemptStatus::Offered(s(d, "message").unwrap_or_default()),
         Some("failed") => AttemptStatus::Failed(s(d, "message").unwrap_or_default()),
         Some("expired") => AttemptStatus::Expired,
         _ => AttemptStatus::Pending(s(d, "message").unwrap_or_default()),
@@ -470,11 +492,43 @@ impl Server {
         format!("/api/integration/{}/connect/{tail}{}", encode_component(id), location_query(dir))
     }
 
-    /// Saves an API key (`connect/key`), with the method form's answer.
-    pub fn connect_key(&self, id: &str, dir: Option<&str>, key: &str, answer: Option<&Value>) -> Result<(), String> {
+    /// Saves an API key (`connect/key`), with the method form's answer and an entered model ID.
+    pub fn connect_key(&self, id: &str, dir: Option<&str>, key: &str, answer: Option<&Value>, model: Option<&str>) -> Result<(), Refusal> {
         let mut body = json!({ "key": key });
         if let Some(a) = answer { body["answer"] = a.clone(); }
-        self.call("POST", &Self::connect_path(id, "key", dir), Some(body)).map(|_| ())
+        if let Some(m) = model { body["experimental"] = json!({ "model": m }); }
+        self.refusable(&Self::connect_path(id, "key", dir), body)
+    }
+
+    /// Experimental: confirms a model ID for the installed login and keeps it (`model`).
+    pub fn model_add(&self, id: &str, dir: Option<&str>, model: &str) -> Result<(), Refusal> {
+        let path = format!("/api/experimental/integration/{}/model{}", encode_component(id), location_query(dir));
+        self.refusable(&path, json!({ "model": model }))
+    }
+
+    /// Experimental: forgets an entered model ID, keeping any listed model (`model/remove`).
+    pub fn model_remove(&self, id: &str, dir: Option<&str>, model: &str) -> Result<(), String> {
+        let path = format!("/api/experimental/integration/{}/model/remove{}", encode_component(id), location_query(dir));
+        self.call("POST", &path, Some(json!({ "model": model }))).map(|_| ())
+    }
+
+    /// A POST that may wait on a test message, reading the recovery the server offers on refusal.
+    fn refusable(&self, path: &str, body: Value) -> Result<(), Refusal> {
+        let bytes = body.to_string().into_bytes();
+        let fail = |message: String| Refusal { message, recovery: None };
+        let answer = self.exchange("POST", path, Some(&bytes), Some(Duration::from_secs(60)), &[]).map_err(|e| fail(e.to_string()))?;
+        let recovery = match crate::json::from_slice::<Value>(&answer.body).ok().as_ref().and_then(|v| v["kind"].as_str()) {
+            Some("integration_model") => Some(Recovery::Connect),
+            Some("integration_model_test") => Some(Recovery::Test),
+            _ => None,
+        };
+        answer.json("POST", path).map(|_| ()).map_err(|e| Refusal {
+            message: match e.kind {
+                crate::wire_error::WireKind::Status { message: Some(m), .. } => m,
+                _ => e.to_string(),
+            },
+            recovery,
+        })
     }
 
     /// Records an external login (`connect/external`), which the server checks itself.
@@ -484,10 +538,11 @@ impl Server {
         self.call("POST", &Self::connect_path(id, "external", dir), Some(body)).map(|_| ())
     }
 
-    /// Starts a browser sign-in (`connect/oauth`).
-    pub fn oauth_connect(&self, id: &str, dir: Option<&str>, method: &str, answer: Option<&Value>) -> Result<Authorization, String> {
+    /// Starts a browser sign-in (`connect/oauth`), with an entered model ID to confirm.
+    pub fn oauth_connect(&self, id: &str, dir: Option<&str>, method: &str, answer: Option<&Value>, model: Option<&str>) -> Result<Authorization, String> {
         let mut body = json!({ "methodID": method });
         if let Some(a) = answer { body["answer"] = a.clone(); }
+        if let Some(m) = model { body["experimental"] = json!({ "model": m }); }
         self.call("POST", &Self::connect_path(id, "oauth", dir), Some(body)).map(|v| parse_authorization(&v))
     }
 

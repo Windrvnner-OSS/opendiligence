@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::integration::{AttemptStatus, Method, MethodKind};
+use opencode_kit::integration::{AttemptStatus, Method, MethodKind, Recovery, Refusal};
 use rune::Tx;
 use rune::machine::Attempt;
 use serde_json::Value;
@@ -44,6 +44,7 @@ pub struct StartSignInRequest {
     pub answer: Option<Value>,
     pub window_id: String,
     pub desktop_return: bool,
+    pub model: Option<String>,
 }
 
 /// Boxed payload for [`ConnectRequest::PollSignIn`].
@@ -77,6 +78,7 @@ pub struct SubmitEntryRequest {
     pub signin: Signin,
     pub value: String,
     pub answer: Option<Value>,
+    pub model: Option<String>,
 }
 
 /// Off-thread server work executed by [`execute_request`].
@@ -231,12 +233,12 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             dialog_result(session, provider, Answer::Loaded { attempt, catalog, manual: false })
         }
         ConnectRequest::StartSignIn(req) => {
-            let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return } = *req;
+            let StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return, model } = *req;
             let console = provider == CONSOLE;
             let result = match kind {
                 MethodKind::Command => srv.command_connect(&provider, dir.as_deref(), &method_id).map(|id| Answer::CommandStarted { attempt, id }),
                 MethodKind::External => srv.connect_external(&provider, dir.as_deref(), &method_id, answer.as_ref()).map(|()| Answer::ExternalSaved { attempt }),
-                _ => srv.oauth_connect(&provider, dir.as_deref(), &method_id, answer.as_ref()).map(|mut auth| {
+                _ => srv.oauth_connect(&provider, dir.as_deref(), &method_id, answer.as_ref(), model.as_deref()).map(|mut auth| {
                     // Only ask Console to redirect back via `opencode://console/authorized` on
                     // native builds that actually register the `opencode` URL scheme (not
                     // dev/beta/local/wasm32, where `opencode://` would hijack into another app).
@@ -267,13 +269,16 @@ pub fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
             ConnectReply::None
         }
         ConnectRequest::SubmitEntry(req) => {
-            let SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer } = *req;
+            let SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model } = *req;
             let code = matches!(signin, Signin::Code { .. });
-            let result = match &signin {
-                Signin::Code { auth, .. } => srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value),
-                _ => srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref()),
+            let event = match &signin {
+                Signin::Code { auth, .. } => submit_result_event(attempt, code, srv.oauth_complete(&provider, &auth.attempt, dir.as_deref(), &value)),
+                _ => match srv.connect_key(&provider, dir.as_deref(), &value, answer.as_ref(), model.as_deref()) {
+                    Err(Refusal { message, recovery: Some(r) }) => Answer::SubmitOffered { attempt, error: message, test: r == Recovery::Test },
+                    result => submit_result_event(attempt, code, result.map_err(|r| r.message)),
+                },
             };
-            dialog_result(session, provider, submit_result_event(attempt, code, result))
+            dialog_result(session, provider, event)
         }
         ConnectRequest::AccountActivate { session, attempt, provider_name, account_label, account } => {
             let result = srv.credential_activate(&account);
@@ -475,7 +480,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
     let console = provider == CONSOLE;
     match effect {
         SignIn::Load { attempt } => spawn_server(host, ConnectRequest::LoadIntegration { session, provider, dir, attempt }),
-        SignIn::Start { attempt, method, answer } => {
+        SignIn::Start { attempt, method, answer, model } => {
             let answer = answer.map(Value::Object);
             let method_id = method.id.unwrap_or_default();
             let kind = method.kind;
@@ -485,7 +490,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
             }
             let window_id = host.window_id().to_owned();
             let desktop_return = host.console_desktop_return();
-            spawn_server(host, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return })));
+            spawn_server(host, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return, model })));
         }
         SignIn::OpenBrowser { attempt_id, url } => {
             let opened = !host.is_headless() && host.open_external(&url, tx);
@@ -516,14 +521,14 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 spawn_server(host, ConnectRequest::CancelSignIn { provider, dir, command, attempt_id });
             }
         }
-        SignIn::Submit { attempt, signin, value, answer } => {
+        SignIn::Submit { attempt, signin, value, answer, model } => {
             let code = matches!(signin, Signin::Code { .. });
             let answer = answer.map(Value::Object);
             if !host.can_write() {
                 defer_dialog(host, session, provider, submit_result_event(attempt, code, Err(read_only())));
                 return;
             }
-            spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer })));
+            spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model })));
         }
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;
@@ -728,7 +733,7 @@ fn poll(srv: &Server, provider: &str, dir: Option<&str>, signin: &Signin, consol
         return match srv.command_status(provider, attempt, dir) {
             Ok(AttemptStatus::Pending(output)) => Outcome::Pending(output),
             Ok(AttemptStatus::Complete) => Outcome::Complete,
-            Ok(AttemptStatus::Failed(message)) => Outcome::Failed(message),
+            Ok(AttemptStatus::Failed(message) | AttemptStatus::Offered(message)) => Outcome::Failed(message),
             Ok(AttemptStatus::Expired) => Outcome::Failed(opencode_i18n::t!("provider.connect.command.expired").into()),
             Err(e) => Outcome::Failed(e),
         };
@@ -751,6 +756,7 @@ fn poll(srv: &Server, provider: &str, dir: Option<&str>, signin: &Signin, consol
             Outcome::Failed(opencode_i18n::t!("provider.connect.console.denied").into())
         }
         Ok(AttemptStatus::Failed(m)) => Outcome::Failed(m),
+        Ok(AttemptStatus::Offered(m)) => Outcome::Offered(m),
         Err(_) if console => Outcome::Unreachable(opencode_i18n::t!("provider.connect.console.statusFailed").into()),
         Err(e) => Outcome::Unreachable(e),
     }

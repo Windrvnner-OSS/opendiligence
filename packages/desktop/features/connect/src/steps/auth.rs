@@ -229,7 +229,7 @@ fn key_step_frame(p: &Pal, description: String, form: El) -> El {
 fn north_deployment(sel: &conn::Sel) -> Option<&str> {
     match sel.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
         Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
-        Some(InstallationState::Setup) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
+        Some(InstallationState::Setup { .. }) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
     }
 }
 
@@ -263,6 +263,70 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
     );
     key_step_frame(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name), form)
+}
+
+/// Where a connection sends requests: North's API under the typed deployment, else the base the server reports.
+fn destination(c: &Conn) -> Option<String> {
+    let sel = conn::sel(c)?;
+    if sel.catalog.integration.as_ref().is_some_and(|i| i.id == "cohere-north") {
+        let instance = north_deployment(sel)?.trim_end_matches('/');
+        return Some(format!("{}/api", instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/')));
+    }
+    match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
+        InstallationState::Setup { base_url } => base_url.clone(),
+        InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } => Some(base_url.clone()),
+    }
+}
+
+fn submit_model(host: &mut dyn ConnectHost, tx: &mut Tx) {
+    let Some(open) = host.connect_mut().dialog_mut() else { return };
+    let (key, model) = (open.entry.text.clone(), open.field.text.clone());
+    if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
+        open.entry.replace_text("");
+    }
+    input(host, Input::ModelSubmitted { key, model }, tx);
+}
+
+/// Enter model ID manually: the key again for a key method, the exact ID with the provider and
+/// destination it goes to, and one deliberate press. Enter sends nothing: a test can be billed.
+pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
+    let Some(open) = s.connect().dialog() else { return col() };
+    let c = current(s);
+    let Some(conn::Signin::Model { method, test }) = conn::signin(c) else { return col() };
+    let keyed = method.kind == opencode_kit::integration::MethodKind::Key;
+    let submitting = conn::submitting(c);
+    let name = crate::provider_name(s, &provider_id(s));
+    let error = match c {
+        Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(if keyed { "Enter the key and the model ID." } else { "Enter a model ID." }.to_owned()),
+        _ => entry_error(c, false),
+    };
+    let secret = keyed.then(|| {
+        let label = if conn::sel(c).is_some_and(conn::Sel::north_password) { "Password".to_owned() } else { opencode_i18n::t!("provider.connect.apiKey.label", provider = name).to_owned() };
+        TextInput::new(&open.entry).large().spellcheck(false).secure().disabled(submitting).label(label.clone()).width(None)
+            .selection_style(p.field_selection).on_edit_opt(|s: &mut H| s.connect_mut().entry_mut()).build(&kit(p)).key("connect-entry")
+    });
+    let field = TextInput::new(&open.field).large().spellcheck(false).disabled(submitting).label("Model ID").width(None)
+        .placeholder("The exact model ID").selection_style(p.field_selection).invalid(error.is_some())
+        .on_edit_opt(|s: &mut H| s.connect_mut().field_mut());
+    let field = if let Some(message) = &error { field.description(message) } else { field };
+    let entered = open.field.text.trim();
+    let summary = format!("{name} · {} · {}", destination(c).unwrap_or_default(), if entered.is_empty() { "…" } else { entered });
+    let action = ui::button(if *test { "Test and connect" } else { "Connect" }, ButtonVariant::Submit)
+        .disabled(submitting)
+        .on_press(|s: &mut H, tx: &mut Tx| submit_model(s, tx))
+        .build(&kit(p))
+        .key("connect-submit")
+        .busy(submitting);
+    let mut form = col().key("connect-model").px(8.0).gap(20.0)
+        .child(col().w_full().gap(4.0).child(text("Enter model ID manually").font(LABEL).color(p.text)).child(step_text(p, summary).key("connect-model-summary").selectable(true)))
+        .children(secret)
+        .child(field.build(&kit(p)).key("connect-model-id"));
+    if let Some(e) = error {
+        form = form.child(text(e).key("connect-entry-error").role("alert").font(BODY).color(p.danger).wrap().mt(-16.0));
+    }
+    form.child(step_text(p, "Changing the connection requires reinstalling.".into()))
+        .children(test.then(|| step_text(p, "Sends a short test message. Your provider may charge for it. No deal data is sent.".into()).key("connect-test-notice")))
+        .child(row().w_full().center_y().child(spacer()).child(action))
 }
 
 #[inline(never)]
