@@ -223,6 +223,10 @@ def install(package, system, work):
             "Unexpected Debian package identity")
     require(run("Debian package architecture", "dpkg-deb", "--field", package, "Architecture") == "amd64",
             "Debian package does not target amd64")
+    # The setup prompt can appear before Rune loads the X11 keyboard library.
+    depends = run("Debian dependencies", "dpkg-deb", "--field", package, "Depends")
+    require("libxkbcommon-x11-0" in {item.strip() for item in depends.split(",")},
+            "Debian package is missing the X11 keyboard dependency")
     status = subprocess.run(["dpkg-query", "-W", "-f=${Status}", "opendiligence"],
                             capture_output=True, check=False, timeout=30)
     require(status.stdout != b"install ok installed", "Linux verification requires a fresh install")
