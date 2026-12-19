@@ -2,8 +2,8 @@ export * as ServerProcess from "./process"
 
 import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
+import { Installation } from "@opencode/core/diligence/installation"
 import { Bus } from "@opencode/core/bus"
-import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
 import { InstallationEvent } from "@opencode/schema/installation-event"
@@ -25,6 +25,7 @@ import { authorizedRequest, unauthorizedResponse } from "./middleware/authorizat
 import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
 import { RemoteAccess } from "./remote-access"
 import { RequestSite } from "./request-site"
+import { installRestartContinuity } from "./restart-continuity"
 import { createRoutes } from "./routes"
 import { ServerInfo } from "./server-info"
 import { Status } from "./service-status"
@@ -59,6 +60,11 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   transform?: Transform,
   remoteURLs?: () => ReadonlyArray<string>,
 ) {
+  if (
+    Installation.desktop &&
+    (!(yield* Effect.promise(Installation.verified)) || options.hostname !== "127.0.0.1" || options.simulation)
+  )
+    return yield* Effect.fail(new Error(Installation.restore))
   const password = options.password
   if (!password) return yield* Effect.fail(new Error("Missing server password"))
   const hostname = options.hostname ?? "127.0.0.1"
@@ -134,7 +140,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       yield* installRestartContinuity(context).pipe(Effect.provideService(Scope.Scope, applicationScope))
     }
     // Automations run from any server process (`service`, `opencode serve`, or `--standalone`); the table holds all their state.
-    yield* Effect.forkIn(Context.get(context, Automation.Service).run, applicationScope)
+    if (!Installation.desktop) yield* Effect.forkIn(Context.get(context, Automation.Service).run, applicationScope)
     // Likewise the one-time session search build, once a location has sqlite_fts on.
     yield* Effect.forkIn(Context.get(context, SessionSearchBuild.Service).run, applicationScope)
     const boundAddress = bound.server.address()
@@ -221,6 +227,16 @@ function dispatch(
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     const url = rawRequestURL(request.url)
+    if (Installation.desktop) {
+      const installation = yield* Effect.promise(Installation.verified)
+      if (
+        !installation ||
+        !url ||
+        request.headers.origin !== undefined ||
+        !localRoute(request.method, url.pathname, installation.state === "locked")
+      )
+        return HttpServerResponse.empty({ status: 403 })
+    }
     const state = yield* status.current
     const app = yield* Ref.get(application)
     const machines = yield* Ref.get(machinesFlag)
@@ -232,9 +248,7 @@ function dispatch(
     const ticket =
       url !== undefined &&
       ((request.method === "GET" &&
-        (hasPtyConnectTicketURL(url) ||
-          hasPersistentPtyConnectTicketURL(url) ||
-          hasMcpClientTicketURL(url))) ||
+        (hasPtyConnectTicketURL(url) || hasPersistentPtyConnectTicketURL(url) || hasMcpClientTicketURL(url))) ||
         ((request.method === "GET" || request.method === "HEAD") && hasMachineFileTicketURL(url)))
     if (
       !(url !== undefined && isPairingConnectURL(url)) &&
@@ -249,6 +263,45 @@ function dispatch(
     if (ready) return yield* app.value
     return unavailable(state)
   })
+}
+
+// The shipped service exposes only Rune's local operations. In particular,
+// do not forward RPC, browser, pairing, terminal, plugin or automation routes,
+// even to a client that holds a valid service password.
+export function localRoute(method: string, path: string, locked: boolean) {
+  const get = method === "GET"
+  if (get && /^\/api\/(info|event|integration|model|provider|agent|experimental\/flag)$/.test(path)) return true
+  if (
+    /^\/api\/integration\/(openai|anthropic|cohere-north|opencode)(\/connect\/(key|oauth(\/[\w-]+(\/complete)?)?))?$/.test(
+      path,
+    )
+  )
+    return true
+  if (!locked) return false
+  if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
+  if (get && /^\/api\/experimental\/media\/[a-f0-9]{64}$/.test(path)) return true
+  // Only subagent jobs use the child session ID as their job ID.
+  if (method === "POST" && /^\/api\/experimental\/job\/ses_[\w-]+\/cancel$/.test(path)) return true
+  // Rune waits for the active turn before a rewind or Stop take-back.
+  if (method === "POST" && /^\/api\/experimental\/session\/[\w-]+\/wait$/.test(path)) return true
+  if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
+  if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
+  if (
+    method === "POST" &&
+    /^\/api\/experimental\/integration\/(openai|anthropic|cohere-north|opencode)\/model(\/remove)?$/.test(path)
+  )
+    return true
+  if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
+  if (
+    get &&
+    /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-]+|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/usage))$/.test(
+      path,
+    )
+  )
+    return true
+  return /^\/api\/(experimental\/location\/scratch|project(\/[\w-]+)?|session(\/[\w-]+(\/(agent|model|fork|prompt|interrupt|compact|context|view|inbox|message|form|permission)(\/[\w-]+(\/reply)?)?)?)?)$/.test(
+    path,
+  )
 }
 
 // Pre-router URL parsing must not normalize `..` or `//host`, nor allow `;` / `#` in the path portion before `?`,
@@ -293,16 +346,3 @@ function unavailable(status: Status.State) {
     { status: 503, headers: { "retry-after": "1" } },
   )
 }
-
-/**
- * The managed server owns restart continuity: at boot it resumes Sessions whose execution claim was
- * never released. Claims are written when execution starts (see SessionExecution), so recovery covers
- * graceful restarts and unclean deaths alike — no shutdown hook participates.
- */
-const installRestartContinuity = Effect.fnUntraced(function* (context: Context.Context<SessionRestart.Service>) {
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
-    Effect.provideContext(context),
-    withoutParentSpan,
-    Effect.forkScoped,
-  )
-})

@@ -423,7 +423,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
             Some(b) => {
                 let mut sub = Menu::new(b.clone()).min_width(172.0).item(Item::new("copy-branch", t!("session.location.copyBranch")).icon(&ic::OUTLINE_COPY));
                 // The terminal plugin's row (`session.location.branch.menu`).
-                if s.live_terminals().is_none_or(|(_, observer)| !observer) {
+                if !crate::dirs::installed() && s.live_terminals().is_none_or(|(_, observer)| !observer) {
                     sub = sub.item(Item::new("open-terminal", t!("plugin.terminal.location.open")).icon(&ic::OUTLINE_CONSOLE));
                 }
                 menu.submenu_icon("branch", b.clone(), &ic::BRANCH, sub)

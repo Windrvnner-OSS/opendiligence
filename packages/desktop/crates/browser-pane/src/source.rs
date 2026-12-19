@@ -179,8 +179,7 @@ fn cef_trust() -> Option<Trust> {
 
 /// Whether this build has both a source and a trust rule to download an engine.
 pub(crate) fn configured() -> bool {
-    let (source, trust) = inputs();
-    TARGET != "unsupported" && !source.trim().is_empty() && !trust.trim().is_empty()
+    false
 }
 
 /// Whether the source is on this machine (a development build's stand-in, or a `file:` index).

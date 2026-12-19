@@ -1,0 +1,586 @@
+{
+  "shared/2025-09-new-zealand-hpai-selfd.pdf": {
+    "bytes": 790957,
+    "sha256": "d8d24981ed4b85e74542d4bc6a8d2e0e2dae998bd666dd8b41bba4963dcb2072"
+  },
+  "shared/46108-layer-hens-report-final-2012.pdf": {
+    "bytes": 140782,
+    "sha256": "745bc219d931456e666d46ff6a7975053a6020beb64c297dd2e1e58e709915ca"
+  },
+  "shared/Annual-Grocery-Report-2024-summary-of-key-findings-6-August-2025.pdf": {
+    "bytes": 1277493,
+    "sha256": "928cf59287dee4e16eab66e1d5a0cc5ad636e4c2228577d07733407863a4f14a"
+  },
+  "shared/Market-Study-into-the-retail-grocery-sector-Final-report-8-March-2022.pdf": {
+    "bytes": 9144634,
+    "sha256": "7364e735e2c5347268d30233e42751f2a8b630a86d85bd124798126ecb6f91d5"
+  },
+  "shared/aunz_poultry_industry_overview.pdf": {
+    "bytes": 6197,
+    "sha256": "ccacfbb316b02b6fef0bc917e1e2d62228c10f0decb936bf7daf87a8b7958504"
+  },
+  "shared/cal_maine_10k_2025.pdf": {
+    "bytes": 746424,
+    "sha256": "6c0a8b498dba7408f53078b07001a6cef38d6fcd7c304439092dddc5b2f4ee83"
+  },
+  "shared/global_cagefree_transition_snapshot.pdf": {
+    "bytes": 24851,
+    "sha256": "e3dd4c1030987aae52fbccbe163c28c52a062840ec2d4247cc436f3f6d1c6c28"
+  },
+  "shared/halberd_2025_q1_allhands_deck.pdf": {
+    "bytes": 16369,
+    "sha256": "42159442d142aba08232a6c73894d77cc18c9b135ce6b457d8b61a394965dfa1"
+  },
+  "shared/halberd_analytical_standards.docx": {
+    "bytes": 47315,
+    "sha256": "f6d26be3fb6c5dbffe8d15188aa02587299f69f5858d04e151048425bdc7ddcb"
+  },
+  "shared/halberd_brand_guidelines.pdf": {
+    "bytes": 18447,
+    "sha256": "56aaa27d52921465480590df506835abf6decdac0d9f1ab638206f13a30be4f8"
+  },
+  "shared/halberd_central_financial_assumptions.xlsx": {
+    "bytes": 10537,
+    "sha256": "02ad6ecf7b7f7be8845a56ddfd47f43937f58b8818109d50d769cc9b693af22c"
+  },
+  "shared/halberd_compliance_handbook.docx": {
+    "bytes": 41802,
+    "sha256": "60b262a1702678a29d6b33351cd1c04f0fb728adc4c8a4aa24afc57f11463b51"
+  },
+  "shared/halberd_esg_investing_framework.pdf": {
+    "bytes": 8689,
+    "sha256": "b8a9514766fcf5704f08d5b0b1d2b64c30ac596d1c98ecf4d8cc4055786a93e8"
+  },
+  "shared/halberd_infosec_onboarding_pack.pdf": {
+    "bytes": 10463,
+    "sha256": "008c5eb4b1af939c83f9a00d7f5713a961ca2700f63d30c2db5a4b618b031990"
+  },
+  "shared/halberd_lp_update_template.docx": {
+    "bytes": 41030,
+    "sha256": "cbd127cd2e1659b8381858082bb95556b23d02bf74ed7d0916b0a708372704bf"
+  },
+  "shared/halberd_md_weekly_note_archive.eml": {
+    "bytes": 5610,
+    "sha256": "7fd1ba5cded4fa400cb9f746660535554dea93b63341d52b8a646c42077cfb3d"
+  },
+  "shared/halberd_org_chart.pdf": {
+    "bytes": 8444,
+    "sha256": "7b2d12025fb2554f42ac2d6e7ec2139d16d3a19ae3dea9b8099b4cdb3eb4d918"
+  },
+  "shared/halberd_other_deals_pipeline_snapshot.xlsx": {
+    "bytes": 10896,
+    "sha256": "38f3f60bb74c083a2b0ba91aca85974f7e56282a419e1624a525213eb8f99b5a"
+  },
+  "shared/halberd_portco_unrelated_board_pack.pdf": {
+    "bytes": 7481,
+    "sha256": "cd8113a9e475976848b62986e06f1752a2e33bc9f134dde9590e047ec2831dda"
+  },
+  "shared/halberd_travel_expense_policy.docx": {
+    "bytes": 42724,
+    "sha256": "02608071f31475d63779ec82cac62228509ab647e60142fbef7d3a69d58ea856"
+  },
+  "shared/industry_analyst_extract_nz_eggs_2025.pdf": {
+    "bytes": 621945,
+    "sha256": "5edf000b67c9a5a14be609eb4c826817b345d93bbe90835456727df2c86dcf0c"
+  },
+  "shared/industry_newsletter_digest_archive.eml": {
+    "bytes": 2995,
+    "sha256": "054b0f30853e3b4e422a15cd9b38ad608c1e1646ca025dc5983ccaf39a7448c6"
+  },
+  "shared/navis_capital_zeagold_acquisition.pdf": {
+    "bytes": 234950,
+    "sha256": "08165ae37c072e6993ca913d09436972df82d51752ab92ca4ccddccd9cd7f7ca"
+  },
+  "shared/nz_barn_info_sheet.pdf": {
+    "bytes": 5377,
+    "sha256": "7827fbe6936062b995bcb1d4b1e50de9c59e186782fad6862868aae5986f1793"
+  },
+  "shared/nz_colony_info_sheet.pdf": {
+    "bytes": 148311,
+    "sha256": "fd67defb6dd088dc8e36f2ec563304184043887ecb8c89fda1c64a6ad7654843"
+  },
+  "shared/nz_conventional_cage_info_sheet.pdf": {
+    "bytes": 145961,
+    "sha256": "1dc22ffa2f6b4997efb505895a54a3c91dd9fca1c89f05e1b4e9f8b7c4ea5e87"
+  },
+  "shared/nz_dietary_trends_survey_2025.pdf": {
+    "bytes": 16706,
+    "sha256": "aa19f30936feec473d8dafdca5586addfbf11eb18009d618e52cb6b5b15cbc26"
+  },
+  "shared/nz_dietary_trends_survey_2025_egg_addendum.pdf": {
+    "bytes": 24106,
+    "sha256": "0af20116ee6e013b5648f038fb35d072f9c9dc509adcc3b940575aa287dec253"
+  },
+  "shared/nz_egg_producers_competitor_overview.pdf": {
+    "bytes": 22612,
+    "sha256": "e734937f79eca04287ae25907958c69236b0aa9e044a28470254fe135a62acb5"
+  },
+  "shared/nz_egg_retail_scan_data_q1_2026.xlsx": {
+    "bytes": 13405,
+    "sha256": "c9378d830ade4e77b2d55faa7abd58d1d495ad09a038e4f1249e4485fded8220"
+  },
+  "shared/nz_egg_sector_industry_briefing_2024.pdf": {
+    "bytes": 852664,
+    "sha256": "fcc14f33477f17b257bfe06c668b23eb0403aa09a40964a38d4be48c0a4b2b2c"
+  },
+  "shared/nz_free_range_info_sheet.pdf": {
+    "bytes": 150357,
+    "sha256": "0b3834a0d9dce5386d6883d10c69a858cd3976f8a8e2202090bf0235b510636d"
+  },
+  "shared/nz_supermarkets_cagefree_commitments_summary.pdf": {
+    "bytes": 775113,
+    "sha256": "1ff59445ec11af896550843f860be0ff19336d83452817377ca71087db01ef21"
+  },
+  "shared/nz_treasury_demographics_analytical_note_2024.pdf": {
+    "bytes": 763259,
+    "sha256": "a2d9e0a5e4188e28d5da931dc187aefd613a80cb3ac2430007b40c2e1d265e70"
+  },
+  "shared/pe_industry_conference_notes_2025.docx": {
+    "bytes": 41214,
+    "sha256": "82428208f4ced1e852fdbf72e725d543c8d4216aa2f41eb58703cd490a822db3"
+  },
+  "shared/retail_nz_retailing_now_report.pdf": {
+    "bytes": 5877846,
+    "sha256": "b8e75c2bb2ee3bfa808b380a4650be20af06caaf8c747d7a5587f9676af3622f"
+  },
+  "shared/slack_export_halberd/albatross-admin/2026-05-04.json": {
+    "bytes": 7025,
+    "sha256": "664b77b8d11b04dc6343b0f13afd6f4e4dd984084311037b966d8ceec60062ae"
+  },
+  "shared/slack_export_halberd/albatross-admin/2026-05-05.json": {
+    "bytes": 3429,
+    "sha256": "d6c96ce0915e7468d15183f06bcbdcd60994e26cd5ab51d5111db0e65f32342d"
+  },
+  "shared/slack_export_halberd/albatross-admin/2026-05-06.json": {
+    "bytes": 1698,
+    "sha256": "70c2f6c8a1660e875f241e2437ee0021887c5c4aae042fed40f4ffc9c0ee17bf"
+  },
+  "shared/slack_export_halberd/albatross-admin/2026-05-07.json": {
+    "bytes": 2609,
+    "sha256": "f670afd432e3f6763cfbf3fa42c1c072882d66ba235cdfef0bc3e2105e1c99dc"
+  },
+  "shared/slack_export_halberd/albatross-deal/2026-05-04.json": {
+    "bytes": 8422,
+    "sha256": "8ab38602ad67a5aa505e47449caf361431aefd13869482acaa96983a22e0df24"
+  },
+  "shared/slack_export_halberd/albatross-deal/2026-05-05.json": {
+    "bytes": 7873,
+    "sha256": "0b1a2a43a4941419ca2ccf9d1777ddd1176ed37537bddaa9bad1187fe91e55a4"
+  },
+  "shared/slack_export_halberd/albatross-deal/2026-05-06.json": {
+    "bytes": 4911,
+    "sha256": "1dbc9914a90cfd2bd85594dfaedd0846d6019cb60a6afd35157eacfa2d16e72e"
+  },
+  "shared/slack_export_halberd/albatross-deal/2026-05-07.json": {
+    "bytes": 1911,
+    "sha256": "fd37d738250a4aaf990677896aeb41d776c1325d2307b8f985db49832c01b3df"
+  },
+  "shared/slack_export_halberd/book-club/2026-04-02.json": {
+    "bytes": 2486,
+    "sha256": "f593eb0ca7792db24e6b9c50b344230ac23996277c84e6b4f4851178848f89c2"
+  },
+  "shared/slack_export_halberd/book-club/2026-04-08.json": {
+    "bytes": 1932,
+    "sha256": "58e328a4ed8f8660b29d37fd6eff48056e2cfbfeaad62471c8b7eca9c48f022e"
+  },
+  "shared/slack_export_halberd/book-club/2026-04-15.json": {
+    "bytes": 2108,
+    "sha256": "3ea6437104aa3afc5a02d30ab18057d6f88991552422331ccdd5bf5aca7937bb"
+  },
+  "shared/slack_export_halberd/book-club/2026-04-22.json": {
+    "bytes": 1883,
+    "sha256": "7d4fcfca14e5f0d2742677eb5c8993247cecbf9c56a80673abd58fc87b2c848a"
+  },
+  "shared/slack_export_halberd/book-club/2026-04-25.json": {
+    "bytes": 2457,
+    "sha256": "9ad5099ecfdf0232531f45ea94d726860b88401db01c6c73d4e4756844f25ff6"
+  },
+  "shared/slack_export_halberd/book-club/2026-04-29.json": {
+    "bytes": 2547,
+    "sha256": "72979503f07226b45900f286fb1a57db9223033560e4eeac61579f7e2521874f"
+  },
+  "shared/slack_export_halberd/channels.json": {
+    "bytes": 3876,
+    "sha256": "4fbd4b03c0844e97b31f11acb669053c4054be7788769bfd30c1e6db110b0296"
+  },
+  "shared/slack_export_halberd/culture/2026-04-01.json": {
+    "bytes": 3082,
+    "sha256": "66de1554ce70f6d1e002c51f180ef02628a5ceee7e436e5fa73c51ca923523f6"
+  },
+  "shared/slack_export_halberd/culture/2026-04-02.json": {
+    "bytes": 2821,
+    "sha256": "fa42aab1cce7d30b88c5d2bb59941a9957b0aa06ccb7b03c4216e0a74b4ba3f5"
+  },
+  "shared/slack_export_halberd/culture/2026-04-03.json": {
+    "bytes": 2195,
+    "sha256": "d1f796f962dad060d3e1a3efae6184c386d3b9236499e7437bae3b4bd44eb72e"
+  },
+  "shared/slack_export_halberd/culture/2026-04-04.json": {
+    "bytes": 2634,
+    "sha256": "7ea737cefa540acf95e6e7d445edd8cbddeb2ab734b3eba6922b1498491e5474"
+  },
+  "shared/slack_export_halberd/culture/2026-04-08.json": {
+    "bytes": 2829,
+    "sha256": "a65b1121341807f50962c963b3c64f36071d498b195edcc475acb5c8045af092"
+  },
+  "shared/slack_export_halberd/culture/2026-04-09.json": {
+    "bytes": 2693,
+    "sha256": "bfb925a280b28e6a2d1ecd9f5504db11a9c4c7ec8011742152828f37e293a5f6"
+  },
+  "shared/slack_export_halberd/culture/2026-04-12.json": {
+    "bytes": 2631,
+    "sha256": "14363b06d899440ad261dca51e5e0fbf44e8f0a003f6c3c32a077372e996d003"
+  },
+  "shared/slack_export_halberd/culture/2026-04-15.json": {
+    "bytes": 2335,
+    "sha256": "61f93a0b7db3fbe5a7069240cf7eb8a0553410bd000c51c90c2af15311e4af5a"
+  },
+  "shared/slack_export_halberd/culture/2026-04-18.json": {
+    "bytes": 2249,
+    "sha256": "55af585831197c08dc0cb3360f27bee77cb52f089a8f11041b25b6b899508137"
+  },
+  "shared/slack_export_halberd/culture/2026-04-22.json": {
+    "bytes": 1939,
+    "sha256": "ecc92c66dfd6be66571b3dfe3b3de6663df2353661cc92af02c45483d03802ef"
+  },
+  "shared/slack_export_halberd/culture/2026-04-25.json": {
+    "bytes": 3085,
+    "sha256": "a45230d71387d019ced04ffff333c5ec5e607864bc68949eb5b787a3e93c5963"
+  },
+  "shared/slack_export_halberd/culture/2026-04-30.json": {
+    "bytes": 3100,
+    "sha256": "b1b3ad20105c71384808bb360e362f6f20251671967331d79ca7c8b5dc726387"
+  },
+  "shared/slack_export_halberd/culture/2026-05-01.json": {
+    "bytes": 1784,
+    "sha256": "04270c0bac010e2de7862ccf01922fe1979e909df8b298d00ab02ce74eab09aa"
+  },
+  "shared/slack_export_halberd/culture/2026-05-02.json": {
+    "bytes": 2513,
+    "sha256": "b1b377b655057fd9af35172d981e2558c6e28c5d87414fde344d32f473de6721"
+  },
+  "shared/slack_export_halberd/general/2026-02-02.json": {
+    "bytes": 2577,
+    "sha256": "b422bf2d8cf0856c6b82fc4d56396d99da8e2744fe05add99cb855650963be79"
+  },
+  "shared/slack_export_halberd/general/2026-02-05.json": {
+    "bytes": 2272,
+    "sha256": "ef2526b027951e907550a85b4b4ac2f88143eead9098adf3680c3fa394608b1e"
+  },
+  "shared/slack_export_halberd/general/2026-02-11.json": {
+    "bytes": 1432,
+    "sha256": "c1a96bf16c92f922de18bb29f00be1ba3c9669964b57b425f11194feb3c3535b"
+  },
+  "shared/slack_export_halberd/general/2026-02-17.json": {
+    "bytes": 1622,
+    "sha256": "5c98e6d2a05b7939341403a3c681206ead8769381d3aed7ce0fb541f8c859e9c"
+  },
+  "shared/slack_export_halberd/general/2026-02-23.json": {
+    "bytes": 1289,
+    "sha256": "f9365798eb867a5ff006af34e706f867e4e4edb73be031f1c9f9a3f0a8cd817c"
+  },
+  "shared/slack_export_halberd/general/2026-02-26.json": {
+    "bytes": 1771,
+    "sha256": "99953874c3207a06e125f62d83e6ddde09e6a669ba7a438b8cd937bdc682d0e4"
+  },
+  "shared/slack_export_halberd/general/2026-03-03.json": {
+    "bytes": 990,
+    "sha256": "29f8edf6b48972aebc450a1b601e9f7e632c2a651bca0515f075f0a1f37ea0c5"
+  },
+  "shared/slack_export_halberd/general/2026-03-09.json": {
+    "bytes": 2021,
+    "sha256": "a42fa164e0b62dae5260b6b18e71f96ea91b70af4dbc8d90961ebe465174b402"
+  },
+  "shared/slack_export_halberd/general/2026-03-13.json": {
+    "bytes": 553,
+    "sha256": "656c0b6fa945a0ab96573d5e95dd0d0bd31fc72d41d1a438b9a4121b5678df14"
+  },
+  "shared/slack_export_halberd/general/2026-03-19.json": {
+    "bytes": 1700,
+    "sha256": "de305b736cd0c0c9dbdd7f526d4e7d479a86cd5b01200123d20f1a44bdcfcfc9"
+  },
+  "shared/slack_export_halberd/general/2026-03-24.json": {
+    "bytes": 1143,
+    "sha256": "2cf34112bb6f317cd20c003f4220dd25e04dca6a4cf47c2226a625fca656fc50"
+  },
+  "shared/slack_export_halberd/general/2026-03-30.json": {
+    "bytes": 1888,
+    "sha256": "95b30bd573314a419a04137e4ac1007a8ac2b4aa008e7e8f488b28b012955c8b"
+  },
+  "shared/slack_export_halberd/general/2026-04-01.json": {
+    "bytes": 2796,
+    "sha256": "3d9dd5ad086a93d037275f054e5f427fe3b572069ed4f2b40ad7af2c0e639ff1"
+  },
+  "shared/slack_export_halberd/general/2026-04-02.json": {
+    "bytes": 3169,
+    "sha256": "51f5664681179a6be8ce275a3b14b01a5305db0077fcf516160042773bddaeb3"
+  },
+  "shared/slack_export_halberd/general/2026-04-03.json": {
+    "bytes": 2390,
+    "sha256": "25f58762cb3f53d4c7c79ff947a7baee5e1922806529844c0cf14cc345fe6b69"
+  },
+  "shared/slack_export_halberd/general/2026-04-04.json": {
+    "bytes": 2217,
+    "sha256": "8527755e6ddf28cbfe5dc5903fd670fe4569dc0d05768956b56f54c2d3931cb1"
+  },
+  "shared/slack_export_halberd/general/2026-04-08.json": {
+    "bytes": 2475,
+    "sha256": "df378b45fd3f807f45e33b264425c2796c0700f97722457bf1a6e86630c0bb31"
+  },
+  "shared/slack_export_halberd/general/2026-04-09.json": {
+    "bytes": 2415,
+    "sha256": "df4b55724ea186a6e6f35f94609ccc25047147337dc320328f048a1e9f52a7fa"
+  },
+  "shared/slack_export_halberd/general/2026-04-10.json": {
+    "bytes": 2145,
+    "sha256": "6d08743f4c5e299f03a64f36109e6ff68d05fe3fd7cadbea5f3e45b03282a958"
+  },
+  "shared/slack_export_halberd/general/2026-04-15.json": {
+    "bytes": 1857,
+    "sha256": "a6f67667aca154a7e80b2e3f783c7da96d0162cc1a3bebe8c92eb72a0cdb6524"
+  },
+  "shared/slack_export_halberd/general/2026-04-16.json": {
+    "bytes": 1394,
+    "sha256": "94998bb80ecc11164f02d104c74f0e200fd39a5b13d8680cf0209464f7586c86"
+  },
+  "shared/slack_export_halberd/general/2026-04-17.json": {
+    "bytes": 1277,
+    "sha256": "6d10eb57e5f10e330bedace31fd61577d5125cac40709338466a64958c899e79"
+  },
+  "shared/slack_export_halberd/general/2026-04-21.json": {
+    "bytes": 1939,
+    "sha256": "4ac3f78963671dfb811a02b3da543276f0a47d16d1fe4ee0a8c6c2de26a93737"
+  },
+  "shared/slack_export_halberd/general/2026-04-22.json": {
+    "bytes": 4403,
+    "sha256": "9634a84188bc6a5a8fd6053bd06f828259b840875533f73c89eab408e973eff0"
+  },
+  "shared/slack_export_halberd/general/2026-04-23.json": {
+    "bytes": 1149,
+    "sha256": "bb5eb4458668c800aee531e021e92372132304aef38f0d4d2c913faf782a5fbe"
+  },
+  "shared/slack_export_halberd/general/2026-04-25.json": {
+    "bytes": 2252,
+    "sha256": "0434481b775ef1a14a22e29f38445d933077f2084a128d280e88d899e0e6323d"
+  },
+  "shared/slack_export_halberd/general/2026-04-29.json": {
+    "bytes": 3305,
+    "sha256": "b232e24b3a07d4ba9f9b489c1d731c8d93e92daeb8b6f9459d13e2ebe308ff2e"
+  },
+  "shared/slack_export_halberd/general/2026-04-30.json": {
+    "bytes": 2408,
+    "sha256": "dd56a0bce6902c6d6cd0c8f1d172852170de55ae77067a880b7b842b6ea3f0bf"
+  },
+  "shared/slack_export_halberd/general/2026-05-01.json": {
+    "bytes": 1676,
+    "sha256": "a4734a8007851fa91e4e5891e5b7ea85244d6801526a6e757375b7e8fcc4a922"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-01.json": {
+    "bytes": 2829,
+    "sha256": "6ceae6a214189af996db1dcf9dd938c1a2e595d8da67533869bb9c13853a6ee0"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-03.json": {
+    "bytes": 3102,
+    "sha256": "4c69d538b6506a3e59ce266e932789a29318e51e021380ca83f07588fd1b3c29"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-08.json": {
+    "bytes": 2730,
+    "sha256": "21c703688dd27fe6a1b1320a033872b9af2ffac952e2ebcad1f5d454c358a162"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-10.json": {
+    "bytes": 1969,
+    "sha256": "21cdaf41362907f5699d5ed4f6a78c7559167725e5a0a0925b8ef6e36cad08e1"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-15.json": {
+    "bytes": 2498,
+    "sha256": "84a422f8d99db69a0e2e70e21d9109a4940efdc8bd562950163530212de4adbf"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-17.json": {
+    "bytes": 2301,
+    "sha256": "d1a4929870044970a1e08bca1c70d5469f16da8f343ab2f2d4c05850c6433c77"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-19.json": {
+    "bytes": 2371,
+    "sha256": "69231993c0eade18f84dcedc3e8da339a4230b9685c7b5e1ea5316c7ab0194cb"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-22.json": {
+    "bytes": 2345,
+    "sha256": "8ad1d0c9421efdb2233e4ec1b5d47b5e262bd02cec45bc7777cca256c5cbdba5"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-25.json": {
+    "bytes": 2583,
+    "sha256": "a517f07ab911a5825119a3a4972d301c329be77fce3a66553b562304d2bfb854"
+  },
+  "shared/slack_export_halberd/ny-office/2026-04-29.json": {
+    "bytes": 1862,
+    "sha256": "f8e197676b181e26ab41dc979e93eb5906143f63dc80732bdf81b1267af6d71c"
+  },
+  "shared/slack_export_halberd/ny-office/2026-05-01.json": {
+    "bytes": 1999,
+    "sha256": "a6842cf9fb88132727b8e571475502e8536e9c37a331a22f0c0fa91065386c36"
+  },
+  "shared/slack_export_halberd/travel/2026-04-02.json": {
+    "bytes": 2532,
+    "sha256": "dbe07b5450fb6514678f4f66b5fe5766732cf3313dc88cc1b6933d8d9b7b858e"
+  },
+  "shared/slack_export_halberd/travel/2026-04-03.json": {
+    "bytes": 2318,
+    "sha256": "df31ef63481e1da0c943417a95d40e18a42b7fb72d7bde3eb46855dc7605dfee"
+  },
+  "shared/slack_export_halberd/travel/2026-04-04.json": {
+    "bytes": 2724,
+    "sha256": "56d0df329104f1304ce54e945817c265e772a642224571869e40fe1d499eaf9b"
+  },
+  "shared/slack_export_halberd/travel/2026-04-08.json": {
+    "bytes": 1656,
+    "sha256": "def8c678ba2f12e8696ec1852e2a11ca0885ca1034b79725469981a2eee9a100"
+  },
+  "shared/slack_export_halberd/travel/2026-04-12.json": {
+    "bytes": 1902,
+    "sha256": "d689d94adb4be80d3947adc02d055cf2efa5a714d628f9b20c6f19cdacdd3022"
+  },
+  "shared/slack_export_halberd/travel/2026-04-15.json": {
+    "bytes": 1728,
+    "sha256": "1917914b79d4381d832efd0476e51d4d50660fba45eae386ab0a36686103e0e4"
+  },
+  "shared/slack_export_halberd/travel/2026-04-18.json": {
+    "bytes": 1979,
+    "sha256": "282ed20b5198e9e88cc5d48a17b5e14f131fd32160a63167ce5d2e700b26ae7d"
+  },
+  "shared/slack_export_halberd/travel/2026-04-22.json": {
+    "bytes": 2114,
+    "sha256": "1e01e8622410e65d836c9f8ab38668e2b5627cb3882b165d925e828987c4dfa9"
+  },
+  "shared/slack_export_halberd/travel/2026-04-25.json": {
+    "bytes": 1810,
+    "sha256": "98b85f4d7222e511287037f21c6ac0a7460d654c875e1b908cc75557dccbd7f0"
+  },
+  "shared/slack_export_halberd/travel/2026-04-29.json": {
+    "bytes": 1903,
+    "sha256": "0fd1e53279ac65d74d8d1b2f3126a103761f0d21fff1718ea59085f32dee3dce"
+  },
+  "shared/slack_export_halberd/users.json": {
+    "bytes": 11186,
+    "sha256": "c9a165df5703221c96660602f766fe48db9c68a39416916576d89aeb39568d56"
+  },
+  "shared/transcript_ex_egg_farmer.pdf": {
+    "bytes": 10825,
+    "sha256": "1e3e86d53c47b0acef0062b4366f4e217522ff5f3ad0a0f166627b466b4bff25"
+  },
+  "shared/transcript_foodservice_broker.pdf": {
+    "bytes": 13277,
+    "sha256": "f00eee54cae8fccd715178733313e5321eaa910baff035b870279000a79e0a3b"
+  },
+  "shared/transcript_industry_expert_part1.pdf": {
+    "bytes": 13493,
+    "sha256": "cb7deac96f51620085836610d87a413870d87597bd1792bddcccf60f47f65589"
+  },
+  "shared/transcript_industry_expert_part2.pdf": {
+    "bytes": 24057,
+    "sha256": "a60fca8135d6a84ed6c0a287e1e1510e998dab40f6d1b7aa048ec6026eb75ab7"
+  },
+  "shared/transcript_industry_expert_part3.pdf": {
+    "bytes": 16949,
+    "sha256": "75bd1ba935f6a1603de81e5083da34df6839986c75551fb7580cf1cf5d348492"
+  },
+  "shared/transcript_industry_expert_part4.pdf": {
+    "bytes": 19213,
+    "sha256": "52627cd5d3457918720483dc5bbd02adfcdafee1461c7a81338d2f1816ac4929"
+  },
+  "shared/transcript_industry_expert_part5.pdf": {
+    "bytes": 15554,
+    "sha256": "f0a444c1da0e9ee854448c572d1cdc7ff43ab8110080b30282da867b6bf64e7e"
+  },
+  "shared/transcript_industry_expert_part6.pdf": {
+    "bytes": 15598,
+    "sha256": "2cc6d8894d7d76e4ff092270816321e4f695413df7d06b6cde360c2abfc2177a"
+  },
+  "shared/transcript_industry_expert_part7.pdf": {
+    "bytes": 18234,
+    "sha256": "660f2736ed22f0c2bd991c1b53705bd28550144411c003dc4c40e91c74271b88"
+  },
+  "shared/transcript_industry_expert_part8.pdf": {
+    "bytes": 9346,
+    "sha256": "ea43fdeea5d9212caeab36fadb5079a9120589529cddb27332849117e75604ce"
+  },
+  "shared/transcript_nz_egg_association.pdf": {
+    "bytes": 20300,
+    "sha256": "abb79e20315f85972fef6ed50de49d34aa4d1222a5a8779e1086cff624831f8d"
+  },
+  "shared/transcript_retired_consultant.pdf": {
+    "bytes": 15606,
+    "sha256": "b58f197ef9f57a965738c16d78d26b01b573986ac8d74a8d1dd0d7e68bb27ef5"
+  },
+  "shared/usda_nz_retail_foods_annual_2024.pdf": {
+    "bytes": 877231,
+    "sha256": "570c14c25fc314ecad024ae28a917c6e64440be838edf28b292e1cfe45765865"
+  },
+  "week/aurora_eggs_information_memorandum_draft.pdf": {
+    "bytes": 25610,
+    "sha256": "6a5090153d145bcb2e56d8b306629ae043f9e00ccb589fcb5d09e9a57dcead45"
+  },
+  "week/aurora_eggs_website_snapshot.html": {
+    "bytes": 22104,
+    "sha256": "c474154e7949c01d8d8b07ed025b779855b3bcd0ccc3acbc1b9d0e1514a231ae"
+  },
+  "week/broker_outreach_aurora.eml": {
+    "bytes": 4540,
+    "sha256": "db7606599f84baa50bb74c1411c1e1e24696b768aca82b0d161c0eecbff25680"
+  },
+  "week/dealteam_intern_initial_research.docx": {
+    "bytes": 42778,
+    "sha256": "f7a0905f548d4ece325a50d8c30d83ad9105125787e931029522588940479965"
+  },
+  "week/halberd_business_model_alt_use_annex.eml": {
+    "bytes": 237703,
+    "sha256": "ae3ce158f676560fa6d24980c64d024e19e4f7815b97c141081dbd83785cb692"
+  },
+  "week/halberd_competitor_precedent_annex.eml": {
+    "bytes": 467379,
+    "sha256": "4b9326a071f1eb425344f2918992957621795be1db69ef318308968fae0325ef"
+  },
+  "week/halberd_consumer_demand_annex.eml": {
+    "bytes": 149735,
+    "sha256": "fb6ded62874b2ec5c0355a6494091f30d8051fa061e6a920c7222a72f87b766c"
+  },
+  "week/halberd_deal_pipeline_tracker.xlsx": {
+    "bytes": 14672,
+    "sha256": "9d5a9d567d1cbb4bca4ec30c72f52311ed070482c62cbfa854eaf6c34084b8ac"
+  },
+  "week/halberd_ic_preread_template.docx": {
+    "bytes": 43785,
+    "sha256": "897845839408d800722c061fccf67eea2882248803a1694832dcc0e00d43b929"
+  },
+  "week/halberd_internal_aurora_brief_scanned.pdf": {
+    "bytes": 678529,
+    "sha256": "067cb2ec3effc84a2200bf45024d4a7b9e026aeb5c0fbcba9f71cb31a5e6a8d3"
+  },
+  "week/halberd_kickoff_email.eml": {
+    "bytes": 3717,
+    "sha256": "eff6d52d13c6aa42555d43ce3fa2f2724a119102ee2d76c8fedc69ca3ef43909"
+  },
+  "week/halberd_sector_partner_email.eml": {
+    "bytes": 4940,
+    "sha256": "db8a60fc66764209379b78795a422e3cdd7a4a134b63a1650175b90b8733d497"
+  },
+  "week/halberd_supplier_exposure_annex.eml": {
+    "bytes": 125512,
+    "sha256": "953ca7215238b7dc60c42ac52f184dc317c0a024c34a5e83ec915b9ec3327904"
+  },
+  "week/halberd_value_chain_margin_annex.eml": {
+    "bytes": 114915,
+    "sha256": "92b4b39cb1ab80572be10039c0881e205d824b46610414bbea7798315ae70cc1"
+  },
+  "week/kickoff_week_calendar.ics": {
+    "bytes": 5989,
+    "sha256": "cfec402f527077c37f8875476778e5851a12449f1e6311dddf437dbfaccc3096"
+  },
+  "week/kickoff_week_logistics_email.eml": {
+    "bytes": 4367,
+    "sha256": "75c07d2d0598e264e556d16ab25a800df4aa03966e53d9bb6ad9018a44d8c3c2"
+  },
+  "week/weekly_pipeline_review_notes.docx": {
+    "bytes": 41888,
+    "sha256": "16b666fe63d8d187f69d9ebfac8d003a42637c411d26a4e8bbaef58252c67c6b"
+  }
+}

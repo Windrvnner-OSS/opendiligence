@@ -33,6 +33,13 @@ pub enum Page {
 }
 
 impl Page {
+    /// Keep the native installation's navigation, search and restored routes in sync.
+    pub(crate) fn available(&self) -> bool {
+        cfg!(target_arch = "wasm32") || !matches!(self,
+            Page::Extensions | Page::Worktrees | Page::Servers | Page::Experimental |
+            Page::Project(_, project::Tab::Worktrees | project::Tab::Extensions))
+    }
+
     /// The tab id Desktop's route names it by (`?tab=`), for settings search and plugins.
     pub fn id(&self) -> &str {
         match self {

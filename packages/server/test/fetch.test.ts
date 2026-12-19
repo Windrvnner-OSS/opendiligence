@@ -5,12 +5,13 @@ import path from "node:path"
 import { Agent } from "@opencode/schema/agent"
 import { Integration } from "@opencode/schema/integration"
 import { ServerInfo } from "@opencode/protocol/groups/server"
-import { Effect, Schedule, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schedule, Schema } from "effect"
 import { Session } from "@opencode/schema/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { CallbackBindRetryDelay } from "@opencode/core/plugin/provider/openai"
 import { ServerFetch } from "../src/fetch"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
 
 const options = {
   app: { version: "test-version" },
@@ -670,6 +671,33 @@ it.live("routes pending requests through the Session's instance", () =>
       data: [{ id: "per_pending_read", sessionID: created.data.id, action: "shell", resources: ["pwd"] }],
     })
     expect(yield* loaded()).toHaveLength(1)
+  }),
+)
+
+it.live("finishes pending Stops before exposing the handler and resumes other sessions in the background", () =>
+  Effect.gen(function* () {
+    const first = yield* Deferred.make<"stop" | "resume">()
+    const finishStop = yield* Deferred.make<void>()
+    const resumeStarted = yield* Deferred.make<void>()
+    const restart = {
+      finishReviewStops: Deferred.succeed(first, "stop").pipe(Effect.andThen(Deferred.await(finishStop))),
+      resumeSuspendedSessions: Deferred.succeed(first, "resume").pipe(
+        Effect.andThen(Deferred.succeed(resumeStarted, undefined)),
+        Effect.andThen(Effect.never),
+      ),
+    }
+    const boot = yield* ServerFetch.make(options, {
+      overrides: [SessionRestart.node.replace(Layer.succeed(SessionRestart.Service, restart))],
+    }).pipe(Effect.forkScoped)
+
+    expect(yield* Deferred.await(first)).toBe("stop")
+    expect(boot.pollUnsafe()).toBeUndefined()
+    yield* Deferred.succeed(finishStop, undefined)
+    yield* Deferred.await(resumeStarted)
+
+    const handler = yield* Fiber.join(boot)
+    const response = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/info")))
+    expect(response.status).toBe(200)
   }),
 )
 

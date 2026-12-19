@@ -571,6 +571,18 @@ fn the_shell_output_dialog_shows_the_output_without_escapes() {
         harness.tui.toasts.dismiss();
         assert!(harness.wait(|harness| !harness.app.text().contains("Failed to copy to clipboard")));
     }
+    harness.app.press("escape");
+    assert!(
+        harness.wait(|harness| {
+            let text = harness.app.text();
+            text.contains("make watch") && text.contains("ctrl+d kill") && !text.contains("Shell output")
+        }),
+        "{}",
+        harness.app.text()
+    );
+    harness.app.press("right");
+    support::wait_for(&harness.app, "+ New terminal");
+
     let outputs = harness.requests("GET", "/api/shell/sh_1/output");
     let query = |logged: &Logged, name: &str| logged.query.get(name).and_then(|values| values.first().cloned());
     assert_eq!(query(&outputs[0], "cursor").as_deref(), Some("9007199254740991"));

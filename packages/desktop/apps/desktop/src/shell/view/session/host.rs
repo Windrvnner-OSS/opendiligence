@@ -50,6 +50,19 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
 }
 
 impl session_view::TimelineHost for App {
+    // The native installation uses diligence roles. Keep wire IDs in selections and history.
+    fn agent_label(&self, id: &str) -> String {
+        match id {
+            "build" if crate::dirs::installed() => "Analyze".into(),
+            "explore" if crate::dirs::installed() => "Research".into(),
+            _ => opencode_kit::model::capitalize(id),
+        }
+    }
+    fn subagent_label(&self, id: Option<&str>) -> Option<String> {
+        if !crate::dirs::installed() { return session_view::activity::events::agent_name(id); }
+        id.map(str::trim).filter(|id| !id.is_empty()).map(|id| self.agent_label(id))
+    }
+
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.diag.knobs
     }

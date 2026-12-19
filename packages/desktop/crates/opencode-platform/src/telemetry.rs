@@ -56,11 +56,7 @@ fn on() -> bool {
     otlp_lite::on()
 }
 
-/// `OPENCODE_RUNE_OTEL`, read once at launch: every recorded span asks (`on`).
-pub fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("OPENCODE_RUNE_OTEL").is_none_or(|v| v != "0"))
-}
+pub fn enabled() -> bool { false }
 
 /// Correlate a lost reply with server admission without recording prompt text or raw URLs.
 pub fn send_receipt(session: &str, id: &str, outcome: &'static str, status: u16) {

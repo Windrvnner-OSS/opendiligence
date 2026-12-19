@@ -703,6 +703,7 @@ impl Feature<App> for UpdaterFeature {
         builder.register_slot(&UPDATER);
         builder.register_slot(&UPDATER_NOTICE);
         builder.register_slot(&progress::WATCH);
+        if crate::dirs::installed() { return; }
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "updater.poll", |s, _, tx| {
             sync_auto_check_pref();
             sync_install_on_quit_pref();

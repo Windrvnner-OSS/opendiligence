@@ -95,6 +95,17 @@ pub enum SettingsRequest {
         credential: String,
         label: String,
     },
+    AddModel {
+        server: ServerKey,
+        provider: String,
+        model: String,
+        attempt: u64,
+    },
+    RemoveModel {
+        server: ServerKey,
+        provider: String,
+        model: String,
+    },
     LoadServerShells {
         key: ServerKey,
     },
@@ -228,6 +239,11 @@ pub enum SettingsReply {
         server: ServerKey,
         title: String,
         description: String,
+        result: Result<(), String>,
+    },
+    ModelAdded {
+        attempt: u64,
+        model: String,
         result: Result<(), String>,
     },
     ServerShellsLoaded {
@@ -427,6 +443,13 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         SettingsRequest::RenameAccount { server, credential, label } => {
             account_write(server, srv.credential_rename(&credential, &label), String::new(), String::new())
         }
+        SettingsRequest::AddModel { provider, model, attempt, .. } => {
+            let result = srv.model_add(&provider, None, &model).map_err(|r| r.message);
+            SettingsReply::ModelAdded { attempt, model, result }
+        }
+        SettingsRequest::RemoveModel { server, provider, model } => {
+            account_write(server, srv.model_remove(&provider, None, &model), String::new(), String::new())
+        }
         SettingsRequest::LoadServerShells { key } => {
             let list = srv.get_json_with("/api/config/shell", parse_shells_bytes).ok().flatten();
             let current = srv.get_json_with("/api/config", parse_global_shell_bytes).ok().flatten();
@@ -624,6 +647,14 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             if ok {
                 crate::pages::go_usage::invalidate(host, &server);
             }
+            host.sync_catalogs(None);
+        }
+        SettingsReply::ModelAdded { attempt, model, result } => {
+            tx.instant();
+            if result.is_ok() {
+                host.toast_succeed("Model added".into(), model);
+            }
+            crate::pages::model_entry::step(&mut host.settings_pages_mut().model_entry, crate::pages::model_entry::Event::Settled { attempt, result });
             host.sync_catalogs(None);
         }
         SettingsReply::AccountWriteSettled { server, title, description, result } => {

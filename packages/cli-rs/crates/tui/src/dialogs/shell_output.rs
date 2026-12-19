@@ -18,10 +18,20 @@ use crate::prelude::*;
 const PAGE_BYTES: i64 = 64 * 1024;
 const END: i64 = 9_007_199_254_740_991;
 
-pub fn show(tui: &Tui, shell: ShellInfo, location: Location) {
+pub fn show(tui: &Tui, shell: ShellInfo, location: Location, back: impl Fn(&Tui) + 'static) {
     let weak = tui.weak();
+    let back = Rc::new(back);
     tui.dialogs.replace(
-        move |cx| build(&weak, cx, shell.clone(), location.clone()),
+        move |cx| {
+            let back = back.clone();
+            let tui = weak.clone();
+            cx.on_back(move || {
+                if let Some(tui) = tui.upgrade() {
+                    back(&tui);
+                }
+            });
+            build(&weak, cx, shell.clone(), location.clone())
+        },
         None,
         DialogOptions::new(DialogSize::XLarge).key("shell-output"),
     );
@@ -73,7 +83,7 @@ fn build(tui: &Weak<Tui>, cx: &Rc<DialogCx>, shell: ShellInfo, location: Locatio
     let dialogs = cx.dialogs.clone();
     close.mouse_pointer(MousePointer::POINTER).on_mouse(move |_, event| {
         if matches!(event.kind, MouseEventKind::Up(_)) {
-            dialogs.clear();
+            dialogs.pop();
         }
     });
     let header = View::new(app)

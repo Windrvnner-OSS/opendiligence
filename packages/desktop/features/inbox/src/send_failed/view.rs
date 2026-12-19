@@ -20,7 +20,7 @@ struct FooterSpec {
 enum FooterActions {
     None,
     OutboxRetry,
-    LocalFailed { can_edit: bool },
+    LocalFailed { can_edit: bool, can_retry: bool },
 }
 
 // The pending run and queue already name an ordinary wait. A restored
@@ -55,7 +55,7 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
             // The session's own status line says what it waits for.
             Phase::Accepted | Phase::Preparing => return None,
         };
-        let actions = if state == State::Failed { FooterActions::OutboxRetry } else { FooterActions::None };
+        let actions = if state == State::Failed && !sent.phase.requires_new_chat() { FooterActions::OutboxRetry } else { FooterActions::None };
         return Some(FooterSpec { label, actions });
     }
     let label = match state {
@@ -64,7 +64,10 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
         _ => return None,
     };
     let actions = if state == State::Failed {
-        FooterActions::LocalFailed { can_edit: host.composer().text.is_empty() && !host.composer_has_attachments() }
+        FooterActions::LocalFailed {
+            can_edit: host.composer().text.is_empty() && !host.composer_has_attachments(),
+            can_retry: !unsent.get(id)?.phase.requires_new_chat(),
+        }
     } else {
         FooterActions::None
     };
@@ -102,11 +105,12 @@ pub fn footer_version(host: &dyn SendFailedHost, id: &str) -> u64 {
     match unsent.state(id) {
         Some(State::Unconfirmed) => 1,
         Some(State::Failed) => {
-            if host.composer().text.is_empty() && !host.composer_has_attachments() {
+            let version = if host.composer().text.is_empty() && !host.composer_has_attachments() {
                 2
             } else {
                 3
-            }
+            };
+            version | if unsent.get(id).is_some_and(|s| s.phase.requires_new_chat()) { 4 } else { 0 }
         }
         _ => 0,
     }
@@ -122,9 +126,11 @@ pub fn footer<H: SendFailedHost + 'static>(host: &H, p: &Pal, id: &str) -> Optio
             let id = id.to_owned();
             line = line.child(action::<H>(p, "retry-send", opencode_i18n::t!("rune.send.retry"), move |s, tx| on_outbox_retry(s, &id, tx)));
         }
-        FooterActions::LocalFailed { can_edit } => {
-            let retry = id.to_owned();
-            line = line.child(action::<H>(p, "retry-send", opencode_i18n::t!("rune.send.retry"), move |s, tx| on_retry_send(s, &retry, tx)));
+        FooterActions::LocalFailed { can_edit, can_retry } => {
+            if can_retry {
+                let retry = id.to_owned();
+                line = line.child(action::<H>(p, "retry-send", opencode_i18n::t!("rune.send.retry"), move |s, tx| on_retry_send(s, &retry, tx)));
+            }
             if can_edit {
                 let edit = id.to_owned();
                 line = line.child(action::<H>(p, "edit-send", opencode_i18n::t!("common.edit"), move |s, tx| on_edit_failed_send(s, &edit, tx)));

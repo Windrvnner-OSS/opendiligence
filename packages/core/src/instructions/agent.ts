@@ -9,11 +9,12 @@ import { Instructions } from "./index.js"
 const Selected = Schema.Struct({ id: Schema.String, active: Schema.String, inactive: Schema.String, changed: Schema.String })
 type Selected = typeof Selected.Type
 
-const key = Instructions.Key.make("core/agent")
+const defaultKey = Instructions.Key.make("core/agent")
+export const diligenceKey = Instructions.Key.make("core/diligence-agent")
 const codec = Schema.toCodecJson(Selected)
 
 // One key for every agent: switching between two agents with instructions is one update.
-export const make = (agent: Agent.Info): Instructions.List =>
+export const make = (agent: Agent.Info, key = defaultKey): Instructions.List =>
   Instructions.make({
     key,
     codec,

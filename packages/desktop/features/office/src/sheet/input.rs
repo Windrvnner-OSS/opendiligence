@@ -78,7 +78,9 @@ pub fn run(app: &mut dyn OfficeHost, effect: UiEffect, tx: &mut Tx) {
         UiEffect::Open(url) => {
             if app.is_live() {
                 let trimmed = url.trim();
-                if browser_policy::is_safe_os_external_url(trimmed) {
+                if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                    app.open_office_link(trimmed, tx);
+                } else if browser_policy::is_safe_os_external_url(trimmed) {
                     harness_log::open_url(tx, trimmed);
                 } else if browser_policy::classify_app_link(trimmed, browser_policy::AppSchemeSource::Conversation).is_some() {
                     tx.copy(trimmed.to_owned());

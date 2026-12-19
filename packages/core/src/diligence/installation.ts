@@ -1,18 +1,34 @@
 export * as Installation from "./installation.js"
 
 import { randomUUID } from "node:crypto"
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { isAbsolute } from "node:path"
-import { Array, Option, Schema } from "effect"
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join } from "node:path"
+import { Array, Effect, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { Hash } from "@opencode/util/hash"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
 
-export const desktop = process.env.OPENCODE_CLIENT === "desktop"
+// Set once, before importing the service graph. The shared library also runs
+// in upstream SDKs and tests. No client, flag or environment selects policy.
+declare const OPENDILIGENCE_BACKEND: boolean
+export let desktop = typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
-const file = desktop ? process.env.OPENDILIGENCE_INSTALLATION : undefined
+export const replaceKey = "Replace the API key in Settings → Providers → Replace API key."
+
+export function credentialRecovery(saved: Connection | undefined) {
+  return saved?.method === "key" && saved.providerID !== "cohere-north" ? replaceKey : restore
+}
+
+interface Authority {
+  read(): Promise<string | undefined>
+  save(receipt: string): Promise<void>
+}
+let authority: Authority | undefined
+let file: string | undefined
+let receipt: string | undefined
+
 const fields = {
   baseURL: Schema.String,
   credentialID: Credential.ID,
@@ -31,7 +47,10 @@ const Connection = Schema.Union([
     ...fields,
     providerID: Schema.Literals(["openai", "anthropic", "opencode"]),
     method: Schema.Literals(["key", "oauth"]),
+    // Preserve the original login namespace for saved IDs. A replacement changes only
+    // the active key pin, never the installation grant or credential row.
     identity: Schema.NonEmptyString,
+    keyDigest: Schema.optional(digest),
   }),
 ])
 export type Connection = typeof Connection.Type
@@ -56,12 +75,14 @@ function base(provider: string, input?: unknown) {
   if (provider === "openai" || provider === "anthropic" || provider === "opencode") return keyBases[provider]
 }
 
-// Task 5 owns this file outside preferences. Only new installation / deliberate reinstall
-// supplies a fresh setup UUID. Repair and restart must retain the consumed marker.
-function read() {
-  if (!file || !isAbsolute(file)) return
+// Only the installer can issue a fresh setup UUID. Repair and restart retain the consumed marker.
+function read(path = file, expected = receipt) {
+  if (!path || !isAbsolute(path) || !expected) return
   try {
-    const marker = Option.getOrUndefined(decode(readFileSync(file, "utf8")))
+    if (!lstatSync(path).isFile() || realpathSync(path) !== path) return
+    const text = readFileSync(path, "utf8")
+    if (Hash.sha256(text) !== expected) return
+    const marker = Option.getOrUndefined(decode(text))
     const saved = marker?.connection
     if (saved && base(saved.providerID, saved.baseURL) !== saved.baseURL) return
     return marker
@@ -70,17 +91,89 @@ function read() {
   }
 }
 
+// The OS receipt selects one staged marker. Validate its contents and path
+// before publication, then validate the installed marker even if another
+// process won the rename.
+function publish(path: string, expected: string) {
+  const staged = path + "." + expected
+  if (!/^[0-9a-f]{64}$/.test(expected)) return
+  try {
+    if (lstatSync(path).isFile() && realpathSync(path) === path && read(staged, expected)) renameSync(staged, path)
+  } catch {
+    // The committed stage remains retryable if publication failed.
+  }
+  return read(path, expected)
+}
+
 // workerd imports Core before a request exists and forbids constructing controllers there.
 let login: AbortController | undefined
 export const loginSignal = () => (login ??= new AbortController()).signal
-export function resetLogin() {
+export function resetLogin(reason = new Error(restore)) {
   // Keep pending requests from the previous login cancelled even after restoration.
-  login?.abort()
+  login?.abort(reason)
   login = undefined
 }
 
-let marker = read()
+let marker: ReturnType<typeof read>
+export async function protect(path: string | undefined, store: Authority) {
+  if (authority) throw new Error(restore)
+  desktop = true
+  authority = store
+  file = path
+  receipt = await store.read()
+  marker = read()
+  if (!marker && file && receipt) marker = publish(file, receipt)
+  return marker
+}
+
+// Check both copies at execution time. Rolling back a setup file, clearing
+// preferences or losing access to the OS credential store cannot reopen Connect.
+export async function verified() {
+  if (!authority || !receipt || (await authority.read().catch(() => undefined)) !== receipt) return
+  return active()
+}
+
+function pin(saved: Connection) {
+  return saved.providerID === "cohere-north" ? saved.identity : (saved.keyDigest ?? saved.identity)
+}
+
+function renewed(saved: Connection, identity: string): Connection {
+  if (saved.method !== "key") throw new Error(restore)
+  if (saved.providerID === "cohere-north") return { ...saved, identity }
+  return { ...saved, keyDigest: identity === saved.identity ? undefined : identity }
+}
+
+// Authentication and model discovery do not pass through the inference
+// transport. Re-check each exchange (including each paginated GET).
+export const authorize = (
+  provider: string,
+  method: Connection["method"],
+  baseURL: string,
+  key?: string,
+  candidate?: Connection,
+) =>
+  Effect.gen(function* () {
+    if (!desktop) return
+    const installation = yield* Effect.promise(verified)
+    const saved = installation?.connection
+    if (
+      !installation ||
+      !permits("integration.connect", provider) ||
+      base(provider, baseURL) !== baseURL ||
+      (saved && (saved.method !== method || saved.baseURL !== baseURL))
+    )
+      return yield* Effect.fail(new Error(restore))
+    if (saved && method === "key" && key && provider !== "cohere-north") {
+      const digest = Hash.sha256(key)
+      // Only Connect may verify a prepared replacement. Background discovery stays
+      // pinned to the active key, including after the replacement completes.
+      if (pin(saved) !== digest && JSON.stringify(candidate) !== JSON.stringify(renewed(saved, digest)))
+        return yield* Effect.fail(new Error(restore))
+    }
+  })
+
 export const current = () => marker
+export const profile = () => (file && marker ? join(dirname(file), marker.id) : undefined)
 export const active = () => {
   const disk = read()
   return disk && JSON.stringify(disk) === JSON.stringify(marker) ? disk : undefined
@@ -89,6 +182,7 @@ export const free = () => marker?.connection?.providerID === "opencode" && marke
 
 export function permits(action: ConfigPolicy.Action, resource: string) {
   if (!desktop) return true
+  if (!marker) return false
   const saved = marker?.connection
   if (action === "integration.connect")
     return saved ? saved.providerID === resource : !!marker && (resource === "cohere-north" || !!base(resource))
@@ -119,7 +213,7 @@ export function matches(provider: string, credentialID: string, value: Credentia
     saved.providerID === provider &&
     saved.credentialID === credentialID &&
     saved.method === value.type &&
-    saved.identity === identity(value) &&
+    pin(saved) === identity(value) &&
     (provider !== "cohere-north" || value.metadata?.baseURL === saved.baseURL)
   )
 }
@@ -155,10 +249,8 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
   const northAccount = northUserID && Hash.sha256(northUserID)
   if (saved) {
     if (saved.method !== value.type || saved.baseURL !== baseURL) throw new Error(restore)
-    if (saved.providerID === "cohere-north") {
-      if (saved.northAccount !== northAccount) throw new Error(restore)
-      return { ...saved, identity: identityKey }
-    }
+    if (saved.providerID === "cohere-north" && saved.northAccount !== northAccount) throw new Error(restore)
+    if (saved.method === "key") return renewed(saved, identityKey)
     if (saved.identity !== identityKey) throw new Error(restore)
     return saved
   }
@@ -174,40 +266,55 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
 }
 
 // Consume authorization before storing the secret. Interrupted setup can restore only that identity.
-export function lock(connection: Connection) {
-  const prior = active()
-  if (!prior || !file) throw new Error(restore)
+export async function lock(connection: Connection) {
+  const prior = await verified()
+  if (!prior || !file || !authority) throw new Error(restore)
   if (prior.connection) {
     const saved = prior.connection
     if (JSON.stringify(saved) === JSON.stringify(connection)) return
-    if (saved.providerID !== "cohere-north") throw new Error(restore)
-    const renewed = { ...saved, identity: connection.identity }
-    if (JSON.stringify(renewed) !== JSON.stringify(connection)) throw new Error(restore)
+    if (JSON.stringify(renewed(saved, pin(connection))) !== JSON.stringify(connection)) throw new Error(restore)
   }
-  const next = { id: prior.id, state: "locked" as const, connection }
-  // A crash can strand the staging file. Never reuse or read one from a previous attempt.
-  const temp = file + "." + randomUUID()
-  try {
-    writeFileSync(temp, JSON.stringify(next), { mode: 0o600, flag: "wx" })
-    if (!active()) throw new Error(restore)
-    renameSync(temp, file)
-  } catch (cause) {
-    rmSync(temp, { force: true })
-    throw cause
-  }
-  marker = next
+  await commit({ id: prior.id, state: "locked", connection })
 }
 
-export function project(info: Integration.Info): Integration.Info {
+export async function reinstall(id: string) {
+  if ((await verified())?.id !== id) throw new Error(restore)
+  await commit({ id: randomUUID(), state: "setup" })
+}
+
+async function commit(next: NonNullable<ReturnType<typeof read>>) {
+  if (!file || !authority) throw new Error(restore)
+  const text = JSON.stringify(next)
+  const expected = Hash.sha256(text)
+  const staged = file + "." + expected
+  const temp = staged + "." + randomUUID()
+  try {
+    writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
+    renameSync(temp, staged)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+  if (!(await verified())) throw new Error(restore)
+  // Keep the stage on error; the OS store may have committed before throwing.
+  await authority.save(expected)
+  const installed = publish(file, expected)
+  if (!installed) throw new Error(restore)
+  receipt = expected
+  marker = installed
+}
+
+export function project(info: Integration.Info, manualModels = false): Integration.Info {
   if (!desktop) return info
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
   const installation = {
     id: marker?.id,
+    ...(manualModels && { manualModels }),
     state,
-    baseURL: saved?.baseURL,
+    // Before setup locks, the fixed destination a key or sign-in would be pinned to.
+    baseURL: saved?.baseURL ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
-    ...(state === "unavailable" ? { message: restore } : {}),
+    ...(state === "unavailable" ? { message: credentialRecovery(saved) } : {}),
   }
   return { ...info, metadata: { installation }, methods: methods(info.id, info.methods) }
 }
@@ -230,7 +337,7 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
               : field,
           ),
       }
-    if (saved) return { type: "key", label: "Restore original key" }
+    if (saved) return { type: "key", label: "API key" }
     if (id !== "opencode") return method
     return {
       ...method,

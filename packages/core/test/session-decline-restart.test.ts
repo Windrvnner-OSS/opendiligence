@@ -2,7 +2,7 @@
 import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import path from "path"
-import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
 import { AI } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
@@ -198,6 +198,80 @@ describe("a declined permission across a restart", () => {
         expect(yield* resumed.context(session.id)).not.toContainEqual(
           expect.objectContaining({ type: "synthetic", metadata: { notice: "restart" } }),
         )
+      }),
+    30_000,
+  )
+})
+
+describe("installed review recovery", () => {
+  it.live(
+    "a stopped review stays silent on restart and continues without replaying the tool",
+    () =>
+      Effect.gen(function* () {
+        const { llm, project, server } = yield* world
+        const started = yield* Deferred.make<void>()
+        let writes = 0
+        yield* llm.serve((request) =>
+          request.tools.some((tool) => tool.name === "pending_write") && writes === 0
+            ? TestLLM.toolCall("call-pending-write", "pending_write", {})
+            : TestLLM.text("Review completed", "done"),
+        )
+        const tool = Tool.Service.use((tools) =>
+          tools.transform((editor) =>
+            editor.add({
+              name: "pending_write",
+              description: "Represents a write waiting for approval.",
+              input: Schema.Struct({}),
+              output: Schema.Struct({}),
+              options: { codemode: false },
+              execute: () =>
+                Effect.sync(() => {
+                  writes++
+                }).pipe(Effect.andThen(Deferred.succeed(started, undefined)), Effect.andThen(Effect.never)),
+            }),
+          ),
+        )
+        const first = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+        const one = yield* server(first, permissionLayer())
+        const sessions = Context.get(one, Session.Service)
+        const session = yield* sessions.create({
+          location: { directory: AbsolutePath.make(project) },
+          agent: Agent.ID.make("build"),
+          model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+        })
+        const firstServices = Context.get(one, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(firstServices))
+        yield* tool.pipe(Effect.provide(firstServices), Scope.provide(first))
+        yield* sessions.prompt({ sessionID: session.id, text: "Begin the review" })
+        yield* Deferred.await(started)
+        expect(yield* sessions.interrupt(session.id)).toBeTrue()
+        yield* sessions.wait(session.id)
+        yield* Scope.close(first, Exit.void)
+        const before = (yield* llm.requests()).length
+
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        const two = yield* server(second, permissionLayer())
+        const resumed = Context.get(two, Session.Service)
+        const secondServices = Context.get(two, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(secondServices))
+        yield* tool.pipe(Effect.provide(secondServices), Scope.provide(second))
+        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+        yield* resumed.wait(session.id)
+
+        expect((yield* resumed.get(session.id))?.outcome).toBe("interrupted")
+        expect(yield* llm.requests()).toHaveLength(before)
+        expect(writes).toBe(1)
+        expect(yield* resumed.context(session.id)).toContainEqual(
+          expect.objectContaining({ type: "user", text: "Begin the review" }),
+        )
+
+        yield* resumed.prompt({ sessionID: session.id, text: "Resume the review in read-only mode" })
+        yield* resumed.wait(session.id)
+        expect((yield* llm.requests()).length).toBeGreaterThan(before)
+        expect(writes).toBe(1)
+        expect((yield* resumed.get(session.id))?.outcome).toBe("succeeded")
       }),
     30_000,
   )

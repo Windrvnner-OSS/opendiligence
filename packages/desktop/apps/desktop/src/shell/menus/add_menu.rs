@@ -34,11 +34,15 @@ pub enum Item {
 
 impl Item {
     fn visible(env_secrets: bool) -> Vec<Item> {
+        let mut items = vec![Item::Attach];
         if env_secrets {
-            vec![Item::Attach, Item::Secret, Item::Commands, Item::Context, Item::Shell]
-        } else {
-            vec![Item::Attach, Item::Commands, Item::Context, Item::Shell]
+            items.push(Item::Secret);
         }
+        items.extend([Item::Commands, Item::Context]);
+        if !crate::dirs::installed() {
+            items.push(Item::Shell);
+        }
+        items
     }
 
     fn key(self) -> &'static str {
@@ -182,7 +186,7 @@ impl AddMenu {
 
     /// Draft `key` keeps `mode` until it shows: the saved drafts at launch.
     pub fn park(&mut self, key: String, mode: Mode) {
-        if mode == Mode::Shell { self.parked.insert(key, mode); } else { self.parked.remove(&key); }
+        if !crate::dirs::installed() && mode == Mode::Shell { self.parked.insert(key, mode); } else { self.parked.remove(&key); }
     }
 
     /// The composer moves from draft `from` to draft `to`: each keeps its own mode.
@@ -263,6 +267,9 @@ impl App {
 
     /// Steps the composer's mode and runs what it asks; true when it took the key.
     pub fn composer_mode(&mut self, event: Event) -> bool {
+        if crate::dirs::installed() {
+            return false;
+        }
         let was = self.kernel.slots.get(&ADD_MENU).shell();
         let step = mode::step(&mut self.kernel.slots.get_mut(&ADD_MENU).mode, event);
         for effect in step.effects {

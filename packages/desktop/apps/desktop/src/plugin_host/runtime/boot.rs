@@ -658,6 +658,7 @@ pub(super) fn adopt_one(
     record: Option<dormant::Record>,
     precompiled: Option<rune_psychoscript::Compiled>,
 ) {
+    if crate::dirs::installed() && found.tier != Tier::Bundled { return; }
     let builtins: Vec<&str> = sources::builtin_ids().collect();
     let id = found.manifest.id.clone();
     let shadows = matches!(found.tier, Tier::User | Tier::Package) && builtins.contains(&id.as_str());

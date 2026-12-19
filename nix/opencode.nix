@@ -10,7 +10,6 @@
   models-dev,
   ripgrep,
   wayland,
-  installShellFiles,
   versionCheckHook,
   writableTmpDirAsHomeHook,
   node_modules ? callPackage ./node_modules.nix { },
@@ -23,7 +22,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   nativeBuildInputs = [
     bun
     nodejs # for patchShebangs node_modules
-    installShellFiles
     makeBinaryWrapper
     models-dev
     writableTmpDirAsHomeHook
@@ -56,8 +54,14 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook preBuild
 
     cd ./packages/cli
-    # Headless CLI build until a dedicated Nix derivation builds packages/desktop/apps/web.
-    bun --bun ./script/build.ts --single --skip-install --skip-ripgrep --skip-web-ui
+    # Seed the ripgrep cache from the Nix input for the sandboxed backend build.
+    ripgrepCache=$(bun --eval '
+      import { PLATFORM, VERSION } from "../core/src/ripgrep/release"
+      const { platform } = PLATFORM[`''${process.arch}-''${process.platform}`]
+      console.log(`.cache/ripgrep/''${VERSION}-''${platform}/ripgrep-''${VERSION}-''${platform}`)
+    ')
+    install -Dm755 ${ripgrep}/bin/rg "$ripgrepCache/rg"
+    bun --bun ./script/build.ts --single --skip-install --skip-web-ui
 
     runHook postBuild
   '';
@@ -84,33 +88,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     ln -s opencode $out/bin/opencode2
 
     runHook postInstall
-  '';
-
-  postInstall = lib.optionalString (stdenvNoCC.buildPlatform.canExecute stdenvNoCC.hostPlatform) ''
-    # v2 dropped the `completion` subcommand; --completions is the global flag.
-    # --completions also accepts sh, which emits the same script as bash.
-    # staged to files, substitute below rejects anything that is not a regular file
-    $out/bin/opencode --completions bash > opencode.bash
-    $out/bin/opencode --completions zsh > _opencode
-    $out/bin/opencode --completions fish > opencode.fish
-
-    installShellCompletion --cmd opencode \
-      --bash opencode.bash \
-      --fish opencode.fish \
-      --zsh _opencode
-
-    # OPENCODE_CLI_NAME is a build-time define, so the opencode2 copies are
-    # renamed rather than regenerated. --replace-fail is a global literal
-    # substitution, so any lowercase opencode that later appears in a
-    # description or help text ships as opencode2 in the opencode2 copy.
-    substitute opencode.bash opencode2.bash --replace-fail opencode opencode2
-    substitute _opencode _opencode2 --replace-fail opencode opencode2
-    substitute opencode.fish opencode2.fish --replace-fail opencode opencode2
-
-    installShellCompletion --cmd opencode2 \
-      --bash opencode2.bash \
-      --fish opencode2.fish \
-      --zsh _opencode2
   '';
 
   nativeInstallCheckInputs = [

@@ -7,6 +7,7 @@ import type { LayerNode } from "@opencode/util/effect/layer-node"
 import { type CorsOptions, isAllowedCorsOrigin } from "./cors"
 import { RequestSite } from "./request-site"
 import { withoutParentSpan } from "./request-tracing"
+import { installRestartContinuity } from "./restart-continuity"
 import { createRoutes } from "./routes"
 import type { ServerOptions } from "./options"
 
@@ -44,7 +45,7 @@ export const build = <A, E, R>(routes: Layer.Layer<A, E, R>) =>
   Layer.build(routes.pipe(Layer.provide(HttpServer.layerServices))).pipe(withoutParentSpan)
 
 /**
- * Starts serving a built route context: resumes suspended Sessions in a fiber the current Scope owns, then returns
+ * Starts serving a built route context: finishes pending Stops, forks recovery in the current Scope, then returns
  * the web handler. Shared with the SDK's embedded host, which registers its plugins between `build` and `serve` so
  * recovery never runs without them.
  */
@@ -54,13 +55,7 @@ export const serve = Effect.fnUntraced(function* (
     app: ReturnType<HttpRouter.HttpRouter["asHttpEffect"]>,
   ) => ReturnType<HttpRouter.HttpRouter["asHttpEffect"]> = (app) => app,
 ) {
-  // Forked so the returned handler is never delayed; resumed drains are already logged and durably recorded by the
-  // execution layer. The sweep runs in the built context, outside the caller's trace.
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
-    Effect.provideContext(context),
-    withoutParentSpan,
-    Effect.forkScoped,
-  )
+  yield* installRestartContinuity(context)
   return Context.get(context, HttpRouter.HttpRouter)
     .asHttpEffect()
     .pipe(middleware, HttpEffect.toWebHandlerWith(context))

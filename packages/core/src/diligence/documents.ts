@@ -1,0 +1,288 @@
+export * as Documents from "./documents.js"
+
+import path from "node:path"
+import { ToolFailure } from "@opencode/ai/effect"
+import { AppProcess } from "@opencode/util/process"
+import { Effect, Schema } from "effect"
+import { ChildProcess } from "effect/process"
+import { Environment } from "../environment/index.js"
+import { Pdf } from "../pdf.js"
+import { AbsolutePath } from "../schema.js"
+import { ReadToolFileSystem } from "../tool/read-filesystem.js"
+
+const formats = new Set([".xlsx", ".docx", ".pptx", ".pdf"])
+const unsupported = new Set([".xls", ".xlsb", ".xlsm", ".doc", ".docm", ".ppt", ".pptm"])
+export function supports(file: string) {
+  const ext = path.extname(file).toLowerCase()
+  return formats.has(ext) || unsupported.has(ext)
+}
+
+const Row = Schema.Tuple([Schema.String, Schema.String])
+const decode = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String)])),
+)
+type Row = typeof Row.Type
+
+// Mirrors office_protocol::MAX_BIN_BYTES, the Office engine's stdin limit.
+const officeLimit = 512 * 1024 * 1024
+
+const unavailable =
+  "Office engine unavailable. Open the file in Rune to check its preview, then retry or update the app."
+
+const engine = Effect.fn("Documents.engine")(function* (proc: AppProcess.Interface) {
+  const installed = process.env.OPENDILIGENCE_OFFICE_ENGINE
+  if (installed && path.isAbsolute(installed)) return installed
+  const rune = process.env.OPENDILIGENCE_OFFICE_RESOLVER
+  if (!rune || !path.isAbsolute(rune)) return yield* new ToolFailure({ message: unavailable })
+  // The trusted desktop resolves its own installation without any document input or provider settings.
+  const dirs = [
+    "HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SystemRoot",
+    "RUNE_DIRS_ROOT",
+    "OPENDILIGENCE_INSTALLATION",
+  ]
+  const env = Object.fromEntries(dirs.map((key) => [key, process.env[key]]))
+  const result = yield* proc
+    .run(ChildProcess.make(rune, ["--office-engine-path"], { cwd: path.dirname(rune), env, extendEnv: false }), {
+      timeout: "20 seconds",
+      maxOutputBytes: 32 * 1024,
+      maxErrorBytes: 0,
+    })
+    .pipe(Effect.mapError(() => new ToolFailure({ message: unavailable })))
+  const bin = result.stdout.toString("utf8").trimEnd()
+  if (result.exitCode || result.stdoutTruncated || !path.isAbsolute(bin))
+    return yield* new ToolFailure({ message: unavailable })
+  return bin
+})
+
+const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interface, ext: string, bytes: Uint8Array) {
+  const bin = yield* engine(proc)
+  // Same local 1900-system serial as Rune's office registry. No filenames or shell commands.
+  const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
+  const serial = (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569
+  const result = yield* proc
+    .run(ChildProcess.make(bin, ["--extract", ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
+      stdin: bytes,
+      timeout: "20 seconds",
+      maxOutputBytes: 16 * 1024 * 1024,
+      maxErrorBytes: 0,
+    })
+    .pipe(
+      Effect.mapError(
+        () => new ToolFailure({ message: "Office extraction failed to start or timed out. Retry or update Rune." }),
+      ),
+    )
+  if (result.exitCode === 2)
+    return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
+  if (result.exitCode || result.stdoutTruncated)
+    return yield* new ToolFailure({ message: "Locked, unreadable or too large for Office extraction." })
+  return yield* decode(result.stdout.toString("utf8"))
+})
+
+function pageRanges(numbers: number[]) {
+  const ranges: [number, number][] = []
+  for (const number of numbers) {
+    const last = ranges.at(-1)
+    if (last && last[1] + 1 === number) last[1] = number
+    else ranges.push([number, number])
+  }
+  return `${numbers.length === 1 ? "page" : "pages"} ${ranges.map(([first, last]) => (first === last ? first : `${first}–${last}`)).join(", ")}`
+}
+
+async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
+  const { resolvePDFJS } = await import("#pdfjs")
+  const { getDocument, OPS } = await resolvePDFJS()
+  const images = new Set([
+    OPS.paintImageXObject,
+    OPS.paintImageXObjectRepeat,
+    OPS.paintInlineImageXObject,
+    OPS.paintInlineImageXObjectGroup,
+    OPS.paintImageMaskXObject,
+    OPS.paintImageMaskXObjectGroup,
+    OPS.paintImageMaskXObjectRepeat,
+    OPS.paintSolidColorImageMask,
+  ])
+  const graphics = new Set([
+    OPS.constructPath,
+    OPS.stroke,
+    OPS.closeStroke,
+    OPS.fill,
+    OPS.eoFill,
+    OPS.fillStroke,
+    OPS.eoFillStroke,
+    OPS.closeFillStroke,
+    OPS.closeEOFillStroke,
+    OPS.shadingFill,
+  ])
+  const task = getDocument({
+    data: new Uint8Array(media.bytes),
+    // Operator inspection can decode embedded images. Bound individual rasters even in small PDFs.
+    maxImageSize: 4096 * 4096,
+    isEvalSupported: false,
+    useWorkerFetch: false,
+    stopAtErrors: true,
+    verbosity: 0,
+  })
+  try {
+    const doc = await task.promise
+    const rows: Row[] = []
+    const failed: number[] = []
+    const missing: number[] = []
+    const imagesOnly: number[] = []
+    const drawings: number[] = []
+    const unverified: number[] = []
+    const annotationsOnly: number[] = []
+    let limit: string | undefined
+    let size = 0
+    for (let number = 1; number <= doc.numPages; number++) {
+      signal.throwIfAborted()
+      if (number > 2000 || size >= 8 * 1024 * 1024) {
+        limit = `Extraction limit reached at page ${number}; pages ${number}–${doc.numPages} were not extracted`
+        break
+      }
+      const page = await doc.getPage(number).catch(() => undefined)
+      if (!page) {
+        failed.push(number)
+        continue
+      }
+      try {
+        const content = await page.getTextContent()
+        const text = content.items
+          .map((item) => ("str" in item ? item.str + (item.hasEOL ? " " : "") : ""))
+          .join("")
+          .trim()
+        if (text) {
+          rows.push([`Page ${number}`, text])
+          size += text.length
+          const ops = await page.getOperatorList().catch(() => undefined)
+          if (!ops?.fnArray.length) unverified.push(number)
+          else {
+            if (ops.fnArray.some((op) => images.has(op))) imagesOnly.push(number)
+            if (ops.fnArray.some((op) => graphics.has(op))) drawings.push(number)
+          }
+        } else {
+          missing.push(number)
+        }
+        const annotations = await page.getAnnotations().catch(() => undefined)
+        if (!annotations || annotations.some((annotation) => annotation.subtype !== "Link"))
+          annotationsOnly.push(number)
+      } catch {
+        failed.push(number)
+      } finally {
+        page.cleanup()
+      }
+    }
+    const warnings = [
+      limit,
+      failed.length && `Extraction failed on ${pageRanges(failed)}`,
+      missing.length && `No readable text on ${pageRanges(missing)}`,
+      unverified.length && `Unverified visual content on ${pageRanges(unverified)}`,
+      imagesOnly.length && `Images on ${pageRanges(imagesOnly)} are outside extracted text`,
+      drawings.length && `Vector drawings on ${pageRanges(drawings)} are outside extracted text`,
+      annotationsOnly.length && `Unreviewed annotations on ${pageRanges(annotationsOnly)}`,
+      (limit ||
+        failed.length ||
+        missing.length ||
+        unverified.length ||
+        imagesOnly.length ||
+        drawings.length ||
+        annotationsOnly.length) &&
+        "Inspect the original PDF for content outside the extracted text",
+    ].filter((warning): warning is string => typeof warning === "string")
+    const attach = warnings.length > 0
+    return { rows, warnings, media: attach ? media : undefined }
+  } finally {
+    await task.destroy()
+  }
+}
+
+// Only called after local scope and permissions have been checked. Both tools consume this same snapshot.
+export const extract = Effect.fn("Documents.extract")(
+  function* (proc: AppProcess.Interface, files: Environment.Files, absolute: AbsolutePath, resource: string) {
+    const ext = path.extname(absolute).toLowerCase()
+    if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
+    const info = yield* files.stat(absolute)
+    const { rows, warnings, media } = yield* Effect.gen(function* () {
+      if (ext === ".pdf") {
+        if (info.size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
+          return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
+        const input = yield* ReadToolFileSystem.read(files, absolute, resource)
+        if (input.type !== "media" || input.mime !== "application/pdf" || input.bytes.length !== info.size)
+          return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
+        if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
+          return yield* new ToolFailure({ message: "Password protected PDF." })
+        return yield* Effect.tryPromise((signal) => pdf(input, signal))
+      }
+      if (info.size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+      const { bytes } = yield* files.read(absolute, { offset: 0, length: info.size + 1 })
+      if (bytes.length !== info.size) return yield* new ToolFailure({ message: "Incomplete read." })
+      const [rows, warnings] = yield* office(proc, ext, bytes)
+      return { rows, warnings, media: undefined }
+    })
+    if (!rows.length && !media) return yield* new ToolFailure({ message: "No readable text." })
+    const lines = rows.map(
+      ([label, value]) => [label.replace(/[\r\n\0]+/g, " "), value.replace(/[\r\n\0]+/g, " ")] as const,
+    )
+    const notice = warnings.length
+      ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
+      : undefined
+    return { lines, notice, media }
+  },
+  (effect, _proc, _files, _absolute, resource) =>
+    effect.pipe(
+      Effect.mapError(
+        (error) =>
+          new ToolFailure({
+            message: `Unreviewed ${resource}: ${error instanceof ToolFailure ? error.message : "Unreadable or unsupported document."}`,
+          }),
+      ),
+    ),
+)
+
+export const read = Effect.fn("Documents.read")(function* (
+  proc: AppProcess.Interface,
+  files: Environment.Files,
+  absolute: AbsolutePath,
+  resource: string,
+  page: ReadToolFileSystem.PageInput,
+) {
+  const doc = yield* extract(proc, files, absolute, resource)
+  if (!doc.lines.length && doc.media) return { output: doc.media, notice: doc.notice }
+  const maximum = ReadToolFileSystem.MAX_READ_BYTES
+  const encoder = new TextEncoder()
+  let scratch: Uint8Array<ArrayBuffer> | undefined
+  const lines: string[] = []
+  for (const [label, value] of doc.lines) {
+    const prefix = `${label}: `
+    const row = prefix + value
+    if (Buffer.byteLength(row) <= maximum) {
+      lines.push(row)
+      continue
+    }
+
+    // Oversized physical lines are excerpted by read. Split long rows at UTF-8 boundaries
+    // and repeat the source label so it remains visible when reading from a later offset.
+    const prefixBytes = Buffer.byteLength(prefix)
+    // If the label itself leaves no room for a UTF-8 code point, split the whole row.
+    const repeatLabel = prefixBytes <= maximum - 4
+    const text = repeatLabel ? value : row
+    const buffer = (scratch ??= new Uint8Array(maximum)).subarray(0, repeatLabel ? maximum - prefixBytes : maximum)
+    let offset = 0
+    while (offset < text.length) {
+      const { read } = encoder.encodeInto(text.slice(offset), buffer)
+      const end = offset + read
+      lines.push((repeatLabel ? prefix : "") + text.slice(offset, end))
+      offset = end
+    }
+  }
+  const memory = Environment.makeFiles(Environment.makeMemoryDriver())
+  const file = AbsolutePath.make("/document")
+  yield* memory.write(file, encoder.encode(lines.join("\n")))
+  const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
+  return { output, notice: doc.notice, attachment: doc.media }
+})

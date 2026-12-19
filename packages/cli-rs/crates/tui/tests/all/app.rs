@@ -221,14 +221,65 @@ fn run(recording: &Recording) -> (bool, String) {
             Step::Checkpoint(checkpoint) => {
                 pad();
                 let checkpoint = &with_allowance(checkpoint, allowed);
+                let composer = recording.scenario == "E.13b/composer";
+                let semantic = composer
+                    && matches!(
+                        checkpoint.checkpoint.as_str(),
+                        "child" | "shell" | "output" | "output-closed" | "terminals"
+                    );
+                let ready =
+                    || memory.in_flight() == 0 && composer_ready(recording, checkpoint, &tui, &app.text(), &memory);
+                if semantic && !app.wait_until(UNTIL, ready) {
+                    passed = false;
+                    let _ = writeln!(
+                        report,
+                        "  checkpoint {}: required composer state did not appear",
+                        checkpoint.checkpoint
+                    );
+                    continue;
+                }
+                let reference =
+                    if composer && matches!(checkpoint.checkpoint.as_str(), "shell" | "output-closed" | "terminals") {
+                        match dimmed_composer_reference(checkpoint) {
+                            Ok(reference) => Some(reference),
+                            Err(error) => {
+                                passed = false;
+                                let _ = writeln!(report, "  checkpoint {}: {error}", checkpoint.checkpoint);
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                 let compare = |capture: Fixture| {
-                    app::compare_checkpoint(&footer_masked(checkpoint, &recording.scenario, &tui, &capture), capture)
+                    let checkpoint = footer_masked(checkpoint, &recording.scenario, &tui, &capture);
+                    if let Some(reference) = &reference {
+                        // The top corner is outside the centered picker. Check the backdrop there independently
+                        // of the recording's allowance for the differently positioned contents of the picker.
+                        if capture.cell(0, 0).map(|cell| cell.bg) != reference.cell(0, 0).map(|cell| cell.bg) {
+                            return Err("expected the black modal backdrop over the session".to_owned());
+                        }
+                        app::compare_checkpoint_to(&checkpoint, reference.clone(), capture)
+                    } else {
+                        app::compare_checkpoint(&checkpoint, capture)
+                    }
                 };
-                let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
-                    compare(capture.clone()).is_ok_and(|result| {
-                        result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
-                    })
+                let until = (!semantic).then_some(checkpoint.until.as_deref()).flatten();
+                let capture = settle(&app, &|| memory.in_flight(), until, |capture| {
+                    (!semantic || ready())
+                        && compare(capture.clone()).is_ok_and(|result| {
+                            result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
+                        })
                 });
+                if semantic && !ready() {
+                    passed = false;
+                    let _ = writeln!(
+                        report,
+                        "  checkpoint {}: required composer state did not persist",
+                        checkpoint.checkpoint
+                    );
+                    continue;
+                }
                 let result = match compare(capture) {
                     Ok(result) => result,
                     Err(error) => {
@@ -319,6 +370,61 @@ fn run(recording: &Recording) -> (bool, String) {
     }
     drop(tui);
     (passed, report)
+}
+
+/// The native popup labels differ from the dock's, so verify that the replay actually reached each
+/// route and dialog and sent the recorded shell action, independently of cell differences.
+fn composer_ready(
+    recording: &Recording,
+    checkpoint: &app::Checkpoint,
+    tui: &opencode_tui::Tui,
+    screen: &str,
+    memory: &Memory,
+) -> bool {
+    let Route::Session { id } = &*tui.route() else { return false };
+    let parent = recording.args.session_id.as_deref() == Some(id.0.as_str());
+    let dialog = tui.dialogs.key();
+    let shows_recorded_text = checkpoint.until.as_deref().is_none_or(|text| screen.contains(text));
+    match checkpoint.checkpoint.as_str() {
+        "child" => !parent && dialog.is_none() && shows_recorded_text,
+        "shell" | "output-closed" => {
+            let shell_row = recording.steps.iter().find_map(|step| match step {
+                Step::Checkpoint(step) if step.checkpoint == "shell" => step.until.as_deref(),
+                _ => None,
+            });
+            parent
+                && dialog.as_deref() == Some("sessions")
+                && screen.contains("ctrl+d kill")
+                && shell_row.is_some_and(|text| screen.contains(text))
+        }
+        "output" => parent && dialog.as_deref() == Some("shell-output") && shows_recorded_text,
+        "terminals" => {
+            parent
+                && dialog.as_deref() == Some("sessions")
+                && shows_recorded_text
+                && recording.requests.writes.iter().any(|expected| {
+                    expected.method == "DELETE"
+                        && memory.requests().iter().any(|actual| {
+                            actual.method == expected.method && actual.path == expected.path && !actual.unmatched
+                        })
+                })
+        }
+        _ => false,
+    }
+}
+
+/// X04's native picker is a modal over the session, unlike the recorded dock. Compose the
+/// production black backdrop over the reference colors only. Every cell remains in the comparison.
+fn dimmed_composer_reference(checkpoint: &app::Checkpoint) -> Result<Fixture, String> {
+    let mut reference = Fixture::load(opencode_parity::fixtures_dir().join(format!("{}.json", checkpoint.fixture)))?;
+    let alpha = 150.0 / 255.0;
+    for cell in &mut reference.cells {
+        cell.bg = cell.bg.darken(alpha);
+        if !cell.symbol.trim().is_empty() {
+            cell.fg = cell.fg.darken(alpha);
+        }
+    }
+    Ok(reference)
 }
 
 /// Whether a recording keeps the row under the route, and the cells each of its checkpoints may differ by

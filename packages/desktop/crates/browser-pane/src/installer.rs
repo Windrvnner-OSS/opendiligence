@@ -373,25 +373,13 @@ pub struct Installed {
     pub bin: PathBuf,
 }
 
-/// The engine to start: `OPENCODE_BROWSER_ENGINE_BIN` or `OPENCODE_BROWSER_ENGINE_APP` in debug
-/// builds, and otherwise the newest complete, trusted installed version this build accepts.
+/// Only the complete, matching browser inside this application.
 #[cfg(feature = "engine")]
 pub fn installed() -> Option<Installed> {
-    if let Some(bin) = dev_override("OPENCODE_BROWSER_ENGINE_BIN").map(PathBuf::from).filter(|p| p.is_file()) {
-        return Some(Installed { version: None, bin });
-    }
-    if let Some(bin) = dev_override("OPENCODE_BROWSER_ENGINE_APP").map(|app| PathBuf::from(app).join(ENGINE_BIN_REL)).filter(|p| p.is_file()) {
-        return Some(Installed { version: None, bin });
-    }
-    let root = try_engines_root()?;
-    installed_versions(&root)
-        .into_iter()
-        .filter(|v| {
-            let dir = root.join(v.to_string());
-            v.accepted() && is_complete(&dir) && crate::source::accepts_install(&dir)
-        })
-        .max()
-        .map(|version| Installed { version: Some(version), bin: bin_in(&root.join(version.to_string())) })
+    let dir = net_trust::sidecar::bundled_resources()?.join("browser");
+    let version = Version::parse(&std::fs::read_to_string(dir.join("version")).ok()?)?;
+    // A bundled version needs no mutable download-cache lock or garbage collection.
+    (version.accepted() && is_complete(&dir)).then(|| Installed { version: None, bin: bin_in(&dir) })
 }
 
 /// True when `version_dir` is a non-link directory holding every platform entry binary and
@@ -612,9 +600,6 @@ pub(crate) fn sweep_partials(root: &Path) {
 
 #[cfg(feature = "engine")]
 pub fn try_socket_path() -> Result<PathBuf, &'static str> {
-    if let Some(custom) = dev_override("OPENCODE_BROWSER_SOCKET") {
-        return custom_socket(Path::new(&custom));
-    }
     let dirs = engine_dirs().ok_or(NO_DIRS)?;
     let name = socket_name();
     #[cfg(target_os = "linux")]

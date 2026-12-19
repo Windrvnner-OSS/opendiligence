@@ -168,7 +168,7 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
         summary = sep(summary, &mut count, &mut min_w).child(run_time(format!("bar-time-{id}"), ms, BAR, p.faint));
         min_w += bar_w(&crate::elapsed(ms));
     }
-    if let Some(name) = session_view::activity::events::agent_name(Some(&info.agent)) {
+    if let Some(name) = host.activity_agent_label(&info.agent) {
         min_w += bar_w(&name);
         summary = sep(summary, &mut count, &mut min_w).child(words(name).key("agent"));
     }

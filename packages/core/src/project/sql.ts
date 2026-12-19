@@ -1,10 +1,12 @@
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
-import { isNotNull, isNull, ne, notLike, or } from "drizzle-orm"
+import { and, isNotNull, isNull, ne, notLike, or, sql } from "drizzle-orm"
 import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
+import { comparablePath } from "@opencode/util/path"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
 import type { AbsolutePath } from "../schema.js"
 import { ProjectSchema } from "./schema.js"
+import { Installation } from "../diligence/installation.js"
 
 type DatabaseClient = EffectDrizzleSqlite.EffectSQLiteDatabase
 type Transaction = Parameters<Parameters<DatabaseClient["transaction"]>[0]>[0]
@@ -28,8 +30,14 @@ export const ProjectTable = sqliteTable("project", {
   commands: text({ mode: "json" }).$type<{ start?: string }>(),
 })
 
-/** Scratch folders back sessions but are not user-managed projects. */
-export const visibleProject = notLike(ProjectTable.id, "scratch-%")
+/** Scratch folders and the installation profile can back sessions without appearing as projects. */
+export function visibleProject() {
+  const profile = Installation.profile()
+  const managed = notLike(ProjectTable.id, "scratch-%")
+  if (!profile) return managed
+  const directory = process.platform === "win32" ? sql`${ProjectTable.worktree} COLLATE NOCASE` : sql`${ProjectTable.worktree}`
+  return and(managed, ne(directory, comparablePath(profile)))
+}
 
 /** @deprecated Use WorktreeTable from worktree/sql instead. */
 export const ProjectDirectoryTable = sqliteTable(

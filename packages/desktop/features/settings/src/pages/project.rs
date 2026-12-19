@@ -199,7 +199,7 @@ struct ProjectPageSlots {
     color_picker: Option<El>,
     auto_accept: El,
     access: El,
-    startup: El,
+    startup: Option<El>,
 }
 
 #[inline(never)]
@@ -210,8 +210,16 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
     let head = row().key("settings-tab-header").w_full().min_h(32.0).gap(16.0).center_y()
         .child(row().grow(1.0).shrink().min_w(0.0).gap(12.0).center_y().child(slots.avatar).child(title_block))
         .child(slots.options);
+    let description = t!("project.settings.name.description");
+    let native_name;
+    let description = if cfg!(target_arch = "wasm32") {
+        description
+    } else {
+        native_name = description.replace("OpenCode", "OpenDiligence");
+        &native_name
+    };
     let mut rows = vec![
-        ("settings-project-name", setting(p, "settings-project-name", t!("project.settings.name.title"), t!("project.settings.name.description"), slots.name_field)),
+        ("settings-project-name", setting(p, "settings-project-name", t!("project.settings.name.title"), description, slots.name_field)),
         ("settings-project-icon", setting(p, "settings-project-icon", t!("dialog.project.edit.icon"), t!("project.settings.icon.description"), slots.icon_btn)),
     ];
     if let Some(colors) = slots.color_picker {
@@ -219,7 +227,9 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
     }
     rows.push(("settings-project-auto-accept-permissions", setting(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
     rows.push(("settings-project-access", slots.access));
-    rows.push(("settings-project-startup", slots.startup));
+    if let Some(startup) = slots.startup {
+        rows.push(("settings-project-startup", startup));
+    }
     let card = list(p, "settings-project-list", super::rows(s, p, 20.0, rows));
     let body = col().w_full().gap(16.0).children(s.settings_pages().project.missing.then(|| folder_missing(p, &x.directory))).child(card);
     page(p, "settings-project-page", head, body)
@@ -261,7 +271,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
             color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
             access: access::view(s, p, x),
             auto_accept: auto_accept(s, p, x),
-            startup: startup(s, p),
+            startup: Page::Worktrees.available().then(|| startup(s, p)),
         },
     )
 }
@@ -429,6 +439,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
             json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
         }
         Field::Access => return,
+        Field::Startup if !Page::Worktrees.available() => return,
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
         Field::Icon => avatar::icon_patch(&x.icon.color, &x.icon.override_url),
     };
@@ -436,6 +447,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
 }
 
 fn patch(s: &mut dyn SettingsHost, id: &str, field: Field, body: Value, _tx: &mut Tx) {
+    if field == Field::Access && !s.can_write() { return; }
     s.settings_pages_mut().project.failed.retain(|f| *f != field);
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::PatchProject { id: id.to_owned(), field, body }));
 }

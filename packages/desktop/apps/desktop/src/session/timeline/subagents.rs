@@ -164,6 +164,10 @@ fn resolve_poll_stamp(s: &App, quick: QuickStamp, prev: Option<CachedPollStamp>)
 }
 
 impl SubagentsHost for App {
+    fn activity_agent_label(&self, id: &str) -> Option<String> {
+        session_view::TimelineHost::subagent_label(self, Some(id))
+    }
+
     fn shells(&self) -> &Shells {
         self.kernel.slots.get(&SHELLS)
     }

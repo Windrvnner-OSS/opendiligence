@@ -1,6 +1,6 @@
 //! How a sign-in completes: the models step, and the connection that moves the dialog on.
 
-use opencode_kit::integration::MethodKind;
+use opencode_kit::integration::{InstallationState, MethodKind};
 
 use super::{CONSOLE, ClaudePhase, Dialog, Effect, Event, Provider, ReturnTo, Snapshot, Step, Transition, with_step, wrap};
 use crate::machine::{self as conn, Effect as ConnEffect, State as Conn};
@@ -44,6 +44,15 @@ pub(super) fn connect_transition(d: &Dialog, p: &Provider, step: &Step, (next, e
         let dialog = Dialog { attempt: d.attempt.max(check), ..with_step(d, p, step) };
         let replace = if replacing.is_empty() { vec![] } else { vec![Effect::ClaudeReplace(replacing)] };
         return (dialog, [notify, replace, vec![Effect::ClaudeTimer { session: d.session, check }]].concat());
+    }
+    // The sign-in's original catalog still distinguishes setup from a returning installation.
+    let installed = conn::catalog(&next)
+        .and_then(|c| c.integration.as_ref())
+        .and_then(|i| i.installation.as_ref())
+        .is_some_and(|i| matches!(i.state, InstallationState::Locked { .. } | InstallationState::Unavailable { .. }));
+    if installed {
+        let done = Dialog { provider: Some(Provider { closed: true, ..p.clone() }), ..moved };
+        return (done, [notify, vec![Effect::Close]].concat());
     }
     // The model list shows only each family's newest by default: show what the connection unlocked.
     let reveal = [notify, vec![Effect::Reveal(p.id.clone())]].concat();

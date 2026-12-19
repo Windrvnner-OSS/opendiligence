@@ -10,6 +10,7 @@ import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
+import { Diligence } from "../../diligence/scope.js"
 import { Environments } from "../../environments.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
@@ -33,6 +34,8 @@ import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
+import { SessionInbox } from "../inbox.js"
+import { SessionReviewStop } from "../review-stop.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
@@ -84,6 +87,8 @@ const protectCodeModeCall = (
 }
 
 export interface Interface {
+  /** Finish installed review Stops before admitting new requests. */
+  readonly finishReviewStops: Effect.Effect<void>
   /**
    * Resumes Sessions whose execution claim was never released — turns orphaned
    * by a process that died without teardown, or interrupted by a graceful
@@ -130,10 +135,11 @@ export const layer = (options?: Options) =>
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
       const wake = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        if (Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID))) return
         const owner = yield* store.get(sessionID)
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
-      const { stopTree } = SessionStopTree.make(sessions, jobs)
+      const { cancelPendingInbox, stopTree } = SessionStopTree.make(sessions, jobs)
 
       // The boot-only Code Mode cleanup depends on data and retained shells that only full_codemode writes.
       const fullCodemode = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
@@ -1077,7 +1083,88 @@ export const layer = (options?: Options) =>
         readonly recovery: Extract<Job.Recovery, { kind: "subagent" }>
       }
 
+      const finishReviewStops = Effect.gen(function* () {
+        const pending = yield* SessionReviewStop.pending(db)
+        if (pending.length === 0) return
+        const claimed = new Set(yield* store.listSuspended())
+        const reviewers = (yield* jobs.pendingBackground).flatMap(({ recovery, status }) =>
+          recovery.kind === "subagent" ? [{ ...recovery, status }] : [],
+        )
+        const reviewerIDs = new Set(reviewers.map(({ childSessionID }) => childSessionID))
+        const runningReviewers = new Set(
+          reviewers.filter(({ status }) => status === "running").map(({ childSessionID }) => childSessionID),
+        )
+        for (const leadID of pending.filter(Schema.is(SessionSchema.ID))) {
+          const lead = yield* store.get(leadID)
+          if (!lead) {
+            yield* SessionReviewStop.complete(db, leadID)
+            continue
+          }
+          const reports = new Map<SessionSchema.ID, { agent: string; description: string }>()
+          for (const reviewer of reviewers) {
+            if (reviewer.parentSessionID === leadID) reports.set(reviewer.childSessionID, reviewer)
+          }
+          for (const item of yield* sessions.inbox(leadID).pipe(Effect.orElseSucceed(() => []))) {
+            if (item.type !== "synthetic" || item.payload.metadata?.source !== "subagent") continue
+            const { childID, agent } = item.payload.metadata
+            if (Schema.is(SessionSchema.ID)(childID) && typeof agent === "string") {
+              reports.set(childID, { agent, description: item.payload.description ?? agent })
+            }
+            yield* sessions.cancelInbox({ sessionID: leadID, inboxID: item.id }).pipe(Effect.ignore)
+          }
+
+          // Include review executions whose Job row was already removed by the old server.
+          const stopChild = Effect.fnUntraced(function* (child: SessionSchema.Info): Effect.fn.Return<boolean> {
+            let stopped = claimed.has(child.id) || reports.has(child.id) || reviewerIDs.has(child.id)
+            for (const next of yield* store.list({ parentID: child.id })) {
+              if (yield* stopChild(next)) stopped = true
+            }
+            if (!stopped) return false
+            yield* cancelPendingInbox(child.id)
+            yield* jobs.cancelSession(child.id, { quiet: true })
+            if (claimed.has(child.id) || runningReviewers.has(child.id)) {
+              yield* bus.publish(
+                SessionEvent.Execution.Interrupted,
+                { sessionID: child.id, reason: "user" },
+                { commit: (seq) => store.release(child.id, seq) },
+              )
+            }
+            return true
+          })
+          for (const child of yield* store.list({ parentID: leadID })) {
+            if (!(yield* stopChild(child)) || reports.has(child.id)) continue
+            reports.set(child.id, {
+              agent: child.agent ?? "subagent",
+              description: child.title ?? "Subagent",
+            })
+          }
+          for (const [childSessionID, { agent, description }] of reports) {
+            // A removed child may still have a durable Job row.
+            if (!(yield* store.get(childSessionID))) yield* jobs.cancelSession(childSessionID, { quiet: true })
+            yield* SubagentCompletion.deliver(
+              { synthetic: (notice) => bus.publish(SessionEvent.Synthetic, notice) },
+              jobs,
+              {
+                recovery: { kind: "subagent", parentSessionID: leadID, childSessionID, agent, description },
+                status: "cancelled",
+                output: `Stopped by the banker. ${agent} will not report.`,
+              },
+            )
+          }
+          yield* SessionInbox.retireWakes(db, leadID)
+          if (claimed.has(leadID)) {
+            yield* bus.publish(
+              SessionEvent.Execution.Interrupted,
+              { sessionID: leadID, reason: "user" },
+              { commit: (seq) => store.release(leadID, seq) },
+            )
+          }
+          yield* SessionReviewStop.complete(db, leadID)
+        }
+      })
+
       return Service.of({
+        finishReviewStops: Diligence.desktop ? finishReviewStops : Effect.void,
         resumeSuspendedSessions: Effect.gen(function* () {
           const active = yield* execution.active
           const allPending = yield* jobs.pendingBackground
@@ -1128,6 +1215,10 @@ export const layer = (options?: Options) =>
           for (const background of allPending) {
             const recovery = background.recovery
             const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
+            if (Diligence.desktop && recovery.kind === "subagent" && !(yield* Diligence.scopeFor(db, owner))) {
+              yield* jobs.completeBackground(background.notificationID)
+              continue
+            }
             const dead =
               (yield* isDeadWorkerTree(owner)) ||
               (recovery.kind === "subagent" && (yield* isDeadWorkerTree(recovery.childSessionID)))
@@ -1138,7 +1229,18 @@ export const layer = (options?: Options) =>
           // and the sweep below cleans them.
           const deadSessions = new Map<SessionSchema.ID, SessionSchema.Info>()
           for (const sessionID of yield* store.listSuspended()) {
-            if (active.has(sessionID) || !(yield* isDeadWorkerTree(sessionID))) continue
+            if (active.has(sessionID)) continue
+            // A grant removal may have committed just before the service died,
+            // before its cancellation reached every reviewer.
+            if (Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID))) {
+              yield* bus.publish(
+                SessionEvent.Execution.Interrupted,
+                { sessionID, reason: "user" },
+                { commit: (seq) => store.release(sessionID, seq) },
+              )
+              continue
+            }
+            if (!(yield* isDeadWorkerTree(sessionID))) continue
             const session = yield* store.get(sessionID)
             if (session) deadSessions.set(sessionID, session)
           }

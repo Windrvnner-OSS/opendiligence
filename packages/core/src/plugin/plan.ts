@@ -6,6 +6,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
 import path from "path"
+import { Installation } from "../diligence/installation.js"
 import { Permission } from "../permission.js"
 
 const plan = Agent.ID.make("plan")
@@ -27,11 +28,22 @@ export const Plugin = define({
     yield* ctx.agent.transform((editor) => {
       editor.update(plan, (item) => {
         item.name = Agent.Name.make("Plan")
-        item.description = "Read-only agent for exploring the codebase and planning work before implementation."
         item.mode = "primary"
-        item.instructions = { selected: selected(directory), unselected }
         item.permissions.push({ action: "question", resource: "*", effect: "allow" })
         item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
+        if (Installation.desktop) {
+          item.description = "Outline the review, evidence needed and sequence of work."
+          item.instructions = {
+            selected:
+              "You are in Plan mode. " +
+              item.description +
+              " Discuss the plan in chat. Leave findings and counterparty drafts to Analyze.",
+            unselected,
+          }
+          return
+        }
+        item.description = "Read-only agent for exploring the codebase and planning work before implementation."
+        item.instructions = { selected: selected(directory), unselected }
         item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
       })
     })

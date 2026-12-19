@@ -1731,6 +1731,7 @@ export type IntegrationConnectKeyInput = {
   readonly key: string
   readonly answer?: Form.Answer | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 export type IntegrationConnectKeyOutput = void
 export type IntegrationConnectKeyOperation<E = never> = (
@@ -1755,6 +1756,7 @@ export type IntegrationOauthConnectInput = {
   readonly methodID: Integration.MethodID
   readonly answer?: Form.Answer | undefined
   readonly label?: string | undefined
+  readonly experimental?: { readonly model?: string | undefined } | undefined
 }
 export type IntegrationOauthConnectOutput = {
   readonly location: Location.PublicRef
@@ -1870,8 +1872,32 @@ export type ExperimentalIntegrationWellknownAddOperation<E = never> = (
   input: ExperimentalIntegrationWellknownAddInput,
 ) => Effect.Effect<ExperimentalIntegrationWellknownAddOutput, E>
 
+export type ExperimentalIntegrationModelAddInput = {
+  readonly integrationID: Integration.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly model: string
+}
+export type ExperimentalIntegrationModelAddOutput = void
+export type ExperimentalIntegrationModelAddOperation<E = never> = (
+  input: ExperimentalIntegrationModelAddInput,
+) => Effect.Effect<ExperimentalIntegrationModelAddOutput, E>
+
+export type ExperimentalIntegrationModelRemoveInput = {
+  readonly integrationID: Integration.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly model: string
+}
+export type ExperimentalIntegrationModelRemoveOutput = void
+export type ExperimentalIntegrationModelRemoveOperation<E = never> = (
+  input: ExperimentalIntegrationModelRemoveInput,
+) => Effect.Effect<ExperimentalIntegrationModelRemoveOutput, E>
+
 export interface ExperimentalIntegrationApi<E = never> {
   readonly wellknown: { readonly add: ExperimentalIntegrationWellknownAddOperation<E> }
+  readonly model: {
+    readonly add: ExperimentalIntegrationModelAddOperation<E>
+    readonly remove: ExperimentalIntegrationModelRemoveOperation<E>
+  }
 }
 
 export type McpListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

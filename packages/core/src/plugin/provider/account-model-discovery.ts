@@ -1,4 +1,4 @@
-import { keyBases } from "../../diligence/installation.js"
+import { Installation, keyBases } from "../../diligence/installation.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -14,7 +14,7 @@ const Page = Schema.Struct({
 
 // The authenticated OpenCode inference list excludes the workspace's other connected providers.
 export const accountModels = Effect.fn("AccountModels.list")(
-  function* (providerID: string, key: string) {
+  function* (providerID: string, key: string, candidate?: Installation.Connection) {
     if (!Object.hasOwn(keyBases, providerID) || !key.trim())
       return yield* Effect.fail(new Error("Select a supported provider and enter an API key."))
     const base = keyBases[providerID as keyof typeof keyBases]
@@ -29,6 +29,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
     const ids = new Set<string>()
     let cursor: string | undefined
     do {
+      yield* Installation.authorize(providerID, "key", base, key, candidate)
       const response = yield* HttpClient.execute(
         cursor ? HttpClientRequest.setUrlParam(request, "after_id", cursor) : request,
       ).pipe(
@@ -37,7 +38,10 @@ export const accountModels = Effect.fn("AccountModels.list")(
       )
       if (response.status !== 200)
         return yield* Effect.fail(
-          new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
+          Object.assign(
+            new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
+            { status: response.status },
+          ),
         )
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
         Effect.mapError(() => new Error("Invalid model list.")),
@@ -49,7 +53,6 @@ export const accountModels = Effect.fn("AccountModels.list")(
         return yield* Effect.fail(new Error("Incomplete model list."))
       cursor = page.last_id
     } while (cursor)
-    if (!ids.size) return yield* Effect.fail(new Error("No models available for this API key. Check its model access."))
     return ids
   },
   Effect.timeout("15 seconds"),

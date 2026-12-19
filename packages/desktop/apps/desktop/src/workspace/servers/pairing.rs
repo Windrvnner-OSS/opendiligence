@@ -138,6 +138,8 @@ fn is_json_content_type(content_type: &str) -> bool {
 /// `GET /auth/connect/<code>` on `url`: the session token, or whether the server refused it (401).
 /// Never follows redirects so the single-use code cannot leak to another host.
 fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
+    if crate::dirs::installed() { return Err(false); }
+
     let config = net_trust::agent_config_for(url)
         .timeout_global(Some(Duration::from_secs(5)))
         .http_status_as_error(false)

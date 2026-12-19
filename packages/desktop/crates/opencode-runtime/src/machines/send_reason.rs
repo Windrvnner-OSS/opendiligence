@@ -27,6 +27,8 @@ pub const COULD_NOT_SAVE: &str = "Couldn't save message";
 pub const CHECK_REWIND: &str = "Check the rewind before resending";
 pub const COULD_NOT_CONFIRM_WORKTREE: &str = "Couldn't confirm the new worktree";
 pub const SESSION_MISSING: &str = "Session not found";
+// The wire message from SessionPrompt.materialize when the old chat's scope is invalidated.
+pub const PROJECT_ACCESS_CHANGED: &str = "Project access changed. Start a new chat to use the current selection.";
 
 pub fn words(error: &WireError) -> &'static str {
     // Something between the app and OpenCode answered (`opencode_kit::wire_error`): a captive

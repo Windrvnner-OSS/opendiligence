@@ -8,6 +8,9 @@ export const wildcard = "all"
  * named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`. Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
+  live_access_expansion:
+    "Keep existing Rune chats and reviews running when project file access expands. Off by default in every build; opt in with OPENCODE_FLAGS=live_access_expansion or experimental.live_access_expansion: true.",
+  document_readers: "Read and search selected Office, PDF and CSV files with source locations in Rune.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
   media_blob: "Store new session media once in a deduplicated blob table instead of inline in every message row.",
   session_asset:
@@ -64,9 +67,17 @@ export const registry = {
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "no_project"]
+export const ui: readonly Key[] = [
+  "full_codemode",
+  "mcp_apps",
+  "env_secrets",
+  "sidebar_multi_select",
+  "no_project",
+  "live_access_expansion",
+]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
+  "live_access_expansion",
   "todo",
   "codemode_wait",
   "env_secrets",

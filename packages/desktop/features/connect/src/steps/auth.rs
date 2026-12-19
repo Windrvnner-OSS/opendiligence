@@ -37,11 +37,10 @@ fn entry_error(c: &Conn, code: bool) -> Option<String> {
 fn submit_entry(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let Some(open) = host.connect_mut().dialog_mut() else { return };
     let value = open.entry.text.clone();
-    if open.dialog.provider.as_ref().is_some_and(|p| p.id == "cohere-north") {
-        // Rune wipes the old buffer on replacement or drop (including cancellation).
-        open.entry.replace_text("");
-    }
-    input(host, Input::EntrySubmitted(value), tx);
+    let model = open.dialog.provider.as_ref().and_then(|p| p.step.connect())
+        .filter(|c| matches!(conn::signin(c), Some(conn::Signin::Model(_))))
+        .map(|_| open.field.text.trim().to_owned());
+    input(host, Input::EntrySubmitted { value, model }, tx);
 }
 
 fn submit_redirect(host: &mut dyn ConnectHost, tx: &mut Tx) {
@@ -229,7 +228,7 @@ fn key_step_frame(p: &Pal, description: String, form: El) -> El {
 fn north_deployment(sel: &conn::Sel) -> Option<&str> {
     match sel.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
         Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
-        Some(InstallationState::Setup) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
+        Some(InstallationState::Setup { .. }) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
     }
 }
 
@@ -263,6 +262,64 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
     );
     key_step_frame(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name), form)
+}
+
+/// Where a connection sends requests: North's API under the typed deployment, else the base the server reports.
+fn destination(c: &Conn) -> Option<String> {
+    let sel = conn::sel(c)?;
+    if sel.catalog.integration.as_ref().is_some_and(|i| i.id == "cohere-north") {
+        let instance = north_deployment(sel)?.trim_end_matches('/');
+        return Some(format!("{}/api", instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/')));
+    }
+    match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
+        InstallationState::Setup { base_url } => base_url.clone(),
+        InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } => Some(base_url.clone()),
+    }
+}
+
+/// A key may require verification. Only the Connect button submits this form.
+pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
+    let Some(open) = s.connect().dialog() else { return col() };
+    let c = current(s);
+    let Some(conn::Signin::Model(method)) = conn::signin(c) else { return col() };
+    let keyed = method.kind == opencode_kit::integration::MethodKind::Key;
+    let submitting = conn::submitting(c);
+    let name = crate::provider_name(s, &provider_id(s));
+    let label = if conn::sel(c).is_some_and(conn::Sel::north_password) {
+        "Password".to_owned()
+    } else if provider_id(s) == "cohere-north" {
+        "API token".to_owned()
+    } else {
+        opencode_i18n::t!("provider.connect.apiKey.label", provider = name).to_owned()
+    };
+    let error = match c {
+        Conn::Entering(_, _, Some(conn::EntryError::Required)) => Some(if keyed && open.entry.text.is_empty() {
+            format!("{label} is required.")
+        } else { "Enter a model ID.".into() }),
+        _ => entry_error(c, false),
+    };
+    let secret = keyed.then(|| {
+        let input = TextInput::new(&open.entry).large().spellcheck(false).secure().disabled(submitting).label(label.clone()).width(None)
+            .selection_style(p.field_selection).on_edit_opt(|s: &mut H| s.connect_mut().entry_mut()).build(&kit(p)).key("connect-entry");
+        col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(input)
+    });
+    let field = TextInput::new(&open.field).large().spellcheck(false).disabled(submitting).label("Model ID").width(None)
+        .placeholder("Enter the model ID shown by your provider").selection_style(p.field_selection).invalid(error.is_some())
+        .on_edit_opt(|s: &mut H| s.connect_mut().field_mut());
+    let field = if let Some(message) = &error { field.description(message) } else { field };
+    let summary = format!("{name} · {}", destination(c).unwrap_or_default());
+    let action = ui::button(opencode_i18n::t!("common.connect"), ButtonVariant::Submit)
+        .disabled(submitting)
+        .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
+        .build(&kit(p))
+        .key("connect-submit")
+        .busy(submitting);
+    let field = field.build(&kit(p)).key("connect-model-id");
+    col().key("connect-model").px(8.0).gap(20.0)
+        .child(step_text(p, summary).key("connect-model-summary"))
+        .children(secret)
+        .child(build_entry_form_layout(p, "Model ID".into(), field, error, None, action))
+        .children(keyed.then(|| step_text(p, "Rune may send a short message to verify model access.".into())))
 }
 
 #[inline(never)]

@@ -6,6 +6,7 @@ import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { Instance } from "../instance/service.js"
 import { RelativePath } from "../schema.js"
+import { Installation } from "../diligence/installation.js"
 import { Snapshot } from "../snapshot.js"
 import { SessionEvent } from "./event.js"
 import { MessageNotFoundError } from "./error.js"
@@ -34,12 +35,14 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
     const next = yield* plan(database.db, { sessionID: input.session.id, messageID: input.messageID })
     if (input.beforeRestore !== undefined) yield* input.beforeRestore
     const snapshot = yield* Snapshot.Service
-    const original = input.session.revert?.snapshot ?? (yield* snapshot.capture())
+    // Installed rewind is transcript-only. Never capture or restore deal files,
+    // even for a staged rewind carried over from an older session.
+    const original = Installation.desktop ? undefined : (input.session.revert?.snapshot ?? (yield* snapshot.capture()))
     const restore = new Map<RelativePath, Snapshot.ID>()
     if (original) {
       for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
     }
-    if (input.files !== false) for (const [file, tree] of next) restore.set(file, tree)
+    if (!Installation.desktop && input.files !== false) for (const [file, tree] of next) restore.set(file, tree)
     if (restore.size) yield* snapshot.restore({ files: restore })
     const paths = input.files === false ? [] : Array.from(next.keys())
     const files = original
@@ -65,7 +68,7 @@ export const clear = Effect.fn("SessionRevert.clear")(function* (session: Sessio
     const snapshot = yield* Snapshot.Service
     if (!session.revert) return
     const original = session.revert.snapshot
-    if (original)
+    if (!Installation.desktop && original)
       yield* snapshot.restore({
         files: new Map((session.revert.files ?? []).map((file) => [RelativePath.make(file.file), original])),
       })

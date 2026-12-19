@@ -493,7 +493,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
         let can_open = can_open_pdf_tab(app);
         let mut need_open: Vec<(String, String, String)> = Vec::new();
-        let mut drifted: Vec<(String, u64, String, String)> = Vec::new();
+        let mut drifted: Vec<(String, u64, String)> = Vec::new();
         let mut state_changed = false;
         {
             let pdfs = app.kernel.slots.untracked(&PDF_PREVIEWS);
@@ -517,7 +517,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                                 state_changed = true;
                             }
                             if is_drifted_url(&tab.url, &entry.url) {
-                                drifted.push((sid.clone(), *tab_id, entry.url.clone(), tab.url.clone()));
+                                drifted.push((sid.clone(), *tab_id, tab.url.clone()));
                             }
                         }
                         None if can_open => need_open.push((sid.clone(), path.clone(), entry.url.clone())),
@@ -540,8 +540,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 pdfs.tab_to_file.insert(tid, key);
             }
         }
-        for (sid, tid, own_url, clicked_url) in drifted {
-            navigate_pdf_tab(app, tid, &own_url, "");
+        for (sid, tid, clicked_url) in drifted {
+            // Navigating back is asynchronous. More frames from the old page
+            // can otherwise open the same link again on every poll. Detach it
+            // now and let the existing recovery path reopen the private PDF.
+            app.workspace_panes.browser.host.close_tab(tid);
+            on_engine_tab_closed(app, tid);
             if app.external_url_allowed_for_session(Some(&sid), &clicked_url) {
                 app.route_web_or_app_link(Some(&sid), &clicked_url, LinkSource::FileViewer, LinkOpen::Click, tx);
             }
