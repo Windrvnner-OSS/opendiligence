@@ -122,3 +122,13 @@ The observations describe these runs. A wrong conclusion by a model does not by 
 - **Citation targets.** All six sampled claims checked by the two operators had support. Haiku opened A1 for a cited E6 cell. Sonnet opened the right JSON file at line 1 for a cited line 89. A one-page PDF was the only tested click to reach its exact destination.
 - **Reviewer failure.** One Haiku reviewer hit the summary output limit after reading 42 files. The lead disclosed the failure and continued. Its relationship to the later evidence miss remains unknown.
 - **Access changes.** Both tested runs blocked the old chat after removal and regrant, and a fresh chat worked. The old composer gave weak feedback about its retired state before sending.
+
+## Check the underlying evidence
+
+Consult these locations in the [reconstructed sample room](REPRODUCE.md) after the blind exercise.
+
+- In `week/aurora_eggs_information_memorandum_draft.pdf`, compare the earnings bases on page 4 with the seller headline on page 9. Request the bridge for NZ$1.8m of adjustments before relying on adjusted EBITDA.
+- In `shared/slack_export_halberd/albatross-deal/`, compare line 35 of `2026-05-05.json` with lines 197–209 of `2026-05-08.json` for the share revision. For the valuation discussion check lines 59–65, 125 and 155 of the 8 May export. The percentages reduce the multiple sequentially. The last risk deduction is in turns of EBITDA.
+- For the navigation checks, compare `FX_Rates_Historical!E6` and `Notes!A7` in `shared/halberd_central_financial_assumptions.xlsx` and page 1 of `shared/nz_supermarkets_cagefree_commitments_summary.pdf` with the locations the viewer opens.
+
+The comparison used saved answers, operator observations, verified input manifests and a separate evaluation answer key. The source documents remain with their publisher. The public guide gives the prompts and weights. Grading still requires human judgment.
