@@ -15,10 +15,12 @@ import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
+import { sameDirectory } from "@opencode/util/path"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { FlagResolve } from "./flag/resolve.js"
 import { Diligence } from "./diligence/scope.js"
+import { Installation } from "./diligence/installation.js"
 import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
@@ -286,7 +288,7 @@ const layer = Layer.effect(
       const rows = yield* db
         .select()
         .from(ProjectTable)
-        .where(and(visibleProject, input?.archived ? undefined : isNull(ProjectTable.time_archived)))
+        .where(and(visibleProject(), input?.archived ? undefined : isNull(ProjectTable.time_archived)))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
@@ -318,7 +320,7 @@ const layer = Layer.effect(
                 : null,
           time_updated: Date.now(),
         })
-        .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
+        .where(and(visibleProject(), eq(ProjectTable.id, input.projectID)))
         .returning()
         .get()
         .pipe(Effect.orDie)
@@ -341,7 +343,7 @@ const layer = Layer.effect(
         .update(ProjectTable)
         // Activity is not a metadata edit, so keep time_updated out of the implicit bump.
         .set({ time_active: timestamp, time_updated: sql`${ProjectTable.time_updated}` })
-        .where(eq(ProjectTable.id, projectID))
+        .where(and(visibleProject(), eq(ProjectTable.id, projectID)))
         .returning()
         .get()
         .pipe(Effect.orDie)
@@ -488,6 +490,13 @@ const layer = Layer.effect(
         })
       }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
+      const profile = Installation.profile()
+      if (profile && sameDirectory(profile, directory)) {
+        // Keep the existing identity so sessions using the installation directory still resolve.
+        const project = { id: directoryID(directory), directory, canonical: directory }
+        if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
+        return project
+      }
       // Previously created sessions must still resolve when no_project is off.
       if (path.dirname(directory) === scratchRoot && uuid(path.basename(directory))) {
         const project = { id: ID.make(`scratch-${path.basename(directory)}`), directory, canonical: directory }
@@ -542,7 +551,7 @@ const layer = Layer.effect(
       const projects = yield* db
         .select({ id: ProjectTable.id, canonical: ProjectTable.worktree })
         .from(ProjectTable)
-        .where(and(visibleProject, idle, ne(ProjectTable.id, ID.global)))
+        .where(and(visibleProject(), idle, ne(ProjectTable.id, ID.global)))
         .all()
         .pipe(Effect.orDie)
       const worktrees = yield* db.select().from(WorktreeTable).all().pipe(Effect.orDie)

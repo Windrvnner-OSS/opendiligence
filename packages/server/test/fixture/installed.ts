@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { mkdir, realpath } from "node:fs/promises"
 import path from "node:path"
 import { NodeServices } from "@effect/platform-node"
 import { Installation } from "@opencode/core/diligence/installation"
@@ -6,8 +7,15 @@ import { Hash } from "@opencode/util/hash"
 import { Effect } from "effect"
 import { HttpServer } from "effect/http"
 
-const file = path.resolve("installation.json")
-const text = JSON.stringify({ id: crypto.randomUUID(), state: "setup" })
+const home = await realpath(process.cwd())
+const root = path.join(home, ".opendiligence")
+const id = crypto.randomUUID()
+const profile = path.join(root, id)
+const room = path.join(home, id)
+await mkdir(profile, { recursive: true })
+await mkdir(room)
+const file = path.join(root, "installation.json")
+const text = JSON.stringify({ id, state: "setup" })
 await Bun.write(file, text)
 let receipt = Hash.sha256(text)
 await Installation.protect(file, {
@@ -16,6 +24,7 @@ await Installation.protect(file, {
     receipt = next
   },
 })
+process.chdir(profile)
 const { start } = await import("../../src/process")
 const options = {
   hostname: "127.0.0.1",
@@ -66,6 +75,19 @@ await Effect.gen(function* () {
     await Bun.write("note.txt", "test")
     await Installation.lock(Installation.prepare("openai", { type: "key", key: "test" }))
     assert.equal((await Installation.verified())?.state, "locked")
+  })
+  yield* Effect.promise(async () => {
+    const read = async (route: string, directory?: string) => {
+      const response = await fetch(new URL(route, url), {
+        headers: directory ? { ...auth, "x-opencode-directory": encodeURIComponent(directory) } : auth,
+      })
+      assert.equal(response.status, 200, route)
+      return response.json()
+    }
+    assert.equal((await read("/api/location")).directory, profile)
+    assert.deepEqual(await read("/api/project"), [])
+    await read("/api/location", room)
+    assert.deepEqual((await read("/api/project")).map((project: { canonical: string }) => project.canonical), [room])
   })
   for (const route of routes) {
     assert.equal(yield* request(route, {}), 401)

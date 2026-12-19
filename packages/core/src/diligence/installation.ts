@@ -2,7 +2,7 @@ export * as Installation from "./installation.js"
 
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { isAbsolute } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { Array, Effect, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { Hash } from "@opencode/util/hash"
@@ -157,6 +157,7 @@ export const authorize = (
   })
 
 export const current = () => marker
+export const profile = () => (file && marker ? join(dirname(file), marker.id) : undefined)
 export const active = () => {
   const disk = read()
   return disk && JSON.stringify(disk) === JSON.stringify(marker) ? disk : undefined
