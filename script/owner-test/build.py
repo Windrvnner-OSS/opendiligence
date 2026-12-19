@@ -11,6 +11,8 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
+from package_metadata import PACKAGE_VERSIONS, SERVICE_VERSION, package_name
+
 ROOT = Path(__file__).resolve().parents[2]
 DESK = ROOT / "packages/desktop"
 WIN = sys.platform == "win32"
@@ -18,7 +20,6 @@ MAC = sys.platform == "darwin"
 EXT = ".exe" if WIN else ""
 ARCH = "arm64" if MAC else "x64"
 OS = {"darwin": "macos", "win32": "windows", "linux": "linux"}[sys.platform]
-VERSION = "2.5.1-od.2"
 
 
 def run(*args, cwd=ROOT):
@@ -37,7 +38,7 @@ def digest(path):
 
 def verify_backend(backend, candidate):
     expected = {
-        "--version": f"OpenDiligence {VERSION} {sys.platform}-{ARCH}",
+        "--version": f"OpenDiligence {SERVICE_VERSION} {sys.platform}-{ARCH}",
         "--office-sha256": os.environ["OPENDILIGENCE_OFFICE_SHA256"],
     }
     if candidate == "X":
@@ -122,8 +123,8 @@ def fonts(engines):
 
 def build(work, dest, candidate):
     engines = work / "engines"
-    os.environ.update(OPENCODE_VERSION=VERSION, OPENCODE_CHANNEL="latest",
-                      OPENCODE_CLI_VERSION=VERSION, OPENCODE_RUNE_VERSION=VERSION,
+    os.environ.update(OPENCODE_VERSION=SERVICE_VERSION, OPENCODE_CHANNEL="latest",
+                      OPENCODE_CLI_VERSION=SERVICE_VERSION, OPENCODE_RUNE_VERSION=PACKAGE_VERSIONS[candidate],
                       OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
                       CEF_PATH=str(work / "cef"))
     os.environ.pop("OPENDILIGENCE_WORKBOOK_SHA256", None)
@@ -155,8 +156,7 @@ def build(work, dest, candidate):
         run("cargo", "build", "--locked", "--profile", "release-thin", "-p", "opencode-desktop", cwd=DESK)
         run("bash", "apps/desktop/scripts/package-linux.sh", DESK / "target/release-thin/opencode-desktop",
             dest, "--deb", cwd=DESK)
-    ext = {"macos": ".zip", "windows": "-setup.exe", "linux": ".deb"}[OS]
-    package = dest / f"OpenDiligence-{VERSION}-{OS}-{ARCH}{ext}"
+    package = dest / package_name(candidate, OS, ARCH)
     if package.is_symlink() or not package.is_file() or not package.stat().st_size:
         raise ValueError("Missing test package")
     return package
@@ -172,7 +172,8 @@ def main():
     dest.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="od-") as temp:
         package = build(Path(temp), dest, candidate)
-    result = dict(candidate=candidate, sha=sha, arch=ARCH, version=VERSION, package=package.name,
+    result = dict(candidate=candidate, sha=sha, arch=ARCH, version=PACKAGE_VERSIONS[candidate],
+                  service_version=SERVICE_VERSION, package=package.name,
                   size=package.stat().st_size, sha256=digest(package), publisher_signed=False,
                   notarized=False, installed_test="separate job")
     (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")

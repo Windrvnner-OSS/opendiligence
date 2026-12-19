@@ -9,6 +9,7 @@ fi
 : "${OPENCODE_RUNE_CLI_BIN:?Set the absolute CLI path}"
 : "${OPENDILIGENCE_ENGINES:?Set the absolute native engines directory}"
 : "${OPENCODE_RUNE_VERSION:?Set the build version}"
+: "${OPENCODE_CLI_VERSION:?Set the bundled service version}"
 : "${OD_OUTPUT:?Set the package output directory}"
 [[ "${OPENCODE_RUNE_BUILD_CHANNEL:-}" == stable ]] || { echo 'Set OPENCODE_RUNE_BUILD_CHANNEL=stable.' >&2; exit 1; }
 [[ "$OPENCODE_RUNE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || { echo 'Invalid build version.' >&2; exit 1; }
@@ -24,7 +25,6 @@ mkdir -p "$OD_OUTPUT"
 output=$(cd "$OD_OUTPUT" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/od-macos.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-export OPENCODE_CLI_VERSION="$OPENCODE_RUNE_VERSION"
 export OPENCODE_RUNE_TARGET=aarch64-apple-darwin OPENCODE_RUNE_PROFILE=release-thin
 export OPENCODE_NO_PGO=1 OPENCODE_RUNE_PGO_TRAIN=0 OPENCODE_RUNE_LAYERS=0
 export OPENCODE_RUNE_STAGE_ONLY=1 OPENCODE_RUNE_SKIP_CARGO_BUILD=0
@@ -35,6 +35,11 @@ unset GITHUB_HEAD_REF OPENCODE_RUNE_PGO_PROFILE OPENCODE_RUNE_PGO_STAMP
 )
 
 app="$work/OpenDiligence.app"
+# Apple's marketing version is a numeric triplet. The prerelease label stays
+# in the desktop build identity and the distributed archive name.
+if [[ "$OD_CANDIDATE" == F ]]; then
+  /usr/bin/plutil -replace CFBundleShortVersionString -string "${OPENCODE_RUNE_VERSION%%-*}" "$app/Contents/Info.plist"
+fi
 exe="$app/Contents/MacOS/OpenDiligence"
 cli="$app/Contents/Resources/opencode-cli"
 engines="$app/Contents/Resources/engines"

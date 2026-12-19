@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import secrets
 import shlex
@@ -18,12 +19,14 @@ import time
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from package_metadata import PACKAGE_VERSIONS, SERVICE_VERSION, package_name
+
 
 REPO = Path(__file__).resolve().parents[2]
 TARGETS = {
-    "darwin": ("arm64", ".zip"),
-    "linux": ("x64", ".deb"),
-    "win32": ("x64", ".exe"),
+    "darwin": ("macos", "arm64"),
+    "linux": ("linux", "x64"),
+    "win32": ("windows", "x64"),
 }
 UNVERIFIED = [
     "Finder and LaunchServices on macOS, including downloaded-file quarantine",
@@ -175,25 +178,24 @@ def check_arch(path, system):
 
 def artifact(output, system):
     require(system in TARGETS, f"Unsupported verification platform: {system}")
-    arch, suffix = TARGETS[system]
+    target, arch = TARGETS[system]
     machine = platform.machine().lower()
     require(machine in {"arm64": {"arm64", "aarch64"}, "x64": {"x86_64", "amd64"}}[arch],
             f"Verification requires a native {arch} runner")
     manifest = json.loads((output / "result.json").read_text(encoding="utf-8-sig"))
     require(isinstance(manifest, dict), "Artifact manifest must be a JSON object")
     candidate = os.environ.get("OD_CANDIDATE")
-    require(candidate in {"F", "X"} and manifest.get("candidate") == candidate,
+    require(candidate in PACKAGE_VERSIONS and manifest.get("candidate") == candidate,
             "Artifact candidate does not match OD_CANDIDATE")
     sha = os.environ.get("OD_BUILD_SHA") or os.environ.get("GITHUB_SHA", "")
     require(re.fullmatch("[0-9a-f]{40}", sha) and manifest.get("sha") == sha,
             "Artifact commit does not match the selected build SHA")
     require(manifest.get("arch") == arch, "Manifest architecture does not match runner")
-    name = manifest.get("package", "")
-    require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.+~-]+", name)
-            and name.endswith(suffix), "Unexpected package name or extension")
-    version = manifest.get("version", "")
-    require(isinstance(version, str) and re.fullmatch(r"[0-9A-Za-z.+~-]+", version),
-            "Missing or invalid build version")
+    name = package_name(candidate, target, arch)
+    require(manifest.get("package") == name, "Unexpected package name")
+    version = PACKAGE_VERSIONS[candidate]
+    require(manifest.get("version") == version and manifest.get("service_version") == SERVICE_VERSION,
+            "Unexpected package or service version")
     package = output / name
     require(package.is_file() and not package.is_symlink(), "Missing regular downloaded package")
     candidates = {item.name for item in output.iterdir() if item.suffix.lower() in {".deb", ".zip", ".exe"}}
@@ -205,15 +207,23 @@ def artifact(output, system):
     require(manifest.get("sha256") == checksum, "Downloaded package SHA-256 mismatch")
     return package, {
         "candidate": candidate, "sha": sha, "version": version, "platform": system,
-        "arch": arch, "package": name, "size": size, "sha256": checksum,
+        "arch": arch, "package": name, "size": size, "sha256": checksum, "service_version": SERVICE_VERSION,
     }
 
 
-def install(package, system, work):
+def install(package, system, work, metadata):
+    version = metadata["version"]
     if system == "darwin":
         run("macOS app extraction", "/usr/bin/ditto", "-x", "-k", package, work, timeout=180)
         contents = work / "OpenDiligence.app" / "Contents"
-        run("app property list lint", "plutil", "-lint", contents / "Info.plist")
+        plist = contents / "Info.plist"
+        run("app property list lint", "plutil", "-lint", plist)
+        bundle = plistlib.loads(plist.read_bytes())
+        marketing_version = version.split("-", 1)[0] if metadata["candidate"] == "F" else version
+        require(bundle.get("CFBundleIdentifier") == "app.opendiligence.desktop"
+                and bundle.get("CFBundleDisplayName") == "OpenDiligence"
+                and bundle.get("CFBundleShortVersionString") == marketing_version,
+                "Unexpected macOS bundle identity or version")
         return contents / "MacOS" / "OpenDiligence", contents / "Resources", "App ZIP extracted with ditto"
     if system == "win32":
         check_arch(package, system)
@@ -226,6 +236,9 @@ def install(package, system, work):
             "Unexpected Debian package identity")
     require(run("Debian package architecture", "dpkg-deb", "--field", package, "Architecture") == "amd64",
             "Debian package does not target amd64")
+    deb_version = version.replace("-", "~", 1).replace("-", ".")
+    require(run("Debian package version", "dpkg-deb", "--field", package, "Version") == deb_version,
+            "Unexpected Debian package version")
     # The setup prompt can appear before Rune loads the X11 keyboard library.
     depends = run("Debian dependencies", "dpkg-deb", "--field", package, "Depends")
     require("libxkbcommon-x11-0" in {item.strip() for item in depends.split(",")},
@@ -236,6 +249,8 @@ def install(package, system, work):
     run("Debian package installation", "sudo", "-n", "apt-get", "install", "-y", package, timeout=600)
     require(run("Debian install status", "dpkg-query", "-W", "-f=${Status}", "opendiligence")
             == "install ok installed", "Debian package is not installed")
+    require(run("Installed Debian package version", "dpkg-query", "-W", "-f=${Version}", "opendiligence")
+            == deb_version, "Installed Debian package version mismatch")
     return Path("/usr/bin/opendiligence"), Path("/usr/share/opendiligence"), "amd64 Debian package installed via apt"
 
 
@@ -257,7 +272,7 @@ def verify_binaries(desktop, resources, metadata):
 
     require(run("desktop version", desktop, "--version") == f"opencode-rune {version} (stable)",
             "Desktop build identity mismatch")
-    require(run("service version", cli, "--version") == f"OpenDiligence {version} {system}-{arch}",
+    require(run("service version", cli, "--version") == f"OpenDiligence {metadata['service_version']} {system}-{arch}",
             "Service build identity mismatch")
     require(run("desktop's backend pin", desktop, "--backend-sha256") == digest(cli),
             "Installed service does not match the desktop's SHA-256 pin")
@@ -582,7 +597,7 @@ def main():
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
         with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
             work = Path(directory).resolve()
-            desktop, resources, installed = install(package, sys.platform, work)
+            desktop, resources, installed = install(package, sys.platform, work, metadata)
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")

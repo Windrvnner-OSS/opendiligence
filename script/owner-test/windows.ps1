@@ -10,6 +10,7 @@ if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
 if ($env:OPENCODE_RUNE_BUILD_CHANNEL -cne 'stable') { throw 'Set OPENCODE_RUNE_BUILD_CHANNEL=stable.' }
 $version = $env:OPENCODE_RUNE_VERSION
 if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$') { throw 'Invalid build version.' }
+if (!$env:OPENCODE_CLI_VERSION) { throw 'Set the bundled service version.' }
 if (!$env:OD_OUTPUT) { throw 'Set the package output directory with OD_OUTPUT.' }
 if ($env:OD_CANDIDATE -cnotin @('F', 'X')) { throw 'Set OD_CANDIDATE to F or X.' }
 foreach ($name in @('OPENCODE_RUNE_CLI_BIN', 'OPENDILIGENCE_ENGINES')) {
@@ -37,7 +38,6 @@ function Get-Sha256([string] $Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-$env:OPENCODE_CLI_VERSION = $version
 $env:OPENCODE_RUNE_ONE_FILE = '0'
 $env:OPENCODE_RUNE_PGO_GENERATE = '0'
 Remove-Item Env:GITHUB_HEAD_REF, Env:OPENCODE_RUNE_PGO_PROFILE, Env:OPENCODE_RUNE_PGO_STAMP -ErrorAction SilentlyContinue
