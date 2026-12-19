@@ -190,13 +190,16 @@ pub(super) fn for_each_tracked_session(app: &App, mut f: impl FnMut(&str)) {
 #[inline]
 pub(super) fn is_session_live(app: &App, session: &str) -> bool {
     let _paused = rune::tracked::Paused::new();
+    if app.session_server_offline() {
+        return app.queue.starts.has(session);
+    }
     app.subtree_busy(session)
 }
 
 #[inline]
 pub(super) fn is_session_executing(app: &App, session: &str) -> bool {
     let _paused = rune::tracked::Paused::new();
-    app.session_executing(session)
+    !app.session_server_offline() && app.session_executing(session)
 }
 
 #[inline]
