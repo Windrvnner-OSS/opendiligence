@@ -445,7 +445,10 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     let due = ends.due(shown);
 
     let stops = rune::Tracked::untracked(&s.stops);
-    let (stopped, stop_pending) = (stops.has(shown), stops.pending(shown));
+    let (stopped, stop_pending) = (
+        session_view::TimelineHost::is_session_stopped(s, shown),
+        stops.pending(shown),
+    );
     let start_label = rune::Tracked::untracked(&s.queue.starts).status(shown);
 
     // Read `s.pending` through `Tracked` so reactivity is preserved while skipping `pending_for`

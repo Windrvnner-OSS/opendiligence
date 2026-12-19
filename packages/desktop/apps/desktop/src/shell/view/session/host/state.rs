@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_kit::model::{Inbox, Transcript};
+use opencode_kit::model::{Inbox, SessionOutcome, Transcript};
 use rune::Tx;
 
 use crate::app::{AGENT_HOVER, CODE_WRAP};
@@ -209,7 +209,14 @@ pub(super) fn working_label_for(app: &App, session: &str) -> Option<&'static str
 
 #[inline]
 pub(super) fn is_session_stopped(app: &App, session: &str) -> bool {
-    rune::Tracked::untracked(&app.stops).has(session)
+    let _paused = rune::tracked::Paused::new();
+    if app.stops.has(session) {
+        return true;
+    }
+    // Restart recovery records the outcome even when the open step could not emit a failure.
+    app.session_untracked(session).is_some_and(|info| {
+        info.outcome == SessionOutcome::Interrupted && !info.has_revert()
+    }) && !app.session_busy(session)
 }
 
 pub(super) fn run_state(app: &App, session: &str) -> session_view::run_state::SessionRunState {
