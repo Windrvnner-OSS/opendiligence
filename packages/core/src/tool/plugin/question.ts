@@ -3,6 +3,7 @@ export * as QuestionTool from "./question.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { Installation } from "../../diligence/installation.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
@@ -58,7 +59,9 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description,
+          description: Installation.desktop
+            ? "Ask the banker for a decision or clarification only when the selected evidence and conversation cannot resolve it."
+            : description,
           input: Input,
           output: Output,
           execute: (input, context) =>

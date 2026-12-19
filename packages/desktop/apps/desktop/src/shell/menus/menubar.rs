@@ -173,14 +173,12 @@ fn app(
         .into_iter()
         .map(|e| build_plugin_native_item(e, all_plugins))
         .chain([
-            act_item(None, "App/InstallCli", t!("desktop.menu.installCli"), Act::InstallCli),
             keyed(act_item(None, "App/Settings", t!("desktop.menu.settings"), Act::Settings), Bind::Settings).keys_first(),
             act_item(None, "App/ReloadWebview", t!("desktop.menu.reloadWebview"), Act::Reload),
             MenuItem::new(t!("desktop.menu.restart"), |_: &mut App, tx: &mut Tx| {
                 crate::background_notice::relaunch(tx);
             })
             .id("App/Restart"),
-            act_item(None, "App/ExportLogs", t!("desktop.menu.exportLogs"), Act::ExportLogs),
         ])
         .chain(after_builtin.into_iter().map(|e| build_plugin_native_item(e, all_plugins)))
         .collect()
@@ -304,9 +302,8 @@ fn edit() -> Vec<MenuItem<App>> {
 /// Rune's knobs (`Bind::Knobs`).
 fn view() -> Vec<MenuItem<App>> {
     let m = Some("View");
-    vec![
+    let mut items = vec![
         keyed(act_item(m, "View/ToggleSidebar", t!("desktop.menu.toggleSidebar"), Act::ToggleSidebar), Bind::Sidebar).keys_first(),
-        keyed_plugin(act_item(m, "View/ToggleTerminal", t!("desktop.menu.toggleTerminal"), Act::ToggleTerminal), crate::keymap::TERMINAL_TOGGLE).keys_first(),
         MenuItem::separator().menu("View"),
         fixed(act_item(m, "View/Reload", t!("desktop.menu.reload"), Act::Reload), "mod+r").keys_first(),
         keyed(act_item(m, "View/ToggleDeveloperTools", t!("desktop.menu.toggleDeveloperTools"), Act::DevTools), Bind::Knobs).keys_first(),
@@ -316,7 +313,11 @@ fn view() -> Vec<MenuItem<App>> {
         fixed(act_item(m, "View/ZoomOut", t!("desktop.menu.zoomOut"), Act::ZoomOut), "mod+-").keys_first(),
         MenuItem::separator().menu("View"),
         fixed(act_item(m, "View/ToggleFullScreen", t!("desktop.menu.toggleFullScreen"), Act::FullScreen), "ctrl+mod+f").keys_first(),
-    ]
+    ];
+    if !crate::dirs::installed() {
+        items.insert(1, keyed_plugin(act_item(m, "View/ToggleTerminal", t!("desktop.menu.toggleTerminal"), Act::ToggleTerminal), crate::keymap::TERMINAL_TOGGLE).keys_first());
+    }
+    items
 }
 
 /// After Back and Forward (`history::menu_items`).
@@ -330,6 +331,9 @@ fn go() -> Vec<MenuItem<App>> {
 }
 
 fn help() -> Vec<MenuItem<App>> {
+    if crate::dirs::installed() {
+        return Vec::new();
+    }
     let m = Some("Help");
     vec![
         act_item(m, "Help/Documentation", t!("desktop.menu.documentation"), Act::Open("https://opencode.ai/docs")),

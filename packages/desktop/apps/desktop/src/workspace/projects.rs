@@ -558,8 +558,7 @@ impl Feature<App> for ProjectsFeature {
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::view::home::home_projects_popover(s, p).into_iter().flatten().collect()
-                })
-                .above("overlay.worktree_picker"),
+                }),
         );
         builder.register_escape_layer(EscapeLayer::new(
             "escape.home_menu",

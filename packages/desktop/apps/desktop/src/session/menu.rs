@@ -463,7 +463,7 @@ impl Feature<App> for SessionMenuFeature {
             .slash_words(change_directory)
             .slash_complete(opencode_kernel::SlashComplete::Directory)
             .hidden()
-            .when(|s| s.open_root_session().is_some()),
+            .when(|s| !crate::dirs::installed() && s.open_root_session().is_some()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(

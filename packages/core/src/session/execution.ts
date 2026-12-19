@@ -6,6 +6,8 @@ import { Credential } from "@opencode/schema/credential"
 import { Diligence } from "../diligence/scope.js"
 import { Project } from "@opencode/schema/project"
 import { Bus } from "../bus.js"
+import { CodeModeAgents } from "../codemode/agents.js"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
 import { Flag } from "../flag.js"
@@ -49,6 +51,7 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     options?: {
       readonly resume?: boolean
+      readonly stopReviewers?: Effect.Effect<void>
     },
   ) => Effect.Effect<boolean>
   /** Resolves once this process owns no active execution for the Session. Returns immediately when idle and never starts work. */
@@ -104,10 +107,10 @@ export const layer = Layer.effect(
     // Write-ahead claim: starting records the durable intent that a turn is in flight, in the same
     // transaction as the started event. Terminals release it — except shutdown interruption, which
     // preserves the claim so the next server start resumes the turn. A claim that survives with no
-    // terminal is the signature of a process that died without teardown (crash, SIGKILL, eviction);
-    // recovery is a property of the database, never of a shutdown hook that may not run.
+    // terminal is the signature of a process that died without teardown (crash, SIGKILL, eviction).
+    // An installed Stop can win while the Started publication waits for the database.
     const claimOnCommit = (sessionID: SessionSchema.ID) => ({
-      commit: () => store.claim(sessionID),
+      commit: () => (Installation.desktop && interruption(sessionID) === "user" ? Effect.void : store.claim(sessionID)),
     })
     // The report coordinator is built first so the run coordinator's hooks can use it, while its
     // wake and draining dependencies bind late to the coordinator the hooks belong to.
@@ -117,11 +120,24 @@ export const layer = Layer.effect(
     const wake = (sessionID: SessionSchema.ID) =>
       Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
     const background = CodeModeJob.make(jobs, yield* SessionSynthetic.make(wake), scope)
+    const reviewStops = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     const subagentReport = SubagentReport.make({
       store,
       current: Diligence.desktop ? (id) => Diligence.scopeFor(db, id).pipe(Effect.map(Boolean)) : undefined,
       jobs,
-      inbox,
+      // Serialize the last stopping check and admission with Stop. A report that
+      // entered first is visible to cleanup, one that arrives later is acknowledged quietly.
+      inbox: Diligence.desktop
+        ? {
+            admit: (input) =>
+              inbox.serialized(
+                input.sessionID,
+                Effect.suspend(() =>
+                  CodeModeAgents.isStopping(input.sessionID) ? Effect.void : inbox.admit(input).pipe(Effect.asVoid),
+                ),
+              ),
+          }
+        : inbox,
       wake,
       draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
         holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
@@ -155,7 +171,15 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
             yield* SessionInbox.retireWakes(db, sessionID)
-            return yield* coordinator.interrupt(sessionID, reason)
+            const accepted = yield* coordinator.interrupt(sessionID, reason)
+            if (accepted && Installation.desktop && reason === "user") {
+              // Stop acknowledges before the runner finishes cleanup. Persist the interruption
+              // in this transaction so a crash in that window cannot resume the stopped turn.
+              const time = yield* Clock.currentTimeMillis
+              yield* SessionProjector.setIdle(db, sessionID, { outcome: "interrupted", time })
+              yield* store.release(sessionID)
+            }
+            return accepted
           }),
         )
         .pipe(Effect.orDie)
@@ -164,6 +188,8 @@ export const layer = Layer.effect(
       at: SessionRunner.Position,
       promotable: SessionInbox.Promotable,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
+      // Accept new input while stopping, but start its reviewers only after the old ones settle.
+      if (Diligence.desktop) yield* reviewStops.withLock(sessionID)(Effect.void)
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* Effect.gen(function* () {
@@ -294,8 +320,19 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // The user stops pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
-          const interrupted = yield* stop(sessionID, "user")
-          if (!options?.resume) return interrupted
+          const stopReviewers = options?.stopReviewers
+          const interrupted = yield* stopReviewers
+            ? reviewStops.withLock(sessionID)(
+                Effect.gen(function* () {
+                  CodeModeAgents.markStopping(sessionID)
+                  const running = yield* inbox.serialized(sessionID, stop(sessionID, "user"))
+                  yield* stopReviewers
+                  return running
+                }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID)))),
+              )
+            : stop(sessionID, "user")
+          // Installed Stop leaves steers and controls available for an explicit continuation.
+          if (Installation.desktop || !options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
           // promotes them, and a control item behind a queued prompt waits its turn.

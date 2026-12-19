@@ -40,6 +40,16 @@ pub(crate) fn estimated_bytes(
 }
 
 impl MentionsHost for App {
+    fn mention_agent_label(&self, id: &str) -> String {
+        if !crate::dirs::installed() { return id.to_owned(); }
+        session_view::TimelineHost::agent_label(self, id)
+    }
+
+    fn mention_skill_visible(&self, id: &str) -> bool {
+        // Native Core already applies diligence and rejects skill attachments.
+        !crate::dirs::installed() || id != "diligence"
+    }
+
     fn mentions(&self) -> &Mentions {
         self.kernel.slots.get(&MENTIONS)
     }

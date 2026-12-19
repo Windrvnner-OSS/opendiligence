@@ -161,11 +161,16 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_choice::<Worktree>("settings-new-session-worktree", "settings-new-session-worktree-select", key!("rune.settings.newSession.worktree.title"), RowDescription::Dynamic(worktree_description), |s| s.worktree.name(), |x, id| x.worktree = Worktree::parse(Some(id)))
         .search_description(key!("rune.settings.newSession.worktree.defaultDescription"))
         .keywords("worktree workspace checkout new last used")
-        .visible(|st, _| st.start_in == StartIn::Project),
+        .visible(|st, _| cfg!(target_arch = "wasm32") && st.start_in == StartIn::Project),
     gen_switch_host("settings-auto-accept-permissions", "auto-accept-switch", key!("command.permissions.autoaccept.enable"), key!("settings.permissions.autoAccept.default.description"), |s| s.auto_accept, |s, on| s.set_auto_accept(on))
         .keywords("permissions approve allow auto accept default"),
-    gen_switch("settings-show-custom-agents", "show-agent", key!("settings.general.row.showCustomAgents.title"), key!("settings.general.row.showCustomAgents.description"), |s| s.show_agent, |x, on| x.show_agent = on)
-        .omit_search_description(),
+    {
+        let mut row = gen_switch("settings-show-custom-agents", "show-agent", key!("settings.general.row.showCustomAgents.title"), key!("settings.general.row.showCustomAgents.description"), |s| s.show_agent, |x, on| x.show_agent = on);
+        row.description = RowDescription::Dynamic(|_, host| {
+            Cow::Borrowed(host.agent_picker_description().unwrap_or_else(|| t!("settings.general.row.showCustomAgents.description")))
+        });
+        row.omit_search_description()
+    },
     gen_choice::<FollowUp>("settings-follow-up-behavior", "settings-follow-up-behavior-select", key!("settings.general.row.followUpBehavior.title"), RowDescription::Dynamic(follow_up_description), |s| s.follow_up.name(), |x, id| x.follow_up = FollowUp::parse(Some(id)))
         .keywords("queue steer follow up")
         .omit_search_description(),
@@ -215,6 +220,7 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     .keywords("close minimize hide tray background taskbar notification area windows")
     .omit_search_description(),
     gen_switch("settings-mobile-diff-wrap", "mobile-diff-wrap-switch", key!("plugin.review.settings.wrapLines.title"), key!("plugin.review.settings.wrapLines.description"), |s| s.mobile_diff_wrap, |x, on| x.mobile_diff_wrap = on)
+        .visible(|_, _| cfg!(target_arch = "wasm32"))
         .keywords("diff wrap lines")
         .omit_search_description(),
     gen_switch("settings-mobile-titlebar-bottom", "mobile-titlebar-bottom-switch", key!("settings.general.row.mobileTitlebarBottom.title"), key!("settings.general.row.mobileTitlebarBottom.description"), |s| s.mobile_titlebar == TitlebarPosition::Bottom, |x, on| x.mobile_titlebar = if on { TitlebarPosition::Bottom } else { TitlebarPosition::Top })
@@ -291,6 +297,7 @@ fn general_section_frame(s: &dyn SettingsHost, p: &Pal, rows: Vec<(&str, El)>) -
 fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let mut rows = interface_rows(s, p);
     preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
+    if cfg!(not(target_arch = "wasm32")) { return general_section_frame(s, p, rows); }
     rows.push(terminal_placement_row(p, placement(s, p)));
     preferences::push_rows(s, p, TAIL_PREFERENCES, &mut rows);
     if cfg!(windows) {
@@ -306,12 +313,12 @@ fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) 
 }
 
 #[inline(never)]
-fn general_page_frame(p: &Pal, general: El, timeline: El, plugins: Vec<El>, help_link: El) -> El {
+fn general_page_frame(p: &Pal, general: El, timeline: El, plugins: Vec<El>, help_link: Option<El>) -> El {
     let body = col().w_full().gap(32.0).child(general).child(timeline).children(plugins);
     page_with(
         p,
         "settings-general-page",
-        header_with(p, t!("settings.tab.preferences"), t!("settings.preferences.description"), Some(help_link)),
+        header_with(p, t!("settings.tab.preferences"), t!("settings.preferences.description"), help_link),
         body,
         true,
     )
@@ -338,7 +345,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     // background plugin updates (e.g. `plugin:updater`) rebuild only their own small card.
     let general = rune::region_with("settings-general-section", general_inputs, || build_general_section(s, p));
     let timeline = rune::region_with("settings-timeline-section", shared_inputs, || super::timeline::section(s, p));
-    general_page_frame(p, general, timeline, s.plugin_sections_for_page(p, "general"), help_feedback_link::<H>(p))
+    general_page_frame(p, general, timeline, s.plugin_sections_for_page(p, "general"), cfg!(target_arch = "wasm32").then(|| help_feedback_link::<H>(p)))
 }
 
 #[inline(never)]

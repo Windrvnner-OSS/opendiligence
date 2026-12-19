@@ -38,6 +38,8 @@ for (const flag of [undefined, "1"]) {
           yield* providers.transform((editor) => {
             editor.update(providerID, () => {})
             editor.models.update(providerID, free, (model) => {
+              const zero = Money.USDPerMillionTokens.zero
+              model.cost = [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
               model.time.released = 3000
               model.family = Model.Family.make("gpt-luna")
               model.capabilities = { ...model.capabilities, input: ["text"], output: ["text"] }

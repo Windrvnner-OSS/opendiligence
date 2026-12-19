@@ -546,6 +546,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
     let mut spawns: u32 = 0;
     let mut replaces: u32 = 0;
     let mut reported = RetryReport::Quiet;
+    let mut attested = None;
 
     loop {
         if disposed.load(Ordering::Relaxed) {
@@ -558,7 +559,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 .unwrap_or_else(|| opencode_i18n::t!("rune.sidecar.startTimedOut").into()));
         }
 
-        let info = read_info(opts.file);
+        let info = super::probe::read_for_poll(opts.file, &mut attested);
         if immediate_recruit_for
             .as_deref()
             .is_some_and(|prev| info.as_ref().is_none_or(|current| !same_registration(prev, current)))
@@ -726,6 +727,9 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
 /// Service.stop() (packages/client/src/promise/service.ts:98-107).
 pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<(), String> {
     let info = read_info(file);
+    if info.is_none() && file.try_exists().unwrap_or(true) {
+        return Err("Cannot stop a service with an unverified registration.".into());
+    }
     match (pty, &info) {
         (PtyMode::Handoff, Some(info)) => pty_handoff::prepare(file, info, DEFAULT_TIMING.request_timeout),
         _ => pty_handoff::clear(file),
@@ -752,9 +756,14 @@ fn wait_until_stopped(pid: u32, interval: Duration, attempts: u32) -> bool {
 
 /// terminate() (packages/client/src/promise/service.ts:145-158).
 fn terminate(file: &Path, info: &Info, timing: EnsureTiming) -> Result<(), String> {
-    let Some(current) = read_info(file) else { return Ok(()) };
-    if !same_info(&current, info) {
+    let Some(current) = read_info(file) else {
+        if file.try_exists().unwrap_or(true) {
+            return Err("Cannot stop a service with an unverified registration.".into());
+        }
         return Ok(());
+    };
+    if !same_info(&current, info) {
+        return Err("Service registration changed before shutdown.".into());
     }
     let signaled = process::terminate_graceful(info.pid);
     if !(signaled && wait_until_stopped(info.pid, timing.stop_poll_interval, timing.stop_poll_attempts))

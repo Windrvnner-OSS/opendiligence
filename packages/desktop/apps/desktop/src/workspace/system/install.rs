@@ -3,26 +3,19 @@
 //! uninstaller, as it is its own update helper, so an update never leaves a stale one behind.
 //!
 //! ```text
-//! opencode-desktop.exe --uninstall [--quiet] [--delete-data] [--plan] [--log <file>]
+//! opencode-desktop.exe --uninstall [--quiet] [--plan] [--log <file>]
 //! %TEMP%\opencode-rune-uninstall-<pid>.exe --uninstall-cleanup --wait <pid> --root <install>
-//!     [--caches] [--delete-data] [--log <file>]
+//!     [--log <file>]
 //! ```
 //!
-//! Without `--quiet` it asks first, with "Also delete my settings, tabs, drafts and caches" unticked:
-//! like OpenCode Desktop's uninstaller it keeps them unless asked. It closes the copies running
-//! from the install, removes the shortcuts, the uninstall entry, the URL schemes and the
-//! notification identity, then copies itself to the temp folder and starts the copy, which
-//! waits for this process to exit and deletes the install folder, the updater's folders beside
-//! it, and with `--delete-data` the app's caches, logs, settings and browser profile,
-//! then itself. Only the folder the uninstall entry names is ever deleted, never the browser
-//! engine every app with a browser pane shares, and while another build that keeps its settings
-//! in the same folders is installed (another release channel; a pull request's build keeps its
-//! own, `rune-opencode.pr-<N>`) they stay. `--plan` prints what would go and does nothing.
+//! Without `--quiet` it asks first. It closes the copies running from the install, removes
+//! the shortcuts, the uninstall entry, the URL schemes and the notification identity, then
+//! starts a temp copy. That copy waits for this process to exit and deletes the install
+//! folder, the updater's files and folders beside it, then itself. Local data stays.
+//! `--plan` prints what would go without changing the installation.
 //!
-//! What it deletes is checked first: the install folder must hold the app and be none of the
-//! user's own folders; the updater's folders beside it are allow-listed by name; a data folder
-//! must lie in the folder Windows names for it, with no junction or link on the way; and the data
-//! stays while any copy of the app holds it (an unpacked copy runs outside the install folder).
+//! The install folder must hold the app and be none of the user's own folders. The updater's
+//! folders beside it are allow-listed by name.
 // The confirmation is a Win32 task dialog; each block says what it relies on.
 #![allow(unsafe_code)]
 
@@ -41,20 +34,24 @@ const CLOSE_GRACE: Duration = Duration::from_secs(10);
 /// Uninstalls and exits, when this run is the uninstaller.
 pub fn run_if_asked() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args.first().map(String::as_str) {
-        Some("--uninstall") => uninstall(&Args::parse(&args[1..])),
-        Some("--uninstall-cleanup") => cleanup(&Args::parse(&args[1..])),
+    let run: fn(&Args) -> i32 = match args.first().map(String::as_str) {
+        Some("--uninstall") => uninstall,
+        Some("--uninstall-cleanup") => cleanup,
         _ => return,
     };
-    std::process::exit(code);
+    let args = Args::parse(&args[1..]);
+    if args.requested_data_removal {
+        args.log("Windows uninstall keeps local data. The --delete-data and --caches options are unsupported.");
+        std::process::exit(2);
+    }
+    std::process::exit(run(&args));
 }
 
 #[derive(Default)]
 struct Args {
     quiet: bool,
     plan: bool,
-    caches: bool,
-    delete_data: bool,
+    requested_data_removal: bool,
     wait: u32,
     root: PathBuf,
     log: Option<PathBuf>,
@@ -68,8 +65,7 @@ impl Args {
             match flag.as_str() {
                 "--quiet" => a.quiet = true,
                 "--plan" => a.plan = true,
-                "--caches" => a.caches = true,
-                "--delete-data" => a.delete_data = true,
+                "--caches" | "--delete-data" => a.requested_data_removal = true,
                 "--wait" => a.wait = it.next().and_then(|p| p.parse().ok()).unwrap_or(0),
                 "--root" => a.root = it.next().map(PathBuf::from).unwrap_or_default(),
                 "--log" => a.log = it.next().map(PathBuf::from),
@@ -107,41 +103,18 @@ fn uninstall(a: &Args) -> i32 {
         }
         return 1;
     }
-    // Builds that keep their settings in this build's folders (another release channel; a pull
-    // request's build keeps its own) keep them while another is installed.
-    let ours = crate::dirs::app().map(|d| d.id().to_owned()).unwrap_or_default();
-    let others: Vec<String> = win_install::other_installs(&p).into_iter().filter(|id| folder_of(id) == ours).collect();
-    let delete_data = if a.quiet || a.plan {
-        a.delete_data && others.is_empty()
-    } else {
-        match dialog::confirm(&p, others.is_empty()) {
-            Some(delete_data) => delete_data,
-            None => return 2,
-        }
-    };
-    if !others.is_empty() {
-        a.log(&format!("keeps the settings and caches, which {} also uses", others.join(", ")));
-    }
     // `--plan`: what the cleanup would delete, one path a line, and nothing done.
     if a.plan {
-        let plan = plan(&root, delete_data, delete_data);
+        let plan = plan(&root);
         for path in plan.delete.iter().chain(&plan.files) {
             println!("delete {}", path.display());
         }
-        for why in &plan.kept {
-            println!("keep {why}");
-        }
         return 0;
     }
-    let exe = root.join(win_install::EXE);
-    if delete_data && let Err(why) = data_free(&exe) {
-        a.log(&format!("{why}; nothing removed"));
-        if !a.quiet {
-            dialog::error(&p, &format!("{why}. Close it and try again, or uninstall without deleting your settings."));
-        }
-        return 1;
+    if !a.quiet && !dialog::confirm(&p) {
+        return 2;
     }
-    a.log(&format!("uninstalling {} {} from {}{}", p.name(), p.version(), root.display(), if delete_data { ", with its data" } else { "" }));
+    a.log(&format!("uninstalling {} {} from {}", p.name(), p.version(), root.display()));
     if !win_install::close_running(&root, CLOSE_GRACE) {
         a.log("a running copy didn't close; nothing removed");
         if !a.quiet {
@@ -154,10 +127,7 @@ fn uninstall(a: &Args) -> i32 {
         a.log(&line);
     }
     a.log(&format!("unregistered in {} µs", started.elapsed().as_micros()));
-    // The caches and logs are every copy's, an unpacked one's too, which no uninstall entry
-    // names: they go only with the user's data, as OpenCode Desktop's uninstaller keeps its app
-    // data unless asked (`deleteAppDataOnUninstall: false`).
-    match start_cleanup(&root, delete_data, delete_data, a.log.as_deref()) {
+    match start_cleanup(&root, a.log.as_deref()) {
         Ok(pid) => a.log(&format!("cleanup (pid {pid}) removes the files once this process exits")),
         Err(e) => {
             a.log(&format!("couldn't start the cleanup: {e}"));
@@ -169,7 +139,7 @@ fn uninstall(a: &Args) -> i32 {
 
 /// Copies this executable to the temp folder and starts it to delete the install, which a
 /// running program can't do to its own folder.
-fn start_cleanup(root: &Path, caches: bool, delete_data: bool, log: Option<&Path>) -> std::io::Result<u32> {
+fn start_cleanup(root: &Path, log: Option<&Path>) -> std::io::Result<u32> {
     let temp = std::env::temp_dir();
     let copy = temp.join(format!("opencode-rune-uninstall-{}.exe", std::process::id()));
     std::fs::copy(std::env::current_exe()?, &copy)?;
@@ -183,12 +153,6 @@ fn start_cleanup(root: &Path, caches: bool, delete_data: bool, log: Option<&Path
     }
     let mut cmd = Command::new(&copy);
     cmd.arg("--uninstall-cleanup").arg("--wait").arg(std::process::id().to_string()).arg("--root").arg(root);
-    if caches {
-        cmd.arg("--caches");
-    }
-    if delete_data {
-        cmd.arg("--delete-data");
-    }
     if let Some(log) = log {
         cmd.arg("--log").arg(log);
     }
@@ -202,10 +166,7 @@ fn cleanup(a: &Args) -> i32 {
         return 2;
     }
     wait_for_exit(a.wait);
-    let plan = plan(&a.root, a.caches, a.delete_data);
-    for why in &plan.kept {
-        a.log(&format!("kept the app's data: {why}"));
-    }
+    let plan = plan(&a.root);
     let mut ok = true;
     for dir in &plan.delete {
         if !dir.exists() {
@@ -224,82 +185,16 @@ fn cleanup(a: &Args) -> i32 {
 }
 
 /// What an uninstall deletes: folders, each removed whole, and single files.
-#[derive(Default)]
 struct Plan {
     delete: Vec<PathBuf>,
     files: Vec<PathBuf>,
-    /// Why data the flags asked for stays.
-    kept: Vec<String>,
 }
 
-/// The install folder, the updater's folders beside it and this install's browser socket; with
-/// `caches` the app's caches and logs, with `delete_data` its settings and this install's browser
-/// profile, unless a running copy holds them or a folder isn't where Windows says it is.
-fn plan(root: &Path, caches: bool, delete_data: bool) -> Plan {
-    let exe = root.join(win_install::EXE);
-    let mut plan = Plan { delete: std::iter::once(root.to_owned()).chain(updater_folders(root)).collect(), ..Plan::default() };
-    if let Some(receipt) = win_install::stage_receipt_path(root).filter(|p| p.exists() && !is_link(p)) {
-        plan.files.push(receipt);
+fn plan(root: &Path) -> Plan {
+    Plan {
+        delete: std::iter::once(root.to_owned()).chain(updater_folders(root)).collect(),
+        files: win_install::stage_receipt_path(root).filter(|p| p.exists() && !is_link(p)).into_iter().collect(),
     }
-    // The browser engine's folder is shared by every app with a browser pane: only this
-    // install's socket, and with its data its browser profile, are its own.
-    if let Some(engine) = crate::dirs::engine() {
-        plan.files.push(engine.cache().join(browser_pane::installer::socket_name_for(&exe, 0)));
-    }
-    if caches || delete_data {
-        match data_free(&exe).and_then(|()| data_targets(caches, delete_data, &exe)) {
-            Ok(targets) => plan.delete.extend(targets),
-            Err(why) => plan.kept.push(why),
-        }
-    }
-    plan
-}
-
-/// The data folders the flags ask for, each checked: inside the folder Windows names for it
-/// (`SHGetKnownFolderPath`, so no environment variable steers a delete; a `RUNE_DIRS_ROOT` run's
-/// own root instead), with no junction or link on the way down to it. A folder inside another
-/// that goes too goes with it (`%LOCALAPPDATA%\rune-opencode` holds `Cache` and `Logs`).
-fn data_targets(caches: bool, delete_data: bool, exe: &Path) -> Result<Vec<PathBuf>, String> {
-    let app = crate::dirs::app().ok_or("the app's folders aren't known")?;
-    let rooted = app.is_rooted();
-    // A scratch run's root is the one the environment sets; the user's folders are the shell's.
-    #[allow(clippy::disallowed_methods)]
-    let root = rooted.then(|| std::env::var_os("RUNE_DIRS_ROOT").map(PathBuf::from)).flatten();
-    let (local, roaming) = match &root {
-        Some(root) => (root.clone(), root.clone()),
-        None => (win_install::local_app_data().ok_or("no local app data folder")?, win_install::roaming_app_data().ok_or("no roaming app data folder")?),
-    };
-    let mut targets: Vec<(PathBuf, &Path)> = Vec::new();
-    if caches {
-        targets.extend([app.state(), app.cache(), app.logs()].map(|t| (t.to_owned(), local.as_path())));
-    }
-    if delete_data {
-        targets.extend([app.data(), app.config()].map(|t| (t.to_owned(), roaming.as_path())));
-        if let Some(engine) = crate::dirs::engine() {
-            targets.push((browser_pane::profile::profile_dir_for(engine.state(), exe), local.as_path()));
-        }
-    }
-    for (target, base) in &targets {
-        check_tree(target, base)?;
-    }
-    let all: Vec<PathBuf> = targets.into_iter().map(|(t, _)| t).collect();
-    let mut outer: Vec<PathBuf> = all.iter().filter(|t| !all.iter().any(|o| !same(o, t) && inside(t, o).is_some())).cloned().collect();
-    outer.dedup_by(|a, b| same(a, b));
-    Ok(outer)
-}
-
-/// `target` lies inside `base`, and nothing between them, `target` included, is a junction or a
-/// link: Windows follows one in the middle of a path, so a delete would land outside.
-fn check_tree(target: &Path, base: &Path) -> Result<(), String> {
-    let rest = inside(target, base).filter(|r| r.components().next().is_some()).ok_or_else(|| format!("{} isn't inside {}", target.display(), base.display()))?;
-    let mut at = base.to_owned();
-    for part in rest.components() {
-        at.push(part);
-        if is_link(&at) {
-            return Err(format!("{} is a junction or link", at.display()));
-        }
-    }
-    Ok(())
 }
 
 /// What follows `base` in `path`, compared without regard to case; none when it isn't inside.
@@ -313,44 +208,6 @@ fn inside(path: &Path, base: &Path) -> Option<PathBuf> {
         }
     }
     Some(rest.collect())
-}
-
-/// Refuses while a copy of the app holds this build's profile (its lease, `opencode.sqlite-boot`,
-/// `opencode_storage`'s) or this install's browser profile (the engine's `engine.lock`): the
-/// files nobody holds would go and the held ones stay, leaving half a profile under a copy that
-/// still writes it. `close_running` closes only the copies inside the install folder.
-fn data_free(exe: &Path) -> Result<(), String> {
-    let held = |file: PathBuf| std::fs::File::open(&file).is_ok_and(|f| f.try_lock().is_err());
-    let name = crate::launch::product().name().to_owned();
-    if crate::dirs::data().is_some_and(|d| held(d.join("opencode.sqlite-boot"))) {
-        return Err(format!("a running copy of {name} uses its settings"));
-    }
-    if crate::dirs::engine().is_some_and(|e| held(browser_pane::profile::profile_dir_for(e.state(), exe).join("engine.lock"))) {
-        return Err(format!("{name}'s browser is still running"));
-    }
-    Ok(())
-}
-
-/// The data folder an installed build keeps (`dirs::app`), from its id: a pull request's build,
-/// stable and beta their own, dev (and a local build) `rune-opencode`; every build
-/// `rune-opencode` under this run's `RUNE_DIRS_ROOT`.
-fn folder_of(id: &str) -> String {
-    if crate::dirs::rooted() {
-        return "rune-opencode".to_owned();
-    }
-    if id == win_install::STABLE_ID || id == "anomaly.opencode-rune.stable" {
-        return "rune-opencode.stable".to_owned();
-    }
-    if id == "anomaly.opencode-rune.beta" {
-        return "rune-opencode.beta".to_owned();
-    }
-    if let Some(n) = id
-        .strip_prefix("ai.opencode.desktop.pr.")
-        .or_else(|| id.strip_prefix("anomaly.opencode-rune.pr."))
-    {
-        return format!("rune-opencode.pr-{n}");
-    }
-    "rune-opencode".to_owned()
 }
 
 /// Refuses `root` unless it can be an install folder: absolute and below a drive's top, not one
@@ -452,11 +309,6 @@ fn wait_for_exit(pid: u32) {
     }
 }
 
-fn same(a: &Path, b: &Path) -> bool {
-    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
-    fold_eq(a.trim_end_matches('\\'), b.trim_end_matches('\\'))
-}
-
 /// `a` and `b` are the same text without regard to case. ASCII folds in place; anything else
 /// keeps `str::to_lowercase`'s Unicode comparison.
 fn fold_eq(a: &str, b: &str) -> bool {
@@ -471,7 +323,6 @@ mod dialog {
         TD_ERROR_ICON, TaskDialogIndirect,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::IDCANCEL;
-    use windows_sys::core::BOOL;
 
     use win_install::Product;
 
@@ -481,17 +332,12 @@ mod dialog {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    /// Asks before uninstalling: Some(whether to delete the user's data), or None to keep it all.
-    /// `own_data`: no other build of the app shares the settings, so they may go too.
-    pub fn confirm(p: &Product, own_data: bool) -> Option<bool> {
+    pub fn confirm(p: &Product) -> bool {
         let title = wide(&format!("Uninstall {}", p.name()));
         let instruction = wide(&format!("Uninstall {}?", p.name()));
-        let content = wide(&if own_data {
-            "This removes the app and its Start menu and desktop shortcuts. Your OpenCode sessions stay on the server.".to_owned()
-        } else {
-            format!("This removes the app and its Start menu and desktop shortcuts. Its settings stay for the other {} installed, and your OpenCode sessions stay on the server.", p.name())
-        });
-        let verification = wide("Also delete my settings, tabs, drafts and caches");
+        let content = wide(
+            "This removes the app and its Start menu and desktop shortcuts. Your local settings, chat history, and connection data will be kept.",
+        );
         let label = wide("Uninstall");
         let buttons = [TASKDIALOG_BUTTON { nButtonID: UNINSTALL, pszButtonText: label.as_ptr() }];
         // SAFETY: the module handle of this executable, whose icon resource 1 the dialog shows.
@@ -510,11 +356,10 @@ mod dialog {
         config.cButtons = buttons.len() as u32;
         config.pButtons = buttons.as_ptr();
         config.nDefaultButton = UNINSTALL;
-        config.pszVerificationText = if own_data { verification.as_ptr() } else { std::ptr::null() };
-        let (mut button, mut checked): (i32, BOOL) = (IDCANCEL, 0);
-        // SAFETY: every string and the button array outlive the modal call, which writes the two out-values.
-        let hr = unsafe { TaskDialogIndirect(&config, &mut button, std::ptr::null_mut(), &mut checked) };
-        (hr == S_OK && button == UNINSTALL).then_some(checked != 0)
+        let mut button = IDCANCEL;
+        // SAFETY: every string and the button array outlive the modal call, which writes the button ID.
+        let hr = unsafe { TaskDialogIndirect(&config, &mut button, std::ptr::null_mut(), std::ptr::null_mut()) };
+        hr == S_OK && button == UNINSTALL
     }
 
     pub fn error(p: &Product, message: &str) {

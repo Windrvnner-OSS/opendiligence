@@ -1,3 +1,4 @@
+import { Installation } from "../../diligence/installation.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { normalizeNorthURL } from "./cohere-north-url.js"
@@ -7,14 +8,16 @@ const User = Schema.Struct({ id: Schema.NonEmptyString.check(Schema.isTrimmed())
 
 export function connectionError(operation: string, status: number) {
   const message = `North ${operation} failed (HTTP ${status}).`
-  if (status === 401) return new Error(`${message} Check your credentials or renew your token.`)
-  if (status === 403) return new Error(`${message} Your account lacks permission for this operation.`)
-  if (status === 404) return new Error(`${message} Check the deployment URL and prefix.`)
-  return new Error(message)
+  const error = (text: string) => Object.assign(new Error(text), { status })
+  if (status === 401) return error(`${message} Check your credentials or renew your token.`)
+  if (status === 403) return error(`${message} Your account lacks permission for this operation.`)
+  if (status === 404) return error(`${message} Check the deployment URL and prefix.`)
+  return error(message)
 }
 
-function request<S extends Schema.Top>(req: HttpClientRequest.HttpClientRequest, schema: S) {
+function request<S extends Schema.Top>(baseURL: string, req: HttpClientRequest.HttpClientRequest, schema: S) {
   return Effect.gen(function* () {
+    yield* Installation.authorize("cohere-north", "key", baseURL)
     const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(req)).pipe(
       Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
     )
@@ -36,15 +39,17 @@ export const authenticate = Effect.fn("North.authenticate")(
       email === undefined
         ? secret.trim()
         : (yield* request(
+            baseURL,
             HttpClientRequest.post(`${baseURL}/v1/signin`).pipe(
               HttpClientRequest.bodyJsonUnsafe({ email, password: secret }),
             ),
             Token,
           )).token
     if ((email !== undefined && token === secret) || !/^[\x21-\x7e]+$/.test(token))
-      return yield* Effect.fail(new Error("Invalid North bearer token."))
+      return yield* Effect.fail(new Error("Invalid North API token."))
 
     const user = yield* request(
+      baseURL,
       HttpClientRequest.get(`${baseURL}/v1/users/me`).pipe(
         HttpClientRequest.setHeader("Content-Type", "application/json"),
         HttpClientRequest.bearerToken(token),

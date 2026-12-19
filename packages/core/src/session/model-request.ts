@@ -523,6 +523,19 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
+      // Retries can outlive the selected project revision used to prepare
+      // this request. Reuse the session binding on each actual HTTP call.
+      const send = model.fetch
+      const scoped =
+        Diligence.desktop && send
+          ? Object.assign(
+              async (input: Request | URL | string, init?: RequestInit) => {
+                await Effect.runPromise(Diligence.check(Option.getOrThrow(database).db, session.id))
+                return send(input, init)
+              },
+              { preconnect: send.preconnect },
+            )
+          : send
       const base = ai.request({
         model: model.model,
         http: {
@@ -537,7 +550,7 @@ export const layer = Layer.effect(
             "x-opencode-session": affinity,
             "x-opencode-client": app.name,
           },
-          fetch: model.fetch,
+          fetch: scoped,
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,

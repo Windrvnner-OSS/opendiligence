@@ -44,7 +44,7 @@ pub struct Labels {
     pub controls: String,
 }
 
-pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
+pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
     let snap = registry::snapshot(id).unwrap_or_default();
     let width = snap.width;
     let zoom = snap.zoom;
@@ -57,7 +57,7 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
         .pb(72.0)
         .gap(16.0)
         .items_center()
-        .children(snap.pages.iter().enumerate().map(|(i, page)| page_row(p, id, i, page, &snap, labels, width)));
+        .children(snap.pages.iter().enumerate().map(|(i, page)| page_row::<H>(p, id, i, page, &snap, labels, width)));
     let scroller = col()
         .key("office-scroll")
         .w_full()
@@ -99,15 +99,31 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
 }
 
 /// One page or slide: its surface, and under a slide its Hidden badge and notes.
-fn page_row(p: &Pal, id: u64, i: usize, page: &office_protocol::PageInfo, snap: &Snapshot, labels: &Labels, width: f32) -> El {
+fn page_row<H: crate::OfficeHost + 'static>(p: &Pal, id: u64, i: usize, page: &office_protocol::PageInfo, snap: &Snapshot, labels: &Labels, width: f32) -> El {
     let scale = fit(width, snap.zoom, page.width);
     let (w, h) = (page.width as f32 * scale, page.height as f32 * scale);
     let label = labels.page.replace("{{number}}", &(i + 1).to_string());
+    let mark = registry::page_mark(id, i);
     let mut inner = el()
         .w_full()
         .h_full()
         .clip_rounded(8.0)
-        .child(el().w_full().h_full().effect(registry::page_mark(id, i)));
+        .child(el().w_full().h_full().effect(mark));
+    if !page.links.is_empty() && !snap.failed_pages.contains(&i) {
+        inner = inner.children(page.links.iter().enumerate().filter_map(|(index, (bounds, href))| {
+            if !href.starts_with("https://") && !href.starts_with("http://") { return None; }
+            let url = browser_policy::normalize_url(href, &[]).ok()?;
+            let [x, y, width, height] = bounds.map(|v| v as f32 * scale);
+            if !(x >= 0.0 && y >= 0.0 && width > 0.0 && height > 0.0 && x + width <= w && y + height <= h) {
+                return None;
+            }
+            Some(el().key(format!("office-link-{i}-{index}")).absolute(x, y).size(width, height)
+                .role("link").label(url.clone()).help(url.clone()).cursor(rune::Cursor::Pointer)
+                .on_press(move |host: &mut H, tx: &mut Tx| {
+                    if registry::bitmap(mark).is_some() { host.open_office_link(&url, tx); }
+                }))
+        }));
+    }
     // A hidden slide fades the way paper over it would, in every theme.
     if page.hidden {
         inner = inner.child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(rune::Color::WHITE.alpha(0.5)));

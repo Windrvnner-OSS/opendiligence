@@ -333,6 +333,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
         ? [
             AgentPlugin.Plugin,
             PlanPlugin.Plugin,
+            SkillPlugin.Plugin,
             ModelsDevPlugin,
             ...DesktopProviders,
             QuestionTool.Plugin,

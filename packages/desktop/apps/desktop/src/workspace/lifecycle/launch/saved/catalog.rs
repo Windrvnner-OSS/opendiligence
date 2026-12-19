@@ -272,16 +272,18 @@ pub(crate) fn save(s: &App) {
                 "providerID": m.provider(),
                 "name": if m.latest() { format!("{} (latest)", m.name) } else { m.name.to_string() },
                 "variants": m.variants.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>(),
-                // Whether its tokens cost money is all the header's usage asks of the cost, and
-                // whether its input does all that makes one of OpenCode's models free.
-                "cost": [{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
             });
+            // Preserve missing prices across restart. Only a known zero price is free.
+            if catalog.input_costs.get(&m.key).is_some() {
+                v["cost"] = json!([{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }]);
+            }
             if let Some(id) = m.default_variant() {
                 v["experimental"] = json!({ "defaultVariant": id });
             }
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
             }
+            if m.saved_id() { v["experimental"]["manual"] = json!(true); }
             if let Some(sp) = catalog.models.speed(&m.key) {
                 v["speed"] = json!({ "base": sp.base, "id": sp.id, "faster": sp.faster });
             }

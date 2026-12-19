@@ -78,9 +78,9 @@ pub(super) fn utility(p: &Pal, stacked: bool) -> El {
             s.toggle_settings(tx);
         }
     });
-    let help = nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|_: &mut App, tx: &mut Tx| {
+    let help = (!crate::dirs::installed()).then(|| nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|_: &mut App, tx: &mut Tx| {
         crate::open_in::open_external(tx, "https://opencode.ai/desktop-feedback");
-    });
+    }));
     if stacked {
         return col()
             .key("home-utility")
@@ -89,10 +89,10 @@ pub(super) fn utility(p: &Pal, stacked: bool) -> El {
             .gap(4.0)
             .child(automations.w_full())
             .child(settings.w_full())
-            .child(help.w_full());
+            .children(help.map(|help| help.w_full()));
     }
     // `[&>button]:w-auto`: each as wide as its icon and label.
-    row().w_full().gap(4.0).justify_between().child(automations).child(settings).child(help)
+    row().w_full().gap(4.0).justify_between().child(automations).child(settings).children(help)
 }
 
 /// `HomeProjectNavButton`: 28 tall, `px-1.5 gap-2`, the normal (16 pt) icon in icon-muted, the

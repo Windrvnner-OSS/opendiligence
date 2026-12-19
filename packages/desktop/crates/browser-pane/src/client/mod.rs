@@ -600,12 +600,7 @@ impl BrowserHost {
     pub fn engine_configured() -> bool {
         #[cfg(feature = "engine")]
         {
-            let set = |k| crate::installer::dev_override(k).is_some();
-            crate::source::configured()
-                || crate::source::has_trust()
-                || set("OPENCODE_BROWSER_ENGINE_BIN")
-                || set("OPENCODE_BROWSER_ENGINE_APP")
-                || set("OPENCODE_BROWSER_SOCKET")
+            crate::installer::installed().is_some()
         }
         #[cfg(not(feature = "engine"))]
         {

@@ -192,7 +192,7 @@ const PLUGIN: &str = "app-menu-plugin-";
 /// items honor optional `after` placement hints or follow each submenu's own after a separator.
 fn menu(s: &App) -> Menu {
     let plugin_items = crate::plugin_host::menubar_items_in(Some(s));
-    let menus = MENUS.iter().enumerate().map(|(m, (name, title, rows))| {
+    let menus = MENUS.iter().enumerate().filter(|(_, (name, _, _))| !crate::dirs::installed() || *name != "Help").map(|(m, (name, title, rows))| {
         let title = opencode_i18n::I18N.text(*title);
         let theirs: Vec<_> = plugin_items.iter().filter(|e| e.menu.eq_ignore_ascii_case(name)).collect();
         let mut placed = vec![false; theirs.len()];
@@ -226,6 +226,7 @@ fn menu(s: &App) -> Menu {
         for (r, row) in rows.iter().enumerate() {
             match row {
                 None => sub = sub.separator(),
+                Some((_, Act::ToggleTerminal, _)) if crate::dirs::installed() => {},
                 Some((row_title, act, keys)) => {
                     sub = sub.item(Item::new(id(m, r), opencode_i18n::I18N.text(*row_title)).keycaps(caps(*keys)).shortcut(label(*keys)).enabled(enabled(s, *act)));
                     let slug = act_slug(*act);
@@ -349,7 +350,7 @@ fn close_tab_blocked_by_modal(s: &App) -> bool {
 /// Sidebar a sidebar, which top tabs don't have.
 fn enabled(s: &App, act: Act) -> bool {
     match act {
-        Act::ToggleTerminal => s.active_session_id().is_some(),
+        Act::ToggleTerminal => !crate::dirs::installed() && s.active_session_id().is_some(),
         Act::ToggleSidebar => s.shows_sidebar(),
         Act::CloseTab => !close_tab_blocked_by_modal(s),
         // Off where no updater runs, as the app menu's item is (`main.ts:123`).
@@ -390,7 +391,8 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::ToggleSidebar => {
             s.toggle_sidebar(tx);
         }
-        Act::ToggleTerminal => s.toggle_terminal(tx),
+        Act::ToggleTerminal if !crate::dirs::installed() => s.toggle_terminal(tx),
+        Act::ToggleTerminal => {},
         Act::Reload => {
             s.resync_shared();
             s.resync_view();

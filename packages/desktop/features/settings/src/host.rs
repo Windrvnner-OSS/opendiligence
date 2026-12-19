@@ -32,6 +32,7 @@ use crate::types::{ReduceMotion, Renderer, RendererOverride, TabLayout, TextRend
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
+    fn agent_picker_description(&self) -> Option<&'static str> { None }
     fn settings(&self) -> &Settings;
     fn settings_mut(&mut self) -> &mut Settings;
     fn settings_open(&self) -> bool;
@@ -45,6 +46,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// State of the `env_secrets` server flag for `server`: `None` while loading, `Some(true)`
     /// when enabled, `Some(false)` when disabled/unsupported (`opencode#68325`).
+    fn live_access_expansion(&self) -> Option<bool> {
+        None
+    }
+
     fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
         None
     }
@@ -202,6 +207,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn renderer_override(&self) -> Option<RendererOverride> {
         None
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reinstall(&mut self, tx: &mut Tx);
     /// Saves pending state and relaunches the app (`Tx::relaunch`).
     fn relaunch(&mut self, tx: &mut Tx) {
         tx.relaunch();

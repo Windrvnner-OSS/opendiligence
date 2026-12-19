@@ -105,7 +105,7 @@ impl binding::Service for TerminalServiceHost {
     }
 
     fn available(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
-        Ok(!crate::flag("--read-only"))
+        Ok(!crate::dirs::installed() && !crate::flag("--read-only"))
     }
 
     fn new(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<()> {

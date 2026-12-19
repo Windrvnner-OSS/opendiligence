@@ -138,6 +138,13 @@ pub enum Phase {
     Preparing,
 }
 
+impl Phase {
+    /// Whether the server requires a new chat before this prompt can be submitted.
+    pub fn requires_new_chat(&self) -> bool {
+        matches!(self, Self::Failed { why, .. } if why == send_reason::PROJECT_ACCESS_CHANGED)
+    }
+}
+
 /// How a failed write ended, as far as its error proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -295,7 +302,7 @@ pub fn step_fields(phase: &mut Phase, operation: &mut Operation, handoffs: &mut 
             let then = then.take();
             checked(phase, operation, journaled, found, then)
         }
-        (Phase::Failed { .. }, Event::Retry) => {
+        (failed @ Phase::Failed { .. }, Event::Retry) if !failed.requires_new_chat() => {
             *phase = Phase::Waiting { why: String::new() };
             Effects::one(Effect::Save)
         }
@@ -308,7 +315,7 @@ pub fn step_fields(phase: &mut Phase, operation: &mut Operation, handoffs: &mut 
             *then = Some(action);
             Effects::two(Effect::Save, Effect::Check)
         }
-        (Phase::Waiting { .. } | Phase::Failed { .. }, Event::Parked) => {
+        (parked @ (Phase::Waiting { .. } | Phase::Failed { .. }), Event::Parked) if !parked.requires_new_chat() => {
             *phase = Phase::Failed { why: send_reason::READY_TO_EDIT.into(), restored: false };
             Effects::one(Effect::Save)
         }

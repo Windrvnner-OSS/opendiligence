@@ -81,7 +81,7 @@ impl Pptx {
         let label = packs.face_blob("Arial", false, false, LastResortOffice::PowerPoint).map(|(_, blob)| FontData::new(blob, 0));
         let snapshot = deck.snapshot().context("snapshot opened PPTX")?;
         let (width, height) = (snapshot.width_emu as f64 / EMU_PER_PX, snapshot.height_emu as f64 / EMU_PER_PX);
-        let pages = deck.slides().iter().map(|s| PageInfo { width, height, hidden: s.hidden == Some(true), notes: s.notes.trim().to_owned() }).collect();
+        let pages = deck.slides().iter().map(|s| PageInfo { width, height, hidden: s.hidden == Some(true), notes: s.notes.trim().to_owned(), links: Vec::new() }).collect();
         let media_index = deck.package().media.iter().enumerate().map(|(i, part)| (part.part_path.clone(), i)).collect();
         let decoded_images = RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES));
         Ok(Pptx { deck, fonts, media_index, decoded_images, label, pages, wants_cjk })

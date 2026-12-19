@@ -143,7 +143,7 @@ mod web {
             logo
         }
 
-        fn letter_colors(p: &Pal) -> (rune::Color, rune::Color) {
+        pub(crate) fn letter_colors(p: &Pal) -> (rune::Color, rune::Color) {
             let hex = |h: &str| rune::color::hex(h).unwrap_or(rune::Color::BLACK);
             match (p.theme, p.dark) {
                 (0, true) => (hex("#7e7e7e"), hex("#343434")),

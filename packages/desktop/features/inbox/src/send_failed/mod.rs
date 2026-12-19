@@ -776,7 +776,7 @@ fn fail_send(host: &mut dyn SendFailedHost, id: &str) {
 
 /// Retry on a local prompt that failed: the same request, under its own id.
 pub fn retry_send(host: &mut dyn SendFailedHost, id: &str) {
-    let Some(sent) = host.unsent().get(id).filter(|s| s.state() == State::Failed).cloned() else { return };
+    let Some(sent) = host.unsent().get(id).filter(|s| s.state() == State::Failed && !s.phase.requires_new_chat()).cloned() else { return };
     let Some(prompt) = sent.prompt.clone() else { return };
     let write = host.send_write(&sent.session, prompt);
     if !host.is_fixture() && !host.write(write) {

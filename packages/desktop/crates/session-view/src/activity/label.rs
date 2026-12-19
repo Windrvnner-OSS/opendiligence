@@ -339,6 +339,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
+    let mut failed_reads = 0;
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
         let sum = t.summary();
@@ -362,7 +363,12 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        counts.record_summary(t.name, sum, rule, script_steps);
+        if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
+            failed_reads += 1;
+            counts.set_flag(Counts::FLAG_EXPLORE);
+        } else {
+            counts.record_summary(t.name, sum, rule, script_steps);
+        }
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
@@ -408,6 +414,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         let [searches, web_searches, pages, skills] = [counts.searches, counts.web_searches, counts.pages, counts.skills].map(|n| n as usize);
         [
             ("read", n, if main { plural!("ui.timeline.activity.files", n) } else { plural!("ui.timeline.activity.reads", n) }),
+            ("failed-read", failed_reads, if failed_reads == 1 { "1 failed read".to_owned() } else { format!("{failed_reads} failed reads") }),
             ("search", searches, plural!("ui.timeline.activity.searches", searches)),
             ("web-search", web_searches, plural!("ui.timeline.activity.webSearches", web_searches)),
             ("page", pages, plural!("ui.timeline.activity.pages", pages)),

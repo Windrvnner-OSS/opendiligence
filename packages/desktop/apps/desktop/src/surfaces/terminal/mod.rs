@@ -74,7 +74,7 @@ pub(crate) fn invalidate_terminal_shell(s: &App, base: Option<&str>) {
 impl TerminalSurfaceHost for App {
     crate::kernel::impl_app_slot_methods!(TERMINAL => get: terminal, untracked: terminal_untracked, mut: terminal_mut -> TerminalPane);
     crate::kernel::delegate_app_host_methods!(
-        session_directory, draft_directory, is_story_stage, live_server_ref,
+        session_directory, draft_directory, is_story_stage,
         is_composer_focused, narrow_width, knobs, read_write_json,
         is_side_focused, close_side_tab,
     );
@@ -127,6 +127,11 @@ impl TerminalSurfaceHost for App {
             return true;
         }
         false
+    }
+
+    fn live_server(&self) -> Option<&Server> {
+        if crate::dirs::installed() { return None; }
+        self.live_server_ref()
     }
 
     fn allows_terminal_input(&self) -> bool {
@@ -425,6 +430,7 @@ impl Feature<App> for TerminalSurfaceFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TERMINAL);
+        if crate::dirs::installed() { return; }
         builder.register_overlay(
             OverlayRegistration::<App>::new(paste::PASTE_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {

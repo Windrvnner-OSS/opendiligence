@@ -34,10 +34,17 @@ pub(crate) fn answered(s: &mut App, directory: String) {
         return;
     }
     let server = crate::servers::runtime::current();
-    let prev = s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone());
+    // The installed sidecar answers with its storage directory until a location is supplied.
+    let installation_profile = crate::servers::runtime::is_local_sidecar(&server)
+        && crate::dirs::installation_data().is_some_and(|profile| {
+            opencode_servers::home::same_directory_key(&profile.to_string_lossy())
+                == opencode_servers::home::same_directory_key(&directory)
+        });
+    let first_directory = !installation_profile
+        && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
     // Web has no local home. Its first draft can open without a directory before the
     // server replies, even when that server already lists projects.
-    if prev.is_none() && crate::arg("--directory").is_none() {
+    if first_directory && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
         let fallback = s.projects.is_empty();
         let pending = |dir: &str| dir.is_empty() || (fallback && dir == home);

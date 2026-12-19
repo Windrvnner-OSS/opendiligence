@@ -592,6 +592,11 @@ fn verify_and_launch(host: &mut dyn OpenInHost, app: &str, path: &str, force_rev
     // Desktop's toolbar opens its panel's folder in the file manager; a file (or macOS bundle)
     // shows selected in its folder instead of opening in its default app.
     let reveal = force_reveal || !verified.is_dir || browser_policy::is_macos_bundle(&verified.path);
+    if !verified.is_dir && verified.path.rsplit_once('.').is_some_and(|(_, ext)|
+        ["url", "webloc", "lnk", "desktop", "inetloc"].iter().any(|e| ext.eq_ignore_ascii_case(e))) {
+        host.open_in_mut().reveal_local(verified.path);
+        return;
+    }
     host.open_in_mut().launch(app, verified.path, reveal && app == FINDER);
 }
 

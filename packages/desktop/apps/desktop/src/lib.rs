@@ -296,8 +296,7 @@ pub(crate) fn init_features() {
         });
         opencode_storage::configure_runner(|op| storage::with_storage(op));
         keymap::init();
-        rune_mcp::init();
-        updater::init();
+        if !dirs::installed() { rune_mcp::init(); }
         settings::init();
         #[cfg(feature = "office")]
         office::init();
@@ -436,7 +435,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
         // and non-eligible Windows adapters).
         .resize_sync(rune::ResizeSync::On);
-    let app = if stories::playground_enabled() {
+    let app = if !dirs::installed() && stories::playground_enabled() {
         app.playground(stories::playground())
     } else {
         app
@@ -507,13 +506,41 @@ pub fn run_native() {
     // Short-lived Windows self-trampoline for detached server spawning: exits before any runtime init.
     #[cfg(windows)]
     servers::sidecar::trampoline::run_if_asked();
-    askpass::run_if_asked();
     stdio::sanitize_and_attach_console();
-    // Before anything else starts: a macOS/Linux update helper exits here before AppKit/runtime init.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    updater::apply::run_if_asked();
-    #[cfg(target_os = "linux")]
-    rune::handoff::exit_after_appimage_install_if_asked();
+    launch::print_version_if_asked();
+    if std::env::args().skip(1).eq(["--backend-sha256"]) {
+        println!("{}", option_env!("OPENDILIGENCE_BACKEND_SHA256").unwrap_or_default());
+        return;
+    }
+    #[cfg(feature = "office")]
+    office::check_if_asked();
+    launch::unwind_check_if_asked();
+    #[cfg(windows)]
+    install::run_if_asked();
+    #[cfg(windows)]
+    launch::warm_gpu_if_asked();
+    // Drive runs a headless remote-control server even without a headless flag.
+    // Decide once, before reading an installation or starting a service.
+    let drive = launch::drive::requested();
+    if drive && dirs::installed() {
+        eprintln!("OpenDiligence does not support Drive automation.");
+        std::process::exit(1);
+    }
+    let reinstall = flag("--reinstall");
+    if std::env::args().skip(1).any(|arg| !matches!(arg.as_str(), "--live" | "--reinstall")) || headless() {
+        eprintln!("OpenDiligence requires a local desktop session.");
+        std::process::exit(1);
+    }
+    match servers::sidecar::prepare(reinstall) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(message) => {
+            use opencode_feature_updater::dialog::{alert, Kind};
+            eprintln!("{message}");
+            alert(Kind::Error, "OpenDiligence", &message);
+            std::process::exit(1);
+        }
+    }
     // Configure mimalloc on Linux before any `run_native` helper allocates on the main thread so
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
@@ -536,36 +563,13 @@ pub fn run_native() {
     // And none of them holds the install folder as its working folder (an update renames it).
     #[cfg(windows)]
     rune::handoff::leave_install_folder();
-    // The setup's run of a new install: the GPU's cache is made and nothing else starts.
-    #[cfg(windows)]
-    launch::warm_gpu_if_asked();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     shell::memory_reclaim::bound_glibc_arenas();
     #[cfg(feature = "alloc-sites")]
     plugin_host::memory::register_reports();
-    // A debug build COM starts for a proof's scratch toast activator (`LocalServer32`, whose
-    // command line is fixed in the registry and whose environment is the user's) takes its
-    // scratch root from the command line: it never runs without one. Release builds ignore it.
-    #[cfg(debug_assertions)]
-    if let Some(root) = std::env::args().find_map(|a| a.strip_prefix("--dirs-root=").map(str::to_owned)) {
-        // SAFETY: the first thing `main` does, before any other thread exists.
-        #[allow(unsafe_code)]
-        unsafe { std::env::set_var("RUNE_DIRS_ROOT", root) };
-    }
     launch::trace::begin();
     telemetry::launched();
     init_features();
-    #[cfg(windows)]
-    updater::apply::run_if_asked();
-    #[cfg(windows)]
-    install::run_if_asked();
-    launch::print_version_if_asked();
-    #[cfg(target_os = "macos")]
-    rune::handoff::stage_warm_macos_if_asked(Some(&format!(
-        "opencode-rune {} ({})",
-        updater::build_version(),
-        updater::build_channel(),
-    )));
     // SAFETY: called once on the main thread at startup before any worker thread is spawned;
     // scrubs `RUNE_READY_DIR`, `RUNE_UPDATE_*`, and `OPENCODE_UPDATE_*` so child PTYs never inherit them.
     #[allow(unsafe_code)]
@@ -574,15 +578,6 @@ pub fn run_native() {
     }
     #[cfg(target_os = "macos")]
     rune::promote_launch_qos();
-    #[cfg(feature = "office")]
-    office::check_if_asked();
-    launch::unwind_check_if_asked();
-    if plugin_host::types::from_args() {
-        return;
-    }
-    if genui::skill::maybe_cli() {
-        return;
-    }
     // The exe's own pages for this launch, asked for at once on a thread instead of one disk
     // read per page fault (a new build's first start, or memory pressure since the last one).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -590,11 +585,6 @@ pub fn run_native() {
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
     storage::start();
-    // Only an argument on the app's own scheme is a link (`deep_links`): the value of
-    // `--server http://…` isn't one, and a second launch with it still brings the window forward.
-    rune::url_schemes([launch::product().scheme()]);
-    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
-    let drive = launch::drive::requested();
     if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
         return launch::trace::finish(0);
     }

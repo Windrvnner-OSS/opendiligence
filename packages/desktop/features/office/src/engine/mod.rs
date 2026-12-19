@@ -197,11 +197,7 @@ fn start_transition(guard: &mut State) {
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let initial = if installer::installed().is_some() {
-            EngineStatus::Starting
-        } else {
-            EngineStatus::Downloading { downloaded_bytes: 0, total_bytes: None }
-        };
+        let initial = EngineStatus::Starting;
         match std::thread::Builder::new()
             .name("office-engine-boot".into())
             .spawn(move || boot_worker(next_gen, None))
@@ -228,25 +224,8 @@ fn boot_worker(generation: u64, previous: Option<process::Sidecar>) {
         return;
     }
 
-    let installed = match installer::installed() {
-        Some(found) => found,
-        None => {
-            let release = match source::latest() {
-                Ok(rel) => rel,
-                Err(fault) => return fail_boot(generation, fault),
-            };
-            let result = unpack::install(
-                &release,
-                |downloaded_bytes, total_bytes| {
-                    set_working(generation, EngineStatus::Downloading { downloaded_bytes, total_bytes });
-                },
-                || set_working(generation, EngineStatus::Verifying),
-            );
-            match result {
-                Ok(found) => found,
-                Err(fault) => return fail_boot(generation, fault),
-            }
-        }
+    let Some(installed) = installer::installed() else {
+        return fail_boot(generation, Fault::NotPublished);
     };
 
     set_working(generation, EngineStatus::Starting);
@@ -394,10 +373,8 @@ pub fn check_ready() -> Result<String, String> {
             let sidecar = process::Sidecar::spawn(&found.bin, tx).map_err(|f| f.to_string())?;
             sidecar.shutdown();
             Ok(format!("installed sidecar verified ({})", found.bin.display()))
-        } else if source::configured() {
-            Ok(format!("lazy engine configured ({})", source::source_url()))
         } else {
-            Ok("lazy engine not installed (no published source pinned in this build)".to_owned())
+            Err("Repair the bundled OpenDiligence Office engine.".into())
         }
     }
 }

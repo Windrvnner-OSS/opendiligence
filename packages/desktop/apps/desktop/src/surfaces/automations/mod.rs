@@ -222,6 +222,7 @@ impl Feature<App> for AutomationsFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&AUTOMATIONS);
+        if crate::dirs::installed() { return; }
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",

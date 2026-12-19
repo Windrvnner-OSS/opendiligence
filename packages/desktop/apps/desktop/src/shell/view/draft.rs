@@ -114,8 +114,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let above_h = draft_h.map(|h| (0.25375 * h - 48.0).max(0.0));
     // Isolate `draft-composer` from raw `panel_sz`: only the folder path visibility
     // (`width > 560.0`) depends on panel width, so wide-window sidebar toggles still update
-    // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
-    // pointer geometry) while reusing the entire composer + location subtree untouched.
+    // the wordmark with exact width while reusing the composer and location subtree.
     let show_folder = width > 560.0;
     let missing = crate::location_missing::replaces_composer(s);
     let egg = egg_live(s);
@@ -187,7 +186,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .key("draft-content")
         .w_full()
         .max_w(880.0)
-        .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
+        .child(super::wordmark::view(p, width))
         .child(wrap)
         .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
     let above = match above_h {

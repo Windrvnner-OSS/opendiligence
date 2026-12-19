@@ -247,13 +247,18 @@ impl Popup {
             timer: Cell::new(None),
             disarm: Cell::new(None),
         });
-        popup.rebuild(tui);
-        let follow = tui.follow(&popup, |popup, tui, changes| {
+        popup.mount(tui);
+        Rc::downgrade(&popup)
+    }
+
+    fn mount(self: &Rc<Self>, tui: &Tui) {
+        self.rebuild(tui);
+        let follow = tui.follow(self, |popup, tui, changes| {
             if let Some(popup) = popup.this.upgrade() {
                 popup.sync(tui, changes);
             }
         });
-        let (built, kept) = (popup.clone(), popup.clone());
+        let (built, kept) = (self.clone(), self.clone());
         tui.dialogs.replace(
             move |cx: &Rc<DialogCx>| built.build(cx),
             Some(Box::new(move || {
@@ -268,7 +273,6 @@ impl Popup {
             DialogOptions::new(DialogSize::Large).key(KEY),
         );
         tui.dialogs.set_centered(true);
-        Rc::downgrade(&popup)
     }
 
     /// Follows the store while the popup is open: a status, a job, an ask or a new member of this family rebuilds the
@@ -605,7 +609,12 @@ impl Popup {
                     state.session_shells(&self.session).into_iter().find(|shell| shell.info.id.0 == id).cloned()
                 });
                 if let Some(shell) = shell {
-                    crate::dialogs::shell_output::show(&tui, shell.info, shell.location);
+                    let popup = self.clone();
+                    crate::dialogs::shell_output::show(&tui, shell.info, shell.location, move |tui| {
+                        if matches!(&*tui.route(), Route::Session { id } if id == &popup.session) {
+                            popup.mount(tui);
+                        }
+                    });
                 }
             }
             Some(Key::Terminal(terminal)) => {
@@ -659,6 +668,11 @@ impl Popup {
             state.offset = 0;
         }
         self.rebuild(&tui);
+        if show == Show::All {
+            // The TypeScript activity toggle puts the highlight back on the first row.
+            let mut state = self.state.borrow_mut();
+            state.selected = state.rows.first().and_then(|row| row.key.clone());
+        }
         self.draw();
     }
 

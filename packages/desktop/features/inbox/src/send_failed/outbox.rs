@@ -643,7 +643,7 @@ fn matches_restored(host: &dyn SendFailedHost, s: &Sent) -> bool {
         && s.prompt.as_ref().is_some_and(|p| p.comments == host.composer_quotes())
 }
 
-/// Enter on the untouched restored draft is Retry, not a second independently retryable bubble.
+/// Enter on the untouched restored draft reuses its outbox entry and leaves a blocked draft intact.
 pub fn retry_restored(host: &mut dyn SendFailedHost) -> bool {
     let picked = host.picked_choice();
     let Some(id) = host
@@ -695,15 +695,13 @@ impl OutboxAction {
 
 /// The bubble's or its menu's Retry now, Edit in composer or Delete.
 pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
-    let Some(kind) = OutboxAction::parse(action) else {
-        return;
-    };
-    let Some(s) = host.unsent().get(id).filter(|s| s.journaled).cloned() else {
+    let (Some(kind), Some(s)) = (OutboxAction::parse(action), host.unsent().get(id).filter(|s| s.journaled)) else {
         return;
     };
     match kind {
-        OutboxAction::Retry => {
+        OutboxAction::Retry if !s.phase.requires_new_chat() => {
             if s.state() == State::Failed {
+                let s = s.clone();
                 super::step_send(host, id, Event::Retry);
                 if matches!(s.phase, Phase::Failed { restored: true, .. }) && matches_restored(host, &s) {
                     host.composer_mut().clear();
@@ -715,6 +713,7 @@ pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
             }
             pump_outbox(host);
         }
+        OutboxAction::Retry => {}
         OutboxAction::Edit | OutboxAction::Delete => {
             let act = if kind == OutboxAction::Edit { AfterCheck::Edit } else { AfterCheck::Delete };
             if act == AfterCheck::Edit && matches!(s.phase, Phase::Waiting { .. } | Phase::Failed { .. }) && !host.is_session_here(&s.session) {

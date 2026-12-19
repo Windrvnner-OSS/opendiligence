@@ -379,7 +379,9 @@ export const preview = Effect.fn("SessionHistory.preview")(function* (
         const assembled = yield* InstructionState.preview(db, sessionID, instructions, observed)
         return {
           initial: assembled.initial,
-          messages: settled.map((entry) => entry.message),
+          messages: settled
+            .map((entry) => entry.message)
+            .filter((m) => !assembled.reset || m.type !== "system" || m.metadata?.notice !== "instructions"),
           instructionUpdate: assembled.update,
         }
       }),

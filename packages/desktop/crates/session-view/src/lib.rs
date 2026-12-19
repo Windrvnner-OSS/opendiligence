@@ -474,9 +474,9 @@ pub trait TimelineHost: Sized + 'static {
         0
     }
 
-    fn can_open_subagent(&self) -> bool {
-        false
-    }
+    fn agent_label(&self, id: &str) -> String { opencode_kit::model::capitalize(id) }
+    fn subagent_label(&self, id: Option<&str>) -> Option<String> { activity::events::agent_name(id) }
+    fn can_open_subagent(&self) -> bool { false }
     /// The subagent call whose row the pointer is over (`subagent_card`), whose chevron slides in
     /// as Desktop's `task-tool-action` does; `None` without one, or in a host that doesn't track it.
     fn subagent_hover(&self) -> Option<&str> {

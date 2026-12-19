@@ -28,9 +28,8 @@
 //!    pipe, or timeout, the helper terminates the child before exiting non-zero so no untracked
 //!    duplicate server is ever left behind.
 //!
-//! This module uses only `std` + four `kernel32` calls (`GetStdHandle`, `SetHandleInformation`,
-//! `PeekNamedPipe`, `WaitForSingleObject`) so `apps/desktop-thin` mounts it directly with zero
-//! crate dependencies and exits before calling `LoadLibraryW("opencode-desktop.dll")`.
+//! Both Windows entrypoints dispatch here through `run_native`. In a packaged build the
+//! desktop DLL supplies the backend digest and resolver before the runtime starts.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -106,6 +105,12 @@ fn run_trampoline(mut args: impl Iterator<Item = OsString>) -> i32 {
         write_err(0, "missing target program");
         return 1;
     };
+    let args: Vec<_> = args.collect();
+    if super::cli::resolve().ok().as_deref() != Some(std::path::Path::new(&program))
+        || args != [OsString::from("serve"), OsString::from("--service")] {
+        write_err(0, "unverified service");
+        return 1;
+    }
     let mut cmd = Command::new(&program);
     cmd.args(args)
         .stdin(Stdio::null())

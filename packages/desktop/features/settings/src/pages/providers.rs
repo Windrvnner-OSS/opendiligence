@@ -279,22 +279,36 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if let Some(i) = integrations.first()
         && matches!(i.installation.as_ref().map(|it| &it.state), Some(InstallationState::Locked { .. }))
     {
-        let header = super::header(p, t!("settings.providers.title"), "To change the provider, deployment or login, reinstall OpenDiligence.");
+        let header = super::header(p, t!("settings.providers.title"), "To change the provider, deployment or sign-in method, reinstall OpenDiligence.");
         // Keep the installed row visible even when model discovery has no results.
         let pi = ProviderRow { id: i.id.clone(), name: i.name.clone(), integration: None };
         let trailing = i.connections.iter().find(|c| c.credential).map(|account| {
-            let again = (account.method == "oauth" || i.id == "cohere-north").then(|| {
-                let id = i.id.clone();
-                button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral)
-                    .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
-                    .build(&kit(p))
-            });
+            let id = i.id.clone();
+            let label = if account.method == "key" && i.id != "cohere-north" {
+                "Replace API key".to_owned()
+            } else {
+                t!("session.error.signedOut.signIn").to_owned()
+            };
+            let again = button(label, ButtonVariant::Neutral)
+                .disabled(!s.can_write())
+                .on_press(move |s: &mut H, tx: &mut Tx| {
+                    if require_writable(s) {
+                        open_connect_from_settings(s, Some(&id), tx);
+                    }
+                })
+                .build(&kit(p));
             let (id, name) = (i.id.clone(), i.name.clone());
             let sign_out = button(t!("rune.web.signOut"), ButtonVariant::GhostMuted)
                 .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
                 .build(&kit(p));
-            row().gap(8.0).center_y().children(again).child(sign_out)
+            row().gap(8.0).center_y().child(again).child(sign_out)
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let trailing = Some(row().gap(8.0).center_y().children(trailing).child(
+            button("Reinstall…", ButtonVariant::Neutral)
+                .on_press(|s: &mut H, tx: &mut Tx| s.reinstall(tx))
+                .build(&kit(p)),
+        ));
         let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
         let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
         return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));
@@ -627,7 +641,7 @@ fn handle_options_pick(s: &mut dyn SettingsHost, picked: Option<&str>, t: &Accou
     }
 }
 
-fn require_writable(s: &mut dyn SettingsHost) -> bool {
+pub(super) fn require_writable(s: &mut dyn SettingsHost) -> bool {
     if !s.can_write() {
         s.toast_fail(t!("common.requestFailed").into(), t!("rune.jobs.readOnly").into());
         return false;

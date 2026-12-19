@@ -80,6 +80,7 @@ mod macos {
         /// Installs the bundled `opencode-cli` binary onto `PATH` off the UI thread and reports
         /// completion or errors via status toasts.
         pub(crate) fn install_cli(&mut self) {
+            if crate::dirs::installed() { return; }
             let attempt = {
                 let slot = self.kernel.slots.get_mut(&INSTALL_CLI);
                 if matches!(slot.phase, Phase::Installing { .. }) {

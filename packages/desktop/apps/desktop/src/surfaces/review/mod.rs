@@ -408,6 +408,7 @@ impl Feature<App> for ReviewFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&REVIEW);
         builder.register_slot(&REVIEW_REHYDRATE_STAMP);
+        if crate::dirs::installed() { return; }
         builder.add_setup("review.waker", |s, w| {
             opencode_code_view::register_syntax_waker(w.clone());
             s.kernel.slots.get_mut(&REVIEW).set_waker(w);

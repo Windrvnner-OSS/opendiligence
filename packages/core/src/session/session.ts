@@ -8,6 +8,7 @@ import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
 import { CodeModeAgents } from "../codemode/agents.js"
+import { Installation } from "../diligence/installation.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { ShellResult } from "../shell/result.js"
@@ -35,7 +36,9 @@ import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
 
 export const requireOpen = (session: SessionSchema.Info) =>
-  CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+  CodeModeAgents.isClosedWorker(session.id, session.metadata) ||
+  // A desktop lead suppresses reviewer reports while stopping but still accepts banker input.
+  (CodeModeAgents.isStopping(session.id) && (!Installation.desktop || session.parentID !== undefined))
     ? Effect.fail(new ClosedError({ sessionID: session.id }))
     : Effect.succeed(session)
 
@@ -265,6 +268,8 @@ export const make = Effect.fn("Session.make")(function* () {
     const skill = yield* SessionSkill.get({ session, skill: input.skill }).pipe(
       Effect.provideService(Instance.Service, instances),
     )
+    // Rune already includes its one permitted skill in the system prompt on each step.
+    if (Installation.desktop) return
     yield* bus.publish(
       SessionEvent.Skill.Activated,
       {

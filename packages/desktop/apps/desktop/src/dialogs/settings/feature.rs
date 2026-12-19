@@ -259,7 +259,6 @@ impl Feature<App> for SettingsFeature {
                     let p = &crate::palette::pal(s.dark(cx));
                     pages::about::notices_dialog(s, p, cx)
                 })
-                .above(crate::terminal::PASTE_OVERLAY_ID)
                 .with_dismiss(|s, tx| {
                     tx.instant();
                     pages::about::close_notices(s);
@@ -271,7 +270,6 @@ impl Feature<App> for SettingsFeature {
                     let p = &crate::palette::pal(s.dark(cx));
                     pages::worktrees::dialog(s, p, cx)
                 })
-                .above(crate::terminal::PASTE_OVERLAY_ID)
                 .with_dismiss(|s, tx| {
                     let attempt = match &s.kernel.slots.get(&SETTINGS_PAGES).worktrees.delete.phase {
                         pages::worktrees::Phase::ConfirmingOne { attempt, .. }

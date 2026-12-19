@@ -230,7 +230,7 @@ export const refreshStale = Effect.fn("ProjectIcon.refreshStale")(function* (
   const rows = yield* db
     .select({ id: ProjectTable.id })
     .from(ProjectTable)
-    .where(and(visibleProject, isNull(ProjectTable.time_archived), ne(ProjectTable.id, ProjectSchema.ID.global)))
+    .where(and(visibleProject(), isNull(ProjectTable.time_archived), ne(ProjectTable.id, ProjectSchema.ID.global)))
     .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
     .all()
     .pipe(Effect.orDie)

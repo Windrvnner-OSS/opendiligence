@@ -42,6 +42,7 @@ mod settings_window;
 pub(crate) mod server_unavailable;
 pub(crate) mod sidebar;
 pub(crate) mod splash;
+mod wordmark;
 pub(crate) mod tab_strip;
 pub(crate) mod tab_preview;
 mod titlebar;

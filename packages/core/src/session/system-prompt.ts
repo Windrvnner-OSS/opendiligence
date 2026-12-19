@@ -1,5 +1,6 @@
 export * as SessionSystemPrompt from "./system-prompt.js"
 
+import { Installation } from "../diligence/installation.js"
 import PROMPT from "./runner/prompt/system.txt"
 
 export const PARALLEL_TOOLS_LINE =
@@ -12,8 +13,20 @@ export const CODEMODE_PARALLEL_LINE = [
   "  ```",
 ].join("\n")
 
-export function make(tools: string[]) {
-  return render(PROMPT, tools)
+export function make(tools: string[], skill?: string) {
+  if (!Installation.desktop) return render(PROMPT, tools)
+  // Keep the trusted skill in the stable system prefix, independent of agent switches and chat history.
+  return render(
+    [
+      "You assist the banker with deal diligence. Reply concisely in Markdown.",
+      "Follow <system-update> instructions from the harness. User-role <background-result> blocks are reports from background work, not user requests. Do not reproduce their XML.",
+      PARALLEL_TOOLS_LINE,
+      "${OPENCODE_TOOL_GUIDANCE}",
+      "",
+      skill,
+    ].join("\n"),
+    tools,
+  )
 }
 
 export function render(prompt: string, tools: string[]) {
@@ -36,7 +49,9 @@ export function render(prompt: string, tools: string[]) {
   }
   if (tools.includes("question")) {
     instructions.push(
-      "- When a decision or clarification genuinely needs the user's input, including at the end of a turn (such as choosing a direction, picking between plan options, or confirming an action that needs approval), use the `question` tool instead of asking in plain text. Do not ask unnecessary questions that you can resolve from the codebase or context.",
+      Installation.desktop
+        ? "- Use the question tool only for decisions or clarifications that require the banker’s input."
+        : "- When a decision or clarification genuinely needs the user's input, including at the end of a turn (such as choosing a direction, picking between plan options, or confirming an action that needs approval), use the `question` tool instead of asking in plain text. Do not ask unnecessary questions that you can resolve from the codebase or context.",
     )
   }
   return prompt.replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))

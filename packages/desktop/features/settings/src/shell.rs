@@ -44,7 +44,10 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
         }
     }
     last.extend([Page::Experimental, Page::About]);
-    [client, server, plugins, last].into_iter().filter(|group| !group.is_empty()).collect()
+    [client, server, plugins, last].into_iter().filter_map(|mut group| {
+        group.retain(Page::available);
+        (!group.is_empty()).then_some(group)
+    }).collect()
 }
 
 /// A page's name in the rail.
@@ -293,6 +296,7 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
         let dir = dir.clone();
         let tabs = pages::project::Tab::ALL
             .iter()
+            .filter(|tab| Page::Project(dir.clone(), **tab).available())
             .fold(col().key("settings-nav-group-0").role("tablist").focus_group().w_full().gap(4.0), |c, tab| {
                 c.child(nav_item(s, p, &Page::Project(dir.clone(), *tab)))
             });

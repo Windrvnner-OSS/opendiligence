@@ -111,6 +111,8 @@ const mockIntegration = (
       resolve,
       key: unused,
       external: unused,
+      addModel: unused,
+      removeModel: unused,
       activate: unused,
       remove: unused,
       status: unused,
