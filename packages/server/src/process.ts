@@ -4,7 +4,6 @@ import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
 import { Installation } from "@opencode/core/diligence/installation"
 import { Bus } from "@opencode/core/bus"
-import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
 import { InstallationEvent } from "@opencode/schema/installation-event"
@@ -26,6 +25,7 @@ import { authorizedRequest, unauthorizedResponse } from "./middleware/authorizat
 import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
 import { RemoteAccess } from "./remote-access"
 import { RequestSite } from "./request-site"
+import { installRestartContinuity } from "./restart-continuity"
 import { createRoutes } from "./routes"
 import { ServerInfo } from "./server-info"
 import { Status } from "./service-status"
@@ -346,16 +346,3 @@ function unavailable(status: Status.State) {
     { status: 503, headers: { "retry-after": "1" } },
   )
 }
-
-/**
- * The managed server owns restart continuity: at boot it resumes Sessions whose execution claim was
- * never released. Claims are written when execution starts (see SessionExecution), so recovery covers
- * graceful restarts and unclean deaths alike — no shutdown hook participates.
- */
-const installRestartContinuity = Effect.fnUntraced(function* (context: Context.Context<SessionRestart.Service>) {
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
-    Effect.provideContext(context),
-    withoutParentSpan,
-    Effect.forkScoped,
-  )
-})

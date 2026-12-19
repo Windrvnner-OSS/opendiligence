@@ -91,7 +91,9 @@ if (!process.env.OPENDILIGENCE_STOP_RESTART_TEST) {
       const scope = yield* Effect.scope
       const context = yield* Layer.buildWithScope(app, scope)
       const sessions = Context.get(context, Session.Service)
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.finishReviewStops
+      yield* restart.resumeSuspendedSessions
       yield* sessions.wait(old.lead.id)
       yield* sessions.wait(old.child.id)
       yield* sessions.wait(old.unrelated.id)

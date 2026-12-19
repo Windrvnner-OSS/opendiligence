@@ -87,6 +87,8 @@ const protectCodeModeCall = (
 }
 
 export interface Interface {
+  /** Finish installed review Stops before admitting new requests. */
+  readonly finishReviewStops: Effect.Effect<void>
   /**
    * Resumes Sessions whose execution claim was never released — turns orphaned
    * by a process that died without teardown, or interrupted by a graceful
@@ -1162,8 +1164,8 @@ export const layer = (options?: Options) =>
       })
 
       return Service.of({
+        finishReviewStops: Diligence.desktop ? finishReviewStops : Effect.void,
         resumeSuspendedSessions: Effect.gen(function* () {
-          if (Diligence.desktop) yield* finishReviewStops
           const active = yield* execution.active
           const allPending = yield* jobs.pendingBackground
           // Dead Code Mode workers (closed or orphaned unclosed workers with no surviving script) and their
