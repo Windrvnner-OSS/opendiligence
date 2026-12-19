@@ -1,3 +1,29 @@
+# OpenDiligence
+
+OpenDiligence is a desktop application for read-only financial diligence, built on OpenCode, Rune and BetterOffice. [Download the beta for Apple silicon, Windows x64 or Linux x64](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta). Use disposable data and check conclusions against the sources.
+
+## Try OpenDiligence on a sample deal
+
+[Start the exercise blind](docs/evaluations/aurora/REPRODUCE.md) with the [setup script](docs/evaluations/aurora/setup.py). Review a 146-file sample data room, introduce a new document after six questions and draft an investment committee memo. The guide includes the exact prompts and scoring method.
+
+| Claude 5.5 setup | Analysis / 85 | Displayed cost | Eight answers |
+| --- | ---: | ---: | ---: |
+| Haiku | 65 | $0.98 | ~17 min |
+| Sonnet | 81 | $7.19 | ~33 min |
+| Sonnet with Haiku reviewers requested | 64 | $11.20 | ~39 min |
+
+Each setup ran once on Linux build [`aa57c9616dcf`](https://github.com/Windrvnner-OSS/opendiligence/commit/aa57c9616dcf13d4811a07abfefd3b25e0ba441c). Two runs misidentified the new document. We scored the memo separately. Routing was partly verified, costs may omit charges and times include operator delays, including nearly nine idle minutes for Sonnet.
+
+[Read the results and limitations](docs/evaluations/aurora/README.md) · [Two-page PDF](docs/evaluations/aurora/Aurora-Comparison.pdf)
+
+This independent exercise uses Artificial Analysis's public AA-Briefcase-Lite material. It carries no official Artificial Analysis score, endorsement or certification. Formal Aurora acceptance remains outstanding.
+
+---
+
+## Upstream OpenCode
+
+The original project documentation below describes OpenCode. For OpenDiligence, use the beta packages above.
+
 <p align="center">
   <a href="https://opencode.ai">
     <picture>

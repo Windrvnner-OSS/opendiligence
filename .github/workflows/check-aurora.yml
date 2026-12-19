@@ -1,0 +1,48 @@
+name: Verify Aurora sample room
+
+on:
+  push:
+    branches: [owner-test-f, dev]
+    paths:
+      - docs/evaluations/aurora/setup.py
+      - docs/evaluations/aurora/inputs.json
+      - .github/workflows/check-aurora.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    name: Sample room (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/evaluations/aurora
+      - name: Check publisher metadata and both stages on a fresh destination
+        shell: bash
+        working-directory: docs/evaluations/aurora
+        run: |
+          set -euo pipefail
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" - <<'PY'
+          from urllib.request import urlopen
+          from setup import SOURCE
+          with urlopen(SOURCE.removesuffix("source_files/") + "README.md", timeout=45) as doc:
+              if "license: apache-2.0" not in doc.read().decode().lower().splitlines():
+                  raise SystemExit("Recheck the pinned dataset license before use.")
+          print("Public dataset card reports Apache-2.0 at the pinned revision.")
+          PY
+          room="$RUNNER_TEMP/Aurora-Opening"
+          "$py" setup.py prepare "$room"
+          "$py" setup.py verify "$room"
+          "$py" setup.py release "$room"
+          "$py" setup.py verify "$room" --released
