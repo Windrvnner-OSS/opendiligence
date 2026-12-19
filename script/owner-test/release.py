@@ -1,4 +1,5 @@
 """Stage verified owner-test assets on the existing beta draft, or verify the public downloads."""
+import base64
 import hashlib
 import json
 import os
@@ -181,11 +182,13 @@ def collect_packages(run_id, source, workspace):
 
 def collect_pdf(tagged_sha, workspace):
     path = workspace / Path(PDF).name
-    with path.open("wb") as output:
-        call("gh", "api", "-H", "Accept: application/vnd.github.raw+json",
-             f"{PREFIX}/contents/{PDF}?ref={tagged_sha}", stdout=output)
-    with path.open("rb") as stream:
-        require(stream.read(5) == b"%PDF-", "Tagged evaluation is not a PDF")
+    # gh api can try to transform binary output for the raw+json media type.
+    # Decode the Contents API's base64 envelope for the exact tagged revision.
+    item = api(f"contents/{PDF}?ref={tagged_sha}")
+    require(item["type"] == "file" and item["encoding"] == "base64", "Unexpected PDF metadata")
+    data = base64.b64decode("".join(item["content"].splitlines()), validate=True)
+    require(len(data) == item["size"] and data.startswith(b"%PDF-"), "Invalid tagged PDF")
+    path.write_bytes(data)
     return path
 
 
@@ -206,9 +209,8 @@ def verify_download(mode, item, expected, workspace):
     path = workspace / "download"
     try:
         if mode == "stage":
-            with path.open("wb") as output:
-                call("gh", "api", "-H", "Accept: application/octet-stream",
-                     f"{PREFIX}/releases/assets/{item['id']}", stdout=output)
+            call("gh", "release", "download", TAG, "--repo", REPO,
+                 "--pattern", expected.name, "--output", str(path))
         else:
             call("curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
                  "--proto-redir", "=https", "--output", str(path),
