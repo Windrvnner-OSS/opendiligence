@@ -43,6 +43,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SessionStore } from "@opencode/core/session/store"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { organizationPolicy } from "../fixture/policy"
 import { tempLocationLayer } from "../fixture/location"
@@ -128,6 +129,7 @@ const it = testEffect(
       Session.node,
       SessionInbox.node,
       SessionRestart.node,
+      SessionStore.node,
       SessionTitle.node,
       Project.node,
       SessionRunnerModel.node,
@@ -486,6 +488,17 @@ it.live("sidecar connection: " + scenario, () =>
       const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
       const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
       if (crashing) {
+        if (scenario === "north-pause-crash") {
+          const parent = yield* sessions.create({ location, model, title: "Retired review" })
+          const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make("general") })
+          yield* kv.set("retired-reviewer", child.id)
+          // A crash can leave a reviewer's claim behind after the grant change commits
+          // but before its asynchronous cancellation runs. Regranting cannot revive it.
+          const store = yield* SessionStore.Service
+          yield* store.claim(child.id)
+          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
+          yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
+        }
         const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
         yield* kv.set("stopped-review", stopped.id)
         const before = turns.length
@@ -531,6 +544,13 @@ it.live("sidecar connection: " + scenario, () =>
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
         yield* restart.resumeSuspendedSessions
+        const retired = Session.ID.make(String(yield* kv.get("retired-reviewer")))
+        const store = yield* SessionStore.Service
+        yield* eventually(store.listSuspended(), (ids) => !ids.includes(retired))
+        expect((yield* sessions.get(retired))?.outcome).toBe("interrupted")
+        expect(yield* sessions.messages({ sessionID: retired })).not.toContainEqual(
+          expect.objectContaining({ type: "synthetic", description: "Continuing after restart" }),
+        )
         yield* sessions.wait(id)
         expect(turns).toHaveLength(0)
         const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
