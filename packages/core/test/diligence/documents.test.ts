@@ -47,6 +47,7 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     if (result.output.type !== "text") throw new Error("Expected extracted PDF text")
     expect(result.output.oversized).toBeUndefined()
     expect(result.output.next).toBeDefined()
+    if (result.output.next === undefined) throw new Error("Missing continuation offset")
 
     const rest = yield* Documents.read(proc, files, file, "long.pdf", { offset: result.output.next })
     if (rest.output.type !== "text") throw new Error("Expected continued PDF text")
