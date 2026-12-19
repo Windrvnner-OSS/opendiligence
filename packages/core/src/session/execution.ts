@@ -19,6 +19,7 @@ import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionProjector } from "./projector.js"
+import { SessionReviewStop } from "./review-stop.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
@@ -325,8 +326,17 @@ export const layer = Layer.effect(
             ? reviewStops.withLock(sessionID)(
                 Effect.gen(function* () {
                   CodeModeAgents.markStopping(sessionID)
-                  const running = yield* inbox.serialized(sessionID, stop(sessionID, "user"))
+                  const running = yield* inbox.serialized(
+                    sessionID,
+                    Effect.gen(function* () {
+                      yield* SessionReviewStop.begin(db, sessionID)
+                      const running = yield* stop(sessionID, "user")
+                      if (!running) yield* SessionInbox.retireWakes(db, sessionID)
+                      return running
+                    }),
+                  )
                   yield* stopReviewers
+                  yield* SessionReviewStop.complete(db, sessionID)
                   return running
                 }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID)))),
               )
