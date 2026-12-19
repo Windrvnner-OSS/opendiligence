@@ -28,9 +28,12 @@ TARGETS = {
 UNVERIFIED = [
     "Finder and LaunchServices on macOS, including downloaded-file quarantine",
     "Accepting setup and using the workspace and manual model picker through the GUI",
-    "Interactive Office and PDF viewing, browser navigation, Stop and Resume",
+    "Interactive Office and PDF viewing, browser navigation, Stop and automatic recovery",
     "Browser publisher checks and production signature policy",
-    "Installer repair, update and uninstall",
+    "Installer repair and update",
+    "Interactive Windows uninstall",
+    "Quiet Windows uninstall and local profile retention",
+    "Linux package uninstall",
     "X workbook proposal and apply through the desktop and service, and reopen in Microsoft Excel",
 ]
 
@@ -40,12 +43,12 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def invoke(purpose, *command, cwd=None, timeout=60, data=None):
+def invoke(purpose, *command, cwd=None, timeout=60, data=None, env=None):
     # The backend smoke can include registration details in captured output on
     # failure. Keep child output out of the public runner log and status file.
     try:
         result = subprocess.run(
-            command, cwd=cwd, input=data, capture_output=True, timeout=timeout, check=False
+            command, cwd=cwd, input=data, capture_output=True, timeout=timeout, check=False, env=env
         )
     except subprocess.TimeoutExpired:
         raise ValueError(f"{purpose} timed out after {timeout} seconds") from None
@@ -108,8 +111,8 @@ def probe_failure(stderr):
     return ", ".join(stages) or "no matching stage"
 
 
-def run(purpose, *command, cwd=None, timeout=60, data=None):
-    result = invoke(purpose, *command, cwd=cwd, timeout=timeout, data=data)
+def run(purpose, *command, cwd=None, timeout=60, data=None, env=None):
+    result = invoke(purpose, *command, cwd=cwd, timeout=timeout, data=data, env=env)
     if result.returncode and purpose in {"controlled installed-service chat", "receipt-aware installed service smoke"}:
         raise ValueError(f"{purpose} exited with status {result.returncode} ({probe_failure(result.stderr)})")
     require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
@@ -529,6 +532,40 @@ def verify_launch(desktop, cli, system):
     return observed
 
 
+def verify_windows_uninstall(desktop, work):
+    root = work / "installed"
+    require(desktop == root / "opencode-desktop.exe" and root.resolve() == root and desktop.is_file(),
+            "Windows uninstall requires the fresh setup inside the verifier directory")
+    home = work / "uninstall-home"
+    data = home / ".opendiligence"
+    profile = "00000000-0000-4000-8000-000000000001"
+    # These files stand in for profile data without creating an OS credential.
+    files = {
+        data / "installation.json": json.dumps({"id": profile, "state": "setup"}).encode("utf-8"),
+        data / profile / "config" / "opencode.json": b'{"synthetic": "settings"}',
+        data / profile / "opendiligence.db": b"synthetic local chat history",
+    }
+    for path, contents in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    log = work / "uninstall-refusal.log"
+    refused = invoke("Windows uninstall deletion refusal", desktop, "--uninstall", "--plan", "--quiet",
+                     "--delete-data", "--log", log, cwd=work, env=env)
+    require(refused.returncode == 2 and log.is_file() and b"Windows uninstall keeps local data" in log.read_bytes(),
+            "Windows uninstall did not explicitly refuse the retired data deletion option")
+    require(desktop.is_file(), "Windows uninstall refusal changed the setup directory")
+
+    run("Windows quiet uninstall", desktop, "--uninstall", "--quiet", cwd=work, env=env)
+    deadline = time.monotonic() + 60
+    while root.exists() and time.monotonic() < deadline:
+        time.sleep(0.25)
+    require(not root.exists(), "Windows uninstall did not remove the setup directory")
+    require(all(path.is_file() and path.read_bytes() == contents for path, contents in files.items()),
+            "Windows uninstall changed the synthetic local profile")
+
+
 def main():
     output = Path(os.environ.get("OD_OUTPUT", ""))
     require(output.is_absolute() and output.is_dir(), "OD_OUTPUT must be the absolute download directory")
@@ -539,10 +576,13 @@ def main():
         status["verification_sha"] = os.environ.get("GITHUB_SHA")
         status["unverified"] = [item for item in UNVERIFIED
                                 if (metadata["candidate"] == "X" or not item.startswith("X "))
-                                and (sys.platform == "darwin" or not item.startswith("Finder "))]
+                                and (sys.platform == "darwin" or not item.startswith("Finder "))
+                                and (sys.platform == "win32" or "Windows uninstall" not in item)
+                                and (sys.platform == "linux" or not item.startswith("Linux "))]
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
         with tempfile.TemporaryDirectory(prefix="od-verify-") as directory:
-            desktop, resources, installed = install(package, sys.platform, Path(directory).resolve())
+            work = Path(directory).resolve()
+            desktop, resources, installed = install(package, sys.platform, work)
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
@@ -590,6 +630,10 @@ def main():
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])
+            if sys.platform == "win32" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
+                verify_windows_uninstall(desktop, work)
+                status["checks"].append("Windows uninstall refused data deletion, removed the setup, and preserved synthetic profile files")
+                status["unverified"].remove("Quiet Windows uninstall and local profile retention")
     except (OSError, ValueError) as error:
         status["failure"] = str(error)
     else:
