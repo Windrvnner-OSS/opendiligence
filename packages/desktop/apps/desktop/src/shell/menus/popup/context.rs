@@ -183,7 +183,10 @@ pub fn menu(s: &App, at: &MenuAt) -> Option<Menu> {
                 }
                 menu = menu.item(touch_copy_message_item()).separator();
             }
-            return Some(menu.item(Item::new("outbox-retry", opencode_i18n::t!("rune.outbox.retryNow")).enabled(sent.state() != State::Sending))
+            if !sent.phase.requires_new_chat() {
+                menu = menu.item(Item::new("outbox-retry", opencode_i18n::t!("rune.outbox.retryNow")).enabled(sent.state() != State::Sending));
+            }
+            return Some(menu
                 .item(Item::new("outbox-edit", opencode_i18n::t!("rune.outbox.editInComposer")))
                 .item(Item::new("outbox-delete", opencode_i18n::t!("common.delete"))));
         }
@@ -265,6 +268,9 @@ pub fn show(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: bool, tx: &mut 
                 }
                 if let (Some(sid), Some(mid)) = (&at.session, &at.message) {
                     if id.starts_with("outbox-") {
+                        if id == "outbox-retry" && s.unsent.durable(mid).is_some_and(|sent| sent.phase.requires_new_chat()) {
+                            return;
+                        }
                         s.outbox_action(mid,id);
                         if id=="outbox-retry" { crate::launch::network_available(s,tx); }
                         return;
