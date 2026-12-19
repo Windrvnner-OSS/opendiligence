@@ -151,7 +151,10 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       })
     : switched(load, apply)
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, onChange))
-  yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
+  const initial = yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
+  // An installed session can resume on its saved model as soon as plugin activation finishes.
+  if (Installation.desktop && Installation.current()?.connection?.providerID === input.integrationID)
+    yield* Fiber.join(initial).pipe(Effect.flatMap(Fiber.await))
   return {
     get current() {
       return state.current

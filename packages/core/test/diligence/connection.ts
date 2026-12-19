@@ -16,7 +16,7 @@ import { expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
-import { Effect, Fiber, Layer, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@opencode/schema/config"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -39,6 +39,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -53,6 +54,10 @@ const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
+const recovering = scenario === "north-recovered"
+const coldDiscovery = recovering
+  ? { arrived: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() }
+  : undefined
 const sent: Request[] = []
 let entitlement: string[] | undefined
 let restoring = false
@@ -188,6 +193,10 @@ const it = testEffect(
         LayerNodePlatform.fetchLayer(async (input, init) => {
           const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
           sent.push(req)
+          if (coldDiscovery && req.url === base + "/v2/models") {
+            coldDiscovery.arrived.resolve()
+            await coldDiscovery.response.promise
+          }
           if (loseReceipt && (req.url === list || req.url === base + "/v2/models")) {
             await Bun.write(file, "{}")
             return new Response(null, { status: 403 })
@@ -331,7 +340,7 @@ it.live("sidecar connection: " + scenario, () =>
     expect(yield* Effect.promise(() => Bun.file(blobs.path(bytes.hash)).exists())).toBe(
       scenario === "setup" || scenario === "repair",
     )
-    yield* Plugin.awaitActivation
+    if (!recovering) yield* Plugin.awaitActivation
     const openai = Integration.ID.make("openai")
     const connect = (id: string, key = "fixture-key", answer?: Record<string, string | boolean>) =>
       integrations.connection.key({ integrationID: Integration.ID.make(id), key, answer })
@@ -344,9 +353,6 @@ it.live("sidecar connection: " + scenario, () =>
         if (crashing)
           yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
       }
-      const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
-      const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
-      const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
       // Count what Core's executor actually settled, never what a request repeats as history.
       const paths = new Map<string, string>()
       const executed = new Map<string, Record<string, number>>()
@@ -420,6 +426,65 @@ it.live("sidecar connection: " + scenario, () =>
       // A record the retired tracker could have left behind. Nothing reads or removes it.
       const legacy = { owner: "legacy", id: "north-legacy-thread", inputs: ["old"], calls: ["old"], pending: [] }
 
+      if (coldDiscovery) {
+        const restart = yield* SessionRestart.Service
+        const id = Session.ID.make(String(yield* kv.get("atlas")))
+        const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
+        const failed = yield* Deferred.make<string>()
+        yield* bus.subscribe(SessionEvent.Execution.Failed).pipe(
+          Stream.filter((event) => event.data.sessionID === id),
+          Stream.runForEach((event) => Deferred.succeed(failed, event.data.error.type)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* Effect.promise(() => coldDiscovery.arrived.promise)
+        yield* restart.resumeSuspendedSessions
+        // Keep discovery outstanding while the restarted runner attempts to select the saved model.
+        const early = yield* Deferred.await(failed).pipe(Effect.timeoutOption("2 seconds"))
+        coldDiscovery.response.resolve()
+        expect(early._tag, JSON.stringify(early)).toBe("None")
+        yield* requests(2)
+        yield* sessions.wait(id)
+        yield* sessions.wait(stopped)
+        // Core's ordinary restart path, as with a built-in provider on dev: the unanswered prompt
+        // resumes behind the restart notice, then the parked item delivers.
+        const resumed = [
+          user("Atlas opening"),
+          assistant("Answer to Atlas opening"),
+          user("Read pair"),
+          ...pair,
+          assistant(results),
+          user("Unanswered"),
+          user(expect.stringContaining("The server restarted")),
+        ]
+        expect(window(turns[0])).toEqual(resumed)
+        expect(window(turns[1])).toEqual([
+          ...resumed,
+          assistant(expect.stringContaining("Answer to The server restarted")),
+          user("Queued before exit"),
+        ])
+        expect(turns).toHaveLength(2)
+        expect((yield* sessions.get(id))?.outcome).toBe("succeeded")
+        expect(sent.filter((req) => req.url === base + "/v2/models")).toHaveLength(1)
+        expect((yield* sessions.get(stopped))?.outcome).toBe("interrupted")
+        expect(yield* sessions.inbox(stopped)).toHaveLength(2)
+        expect(yield* sessions.inbox(id)).toEqual([])
+        const next = yield* ask(id, "After crash")
+        expect(next.made).toHaveLength(1)
+        expect(next.last.slice(-2)).toEqual([assistant("Answer to Queued before exit"), user("After crash")])
+        // The reads settled before the crash recur as history only.
+        expect(next.last.filter((m) => m.role === "tool")).toHaveLength(2)
+        expect(reads(id)).toEqual({})
+        expect(yield* kv.get("north.session." + id)).toEqual(legacy)
+
+        const continued = (yield* ask(stopped, "Continue explicitly")).made.flatMap(window)
+        expect(continued).toContainEqual(user("Continue explicitly"))
+        expect(continued).toContainEqual(user("Steer before Stop"))
+        expect(yield* sessions.inbox(stopped)).toEqual([])
+        return
+      }
+      const choices = yield* eventually(models.available(), (xs) => xs.length === 2)
+      const model = (yield* resolver.resolveModel(choices.find((m) => m.id === "record")!)).ref
+      const second = (yield* resolver.resolveModel(choices.find((m) => m.id === "second")!)).ref
       if (crashing) {
         const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
         yield* kv.set("stopped-review", stopped.id)
@@ -482,48 +547,6 @@ it.live("sidecar connection: " + scenario, () =>
         expect(window(turns[0]).slice(-2)).toEqual([user("Unanswered"), user(resume)])
         expect(window(turns[1]).at(-1)).toEqual(user("Queued before exit"))
         expect(reads(id)).toEqual({})
-      }
-      if (scenario === "north-recovered") {
-        const restart = yield* SessionRestart.Service
-        const id = Session.ID.make(String(yield* kv.get("atlas")))
-        const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
-        yield* restart.resumeSuspendedSessions
-        yield* requests(2)
-        yield* sessions.wait(id)
-        yield* sessions.wait(stopped)
-        // Core's ordinary restart path, as with a built-in provider on dev: the unanswered prompt
-        // resumes behind the restart notice, then the parked item delivers. Nothing waits for North.
-        const resumed = [
-          user("Atlas opening"),
-          assistant("Answer to Atlas opening"),
-          user("Read pair"),
-          ...pair,
-          assistant(results),
-          user("Unanswered"),
-          user(expect.stringContaining("The server restarted")),
-        ]
-        expect(window(turns[0])).toEqual(resumed)
-        expect(window(turns[1])).toEqual([
-          ...resumed,
-          assistant(expect.stringContaining("Answer to The server restarted")),
-          user("Queued before exit"),
-        ])
-        expect(turns).toHaveLength(2)
-        expect((yield* sessions.get(stopped))?.outcome).toBe("interrupted")
-        expect(yield* sessions.inbox(stopped)).toHaveLength(2)
-        expect(yield* sessions.inbox(id)).toEqual([])
-        const next = yield* ask(id, "After crash")
-        expect(next.made).toHaveLength(1)
-        expect(next.last.slice(-2)).toEqual([assistant("Answer to Queued before exit"), user("After crash")])
-        // The reads settled before the crash recur as history only.
-        expect(next.last.filter((m) => m.role === "tool")).toHaveLength(2)
-        expect(reads(id)).toEqual({})
-        expect(yield* kv.get("north.session." + id)).toEqual(legacy)
-
-        const continued = (yield* ask(stopped, "Continue explicitly")).made.flatMap(window)
-        expect(continued).toContainEqual(user("Continue explicitly"))
-        expect(continued).toContainEqual(user("Steer before Stop"))
-        expect(yield* sessions.inbox(stopped)).toEqual([])
       }
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
