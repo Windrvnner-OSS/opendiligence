@@ -46,7 +46,6 @@ impl Client {
     endpoint!(" `POST /api/session/:sessionID/synthetic` (`synthetic`)", session_synthetic, session_synthetic_call, data, SessionSyntheticOutput, input: SessionSyntheticInput);
     endpoint!(" `POST /api/session/:sessionID/shell` (`shell`)", session_shell, session_shell_call, empty, (), input: SessionShellInput);
     endpoint!(" `POST /api/session/:sessionID/compact` (`compact`)", session_compact, session_compact_call, data, SessionCompactOutput, input: SessionCompactInput);
-    endpoint!(" `POST /api/session/:sessionID/workbook/restore` (`restoreWorkbook`)", session_restore_workbook, session_restore_workbook_call, json, SessionRestoreWorkbookOutput, input: SessionRestoreWorkbookInput);
     endpoint!(" `POST /api/session/:sessionID/revert/stage` (`revert.stage`)", session_revert_stage, session_revert_stage_call, data, SessionRevertStageOutput, input: SessionRevertStageInput);
     endpoint!(" `DELETE /api/session/:sessionID/revert` (`revert.clear`)", session_revert_clear, session_revert_clear_call, empty, (), input: SessionRevertClearInput);
     endpoint!(" `POST /api/session/:sessionID/revert/commit` (`revert.commit`)", session_revert_commit, session_revert_commit_call, empty, (), input: SessionRevertCommitInput);
@@ -70,6 +69,7 @@ impl Client {
     endpoint!(" `POST /api/experimental/session/import` (`import`)", experimental_session_import, experimental_session_import_call, data, ExperimentalSessionImportOutput, input: ExperimentalSessionImportInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
+    endpoint!(" `POST /api/experimental/session/:sessionID/workbook/restore` (`restoreWorkbook`)", experimental_session_restore_workbook, experimental_session_restore_workbook_call, json, ExperimentalSessionRestoreWorkbookOutput, input: ExperimentalSessionRestoreWorkbookInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/wait` (`wait`)", experimental_session_wait, experimental_session_wait_call, empty, (), input: ExperimentalSessionWaitInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)", experimental_session_context_usage, experimental_session_context_usage_call, data, ExperimentalSessionContextUsageOutput, input: ExperimentalSessionContextUsageInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/context/raw` (`contextRaw`)", experimental_session_context_raw, experimental_session_context_raw_call, data, ExperimentalSessionContextRawOutput, input: ExperimentalSessionContextRawInput);

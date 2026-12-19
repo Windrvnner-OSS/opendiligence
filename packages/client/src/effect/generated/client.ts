@@ -53,8 +53,6 @@ import type {
   SessionShellOutput,
   SessionCompactInput,
   SessionCompactOutput,
-  SessionRestoreWorkbookInput,
-  SessionRestoreWorkbookOutput,
   SessionRevertStageInput,
   SessionRevertStageOutput,
   SessionRevertClearInput,
@@ -101,6 +99,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionRestoreWorkbookInput,
+  ExperimentalSessionRestoreWorkbookOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionContextUsageInput,
@@ -692,14 +692,6 @@ const EndpointSessionCompact = (raw: RawClient["server.session"]) => (input: Ses
     ),
   )
 
-const EndpointSessionRestoreWorkbook = (raw: RawClient["server.session"]) => (input: SessionRestoreWorkbookInput) =>
-  preserveEffect<SessionRestoreWorkbookOutput>()(
-    raw["session.restoreWorkbook"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { saveID: input["saveID"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
 const EndpointSessionRevertStage = (raw: RawClient["server.session"]) => (input: SessionRevertStageInput) =>
   preserveEffect<SessionRevertStageOutput>()(
     raw["session.revert.stage"]({
@@ -868,7 +860,6 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   synthetic: EndpointSessionSynthetic(raw),
   shell: EndpointSessionShell(raw),
   compact: EndpointSessionCompact(raw),
-  restoreWorkbook: EndpointSessionRestoreWorkbook(raw),
   revert: {
     stage: EndpointSessionRevertStage(raw),
     clear: EndpointSessionRevertClear(raw),
@@ -940,6 +931,15 @@ const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (
       payload: { id: input["id"], resume: input["resume"] },
     }).pipe(Effect.mapError(mapClientError)),
   )
+
+const EndpointExperimentalSessionRestoreWorkbook =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionRestoreWorkbookInput) =>
+    preserveEffect<ExperimentalSessionRestoreWorkbookOutput>()(
+      raw["session.restoreWorkbook"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { saveID: input["saveID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
 
 const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (input: ExperimentalSessionWaitInput) =>
   preserveEffect<ExperimentalSessionWaitOutput>()(
@@ -1031,6 +1031,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
+  restoreWorkbook: EndpointExperimentalSessionRestoreWorkbook(raw),
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),

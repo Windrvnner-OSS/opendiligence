@@ -27,9 +27,10 @@ it.live("workbook restore accepts only an opaque save ID and refuses unavailable
     const { data } = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.toEncoded(Session.Info) }))(
       yield* Effect.promise(() => created.json()),
     )
-    const restore = `/api/session/${data.id}/workbook/restore`
+    const restore = `/api/experimental/session/${data.id}/workbook/restore`
     expect((yield* request(restore, "POST", { saveID: "Working.xlsx" })).status).toBe(400)
     const saveID = crypto.randomUUID()
+    expect((yield* request(`/api/session/${data.id}/workbook/restore`, "POST", { saveID })).status).toBe(404)
     const refused = yield* request(restore, "POST", { saveID })
     expect(refused.status).toBe(200)
     expect(yield* Effect.promise(() => refused.json())).toEqual({ status: "unavailable" })

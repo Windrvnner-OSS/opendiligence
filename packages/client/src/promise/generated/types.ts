@@ -4265,10 +4265,6 @@ export type SessionCompactInput = {
 
 export type SessionCompactOutput = { data: SessionInboxCompaction }["data"]
 
-export type SessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
-
-export type SessionRestoreWorkbookOutput = { status: "restored" | "changed" | "locked" | "stale" | "unavailable" }
-
 export type SessionRevertStageInput = {
   readonly sessionID: string
   readonly messageID: string
@@ -4677,6 +4673,12 @@ export type ExperimentalSessionSkillInput = {
 }
 
 export type ExperimentalSessionSkillOutput = void
+
+export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
+
+export type ExperimentalSessionRestoreWorkbookOutput = {
+  status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+}
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 

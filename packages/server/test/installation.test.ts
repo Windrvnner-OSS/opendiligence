@@ -18,7 +18,7 @@ const setup = [
 ]
 const locked = [
   "GET experimental/project/project_1/workbook/sheets",
-  "POST session/ses_1/workbook/restore",
+  "POST experimental/session/ses_1/workbook/restore",
   "GET project",
   "POST project",
   "PATCH project/project_1",
@@ -72,9 +72,10 @@ const locked = [
 const denied = [
   "POST experimental/project/project_1/workbook/sheets",
   "GET experimental/project/project_1/workbook/sheets/other",
-  "GET session/ses_1/workbook/restore",
-  "POST session/ses_1/workbook",
-  "POST session/ses_1/workbook/restore/other",
+  "POST session/ses_1/workbook/restore",
+  "GET experimental/session/ses_1/workbook/restore",
+  "POST experimental/session/ses_1/workbook",
+  "POST experimental/session/ses_1/workbook/restore/other",
   "GET session/ses_1/revert/stage",
   "POST session/ses_1/revert",
   "DELETE session/ses_1/revert/commit",

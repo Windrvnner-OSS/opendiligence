@@ -47,8 +47,6 @@ import type {
   SessionShellOutput,
   SessionCompactInput,
   SessionCompactOutput,
-  SessionRestoreWorkbookInput,
-  SessionRestoreWorkbookOutput,
   SessionRevertStageInput,
   SessionRevertStageOutput,
   SessionRevertClearInput,
@@ -95,6 +93,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionRestoreWorkbookInput,
+  ExperimentalSessionRestoreWorkbookOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionContextUsageInput,
@@ -919,18 +919,6 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
-      restoreWorkbook: (input: SessionRestoreWorkbookInput, requestOptions?: RequestOptions) =>
-        request<SessionRestoreWorkbookOutput>(
-          {
-            method: "POST",
-            path: `/api/session/${encodeURIComponent(input.sessionID)}/workbook/restore`,
-            body: { saveID: input["saveID"] },
-            successStatus: 200,
-            declaredStatuses: [400, 401, 404],
-            empty: false,
-          },
-          requestOptions,
-        ),
       revert: {
         stage: (input: SessionRevertStageInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: SessionRevertStageOutput }>(
@@ -1212,6 +1200,18 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401, 404, 409, 502],
               empty: true,
+            },
+            requestOptions,
+          ),
+        restoreWorkbook: (input: ExperimentalSessionRestoreWorkbookInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionRestoreWorkbookOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/workbook/restore`,
+              body: { saveID: input["saveID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),

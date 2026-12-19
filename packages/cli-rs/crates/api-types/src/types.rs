@@ -1141,28 +1141,6 @@ pub struct SessionInboxCompaction {
 /// Output of `Client::session_compact`.
 pub type SessionCompactOutput = SessionInboxCompaction;
 
-/// Input of `Client::session_restore_workbook`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct SessionRestoreWorkbookInput {
-    pub session_id: SessionID,
-    pub save_id: String,
-}
-
-literal_enum! {
-SessionRestoreWorkbookOutputStatus {
-    Restored => "restored",
-    Changed => "changed",
-    Locked => "locked",
-    Stale => "stale",
-    Unavailable => "unavailable",
-}
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionRestoreWorkbookOutput {
-    pub status: SessionRestoreWorkbookOutputStatus,
-}
-
 /// Input of `Client::session_revert_stage`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionRevertStageInput {
@@ -3150,6 +3128,28 @@ pub struct ExperimentalSessionSkillInput {
     pub session_id: SessionID,
     pub id: SkillID,
     pub resume: Option<bool>,
+}
+
+/// Input of `Client::experimental_session_restore_workbook`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionRestoreWorkbookInput {
+    pub session_id: SessionID,
+    pub save_id: String,
+}
+
+literal_enum! {
+ExperimentalSessionRestoreWorkbookOutputStatus {
+    Restored => "restored",
+    Changed => "changed",
+    Locked => "locked",
+    Stale => "stale",
+    Unavailable => "unavailable",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalSessionRestoreWorkbookOutput {
+    pub status: ExperimentalSessionRestoreWorkbookOutputStatus,
 }
 
 /// Input of `Client::experimental_session_wait`.

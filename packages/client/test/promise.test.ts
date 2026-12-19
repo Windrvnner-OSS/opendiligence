@@ -58,6 +58,7 @@ test("exposes every standard HTTP API group", () => {
     "voice",
     "integration",
     "mcp",
+    "project",
     "file",
     "skill",
     "persistentPty",
@@ -85,6 +86,7 @@ test("exposes every standard HTTP API group", () => {
     "import",
     "export",
     "skill",
+    "restoreWorkbook",
     "wait",
     "contextUsage",
     "contextRaw",
@@ -95,6 +97,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])
   expect(Object.keys(client.experimental.mcp)).toEqual(["add", "remove", "connect", "disconnect", "app", "client"])
+  expect(Object.keys(client.experimental.project)).toEqual(["workbookSheets"])
   expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
@@ -1114,6 +1117,7 @@ test("session methods use the public HTTP contract", async () => {
         })
       if (url.includes("/synthetic")) return Response.json(syntheticAdmission)
       if (url.endsWith("/compact")) return Response.json(compactionAdmission)
+      if (url.endsWith("/workbook/restore")) return Response.json({ status: "restored" })
       if (url.includes("/context")) return Response.json({ data: [] })
       if (url.includes("/message/")) return Response.json({ data: modelSwitchedMessage })
       if (url.endsWith("/api/session/active")) return Response.json({ data: { ses_test: { type: "running" } } })
@@ -1146,6 +1150,8 @@ test("session methods use the public HTTP contract", async () => {
     resume: false,
   })
   await client.session.compact({ sessionID: "ses_test" })
+  const saveID = crypto.randomUUID()
+  const restored = await client.experimental.session.restoreWorkbook({ sessionID: "ses_test", saveID })
   await client.experimental.session.wait({ sessionID: "ses_test" })
   const context = await client.session.context({ sessionID: "ses_test" })
   const log = []
@@ -1160,6 +1166,7 @@ test("session methods use the public HTTP contract", async () => {
   expect(admitted.id).toBe("msg_test")
   expect(generated.text).toBe("A transient answer")
   expect(generated.tokens.cache.read).toBe(40)
+  expect(restored).toEqual({ status: "restored" })
   expect(interrupted).toEqual({ interrupted: true })
   expect(synthetic).toMatchObject({ type: "synthetic", data: { text: "Completed" }, delivery: "queue" })
   expect(context).toEqual([])
@@ -1176,6 +1183,7 @@ test("session methods use the public HTTP contract", async () => {
     ["POST", "http://localhost:3000/api/session/ses_test/generate"],
     ["POST", "http://localhost:3000/api/session/ses_test/synthetic"],
     ["POST", "http://localhost:3000/api/session/ses_test/compact"],
+    ["POST", "http://localhost:3000/api/experimental/session/ses_test/workbook/restore"],
     ["POST", "http://localhost:3000/api/experimental/session/ses_test/wait"],
     ["GET", "http://localhost:3000/api/session/ses_test/context"],
     ["GET", "http://localhost:3000/api/experimental/session/ses_test/log?after=0"],
@@ -1185,6 +1193,9 @@ test("session methods use the public HTTP contract", async () => {
   const viewBody = requests.find((request) => request.url.endsWith("/api/session/ses_test/view"))?.init?.body
   if (typeof viewBody !== "string") throw new Error("Expected JSON view request body")
   expect(JSON.parse(viewBody)).toEqual({ idle: session.data.time.idle })
+  const restoreBody = requests.find((request) => request.url.endsWith("/workbook/restore"))?.init?.body
+  if (typeof restoreBody !== "string") throw new Error("Expected JSON restore request body")
+  expect(JSON.parse(restoreBody)).toEqual({ saveID })
   const body = requests.find((request) => request.url.endsWith("/api/session/ses_test/prompt"))?.init?.body
   if (typeof body !== "string") throw new Error("Expected JSON request body")
   expect(JSON.parse(body)).toEqual({

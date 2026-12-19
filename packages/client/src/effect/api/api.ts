@@ -269,14 +269,6 @@ export type SessionCompactInput = {
 export type SessionCompactOutput = SessionInbox.Compaction
 export type SessionCompactOperation<E = never> = (input: SessionCompactInput) => Effect.Effect<SessionCompactOutput, E>
 
-export type SessionRestoreWorkbookInput = { readonly sessionID: Session.ID; readonly saveID: string }
-export type SessionRestoreWorkbookOutput = {
-  readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable"
-}
-export type SessionRestoreWorkbookOperation<E = never> = (
-  input: SessionRestoreWorkbookInput,
-) => Effect.Effect<SessionRestoreWorkbookOutput, E>
-
 export type SessionRevertStageInput = {
   readonly sessionID: Session.ID
   readonly messageID: SessionMessage.ID
@@ -443,7 +435,6 @@ export interface SessionApi<E = never> {
   readonly synthetic: SessionSyntheticOperation<E>
   readonly shell: SessionShellOperation<E>
   readonly compact: SessionCompactOperation<E>
-  readonly restoreWorkbook: SessionRestoreWorkbookOperation<E>
   readonly revert: {
     readonly stage: SessionRevertStageOperation<E>
     readonly clear: SessionRevertClearOperation<E>
@@ -599,6 +590,14 @@ export type ExperimentalSessionSkillOutput = void
 export type ExperimentalSessionSkillOperation<E = never> = (
   input: ExperimentalSessionSkillInput,
 ) => Effect.Effect<ExperimentalSessionSkillOutput, E>
+
+export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: Session.ID; readonly saveID: string }
+export type ExperimentalSessionRestoreWorkbookOutput = {
+  readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+}
+export type ExperimentalSessionRestoreWorkbookOperation<E = never> = (
+  input: ExperimentalSessionRestoreWorkbookInput,
+) => Effect.Effect<ExperimentalSessionRestoreWorkbookOutput, E>
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionWaitOutput = void
@@ -1521,6 +1520,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
+  readonly restoreWorkbook: ExperimentalSessionRestoreWorkbookOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>

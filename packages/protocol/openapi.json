@@ -2842,10 +2842,10 @@
         }
       }
     },
-    "/api/session/{sessionID}/workbook/restore": {
+    "/api/experimental/session/{sessionID}/workbook/restore": {
       "post": {
         "tags": ["session"],
-        "operationId": "session.restoreWorkbook",
+        "operationId": "experimental.session.restoreWorkbook",
         "parameters": [
           {
             "name": "sessionID",
@@ -2914,6 +2914,7 @@
             }
           }
         },
+        "description": "Experimental: may change without compatibility guarantees.",
         "summary": "Restore the preceding version of an unchanged Q&A workbook",
         "requestBody": {
           "content": {

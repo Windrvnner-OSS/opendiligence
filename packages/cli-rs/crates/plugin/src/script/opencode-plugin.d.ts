@@ -5534,6 +5534,12 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        restoreWorkbook: (input: {
+          sessionID: string
+          saveID: string
+        }) => Promise<{
+          status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+        }>
         skill: (input: {
           sessionID: string
           id: SkillID
@@ -6103,12 +6109,6 @@ declare module "opencode:plugin" {
       remove: (input: {
         sessionID: string
       }) => Promise<void>
-      restoreWorkbook: (input: {
-        sessionID: string
-        saveID: string
-      }) => Promise<{
-        status: "restored" | "changed" | "locked" | "stale" | "unavailable"
-      }>
       revert: {
         clear: (input: {
           sessionID: string
