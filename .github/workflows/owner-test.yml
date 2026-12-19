@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [owner-test-f, owner-test-x]
+    branches: [owner-test-f, owner-test-x, excel-review]
     paths:
       - packages/**
       - script/owner-test/**
@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  OD_CANDIDATE: ${{ github.ref_name == 'owner-test-x' && 'X' || 'F' }}
+  OD_CANDIDATE: ${{ (github.ref_name == 'owner-test-x' || github.ref_name == 'excel-review') && 'X' || 'F' }}
   CARGO_INCREMENTAL: '0'
 
 jobs:

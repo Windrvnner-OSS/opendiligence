@@ -4,6 +4,7 @@ import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from
 import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
+import { isDeepStrictEqual } from "node:util"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
@@ -18,6 +19,9 @@ import { Hash } from "@opencode/util/hash"
 import { sameDirectory } from "@opencode/util/path"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
+import { WorkbookEngine } from "./diligence/qa/engine.js"
+import { Workbook } from "./diligence/qa/log.js"
+import { WorkbookFiles } from "./diligence/qa/files.js"
 import { FlagResolve } from "./flag/resolve.js"
 import { Diligence } from "./diligence/scope.js"
 import { Installation } from "./diligence/installation.js"
@@ -43,6 +47,47 @@ export type UpdateInput = ProjectSchema.UpdateInput
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Project.NotFoundError", {
   projectID: ID,
 }) {}
+
+export class WorkbookError extends Schema.TaggedError<WorkbookError>()("Project.WorkbookError", {
+  message: Schema.String,
+  unavailable: Schema.optional(Schema.Boolean),
+}) {}
+
+const workbookUnavailable = new WorkbookError({
+  message: WorkbookEngine.unavailableMessage,
+  unavailable: true,
+})
+const selectedWorkbook = (project: Info, file: string, create = false) =>
+  Effect.tryPromise({
+    try: async () => {
+      if (!project.selection) throw new Error()
+      const scope = { ...project.selection, root: project.canonical, projectId: project.id }
+      const absolute = path.resolve(scope.root, file)
+      await Diligence.resolveRead(scope, create ? path.dirname(absolute) : absolute, create ? undefined : "file")
+      return WorkbookFiles.read(scope, file, create)
+    },
+    catch: () =>
+      new WorkbookError({
+        message: create
+          ? "Choose a new XLSX filename inside a selected folder."
+          : "Choose a local XLSX workbook in the current file selection.",
+      }),
+  })
+
+const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface, bytes: Buffer) {
+  const output = yield* WorkbookEngine.run(proc, bytes).pipe(
+    Effect.mapError((error) =>
+      error.message === WorkbookEngine.unavailableMessage
+        ? workbookUnavailable
+        : new WorkbookError({ message: error.message }),
+    ),
+  )
+  return yield* Effect.try({
+    try: () => WorkbookEngine.sheets(output).map((sheet) => ({ name: sheet.name, eligible: Workbook.eligible(sheet) })),
+    catch: () =>
+      new WorkbookError({ message: "Could not inspect workbook sheets. Confirm the selected file opens in Excel." }),
+  })
+})
 
 export interface Resolved {
   readonly previous?: ID
@@ -111,7 +156,11 @@ export interface UpdateOptions {
 
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
-  readonly update: (input: UpdateInput, options?: UpdateOptions) => Effect.Effect<Info, NotFoundError>
+  readonly workbookSheets: (
+    projectID: ID,
+    file: string,
+  ) => Effect.Effect<{ sheets: { name: string; eligible: boolean }[] }, NotFoundError | WorkbookError>
+  readonly update: (input: UpdateInput, options?: UpdateOptions) => Effect.Effect<Info, NotFoundError | WorkbookError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -295,6 +344,23 @@ const layer = Layer.effect(
       return yield* Diligence.selections(kv, rows.map(fromRow))
     })
 
+    const workbookSheets = Effect.fn("Project.workbookSheets")(function* (projectID: ID, file: string) {
+      if (!WorkbookEngine.enabled || !Diligence.desktop || Installation.active()?.state !== "locked")
+        return yield* workbookUnavailable
+      const project = (yield* list()).find((project) => project.id === projectID)
+      if (!project) return yield* new NotFoundError({ projectID })
+      const entry = yield* selectedWorkbook(project, file)
+      const sheets = yield* workbookCatalog(proc, entry.bytes)
+      if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
+      const refreshed = (yield* list()).find((project) => project.id === projectID)
+      if (!refreshed || refreshed.canonical !== project.canonical)
+        return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
+      const current = yield* selectedWorkbook(refreshed, file)
+      if (!isDeepStrictEqual(current.pin, entry.pin))
+        return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
+      return { sheets }
+    })
+
     const update = Effect.fn("Project.update")(function* (input: UpdateInput, options?: UpdateOptions) {
       // A banker choosing another root opens that project, without moving the old sessions or selection.
       if (Diligence.desktop && input.canonical) {
@@ -305,34 +371,78 @@ const layer = Layer.effect(
           return opened
         }
       }
-      const row = yield* db
-        .update(ProjectTable)
-        .set({
-          worktree: Diligence.desktop ? undefined : input.canonical,
-          name: input.name === undefined ? undefined : input.name || null,
-          icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
-          icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
-          commands:
-            input.commands?.start === undefined
-              ? undefined
-              : input.commands.start
-                ? { start: input.commands.start }
-                : null,
-          time_updated: Date.now(),
-        })
-        .where(and(visibleProject(), eq(ProjectTable.id, input.projectID)))
-        .returning()
-        .get()
-        .pipe(Effect.orDie)
-      if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
       const liveAccessExpansion =
         options?.liveAccessExpansion ??
         (!Diligence.desktop ||
           FlagResolve.resolve({ entries: [], channel: "release", overrides: yield* FlagResolve.Overrides })
             .live_access_expansion.enabled)
-      const selection = Diligence.update(kv, fromRow(row), input.selection, liveAccessExpansion)
-      const project = yield* input.selection ? db.transaction(() => selection).pipe(Effect.orDie) : selection
+      const qa = input.selection?.qa
+      const validateBinding = Effect.gen(function* () {
+        if (!Diligence.desktop || !qa) return
+        const project = (yield* list()).find((project) => project.id === input.projectID)
+        if (!project) return yield* new NotFoundError({ projectID: input.projectID })
+        const old = project.selection?.qa
+        if (old && old.file === qa.file && old.sheet === qa.sheet && old.create === qa.create)
+          return { project, existing: old.revision } as const
+        if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
+        if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
+        const entry = yield* selectedWorkbook(project, qa.file, qa.create)
+        if (!qa.create) {
+          const sheets = yield* workbookCatalog(proc, entry.bytes)
+          if (!sheets.some((sheet) => sheet.name === qa.sheet && sheet.eligible))
+            return yield* new WorkbookError({ message: "Choose a visible, editable Q&A sheet from the workbook." })
+        }
+        return { project, pin: entry.pin } as const
+      })
+      const checked = yield* validateBinding
+      const persist = Effect.gen(function* () {
+        if (checked) {
+          const saved = (yield* list()).find((project) => project.id === input.projectID)
+          if (!saved || saved.canonical !== checked.project.canonical)
+            return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
+          if ("existing" in checked) {
+            if (checked.existing !== saved.selection?.qa?.revision)
+              return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
+          } else {
+            if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
+            const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create)
+            const proposed = yield* selectedWorkbook(
+              { ...saved, selection: { ...input.selection!, revision: "", qa: undefined } },
+              checked.pin.file,
+              checked.pin.create,
+            )
+            if (!isDeepStrictEqual(current.pin, checked.pin) || !isDeepStrictEqual(proposed.pin, checked.pin))
+              return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
+          }
+        }
+        const row = yield* db
+          .update(ProjectTable)
+          .set({
+            worktree: Diligence.desktop ? undefined : input.canonical,
+            name: input.name === undefined ? undefined : input.name || null,
+            icon_url_override: input.icon?.override === undefined ? undefined : input.icon.override || null,
+            icon_color: input.icon?.color === undefined ? undefined : input.icon.color || null,
+            commands:
+              input.commands?.start === undefined
+                ? undefined
+                : input.commands.start
+                  ? { start: input.commands.start }
+                  : null,
+            time_updated: Date.now(),
+          })
+          .where(and(visibleProject(), eq(ProjectTable.id, input.projectID)))
+          .returning()
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return yield* new NotFoundError({ projectID: input.projectID })
+        // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
+        return yield* Diligence.update(kv, fromRow(row), input.selection, liveAccessExpansion)
+      })
+      const { project, previous } = yield* input.selection
+        ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
+        : persist
+      if (previous !== undefined && !WorkbookFiles.discard(global.data, previous))
+        yield* Effect.logWarning("Could not discard revoked workbook backup")
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })
@@ -585,7 +695,7 @@ const layer = Layer.effect(
       )
     })
 
-    return Service.of({ list, update, activate, resolve, sweep })
+    return Service.of({ list, workbookSheets, update, activate, resolve, sweep })
   }),
 )
 

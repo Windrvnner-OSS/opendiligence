@@ -546,7 +546,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         (expanded, copied, working, line_hold, diagram_open),
         (media_id, media_content, at_end, due),
         (stopped, stop_pending, start_label, live, executing, waiting, awaited, pending_stamp),
-        (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
+        (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver, super::workbook::version(s, shown)),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
     )
         .hash(&mut h);
@@ -637,11 +637,22 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         let from = (pos.is_some() && t.messages.len() >= e.msg_len)
             .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
         if from == 0 {
+            e.last_save = None;
             e.media_flags = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
         } else if e.extras_gen != extras_gen && e.media_flags & MEDIA_FILES == 0 {
             for m in &t.messages[..from] {
                 if let Message::User { id, .. } = m && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; break; }
             }
+        }
+        // A rewind can remove a save from the changed suffix. Recover the
+        // previous button only when its cached position could have moved.
+        if e.last_save.is_some_and(|(mi, _)| mi >= from) {
+            e.last_save = t.messages[..from].iter().enumerate().rev().find_map(|(mi, m)| {
+                let Message::Assistant(step) = m else { return None };
+                step.parts.iter().rposition(|part| matches!(part, Part::Tool(tool)
+                    if tool.name == "qa_write" && tool.status == opencode_kit::model::ToolStatus::Completed))
+                    .map(|pi| (mi, pi))
+            });
         }
         let prev_shells = (e.follow_shells.len(), e.follow_overflow);
         let last_mi = t.messages.len().checked_sub(1);
@@ -672,7 +683,12 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                                 }
                                 if is_last && pi == settled_prefix && text.as_live_str().is_none() { settled_prefix += 1; }
                             }
-                            Part::Tool(tool) => { scan_tool_part(tool, e); }
+                            Part::Tool(tool) => {
+                                scan_tool_part(tool, e);
+                                if tool.name == "qa_write" && tool.status == opencode_kit::model::ToolStatus::Completed {
+                                    e.last_save = Some((from + off, pi));
+                                }
+                            }
                             Part::Reasoning { .. } => {}
                         }
                     }
@@ -688,6 +704,10 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         e.own_ver = own_ver; e.msg_len = t.messages.len(); e.extras_gen = extras_gen;
         f(e)
     })
+}
+
+pub(super) fn last_save(s: &App, shown: &str) -> Option<(usize, usize)> {
+    with_session_scan(s, shown, |e| e.last_save)
 }
 
 /// Per-session `MediaStore` content stamp covering attachments, Markdown images/links/sources,

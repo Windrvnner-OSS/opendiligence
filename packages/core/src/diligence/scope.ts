@@ -1,5 +1,6 @@
 export * as Diligence from "./scope.js"
 
+import { WorkbookFiles } from "./qa/files.js"
 import { Installation } from "./installation.js"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -50,22 +51,51 @@ export const update = Effect.fn("Scope.update")(function* (
 ) {
   const key = selectionKey(project.id, project.canonical)
   const saved = selected(project, yield* kv.get(key))
-  if (
-    !input ||
-    (isDeepStrictEqual(input.folders.toSorted(), saved.selection?.folders.toSorted() ?? []) &&
-      isDeepStrictEqual(input.files.toSorted(), saved.selection?.files.toSorted() ?? []))
-  )
-    return saved
-  // Live expansion lets existing readers resolve added grants. Removing any grant
-  // always retires the binding, including an edit that also adds other grants.
+  if (!input) return { project: saved }
+  const old = saved.selection
+  const same =
+    isDeepStrictEqual(input.folders.toSorted(), old?.folders.toSorted() ?? []) &&
+    isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
+  const log = input.qa === undefined ? old?.qa : input.qa
+  const qa =
+    log && authorizedLog(input, log)
+      ? old?.qa && old.qa.file === log.file && old.qa.sheet === log.sheet && old.qa.create === log.create
+        ? old.qa
+        : { ...log, revision: crypto.randomUUID() }
+      : undefined
+  if (same && qa === old?.qa) return { project: saved }
+  // A log-only change retires its recovery record but does not change read access.
   const removed =
-    saved.selection?.folders.some((name) => !input.folders.includes(name)) ||
-    saved.selection?.files.some((name) => !input.files.includes(name))
-  const revision = removed || !liveAccessExpansion ? crypto.randomUUID() : (saved.selection?.revision ?? key)
-  const value = { folders: [...input.folders], files: [...input.files], revision }
+    old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
+  const retire = removed || (!same && !liveAccessExpansion)
+  const revision = retire ? crypto.randomUUID() : (old?.revision ?? key)
+  const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
-  return { ...project, selection: value }
+  const next = { ...project, selection: value }
+  // Revocation or rebinding invalidates Restore immediately. The caller
+  // removes the retired private copy only after the transaction commits.
+  if (retire || old?.qa?.revision !== qa?.revision) {
+    const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
+    const previous = yield* kv.get(backupKey)
+    if (previous !== undefined) yield* kv.remove(backupKey)
+    return { project: next, previous }
+  }
+  return { project: next }
 })
+
+type Selection = NonNullable<Project.UpdateInput["selection"]>
+
+// A selected root file grants no rights to create a sibling, even with the same extension.
+function authorizedLog(selection: Selection, log: NonNullable<Selection["qa"]>) {
+  const parts = log.file.split("/")
+  if (
+    !/\.xlsx$/i.test(log.file) ||
+    parts.some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
+  )
+    return false
+  if (log.sheet.length > 31 || /[\\/?*:\[\]\x00-\x1f]/.test(log.sheet)) return false
+  return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
+}
 
 const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
@@ -171,14 +201,37 @@ export async function searchTargets(scope: Scope, input: string, pattern?: strin
   })
 }
 
-export const toolNames = ["read", "glob", "grep", "question", "subagent"] as const
+export const created = Effect.fn("Scope.created")(function* (kv: KV.Interface, scope: Scope) {
+  const key = selectionKey(scope.projectId, scope.root)
+  const value = Schema.decodeUnknownSync(Project.SavedSelection)(yield* kv.get(key))
+  if (!value.qa || value.qa.revision !== scope.qa?.revision) return yield* Effect.interrupt
+  yield* kv.set(key, {
+    folders: [...value.folders],
+    files: [...value.files],
+    revision: value.revision,
+    qa: { ...value.qa, create: false, revision: crypto.randomUUID() },
+  })
+})
 
-export function tools(scope: Scope, reviewer: boolean) {
+export const toolNames = [
+  "read",
+  "glob",
+  "grep",
+  "question",
+  "subagent",
+  "qa_inspect",
+  "qa_propose",
+  "qa_write",
+] as const
+
+export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
       if (name === "subagent") return selected && !reviewer
+      if (name === "qa_inspect") return selected && !reviewer && workbook
+      if (name === "qa_propose" || name === "qa_write") return selected && !reviewer && workbook && !!scope.qa
       return selected
     }),
   )

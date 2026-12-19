@@ -53,6 +53,8 @@ import type {
   SessionShellOutput,
   SessionCompactInput,
   SessionCompactOutput,
+  SessionRestoreWorkbookInput,
+  SessionRestoreWorkbookOutput,
   SessionRevertStageInput,
   SessionRevertStageOutput,
   SessionRevertClearInput,
@@ -201,6 +203,8 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  ExperimentalProjectWorkbookSheetsInput,
+  ExperimentalProjectWorkbookSheetsOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -688,6 +692,14 @@ const EndpointSessionCompact = (raw: RawClient["server.session"]) => (input: Ses
     ),
   )
 
+const EndpointSessionRestoreWorkbook = (raw: RawClient["server.session"]) => (input: SessionRestoreWorkbookInput) =>
+  preserveEffect<SessionRestoreWorkbookOutput>()(
+    raw["session.restoreWorkbook"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { saveID: input["saveID"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointSessionRevertStage = (raw: RawClient["server.session"]) => (input: SessionRevertStageInput) =>
   preserveEffect<SessionRevertStageOutput>()(
     raw["session.revert.stage"]({
@@ -856,6 +868,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   synthetic: EndpointSessionSynthetic(raw),
   shell: EndpointSessionShell(raw),
   compact: EndpointSessionCompact(raw),
+  restoreWorkbook: EndpointSessionRestoreWorkbook(raw),
   revert: {
     stage: EndpointSessionRevertStage(raw),
     clear: EndpointSessionRevertClear(raw),
@@ -1513,6 +1526,18 @@ const EndpointProjectUpdate = (raw: RawClient["server.project"]) => (input: Proj
 const adaptGroupProject = (raw: RawClient["server.project"]) => ({
   list: EndpointProjectList(raw),
   update: EndpointProjectUpdate(raw),
+})
+
+const EndpointExperimentalProjectWorkbookSheets =
+  (raw: RawClient["server.project"]) => (input: ExperimentalProjectWorkbookSheetsInput) =>
+    preserveEffect<ExperimentalProjectWorkbookSheetsOutput>()(
+      raw["project.workbookSheets"]({ params: { projectID: input["projectID"] }, query: { file: input["file"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const adaptGroupExperimentalProject = (raw: RawClient["server.project"]) => ({
+  workbookSheets: EndpointExperimentalProjectWorkbookSheets(raw),
 })
 
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
@@ -2597,6 +2622,7 @@ const adaptClient = (raw: RawClient) => {
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
+      project: adaptGroupExperimentalProject(raw["server.project"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),

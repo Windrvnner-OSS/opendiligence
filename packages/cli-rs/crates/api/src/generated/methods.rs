@@ -46,6 +46,7 @@ impl Client {
     endpoint!(" `POST /api/session/:sessionID/synthetic` (`synthetic`)", session_synthetic, session_synthetic_call, data, SessionSyntheticOutput, input: SessionSyntheticInput);
     endpoint!(" `POST /api/session/:sessionID/shell` (`shell`)", session_shell, session_shell_call, empty, (), input: SessionShellInput);
     endpoint!(" `POST /api/session/:sessionID/compact` (`compact`)", session_compact, session_compact_call, data, SessionCompactOutput, input: SessionCompactInput);
+    endpoint!(" `POST /api/session/:sessionID/workbook/restore` (`restoreWorkbook`)", session_restore_workbook, session_restore_workbook_call, json, SessionRestoreWorkbookOutput, input: SessionRestoreWorkbookInput);
     endpoint!(" `POST /api/session/:sessionID/revert/stage` (`revert.stage`)", session_revert_stage, session_revert_stage_call, data, SessionRevertStageOutput, input: SessionRevertStageInput);
     endpoint!(" `DELETE /api/session/:sessionID/revert` (`revert.clear`)", session_revert_clear, session_revert_clear_call, empty, (), input: SessionRevertClearInput);
     endpoint!(" `POST /api/session/:sessionID/revert/commit` (`revert.commit`)", session_revert_commit, session_revert_commit_call, empty, (), input: SessionRevertCommitInput);
@@ -127,6 +128,7 @@ impl Client {
     endpoint!(" `DELETE /api/credential/:credentialID` (`remove`)", credential_remove, credential_remove_call, empty, (), input: CredentialRemoveInput);
     endpoint!(" `GET /api/project` (`list`)", project_list, project_list_call, json, ProjectListOutput, input: ProjectListInput);
     endpoint!(" `PATCH /api/project/:projectID` (`update`)", project_update, project_update_call, json, ProjectUpdateOutput, input: ProjectUpdateInput);
+    endpoint!(" `GET /api/experimental/project/:projectID/workbook/sheets` (`workbookSheets`)", experimental_project_workbook_sheets, experimental_project_workbook_sheets_call, json, ExperimentalProjectWorkbookSheetsOutput, input: ExperimentalProjectWorkbookSheetsInput);
     endpoint!(" `GET /api/form` (`list`)", form_list, form_list_call, json, FormListOutput, input: FormListInput);
     endpoint!(" `GET /api/permission/request` (`request.list`)", permission_request_list, permission_request_list_call, json, PermissionRequestListOutput, input: PermissionRequestListInput);
     endpoint!(" `GET /api/permission/saved` (`saved.list`)", permission_saved_list, permission_saved_list_call, data, PermissionSavedListOutput, input: PermissionSavedListInput);

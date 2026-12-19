@@ -1,4 +1,5 @@
 mod host;
+mod workbook;
 pub(crate) mod pose;
 pub(crate) mod stamps;
 

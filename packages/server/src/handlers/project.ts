@@ -6,7 +6,15 @@ import { Project } from "@opencode/core/project"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
-import { ProjectNotFoundError } from "@opencode/protocol/errors"
+import { InvalidRequestError, ProjectNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+
+function projectError(error: Project.NotFoundError | Project.WorkbookError) {
+  if (error._tag === "Project.NotFoundError")
+    return new ProjectNotFoundError({ projectID: error.projectID, message: `Project not found: ${error.projectID}` })
+  return error.unavailable
+    ? new ServiceUnavailableError({ message: error.message, service: "workbook" })
+    : new InvalidRequestError({ message: error.message, field: "workbook" })
+}
 
 export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handlers) =>
   Effect.gen(function* () {
@@ -28,16 +36,13 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
               )
             }
           }
-          return yield* projects.update(input, { liveAccessExpansion }).pipe(
-            Effect.mapError(
-              (error) =>
-                new ProjectNotFoundError({
-                  projectID: error.projectID,
-                  message: `Project not found: ${error.projectID}`,
-                }),
-            ),
-          )
+          return yield* projects.update(input, { liveAccessExpansion }).pipe(Effect.mapError(projectError))
         }),
+      )
+      .handle("project.workbookSheets", (ctx) =>
+        Project.Service.use((project) =>
+          project.workbookSheets(ctx.params.projectID, ctx.query.file).pipe(Effect.mapError(projectError)),
+        ),
       )
   }),
 )

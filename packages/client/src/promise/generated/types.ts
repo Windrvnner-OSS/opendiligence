@@ -390,7 +390,12 @@ export type ProjectIcon = { url?: string; override?: string; color?: string }
 
 export type ProjectCommands = { start?: string }
 
-export type ProjectSavedSelection = { folders: Array<string>; files: Array<string>; revision: string }
+export type ProjectSavedSelection = {
+  folders: Array<string>
+  files: Array<string>
+  qa?: { file: string; sheet: string; create: boolean; revision: string }
+  revision: string
+}
 
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
 
@@ -4260,6 +4265,10 @@ export type SessionCompactInput = {
 
 export type SessionCompactOutput = { data: SessionInboxCompaction }["data"]
 
+export type SessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
+
+export type SessionRestoreWorkbookOutput = { status: "restored" | "changed" | "locked" | "stale" | "unavailable" }
+
 export type SessionRevertStageInput = {
   readonly sessionID: string
   readonly messageID: string
@@ -5128,7 +5137,13 @@ export type ProjectListOutput = Array<Project>
 
 export type ProjectUpdateInput = {
   readonly projectID: string
-  readonly selection?: { readonly folders: ReadonlyArray<string>; readonly files: ReadonlyArray<string> } | undefined
+  readonly selection?:
+    | {
+        readonly folders: ReadonlyArray<string>
+        readonly files: ReadonlyArray<string>
+        readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null
+      }
+    | undefined
   readonly canonical?: string | undefined
   readonly name?: string | undefined
   readonly icon?: { readonly url?: string; readonly override?: string; readonly color?: string } | undefined
@@ -5136,6 +5151,10 @@ export type ProjectUpdateInput = {
 }
 
 export type ProjectUpdateOutput = Project
+
+export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
+
+export type ExperimentalProjectWorkbookSheetsOutput = { sheets: Array<{ name: string; eligible: boolean }> }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

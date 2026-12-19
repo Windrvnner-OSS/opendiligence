@@ -1141,6 +1141,28 @@ pub struct SessionInboxCompaction {
 /// Output of `Client::session_compact`.
 pub type SessionCompactOutput = SessionInboxCompaction;
 
+/// Input of `Client::session_restore_workbook`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionRestoreWorkbookInput {
+    pub session_id: SessionID,
+    pub save_id: String,
+}
+
+literal_enum! {
+SessionRestoreWorkbookOutputStatus {
+    Restored => "restored",
+    Changed => "changed",
+    Locked => "locked",
+    Stale => "stale",
+    Unavailable => "unavailable",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRestoreWorkbookOutput {
+    pub status: SessionRestoreWorkbookOutputStatus,
+}
+
 /// Input of `Client::session_revert_stage`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionRevertStageInput {
@@ -8332,9 +8354,19 @@ pub struct ProjectCommands {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectSavedSelectionQa {
+    pub file: String,
+    pub sheet: String,
+    pub create: bool,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<ProjectSavedSelectionQa>,
     pub revision: String,
 }
 
@@ -8369,9 +8401,18 @@ pub struct Project {
 pub type ProjectListOutput = Vec<Project>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateInputSelectionQa {
+    pub file: String,
+    pub sheet: String,
+    pub create: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectUpdateInputSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub qa: Option<Option<ProjectUpdateInputSelectionQa>>,
 }
 
 /// Input of `Client::project_update`.
@@ -8387,6 +8428,24 @@ pub struct ProjectUpdateInput {
 
 /// Output of `Client::project_update`.
 pub type ProjectUpdateOutput = Project;
+
+/// Input of `Client::experimental_project_workbook_sheets`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalProjectWorkbookSheetsInput {
+    pub project_id: ProjectID,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItem {
+    pub name: String,
+    pub eligible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutput {
+    pub sheets: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItem>,
+}
 
 /// Input of `Client::form_list`.
 #[derive(Debug, Clone, PartialEq, Default)]

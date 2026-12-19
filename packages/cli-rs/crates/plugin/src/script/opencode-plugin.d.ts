@@ -3041,6 +3041,12 @@ declare module "opencode:plugin" {
   export type ProjectSavedSelection = {
     folders: string[]
     files: string[]
+    qa?: {
+      file: string
+      sheet: string
+      create: boolean
+      revision: string
+    }
     revision: string
   }
 
@@ -5399,6 +5405,17 @@ declare module "opencode:plugin" {
           title?: string | null
         }) => Promise<PersistentPtyInfo>
       }
+      project: {
+        workbookSheets: (input: {
+          projectID: string
+          file: string
+        }) => Promise<{
+          sheets: Array<{
+            name: string
+            eligible: boolean
+          }>
+        }>
+      }
       push: {
         device: {
           register: (input: {
@@ -5845,6 +5862,11 @@ declare module "opencode:plugin" {
         selection?: {
           folders: string[]
           files: string[]
+          qa?: {
+            file: string
+            sheet: string
+            create: boolean
+          } | null
         }
         canonical?: AbsolutePath
         name?: string
@@ -6081,6 +6103,12 @@ declare module "opencode:plugin" {
       remove: (input: {
         sessionID: string
       }) => Promise<void>
+      restoreWorkbook: (input: {
+        sessionID: string
+        saveID: string
+      }) => Promise<{
+        status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+      }>
       revert: {
         clear: (input: {
           sessionID: string

@@ -47,6 +47,9 @@ impl Ask {
 /// Builds an actionable toast [`Ask`] from an already-parsed [`Pending`] request.
 pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
     match pending {
+        // A clipped OS notification cannot show the entire workbook diff.
+        // Open the native decision card without posting cell values or inline approvals.
+        Pending::Permission { id, action, .. } if action == "qa_write" => Ask::Form { request: id.clone() },
         Pending::Permission { id, action, resources, .. } => {
             let what = if resources.is_empty() {
                 action.clone()
