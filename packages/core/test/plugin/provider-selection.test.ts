@@ -102,7 +102,7 @@ test("North continues a chat from OpenCode history across Core process restarts"
   // Two sequential cold Core starts, each running a real session coordinator against the same SQLite file.
 }, 60000)
 
-test("North follows the ordinary restart path after Core exits during delivery", async () => {
+test("North automatically recovers a crashed chat and keeps a stopped chat parked", async () => {
   await using dir = await tmpdir()
   const file = await northProfile(dir.path)
   await launchCore(file, "north-crash")
@@ -116,7 +116,7 @@ test("Replacing a key discards the held reply and completes in the same chat", a
   await launchCore(file, "anthropic-rotation")
 }, 30000)
 
-test("Installed recovery parks a North review after Core exits during delivery", async () => {
+test("North keeps both stopped reviews parked when Core exits during delivery", async () => {
   await using dir = await tmpdir()
   const file = await northProfile(dir.path)
   await launchCore(file, "north-pause-crash", 60000)

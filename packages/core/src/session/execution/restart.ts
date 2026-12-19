@@ -1,6 +1,6 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -33,9 +33,7 @@ import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
-import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
-import { SessionProjector } from "../projector.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionInboxTable, SessionPartTable } from "../sql.js"
@@ -94,8 +92,6 @@ export interface Interface {
    * the resume path leaves the same orphaned claim for the next boot.
    */
   readonly resumeSuspendedSessions: Effect.Effect<void>
-  /** Settle interrupted work without starting a turn or reattaching a job. */
-  readonly pauseInterruptedSessions: Effect.Effect<void>
 }
 
 /**
@@ -1082,57 +1078,6 @@ export const layer = (options?: Options) =>
       }
 
       return Service.of({
-        pauseInterruptedSessions: Effect.gen(function* () {
-          const active = yield* execution.active
-          const allPending = yield* jobs.pendingBackground
-          // A diligence restart may settle old work but never dispatch model calls,
-          // reattach tools, or start a reviewer. Keep the transcript and inbox.
-          const paused = new Set(yield* store.listSuspended())
-          const notices: Notices = {
-            synthetic: (input) => sessions.synthetic({ ...input, resume: false }),
-          }
-          for (const background of allPending) {
-            const recovery = background.recovery
-            const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
-            if (active.has(owner) || (yield* jobs.get(background.id))?.status === "running") continue
-            if (recovery.kind === "subagent") {
-              if (active.has(recovery.childSessionID)) continue
-              if (background.status === "running") paused.add(recovery.childSessionID)
-              yield* deliverSubagentSafe(
-                notices,
-                background.notificationID,
-                recovery,
-                background.status === "running" ? { status: "cancelled" } : background,
-              )
-            } else {
-              yield* recoverToolJob(background, recovery)
-            }
-          }
-          for (const sessionID of paused) {
-            if (active.has(sessionID) || !(yield* store.get(sessionID))) continue
-            yield* cleanupDeadWorker(sessionID)
-            const time = yield* Clock.currentTimeMillis
-            yield* bus.publish(
-              SessionEvent.Execution.Interrupted,
-              { sessionID, reason: "shutdown" },
-              {
-                commit: (seq) =>
-                  SessionProjector.setIdle(db, sessionID, { outcome: "interrupted", time }).pipe(
-                    Effect.andThen(store.release(sessionID, seq)),
-                  ),
-              },
-            )
-          }
-          const marked = yield* db
-            .selectDistinct({ sessionID: SessionInboxTable.session_id })
-            .from(SessionInboxTable)
-            .where(eq(SessionInboxTable.wake_on_restart, true))
-            .all()
-            .pipe(Effect.orDie)
-          for (const { sessionID } of marked) {
-            if (!active.has(sessionID)) yield* SessionInbox.retireWakes(db, sessionID)
-          }
-        }),
         resumeSuspendedSessions: Effect.gen(function* () {
           const active = yield* execution.active
           const allPending = yield* jobs.pendingBackground

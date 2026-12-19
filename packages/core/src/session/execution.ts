@@ -107,10 +107,10 @@ export const layer = Layer.effect(
     // Write-ahead claim: starting records the durable intent that a turn is in flight, in the same
     // transaction as the started event. Terminals release it — except shutdown interruption, which
     // preserves the claim so the next server start resumes the turn. A claim that survives with no
-    // terminal is the signature of a process that died without teardown (crash, SIGKILL, eviction);
-    // recovery is a property of the database, never of a shutdown hook that may not run.
+    // terminal is the signature of a process that died without teardown (crash, SIGKILL, eviction).
+    // An installed Stop can win while the Started publication waits for the database.
     const claimOnCommit = (sessionID: SessionSchema.ID) => ({
-      commit: () => store.claim(sessionID),
+      commit: () => (Installation.desktop && interruption(sessionID) === "user" ? Effect.void : store.claim(sessionID)),
     })
     // The report coordinator is built first so the run coordinator's hooks can use it, while its
     // wake and draining dependencies bind late to the coordinator the hooks belong to.
@@ -171,7 +171,15 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
             yield* SessionInbox.retireWakes(db, sessionID)
-            return yield* coordinator.interrupt(sessionID, reason)
+            const accepted = yield* coordinator.interrupt(sessionID, reason)
+            if (accepted && Installation.desktop && reason === "user") {
+              // Stop acknowledges before the runner finishes cleanup. Persist the interruption
+              // in this transaction so a crash in that window cannot resume the stopped turn.
+              const time = yield* Clock.currentTimeMillis
+              yield* SessionProjector.setIdle(db, sessionID, { outcome: "interrupted", time })
+              yield* store.release(sessionID)
+            }
+            return accepted
           }),
         )
         .pipe(Effect.orDie)

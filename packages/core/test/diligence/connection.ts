@@ -421,14 +421,22 @@ it.live("sidecar connection: " + scenario, () =>
       const legacy = { owner: "legacy", id: "north-legacy-thread", inputs: ["old"], calls: ["old"], pending: [] }
 
       if (crashing) {
-        if (scenario === "north-pause-crash") {
-          const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
-          yield* kv.set("stopped-review", stopped.id)
-          const before = turns.length
-          const blocked = hold("Stop before restart")
-          yield* sessions.prompt({ sessionID: stopped.id, text: "Stop before restart" })
-          yield* blocked.arrived
-          yield* sessions.prompt({ sessionID: stopped.id, text: "Steer before Stop", delivery: "steer", resume: false })
+        const stopped = yield* sessions.create({ location, model, title: "Stopped review" })
+        yield* kv.set("stopped-review", stopped.id)
+        const before = turns.length
+        const blocked = hold("Stop before restart")
+        yield* sessions.prompt({ sessionID: stopped.id, text: "Stop before restart" })
+        yield* blocked.arrived
+        yield* sessions.prompt({
+          sessionID: stopped.id,
+          text: "Steer before Stop",
+          delivery: "steer",
+          resume: scenario === "north-crash",
+        })
+        if (scenario === "north-crash") {
+          // A normal synthetic admission leaves a durable wake while the reply is held.
+          yield* sessions.synthetic({ sessionID: stopped.id, text: "Notice before Stop" })
+        } else {
           expect(yield* sessions.interrupt(stopped.id, { resume: true })).toBeTrue()
           yield* sessions.wait(stopped.id)
           blocked.release()
@@ -436,6 +444,7 @@ it.live("sidecar connection: " + scenario, () =>
           expect(turns).toHaveLength(before + 1)
           expect(yield* sessions.inbox(stopped.id)).toHaveLength(1)
         }
+
         const chat = yield* sessions.create({ location, model, title: "Atlas" })
         yield* kv.set("atlas", chat.id)
         yield* kv.set("north.session." + chat.id, legacy)
@@ -443,19 +452,20 @@ it.live("sidecar connection: " + scenario, () =>
         const read = yield* ask(chat.id, "Read pair")
         expect(read.made).toHaveLength(2)
         expect(reads(chat.id)).toEqual(once)
-        // Exit inside the transport with one more item parked in the native queue.
-        onReply = async () => {
-          await Effect.runPromise(
-            sessions.prompt({ sessionID: chat.id, text: "Queued before exit", delivery: "queue", resume: false }),
-          )
-          process.exit(78)
-        }
-        yield* ask(chat.id, "Unanswered")
+        // Crash with one queued item immediately after Stop acknowledges the other
+        // chat (automatic recovery) or this one (both stopped).
+        const pending = hold("Unanswered")
+        yield* sessions.prompt({ sessionID: chat.id, text: "Unanswered" })
+        yield* pending.arrived
+        yield* sessions.prompt({ sessionID: chat.id, text: "Queued before exit", delivery: "queue", resume: false })
+        const target = scenario === "north-crash" ? stopped.id : chat.id
+        expect(yield* sessions.interrupt(target, { resume: true })).toBeTrue()
+        process.exit(78)
       }
       if (scenario === "north-parked") {
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
-        yield* restart.pauseInterruptedSessions
+        yield* restart.resumeSuspendedSessions
         yield* sessions.wait(id)
         expect(turns).toHaveLength(0)
         const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
@@ -476,9 +486,11 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-recovered") {
         const restart = yield* SessionRestart.Service
         const id = Session.ID.make(String(yield* kv.get("atlas")))
+        const stopped = Session.ID.make(String(yield* kv.get("stopped-review")))
         yield* restart.resumeSuspendedSessions
         yield* requests(2)
         yield* sessions.wait(id)
+        yield* sessions.wait(stopped)
         // Core's ordinary restart path, as with a built-in provider on dev: the unanswered prompt
         // resumes behind the restart notice, then the parked item delivers. Nothing waits for North.
         const resumed = [
@@ -497,6 +509,8 @@ it.live("sidecar connection: " + scenario, () =>
           user("Queued before exit"),
         ])
         expect(turns).toHaveLength(2)
+        expect((yield* sessions.get(stopped))?.outcome).toBe("interrupted")
+        expect(yield* sessions.inbox(stopped)).toHaveLength(2)
         expect(yield* sessions.inbox(id)).toEqual([])
         const next = yield* ask(id, "After crash")
         expect(next.made).toHaveLength(1)
@@ -505,6 +519,11 @@ it.live("sidecar connection: " + scenario, () =>
         expect(next.last.filter((m) => m.role === "tool")).toHaveLength(2)
         expect(reads(id)).toEqual({})
         expect(yield* kv.get("north.session." + id)).toEqual(legacy)
+
+        const continued = (yield* ask(stopped, "Continue explicitly")).made.flatMap(window)
+        expect(continued).toContainEqual(user("Continue explicitly"))
+        expect(continued).toContainEqual(user("Steer before Stop"))
+        expect(yield* sessions.inbox(stopped)).toEqual([])
       }
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })

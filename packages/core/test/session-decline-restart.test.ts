@@ -205,7 +205,7 @@ describe("a declined permission across a restart", () => {
 
 describe("installed review recovery", () => {
   it.live(
-    "parks a suspended review and starts again only on a fresh read-only continuation",
+    "a stopped review stays silent on restart and continues without replaying the tool",
     () =>
       Effect.gen(function* () {
         const { llm, project, server } = yield* world
@@ -245,6 +245,8 @@ describe("installed review recovery", () => {
         yield* tool.pipe(Effect.provide(firstServices), Scope.provide(first))
         yield* sessions.prompt({ sessionID: session.id, text: "Begin the review" })
         yield* Deferred.await(started)
+        expect(yield* sessions.interrupt(session.id)).toBeTrue()
+        yield* sessions.wait(session.id)
         yield* Scope.close(first, Exit.void)
         const before = (yield* llm.requests()).length
 
@@ -255,7 +257,7 @@ describe("installed review recovery", () => {
         const secondServices = Context.get(two, LocationServiceMap.Service).get(session.location)
         yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(secondServices))
         yield* tool.pipe(Effect.provide(secondServices), Scope.provide(second))
-        yield* Context.get(two, SessionRestart.Service).pauseInterruptedSessions
+        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
         yield* resumed.wait(session.id)
 
         expect((yield* resumed.get(session.id))?.outcome).toBe("interrupted")

@@ -218,8 +218,7 @@ pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let has_pills = e.pills().next().is_some();
     let has_newline = e.text.contains('\n');
     let mut h = DefaultHasher::new();
-    let can_resume = s.active_session_id().is_some_and(|sid| s.can_resume_review(sid));
-    (id, empty, blank, composing, focused, has_pills, has_newline, can_resume).hash(&mut h);
+    (id, empty, blank, composing, focused, has_pills, has_newline).hash(&mut h);
     h.finish()
 }
 
