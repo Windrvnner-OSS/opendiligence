@@ -1,7 +1,7 @@
 export * as Installation from "./installation.js"
 
 import { randomUUID } from "node:crypto"
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { Array, Effect, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
@@ -76,11 +76,12 @@ function base(provider: string, input?: unknown) {
 }
 
 // Only the installer can issue a fresh setup UUID. Repair and restart retain the consumed marker.
-function read() {
-  if (!file || !isAbsolute(file)) return
+function read(path = file, expected = receipt) {
+  if (!path || !isAbsolute(path) || !expected) return
   try {
-    const text = readFileSync(file, "utf8")
-    if (Hash.sha256(text) !== receipt) return
+    if (!lstatSync(path).isFile() || realpathSync(path) !== path) return
+    const text = readFileSync(path, "utf8")
+    if (Hash.sha256(text) !== expected) return
     const marker = Option.getOrUndefined(decode(text))
     const saved = marker?.connection
     if (saved && base(saved.providerID, saved.baseURL) !== saved.baseURL) return
@@ -88,6 +89,20 @@ function read() {
   } catch {
     return
   }
+}
+
+// The OS receipt selects one staged marker. Validate its contents and path
+// before publication, then validate the installed marker even if another
+// process won the rename.
+function publish(path: string, expected: string) {
+  const staged = path + "." + expected
+  if (!/^[0-9a-f]{64}$/.test(expected)) return
+  try {
+    if (lstatSync(path).isFile() && realpathSync(path) === path && read(staged, expected)) renameSync(staged, path)
+  } catch {
+    // The committed stage remains retryable if publication failed.
+  }
+  return read(path, expected)
 }
 
 // workerd imports Core before a request exists and forbids constructing controllers there.
@@ -107,6 +122,7 @@ export async function protect(path: string | undefined, store: Authority) {
   file = path
   receipt = await store.read()
   marker = read()
+  if (!marker && file && receipt) marker = publish(file, receipt)
   return marker
 }
 
@@ -258,24 +274,33 @@ export async function lock(connection: Connection) {
     if (JSON.stringify(saved) === JSON.stringify(connection)) return
     if (JSON.stringify(renewed(saved, pin(connection))) !== JSON.stringify(connection)) throw new Error(restore)
   }
-  const next = { id: prior.id, state: "locked" as const, connection }
-  // A crash can strand the staging file. Never reuse or read one from a previous attempt.
-  const temp = file + "." + randomUUID()
+  await commit({ id: prior.id, state: "locked", connection })
+}
+
+export async function reinstall(id: string) {
+  if ((await verified())?.id !== id) throw new Error(restore)
+  await commit({ id: randomUUID(), state: "setup" })
+}
+
+async function commit(next: NonNullable<ReturnType<typeof read>>) {
+  if (!file || !authority) throw new Error(restore)
   const text = JSON.stringify(next)
-  const digest = Hash.sha256(text)
+  const expected = Hash.sha256(text)
+  const staged = file + "." + expected
+  const temp = staged + "." + randomUUID()
   try {
     writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
-    if (!(await verified())) throw new Error(restore)
-    await authority.save(digest)
-    renameSync(temp, file)
-    receipt = digest
-  } catch (cause) {
+    renameSync(temp, staged)
+  } finally {
     rmSync(temp, { force: true })
-    // A failed replacement still has its old locked file. Never reissue a setup receipt.
-    if (prior.connection && receipt && active() && (await authority.read()) === digest) await authority.save(receipt)
-    throw cause
   }
-  marker = next
+  if (!(await verified())) throw new Error(restore)
+  // Keep the stage on error; the OS store may have committed before throwing.
+  await authority.save(expected)
+  const installed = publish(file, expected)
+  if (!installed) throw new Error(restore)
+  receipt = expected
+  marker = installed
 }
 
 export function project(info: Integration.Info, manualModels = false): Integration.Info {

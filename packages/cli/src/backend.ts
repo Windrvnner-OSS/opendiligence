@@ -1,7 +1,7 @@
 // The native package has one entry, distinct from the upstream OpenCode CLI.
 // Do not import the application graph before verifying the installation.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { realpath, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
@@ -108,14 +108,7 @@ async function main(args: string[]) {
     if (args[1] !== marker.id) throw new Error(Installation.restore)
     const lease = await Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
     try {
-      if (!(await Installation.verified())) throw new Error(Installation.restore)
-      const id = randomUUID()
-      const text = JSON.stringify({ id, state: "setup" })
-      const next = file + "." + id
-      writeFileSync(next, text, { mode: 0o600, flag: "wx" })
-      await store.save(Hash.sha256(text))
-      renameSync(next, file)
-      return
+      return await Installation.reinstall(marker.id)
     } finally {
       await lease.release()
     }
