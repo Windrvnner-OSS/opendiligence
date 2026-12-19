@@ -253,10 +253,36 @@ export const read = Effect.fn("Documents.read")(function* (
 ) {
   const doc = yield* extract(proc, files, absolute, resource)
   if (!doc.lines.length && doc.media) return { output: doc.media, notice: doc.notice }
-  const text = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
+  const maximum = ReadToolFileSystem.MAX_READ_BYTES
+  const encoder = new TextEncoder()
+  let scratch: Uint8Array<ArrayBuffer> | undefined
+  const lines: string[] = []
+  for (const [label, value] of doc.lines) {
+    const prefix = `${label}: `
+    const row = prefix + value
+    if (Buffer.byteLength(row) <= maximum) {
+      lines.push(row)
+      continue
+    }
+
+    // Oversized physical lines are excerpted by read. Split long rows at UTF-8 boundaries
+    // and repeat the source label so it remains visible when reading from a later offset.
+    const prefixBytes = Buffer.byteLength(prefix)
+    // If the label itself leaves no room for a UTF-8 code point, split the whole row.
+    const repeatLabel = prefixBytes <= maximum - 4
+    const text = repeatLabel ? value : row
+    const buffer = (scratch ??= new Uint8Array(maximum)).subarray(0, repeatLabel ? maximum - prefixBytes : maximum)
+    let offset = 0
+    while (offset < text.length) {
+      const { read } = encoder.encodeInto(text.slice(offset), buffer)
+      const end = offset + read
+      lines.push((repeatLabel ? prefix : "") + text.slice(offset, end))
+      offset = end
+    }
+  }
   const memory = Environment.makeFiles(Environment.makeMemoryDriver())
   const file = AbsolutePath.make("/document")
-  yield* memory.write(file, new TextEncoder().encode(text))
+  yield* memory.write(file, encoder.encode(lines.join("\n")))
   const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
   return { output, notice: doc.notice, attachment: doc.media }
 })
