@@ -245,13 +245,50 @@ def wait_for(action, message, process):
     raise ValueError(message)
 
 
+def mac_install(cli, env, root):
+    # Diagnose only this test's blocked child. Neither a process sample nor
+    # subprocess output belongs in a published log or artifact.
+    child = subprocess.Popen([cli, "--install"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        stdout, _ = child.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        trace = root / "install.sample"
+        stage = "unresolved"
+        try:
+            subprocess.run(["/usr/bin/sample", str(child.pid), "1", "-file", str(trace)],
+                           capture_output=True, timeout=10)
+            if trace.is_file():
+                stack = trace.read_text(errors="replace")
+                for symbol in ("SecItemAdd", "SecItemUpdate", "SecItemCopyMatching", "SecKeychainAddGenericPassword",
+                               "SecKeychainFindGenericPassword", "SecKeychainItemCopyContent"):
+                    if symbol in stack:
+                        stage = symbol
+                        break
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            child.kill()
+            child.wait()
+            trace.unlink(missing_ok=True)
+        marker = (Path(env["HOME"]) / ".opendiligence" / "installation.json").is_file()
+        raise ValueError(f"Mac install timed out, marker={marker}, operation={stage}") from None
+    require(child.returncode == 0, "Installed backend --install failed")
+    return stdout.decode().strip()
+
+
 def check_connection(cli, root, server, token, requests, cert, project, notes):
-    env = dict(os.environ, HOME=str(root), USERPROFILE=str(root))
+    # Use the fresh hosted Mac user's own home with its selected test Keychain.
+    # Project data, TLS material and any diagnostics stay in the scratch directory.
+    hosted_mac = sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted"
+    home = Path.home().resolve() if hosted_mac else root
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     # Only the installed service child receives the ephemeral CA. The OS,
     # verifier and other commands retain their existing trust stores.
     service_env = {**env, "NODE_EXTRA_CA_CERTS": str(cert)}
 
     def backend(flag):
+        if flag == "--install" and hosted_mac:
+            return mac_install(cli, env, root)
         result = subprocess.run([cli, flag], env=env, capture_output=True, timeout=15)
         require(result.returncode == 0, f"Installed backend {flag} failed")
         return result.stdout.decode().strip()
@@ -262,9 +299,9 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
     try:
         installation = json.loads(backend("--install"))
         identity = str(UUID(installation["id"]))
+        profile = home / ".opendiligence" / identity
+        require(profile == Path(installation["profile"]).resolve(), "Installation escaped the isolated home")
         receipt = installation
-        profile = root / ".opendiligence" / identity
-        require(profile == Path(receipt["profile"]).resolve(), "Installation escaped the isolated home")
         process = subprocess.Popen([cli, "serve", "--service"], env=service_env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         registration = profile / "opencode" / "service.json"
@@ -312,15 +349,20 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
-        # Only remove smoke entries, after proving this store had no prior
-        # installation. This uses the same OS API and keys as service-smoke.
-        names = ["installation"] + ([f"service-{receipt['id']}"] if receipt else [])
-        cleanup = subprocess.run(
-            ["bun", "-e", f"for (const name of {json.dumps(names)}) "
-             f"await Bun.secrets.delete({{service: {json.dumps(INSTALLATION_SERVICE)}, name}})"],
-            env=env, capture_output=True, timeout=15,
-        )
-        require(cleanup.returncode == 0, "Could not clean disposable installation receipts")
+        if hosted_mac:
+            # The verifier destroys this test's entire disposable Keychain.
+            # A different executable cannot reliably remove the service's items.
+            if receipt:
+                profile.parent.rename(root / ".opendiligence")
+        else:
+            # The preflight proved there was no existing installation.
+            names = ["installation"] + ([f"service-{receipt['id']}"] if receipt else [])
+            cleanup = subprocess.run(
+                ["bun", "-e", f"for (const name of {json.dumps(names)}) "
+                 f"await Bun.secrets.delete({{service: {json.dumps(INSTALLATION_SERVICE)}, name}})"],
+                env=env, capture_output=True, timeout=15,
+            )
+            require(cleanup.returncode == 0, "Could not clean disposable installation receipts")
 
 
 def main():

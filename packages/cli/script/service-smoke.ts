@@ -23,10 +23,14 @@ const binary =
 if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI at ${binary}`)
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-smoke-")))
+// Only the hosted Mac verifier has a disposable native user and a test Keychain.
+// Never use the native home as the temporary directory removed in cleanup.
+const hostedMac = backend && process.platform === "darwin" && process.env.OD_TEST_RUNNER === "github-hosted"
+const home = hostedMac ? await fs.realpath(os.homedir()) : root
 const env: Record<string, string | undefined> = {
   ...process.env,
-  HOME: root,
-  USERPROFILE: root,
+  HOME: home,
+  USERPROFILE: home,
   OPENCODE_DB: path.join(root, "opencode.db"),
   OPENCODE_TEST_HOME: root,
   XDG_CACHE_HOME: path.join(root, "cache"),
@@ -56,7 +60,7 @@ try {
     stage = "create-installation"
     ownsCredentialStoreEntries = true
     installation = await decodeReceipt(JSON.parse((await runBackend(["--install"])).stdout))
-    if (installation.profile !== path.join(root, ".opendiligence", installation.id))
+    if (installation.profile !== path.join(home, ".opendiligence", installation.id))
       throw new Error("Compiled backend created an installation outside the smoke directory")
   }
   stage = "start-service"
@@ -160,11 +164,11 @@ try {
     stage = "replace-installation"
     await runBackend(["--reinstall", installation.id])
     const replacement = await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))
-    if (replacement.id === installation.id || replacement.profile !== path.join(root, ".opendiligence", replacement.id))
+    if (replacement.id === installation.id || replacement.profile !== path.join(home, ".opendiligence", replacement.id))
       throw new Error("Idle reinstall did not create a fresh installation profile")
 
     stage = "damaged-installation"
-    const marker = path.join(root, ".opendiligence", "installation.json")
+    const marker = path.join(home, ".opendiligence", "installation.json")
     await fs.rename(marker, marker + ".saved")
     await runBackend(["--installation"], 1)
     await runBackend(["serve", "--service"], 1)
@@ -174,7 +178,8 @@ try {
 } finally {
   processes.forEach((process) => process.kill())
   await Promise.all(processes.map((process) => process.exited))
-  if (ownsCredentialStoreEntries) {
+  // On hosted macOS the verifier deletes the entire disposable Keychain.
+  if (ownsCredentialStoreEntries && !hostedMac) {
     await Promise.allSettled([
       Bun.secrets.delete(key),
       ...(installation ? [Bun.secrets.delete({ ...key, name: `service-${installation.id}` })] : []),

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Verify an owner-test artifact on a fresh native runner and OS credential store."""
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import secrets
+import shlex
 import signal
 import struct
 import subprocess
@@ -74,9 +77,26 @@ def probe_failure(stderr):
         "clean disposable installation receipts": "cleanup",
         "timed out": "timeout",
         "Permission denied": "OS permissions",
+        "marker=True": "installation marker created",
+        "marker=False": "no installation marker",
+        "operation=SecItemCopyMatching": "Keychain read",
+        "operation=SecItemAdd": "Keychain write",
+        "operation=SecItemUpdate": "Keychain update",
+        "operation=SecKeychainAddGenericPassword": "Keychain add",
+        "operation=SecKeychainFindGenericPassword": "Keychain lookup",
+        "operation=SecKeychainItemCopyContent": "Keychain content",
+        "operation=unresolved": "unresolved",
         "Failed to remove service smoke-test directory": "directory cleanup",
     }
     stages = [label for marker, label in labels.items() if marker in text]
+    if "timed out after" in text:
+        # Python includes the child command in TimeoutExpired. Only identify
+        # the known operation; arguments and paths stay out of test reports.
+        for flag, label in (("--installation", "installation state"), ("--install", "installation write"),
+                            ("--registration", "registration seal"), ("-e", "receipt cleanup"),
+                            ("req", "certificate creation")):
+            if f"'{flag}'" in text:
+                stages.append(label)
     for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
                   "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
                   "stop-recovered-service", "replace-installation", "damaged-installation",
@@ -94,6 +114,36 @@ def run(purpose, *command, cwd=None, timeout=60, data=None):
         raise ValueError(f"{purpose} exited with status {result.returncode} ({probe_failure(result.stderr)})")
     require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
     return result.stdout.decode("utf-8", errors="replace").strip()
+
+
+@contextmanager
+def runner_keychain(directory, name):
+    # Hosted Macs can prompt to unlock the login keychain during the first
+    # receipt write. Exercise the real OS store in a fresh, unlocked keychain
+    # on the disposable runner only. Do not change signing or trust policy.
+    if sys.platform != "darwin" or os.environ.get("OD_TEST_RUNNER") != "github-hosted":
+        yield
+        return
+
+    def security(operation, *args):
+        return run("test keychain " + operation, "/usr/bin/security", operation, *args, timeout=15)
+
+    default = shlex.split(security("default-keychain", "-d", "user"))
+    search = shlex.split(security("list-keychains", "-d", "user"))
+    require(len(default) == 1 and search, "Cannot preserve runner keychain settings")
+    path = str(directory / f"{name}.keychain-db")
+    password = secrets.token_urlsafe(32)
+    with ExitStack() as cleanup:
+        security("create-keychain", "-p", password, path)
+        cleanup.callback(security, "delete-keychain", path)
+        cleanup.callback(security, "default-keychain", "-d", "user", "-s", *default)
+        cleanup.callback(security, "list-keychains", "-d", "user", "-s", *search)
+        security("list-keychains", "-d", "user", "-s", path)
+        security("default-keychain", "-d", "user", "-s", path)
+        security("unlock-keychain", "-p", password, path)
+        selected = shlex.split(security("default-keychain", "-d", "user"))
+        require(len(selected) == 1 and Path(selected[0]).samefile(path), "Disposable Keychain was not selected")
+        yield
 
 
 def digest(path):
@@ -492,6 +542,9 @@ def main():
             status["checks"].append(installed)
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
+            if sys.platform == "darwin":
+                check = invoke("backend integrity check", "/usr/bin/codesign", "--verify", cli)
+                status["backend_code_integrity"] = check.returncode == 0
             if sys.platform == "win32":
                 refused = invoke("detached argument check", desktop, "--spawn-detached", cli, "--version", data=b"G")
                 require(refused.returncode == 1 and refused.stdout.strip() == b"ERR 0 unverified service",
@@ -508,8 +561,9 @@ def main():
                 # The native job must fail even if those succeed.
                 status["window_failure"] = str(error)
             status["checks"].append("First-run launch left the OS installation receipt fresh")
-            run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
-                cli, timeout=180)
+            with runner_keychain(Path(directory).resolve(), "connection"):
+                run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
+                    cli, timeout=180)
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
             status["checks"].append("Revocation preserved chat history and blocked continuation before provider dispatch")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
@@ -524,8 +578,11 @@ def main():
             if metadata["candidate"] == "X":
                 verify_workbook_edit(workbook, office, sample, original)
                 status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
-            run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
-                "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)
+            with runner_keychain(Path(directory).resolve(), "lifecycle"):
+                run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
+                    "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)
+            if sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
+                status["checks"].append("Both disposable Keychains removed and runner settings restored")
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])
