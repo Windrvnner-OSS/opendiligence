@@ -15046,6 +15046,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_access_expansion: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub financial_modeling: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbook_editing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_readers: Option<bool>,
