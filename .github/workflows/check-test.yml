@@ -93,9 +93,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep
 
+      - name: Install pinned ripgrep for Windows search tests
+        if: runner.os == 'Windows'
+        run: |
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            if (!helper) throw new Error("No pinned ripgrep for this runner")
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+
       - name: Run unit tests
         timeout-minutes: 20
         run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then rg --version; fi
           # The runners have four vCPUs, and each Bun test process performs its own concurrent work.
           if [ -n "$PACKAGES" ]; then
             if [[ "$PACKAGES" == *$'\n'* ]]; then
