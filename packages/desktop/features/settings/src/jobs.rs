@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::host::SettingsHost;
 use crate::pages::extensions;
 use crate::pages::plugin_update;
-use crate::pages::project::access::{self, Access};
+use crate::pages::project::access;
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
@@ -637,9 +637,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
                 return;
             }
-            if !matches!(st.access, Access::Saving(_)) {
-                host.settings_pages_mut().project.access = entries.map_or(Access::Unavailable, Access::Ready);
-            }
+            host.settings_pages_mut().project.access.step(access::Event::Loaded(entries));
             if let Some(missing) = missing {
                 tx.instant();
                 host.settings_pages_mut().project.missing = missing;
@@ -652,10 +650,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             if matches!(field, ProjectField::Access | ProjectField::Workbook) {
                 let st = &host.settings_pages().project;
                 if st.server.as_ref() != Some(&host.active_server_key()) || host.project_at(&st.dir).is_none_or(|p| p.id != id) { return; }
-                let state = &mut host.settings_pages_mut().project.access;
-                if let Access::Saving(items) = state {
-                    *state = Access::Ready(std::mem::take(items));
-                }
+                host.settings_pages_mut().project.access.step(access::Event::Saved);
             }
             tx.instant();
             match result {

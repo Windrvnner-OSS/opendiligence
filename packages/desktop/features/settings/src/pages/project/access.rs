@@ -1,10 +1,10 @@
 //! Readable entries are loaded on the settings worker. Only the banker sees the full list.
-use opencode_kit::client::Server;
+use opencode_kit::{client::Server, project::ProjectSelection};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::ButtonVariant;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::{COPY, Field, Project, SettingsHost, TITLE, patch, project_meta};
@@ -91,6 +91,83 @@ pub enum Access {
     ConfirmRemoval { items: Vec<Entry>, index: usize },
     Saving(Vec<Entry>),
     Unavailable,
+}
+
+pub(crate) enum Event<'a> {
+    Load { dir: &'a str, reset: bool },
+    Loaded(Option<Vec<Entry>>),
+    Toggle { index: usize, selection: Arc<ProjectSelection> },
+    ConfirmRemoval(Arc<ProjectSelection>),
+    CancelRemoval,
+    SaveWorkbook(Value),
+    Saved,
+}
+
+pub(crate) enum Effect {
+    None,
+    CheckLocation,
+    Save { field: Field, body: Value },
+}
+
+impl Access {
+    pub(crate) fn step(&mut self, event: Event<'_>) -> Effect {
+        let (index, mut selection, removing) = match event {
+            Event::Load { dir, reset } => {
+                if reset { *self = Self::Loading; }
+                return if dir.is_empty() { Effect::None } else { Effect::CheckLocation };
+            }
+            Event::Loaded(entries) => {
+                if !matches!(self, Self::Saving(_)) {
+                    *self = entries.map_or(Self::Unavailable, Self::Ready);
+                }
+                return Effect::None;
+            }
+            Event::Toggle { index, selection } => (index, selection, false),
+            Event::ConfirmRemoval(selection) => {
+                let Self::ConfirmRemoval { items, index } = self else { return Effect::None };
+                let index = *index;
+                *self = Self::Ready(std::mem::take(items));
+                (index, selection, true)
+            }
+            Event::CancelRemoval => {
+                if let Self::ConfirmRemoval { items, .. } = self {
+                    *self = Self::Ready(std::mem::take(items));
+                }
+                return Effect::None;
+            }
+            Event::SaveWorkbook(body) => {
+                let Self::Ready(items) = self else { return Effect::None };
+                *self = Self::Saving(std::mem::take(items));
+                return Effect::Save { field: Field::Workbook, body };
+            }
+            Event::Saved => {
+                if let Self::Saving(items) = self {
+                    *self = Self::Ready(std::mem::take(items));
+                }
+                return Effect::None;
+            }
+        };
+
+        let Self::Ready(items) = self else { return Effect::None };
+        let Some(item) = items.get(index) else { return Effect::None };
+        let selected = Arc::make_mut(&mut selection);
+        let names = if item.folder { &mut selected.folders } else { &mut selected.files };
+        if names.contains(&item.name) {
+            if !removing {
+                *self = Self::ConfirmRemoval { items: std::mem::take(items), index };
+                return Effect::None;
+            }
+            names.retain(|name| name != &item.name);
+        } else if removing {
+            // The grant may already have disappeared while confirmation was open.
+            return Effect::None;
+        } else {
+            names.push(item.name.clone());
+        }
+        let body = json!({ "selection": selected });
+        *self = Self::Saving(std::mem::take(items));
+        Effect::Save { field: Field::Access, body }
+    }
 }
 
 pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
@@ -190,7 +267,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
         let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
         let control = switch(p, &format!("access-{i}"), selected(item)).label(format!("Allow reading {name}"));
         let control = if enabled {
-            control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, false, tx))
+            control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))
         } else { control.disabled(true) };
         row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
             .child(text(name).font(COPY).color(p.text).grow(1.0).truncate())
@@ -200,35 +277,28 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
 }
 
 fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {
+    let target = if confirmed { editable_selection(s) } else { None };
     let state = &mut s.settings_pages_mut().project.access;
-    let Access::ConfirmRemoval { items, index } = state else { return };
-    let index = *index;
-    *state = Access::Ready(std::mem::take(items));
-    if confirmed { toggle(s, index, true, tx); }
+    let Some((id, selection)) = target else {
+        state.step(Event::CancelRemoval);
+        return;
+    };
+    if let Effect::Save { field, body } = state.step(Event::ConfirmRemoval(selection)) {
+        patch(s, &id, field, body, tx);
+    }
 }
 
-fn toggle(s: &mut dyn SettingsHost, index: usize, confirmed_removal: bool, tx: &mut Tx) {
-    if !s.can_write() { return; }
-    let Some(id) = super::active_project_id(s) else { return };
-    let Some(mut selection) = project_meta(&id).selection else { return };
+fn toggle(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
+    let Some((id, selection)) = editable_selection(s) else { return };
     let state = &mut s.settings_pages_mut().project.access;
-    let Access::Ready(items) = state else { return };
-    let Some(item) = items.get(index) else { return };
-    let selected = Arc::make_mut(&mut selection);
-    let names = if item.folder { &mut selected.folders } else { &mut selected.files };
-    if names.contains(&item.name) {
-        if !confirmed_removal {
-            *state = Access::ConfirmRemoval { items: std::mem::take(items), index };
-            return;
-        }
-        names.retain(|name| name != &item.name);
-    } else if confirmed_removal {
-        // The grant may already have disappeared while confirmation was open.
-        return;
-    } else {
-        names.push(item.name.clone());
+    if let Effect::Save { field, body } = state.step(Event::Toggle { index, selection }) {
+        patch(s, &id, field, body, tx);
     }
-    let body = json!({ "selection": selected });
-    *state = Access::Saving(std::mem::take(items));
-    patch(s, &id, Field::Access, body, tx);
+}
+
+fn editable_selection(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
+    if !s.can_write() { return None; }
+    let id = super::active_project_id(s)?;
+    let selection = project_meta(&id).selection?;
+    Some((id, selection))
 }

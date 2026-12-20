@@ -8,8 +8,8 @@ use opencode_ui::{palette::Pal, popup::PopupHost};
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col, row, text};
 use serde_json::json;
 
-use super::access::Access;
-use super::{COPY, Field, SettingsHost, TITLE, active_project_id, patch, project_meta};
+use super::access::{self, Access};
+use super::{COPY, SettingsHost, TITLE, active_project_id, patch, project_meta};
 use crate::jobs::{SettingsJob, SettingsRequest, SheetCandidate};
 use crate::pages::{Page, ghost_button, select_some};
 
@@ -300,15 +300,13 @@ fn save(s: &mut dyn SettingsHost, tx: &mut Tx) {
         }
         _ => return,
     };
-    let Access::Ready(items) = &mut project.access else {
-        return;
-    };
-    project.access = Access::Saving(std::mem::take(items));
-    project.workbook.step(Event::Reset);
     let body = json!({
         "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "qa": qa } },
     });
-    patch(s, &id, Field::Workbook, body, tx);
+    if let access::Effect::Save { field, body } = project.access.step(access::Event::SaveWorkbook(body)) {
+        project.workbook.step(Event::Reset);
+        patch(s, &id, field, body, tx);
+    }
 }
 
 pub(super) fn view<H: SettingsHost + PopupHost + 'static>(

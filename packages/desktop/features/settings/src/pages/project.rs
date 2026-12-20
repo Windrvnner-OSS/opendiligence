@@ -107,7 +107,8 @@ fn active_project_id(s: &dyn SettingsHost) -> Option<String> {
 pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
     let server = s.active_server_key();
     let st = &s.settings_pages().project;
-    if st.server.as_ref() != Some(&server) || st.dir != dir {
+    let reset = st.server.as_ref() != Some(&server) || st.dir != dir;
+    if reset {
         let meta = project(s, dir).map(|p| project_meta(&p.id)).unwrap_or_default();
         let shown = if meta.name.is_empty() { super::projects::folder_name(dir) } else { meta.name.clone() };
         let st = &mut s.settings_pages_mut().project;
@@ -119,11 +120,11 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.sent = (shown, meta.start.clone());
         st.failed.clear();
         st.missing = false;
-        st.access = access::Access::Loading;
         st.access_filter = access::Filter::default();
         st.workbook = workbook::Draft::default();
     }
-    if !dir.is_empty() {
+    let access = &mut s.settings_pages_mut().project.access;
+    if let access::Effect::CheckLocation = access.step(access::Event::Load { dir, reset }) {
         s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned() }));
     }
     match tab {
