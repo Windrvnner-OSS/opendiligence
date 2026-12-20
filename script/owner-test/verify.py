@@ -622,7 +622,7 @@ def main():
                 run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
                     cli, office, timeout=180)
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
-            status["checks"].append("Revocation preserved chat history and blocked continuation before provider dispatch")
+            status["checks"].append("Revocation retained history and allowed a fresh read of the remaining workbook in the same chat")
             status["checks"].append("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
             original = create_workbook(sample)
