@@ -1,142 +1,43 @@
 # OpenDiligence
 
-OpenDiligence is a desktop application for read-only financial diligence, built on OpenCode, Rune and BetterOffice. [Download the beta for Apple silicon, Windows x64 or Linux x64](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta). Use disposable data and check conclusions against the sources.
+OpenDiligence is a desktop app for **investment banking and credit due diligence**. Review a data room, reconcile figures across financial models and deal documents, and draft follow-up questions. Open the sources beside the conversation to check the evidence.
 
-## Try OpenDiligence on a sample deal
+[Download the read-only beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta) for macOS (Apple silicon), Windows x64 or Linux x64. The release notes include testing guidance, installation instructions and checksums for the unsigned packages.
 
-[Start the exercise blind](docs/evaluations/aurora/REPRODUCE.md) with the [setup script](docs/evaluations/aurora/setup.py). Review a 146-file sample data room, introduce a new document after six questions and draft an investment committee memo. The guide includes the exact prompts and scoring method.
+## Security and deal access
 
-| Claude 5.5 setup | Analysis / 85 | Displayed cost | Eight answers |
-| --- | ---: | ---: | ---: |
-| Haiku | 65 | $0.98 | ~17 min |
-| Sonnet | 81 | $7.19 | ~33 min |
-| Sonnet with Haiku reviewers requested | 64 | $11.20 | ~39 min |
+**One AI provider per installation.** During setup, you choose a provider and endpoint. OpenDiligence locks that connection across all deals to prevent accidental disclosure to another provider. If the connection fails, the app never falls back to another provider.
 
-Each setup ran once on Linux build [`aa57c9616dcf`](https://github.com/Windrvnner-OSS/opendiligence/commit/aa57c9616dcf13d4811a07abfefd3b25e0ba441c). Two runs misidentified the new document. We scored the memo separately. Routing was partly verified, costs may omit charges and times include operator delays, including nearly nine idle minutes for Sonnet.
+You can switch models on that connection and replace an API key in Settings. Changing the provider or endpoint requires reinstalling OpenDiligence.
 
-[Read the results and limitations](docs/evaluations/aurora/README.md) · [Two-page PDF](docs/evaluations/aurora/Aurora-Comparison.pdf)
+**Configurable file access for each deal.** You choose which files and folders the AI can read in each project. You can change that selection at any time in Project Settings.
 
-This independent exercise uses Artificial Analysis's public AA-Briefcase-Lite material. It carries no official Artificial Analysis score, endorsement or certification. Formal Aurora acceptance remains outstanding.
+**Deal isolation.** Each project has its own chat history and file permissions. A chat in Deal A cannot read Deal B’s conversations or access files shared only with Deal B.
 
----
+**Data privacy and retention.** OpenDiligence sends your prompts and relevant document content to your selected AI provider. The provider’s privacy and data retention policies, together with any terms specific to your account or deployment, govern how that data is processed, stored and retained.
 
-## Upstream OpenCode
+**User responsibility.** You assume full responsibility for ensuring that you are authorized to share data with your selected provider and that your use of OpenDiligence complies with all applicable laws, regulations, firm policies, contractual obligations and client confidentiality requirements.
 
-The original project documentation below describes OpenCode. For OpenDiligence, use the beta packages above.
+## Review a deal
 
-<p align="center">
-  <a href="https://opencode.ai">
-    <picture>
-      <source srcset=".github/assets/logo-ornate-dark.svg" media="(prefers-color-scheme: dark)">
-      <source srcset=".github/assets/logo-ornate-light.svg" media="(prefers-color-scheme: light)">
-      <img src=".github/assets/logo-ornate-light.svg" alt="OpenCode logo">
-    </picture>
-  </a>
-</p>
-<p align="center">The open source AI coding agent.</p>
-<p align="center">
-  <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
-  <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
-  <a href="https://github.com/anomalyco/opencode/actions/workflows/release.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/anomalyco/opencode/release.yml?style=flat-square&branch=dev" /></a>
-</p>
+1. Connect to your provider and choose a model that supports tools.
+2. Open a project for the deal. In **Project Settings → Agent file access**, select the files or folders to include.
+3. Use **Plan** to outline a review or **Analyze** to investigate a question. You can add sources to the same chat as new documents arrive.
 
-<p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a> |
-  <a href="README.ko.md">한국어</a> |
-  <a href="README.de.md">Deutsch</a> |
-  <a href="README.es.md">Español</a> |
-  <a href="README.fr.md">Français</a> |
-  <a href="README.it.md">Italiano</a> |
-  <a href="README.da.md">Dansk</a> |
-  <a href="README.ja.md">日本語</a> |
-  <a href="README.pl.md">Polski</a> |
-  <a href="README.ru.md">Русский</a> |
-  <a href="README.bs.md">Bosanski</a> |
-  <a href="README.ar.md">العربية</a> |
-  <a href="README.no.md">Norsk</a> |
-  <a href="README.br.md">Português (Brasil)</a> |
-  <a href="README.th.md">ไทย</a> |
-  <a href="README.tr.md">Türkçe</a> |
-  <a href="README.uk.md">Українська</a> |
-  <a href="README.bn.md">বাংলা</a> |
-  <a href="README.gr.md">Ελληνικά</a> |
-  <a href="README.vi.md">Tiếng Việt</a>
-</p>
+### Investment banking
 
-[![OpenCode Terminal UI](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
+> Why does EBITDA differ between the management presentation and the financial model? Reconcile the adjustments, cite the relevant pages and cells, and draft a question for the seller about any unexplained difference.
+
+### Credit
+
+> Which EBITDA add-backs does the credit agreement permit for the leverage covenant? Compare them with the borrower’s compliance certificate. Cite the relevant clauses and flag any adjustments that need support.
+
+## Try a sample deal
+
+[Set up the Aurora Eggs data room](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/REPRODUCE.md) using public sample files from Artificial Analysis. Start with 146 files, introduce one new document and see which conclusions change.
+
+[Read the results from three runs](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/README.md) · [Download the two-page report](https://github.com/Windrvnner-OSS/opendiligence/releases/download/v0.1.0-beta/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
 
 ---
 
-### Installation
-
-```bash
-# YOLO
-curl -fsSL https://opencode.ai/v2/install | bash
-
-# Package managers
-npm i -g @opencode/cli@latest      # or bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS and Linux (recommended, always up to date)
-brew install opencode              # macOS and Linux (official brew formula, updated less)
-sudo pacman -S opencode            # Arch Linux (Stable)
-paru -S opencode-beta              # Arch Linux (Latest from AUR)
-mise use -g opencode               # Any OS
-nix run github:anomalyco/opencode  # Nix
-```
-
-> [!TIP]
-> Remove versions older than 0.1.x before installing.
-
-### Desktop App (BETA)
-
-OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
-
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
-
-```bash
-# macOS (Homebrew)
-brew install --cask opencode-desktop
-```
-
-To build OpenCode (Rune) from source or try `dev` desktop builds, see [`packages/desktop`](./packages/desktop).
-
-#### Installation Directory
-
-The install script installs OpenCode to `$HOME/.opencode/bin`.
-
-### Agents
-
-OpenCode includes two built-in agents you can switch between with the `Tab` key.
-
-- **build** - Default, full-access agent for development work
-- **plan** - Read-only agent for analysis and code exploration
-  - Denies file edits by default
-  - Asks permission before running bash commands
-  - Ideal for exploring unfamiliar codebases or planning changes
-
-Also included is a **general** subagent for complex searches and multistep tasks.
-This is used internally and can be invoked using `@general` in messages.
-
-Learn more about [agents](https://opencode.ai/docs/agents).
-
-### Documentation
-
-For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
-
-### Contributing
-
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
-
-### Building on OpenCode
-
-If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
-
----
-
-**Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)
+Built on [OpenCode](https://github.com/anomalyco/opencode)
