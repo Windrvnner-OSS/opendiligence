@@ -207,7 +207,7 @@ test.each(["document_readers", "-document_readers"])(
         env: {
           ...process.env,
           OPENCODE_CLIENT: undefined,
-          OPENCODE_FLAGS: `${flags},live_access_expansion`,
+          OPENCODE_FLAGS: `${flags},live_access_expansion,${flags.startsWith("-") ? "-" : ""}deal_changes`,
           OPENDILIGENCE_INSTALLATION: file,
         },
         stderr: "pipe",

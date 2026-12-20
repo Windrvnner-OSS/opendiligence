@@ -12,6 +12,7 @@ export const registry = {
     "Keep existing Rune chats and reviews running when project file access expands. Off by default in every build; opt in with OPENCODE_FLAGS=live_access_expansion or experimental.live_access_expansion: true.",
   workbook_editing:
     "Enable Analyze’s Q&A workbook tools. OpenDiligence opts in at startup and requires a matching installed workbook component.",
+  deal_changes: "Track changes to selected Rune deal files locally and list the changed paths on request.",
   document_readers: "Read and search selected Office, PDF and CSV files with source locations in Rune.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
   media_blob: "Store new session media once in a deduplicated blob table instead of inline in every message row.",
