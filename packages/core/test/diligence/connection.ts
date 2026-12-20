@@ -1205,6 +1205,15 @@ it.live("sidecar connection: " + scenario, () =>
         // Withdrawal stops the outstanding request and its queue while preserving this chat.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
+        // A one-shot generation is independent of the chat's running turn.
+        const held = hold("Pending summary")
+        const generation = yield* sessions
+          .generate({ sessionID: scoped.id, prompt: "Pending summary" })
+          .pipe(Effect.forkScoped)
+        yield* held.arrived
+        // An independently interrupted turn can leave a durable restart claim.
+        const claims = yield* SessionStore.Service
+        yield* claims.claim(id)
         onReply = async () => {
           await Effect.runPromise(
             sessions.prompt({ sessionID: scoped.id, text: "Queued", delivery: "queue", resume: false }),
@@ -1233,6 +1242,10 @@ it.live("sidecar connection: " + scenario, () =>
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
         expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
+        held.release()
+        yield* sessions.prompt({ sessionID: id, text: "Fresh input", resume: false })
+        expect((yield* Fiber.await(generation))._tag).toBe("Failure")
+        expect(yield* claims.listSuspended()).not.toContain(id)
         expect((yield* sessions.prompt({ sessionID: restoredReviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
           "Failure",
         )

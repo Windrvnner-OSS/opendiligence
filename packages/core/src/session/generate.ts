@@ -86,6 +86,8 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
   const database = yield* Database.Service
   const llm = yield* AI.Service
   const bus = yield* Bus.Service
+  // A one-shot request can outlive its chat turn, including a later regrant.
+  const access = Diligence.desktop ? yield* Diligence.check(database.db, input.session.id) : undefined
 
   return yield* Effect.gen(function* () {
     yield* Plugin.awaitActivation
@@ -151,7 +153,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       providerID: prepared.model.ref.providerID,
       modelID: prepared.model.ref.id,
     })
-    const current = Diligence.desktop ? Diligence.check(database.db, input.session.id) : Effect.void
+    const current = access ? Diligence.requireCurrent(database.db, access) : Effect.void
     const send = (request: LLMRequest) =>
       current.pipe(Effect.andThen(llm.generate(request, prepared.prepared.options)), ModelRetry.retry)
     const run = send(prepared.prepared.request)
