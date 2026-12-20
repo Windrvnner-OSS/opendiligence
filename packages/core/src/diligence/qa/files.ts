@@ -75,19 +75,22 @@ export type Pin = ReturnType<typeof read>["pin"]
 
 class Locked extends Error {}
 
-export function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
-  const original = pins.map((pin) => {
+export function verify(scope: Diligence.Scope, pins: readonly Pin[], mode: "read" | "write" = "write") {
+  const target = pins[0]!
+  const readPin = (pin: Pin) => {
     const current = read(scope, pin.file, pin.create)
     if (!isDeepStrictEqual(current.pin, pin)) throw new Error(changed)
     return current.bytes
-  })
-  const target = pins[0]!
+  }
+  const original = readPin(target)
+  for (const source of pins.slice(1)) readPin(source)
+  if (mode === "read") return original
   const folder = path.dirname(target.absolute)
   const name = path.basename(target.absolute)
   if ([`~$${name}`, `.~lock.${name}#`].some((lock) => exists(path.join(folder, lock))))
     throw new Locked("Close the open workbook and compare again.")
   fs.accessSync(target.create ? folder : target.absolute, fs.constants.W_OK)
-  return original[0]!
+  return original
 }
 
 function exclusive(file: string, bytes: Buffer, original?: string) {
@@ -276,14 +279,14 @@ function temporary(absolute: string, backup: string) {
 // Stage next to the destination so the identity recorded before the rename
 // is the one Restore must find afterwards, even if another writer races us.
 export function prepare(scope: Diligence.Scope, pins: readonly Pin[], bytes: Buffer): Prepared {
-  const original = verify(scope, pins)
+  verify(scope, pins)
   const target = pins[0]!
   const backup = randomUUID() + ".xlsx"
   const temp = temporary(target.absolute, backup)
   const stat = exclusive(temp, bytes, target.create ? undefined : target.absolute)
   return {
     backup,
-    hash: digest(original),
+    hash: target.create ? digest(Buffer.alloc(0)) : target.stamp.split("/")[5]!,
     parent: target.parent,
     before: target.stamp,
     stamp: [identity(stat), stat.mtimeNs, stat.ctimeNs, stat.size, digest(bytes), stat.birthtimeNs].join("/"),

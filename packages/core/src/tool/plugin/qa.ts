@@ -209,19 +209,6 @@ export const Plugin = {
         },
       }))
     })
-    const recheck = Effect.fnUntraced(function* (
-      scope: Diligence.Scope,
-      call: Tool.Context,
-      pins: readonly WorkbookFiles.Pin[],
-    ) {
-      for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
-      yield* active(call, scope)
-      // Reading a comparison still works while the destination is locked or read-only.
-      for (const pin of pins) {
-        const latest = yield* validate(() => WorkbookFiles.read(scope, pin.file, pin.create))
-        if (!isDeepStrictEqual(latest.pin, pin)) return yield* failure(stale)
-      }
-    })
     yield* ctx.tool
       .transform((editor) => {
         editor.add({
@@ -270,7 +257,8 @@ export const Plugin = {
               const inspected = continuation && previous?.kind === "inspected" ? previous : undefined
               if (inspected) {
                 if (inspected.pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
-                yield* recheck(scope, call, inspected.pins)
+                for (const pin of inspected.pins) yield* authorize(scope, call, pin.file, pin.create)
+                yield* validate(() => WorkbookFiles.verify(scope, inspected.pins, "read"))
               }
               const { pins, logs } = inspected ?? (yield* books(scope, call, roles))
               const cursors = inspected?.next ?? { working: 1, returned: 1, sent: 1 }
@@ -296,17 +284,17 @@ export const Plugin = {
               if (state?.kind !== "inspected" || state.inspection !== input.inspection) return yield* failure(stale)
               const { scope, banker } = yield* active(call, state.scope)
               const { pins, logs } = state
-              yield* recheck(scope, call, pins)
+              for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
               const batch = yield* validate(() => ({
                 ...Workbook.prepare(logs, input),
                 sheet: logs.working.sheet.name,
               }))
+              const bytes = yield* validate(() => WorkbookFiles.verify(scope, pins, batch.changes.length ? "write" : "read"))
               if (!batch.changes.length) {
                 if (pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
                 yield* active(call, scope, banker)
                 return response({ changes: [] })
               }
-              const bytes = yield* validate(() => WorkbookFiles.verify(scope, pins))
               const staged = yield* WorkbookEngine.run(proc, bytes, batch)
               yield* active(call, scope, banker)
               if (state !== current.get(call.sessionID)) return yield* failure(stale)
