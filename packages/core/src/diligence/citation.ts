@@ -1,6 +1,7 @@
 export * as Citation from "./citation.js"
 
 import type { Session } from "@opencode/schema/session"
+import { AppProcess } from "@opencode/util/process"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
 import { Database } from "../database/database.js"
@@ -17,6 +18,7 @@ const unavailable = { status: "unavailable" } as const
 // A click gives the viewer no durable grant. Even the fallback to the original
 // file must pass through the current chat, selection and read denials again.
 export const make = Effect.gen(function* () {
+  const proc = yield* AppProcess.Service
   const db = (yield* Database.Service).db
   return Effect.fn("Citation.check")(
     function* (sessionID: Session.ID, input: { file: string; location?: string }) {
@@ -39,7 +41,7 @@ export const make = Effect.gen(function* () {
         resources: [target.resource],
       })
       const valid =
-        !input.location || (yield* Documents.locate(target.environment.files, target.absolute, input.location))
+        !input.location || (yield* Documents.locate(proc, target.environment.files, target.absolute, input.location))
       // A document reader can run while the user changes the selection.
       const current = yield* Diligence.scopeFor(db, sessionID, "chat")
       if (
