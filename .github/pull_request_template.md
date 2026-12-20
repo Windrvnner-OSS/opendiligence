@@ -1,7 +1,6 @@
 ### Issue for this PR
 
-<!-- If a relevant issue exists, you can replace N/A with a link. -->
-N/A
+Closes #
 
 ### Type of change
 

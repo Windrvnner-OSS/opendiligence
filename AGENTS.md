@@ -51,7 +51,7 @@ Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributi
 - Every implementation branch must end with a PR or a documented reason for stopping. A draft PR counts. If you stop without a PR, name the branch in the handoff and explain why work stopped and what remains.
 - Before opening or updating a PR, load the `pull-request` skill in `.opencode/skills/pull-request`.
 - Always use `.github/pull_request_template.md` verbatim, keeping all five required `###` headings (`### Issue for this PR`, `### Type of change`, `### What does this PR do?`, `### How did you verify your code works?`, `### Checklist`), checking at least one `Type of change` box and both `Checklist` boxes. Keep the write-up brief.
-- Issue links are optional for every PR type. Use `N/A` under `### Issue for this PR` when no issue applies.
+- For `fix`, `chore`, and `test` PRs, the implementing agent must find a matching issue or create one if none exists. Link it under `### Issue for this PR` with `Closes #<number>` or `Fixes #<number>`. `feat`, `docs`, and `refactor` PRs are exempt from this linking requirement.
 - Keep each PR focused on one logical change. Split large or multi-feature diffs before opening; review automation closes oversized multi-feature PRs.
 - For UI changes, include before/after screenshots or a short recording when practical.
 
