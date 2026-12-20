@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 pub use compositor::OfficeCompositor;
-pub use office_protocol::Kind;
+pub use office_protocol::{Kind, link_location};
 pub use registry::{Bitmap, BitmapPixels, SheetFrame};
 
 /// Maximum Office document size the sidecar protocol accepts (`512 MiB`).

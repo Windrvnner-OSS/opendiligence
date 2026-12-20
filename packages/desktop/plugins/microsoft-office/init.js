@@ -58,10 +58,10 @@ module.exports = plugin.defineWindow((ctx) => {
             render(v, props) {
                 const current = getState();
                 const file = current.files[props.path];
-                if (!file || file.kind !== kind || file.directory !== props.directory) {
+                if (!file || file.kind !== kind || file.directory !== props.directory || (props.citation && props.citation !== file.citation)) {
                     // Shown for the first time: read and open it after this render.
                     task.defer(() => {
-                        dispatch({ type: "shown", path: props.path, directory: props.directory, kind });
+                        dispatch({ type: "shown", citation: props.citation, path: props.path, directory: props.directory, kind });
                     });
                     return getView().loading();
                 }

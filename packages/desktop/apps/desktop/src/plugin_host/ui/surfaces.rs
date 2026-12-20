@@ -785,7 +785,11 @@ pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &st
     }
     let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| plugins.list[*i].running())?;
     let abs = if opencode_kit::path::is_absolute(path) { path.to_owned() } else { format!("{}/{path}", directory.trim_end_matches(['/', '\\'])) };
-    let props = map([("path", Data::String(abs.clone())), ("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
+    #[cfg(feature = "office")]
+    let request = crate::files::citation::workbook_request(app, session, &abs).unwrap_or_default();
+    #[cfg(not(feature = "office"))]
+    let request = 0;
+    let props = map([("citation", Data::Integer(request as i64)), ("path", Data::String(abs.clone())), ("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
     let body = render(app, p, i, &format!("file:{}:{session}:{abs}", spec.id), &f?, props);
     // `artifact-view.tsx:168`: a `flex min-h-0 flex-1 flex-col` container so the viewer owns its
     // scrollport, pinned zoom controls and centred placeholders (`office-scroll`, `office-workbook`).

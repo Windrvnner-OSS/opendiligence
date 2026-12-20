@@ -356,7 +356,10 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
             Ok((srv, pair))
         });
         match registered {
-            Ok((srv, (token, url))) => {
+            Ok((srv, (token, mut url))) => {
+                if let Some(page) = super::citation::take_page(app, sid, path) {
+                    url.push_str(&format!("#page={page}"));
+                }
                 let existing_tab = {
                     let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
                     if let Some(entry) = pdfs.entries.get_mut(&key) {
@@ -682,7 +685,7 @@ fn cleanup_removed_entry(app: &mut App, entry: PdfPreviewEntry) {
 #[cfg(not(target_arch = "wasm32"))]
 fn is_drifted_url(current: &str, own_url: &str) -> bool {
     let t = current.trim();
-    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || t.starts_with(own_url) {
+    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || t.split('#').next() == own_url.split('#').next() {
         return false;
     }
     if t.len() >= 51

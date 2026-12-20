@@ -2,6 +2,7 @@
 
 pub use opencode_feature_files::*;
 
+pub(crate) mod citation;
 pub(crate) mod pdf;
 mod pose;
 pub(crate) mod reply;
@@ -54,6 +55,9 @@ impl FilesHost for App {
     crate::kernel::forward_self_to!(crate::plugin_host =>
         fn plugin_open_link(&mut self, href: &str, tx: &mut Tx) -> bool = open_link;
         fn plugin_file_viewer(&self, p: &Pal, sid: &str, directory: &str, path: &str) -> Option<El> = file_viewer;
+    );
+    crate::kernel::forward_self_to!(citation =>
+        fn open_citation(&mut self, href: &str, tx: &mut Tx) -> bool = click;
     );
     crate::kernel::forward_self_to!(pdf =>
         fn sync_pdf_preview(&mut self, sid: &str, path: &str, bytes: std::sync::Arc<[u8]>) = sync_preview;
@@ -519,6 +523,7 @@ impl Feature<App> for FilesFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&FILES);
+        builder.register_slot(&citation::JUMP);
         builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")
