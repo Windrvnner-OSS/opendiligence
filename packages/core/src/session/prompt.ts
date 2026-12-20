@@ -82,8 +82,11 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
 ) {
   const db = (yield* Database.Service).db
+  const scope =
+    Diligence.desktop && options.session
+      ? yield* Diligence.scopeFor(db, options.session.id, options.stage ? "chat" : undefined)
+      : undefined
   if (Diligence.desktop) {
-    const scope = options.session && (yield* Diligence.scopeFor(db, options.session.id))
     if (!scope)
       return yield* new AttachmentError({
         uri: "",
@@ -111,7 +114,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   const files = input.files
     ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
     : undefined
-  if (Diligence.desktop && options.session) yield* Diligence.check(db, options.session.id)
+  if (scope) yield* Diligence.requireCurrent(db, scope)
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined

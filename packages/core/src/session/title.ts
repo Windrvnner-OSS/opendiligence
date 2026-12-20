@@ -146,6 +146,7 @@ export const layer = Layer.effect(
       )
       const session = yield* store.get(sessionID)
       if (!session) return
+      const access = Diligence.desktop ? yield* Diligence.check(db, session.id) : undefined
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
       if (!firstUser) return
       const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
@@ -179,7 +180,7 @@ export const layer = Layer.effect(
         (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
-      if (!title || (Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID)))) return
+      if (!title || (access && !(yield* Diligence.isCurrent(db, access)))) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
       if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return

@@ -1,5 +1,6 @@
 export * as SessionExecution from "./execution.js"
 
+import { and, eq } from "drizzle-orm"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Stream } from "effect"
 import { Installation } from "../diligence/installation.js"
 import { Credential } from "@opencode/schema/credential"
@@ -24,6 +25,7 @@ import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SessionInboxTable, SessionTable } from "./sql.js"
 import { SessionSynthetic } from "./synthetic.js"
 import { toSessionError } from "./to-session-error.js"
 
@@ -307,6 +309,22 @@ export const layer = Layer.effect(
               const session = yield* store.get(id)
               if (session?.projectID !== data.id || session.location.directory !== data.canonical) continue
               if (!(yield* Diligence.scopeFor(db, id))) yield* stop(id, "user")
+            }
+            // Idle chats can also have pinned attachments or reviewer notices waiting.
+            const waiting = yield* db
+              .selectDistinct({ id: SessionInboxTable.session_id })
+              .from(SessionInboxTable)
+              .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
+              .where(and(eq(SessionTable.project_id, data.id), eq(SessionTable.directory, data.canonical)))
+              .all()
+              .pipe(Effect.orDie)
+            for (const { id } of waiting) {
+              yield* inbox.serialized(
+                id,
+                Effect.gen(function* () {
+                  if (!(yield* Diligence.scopeFor(db, id))) yield* inbox.discard(id)
+                }),
+              )
             }
           }),
         ),

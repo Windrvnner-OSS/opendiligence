@@ -469,7 +469,8 @@ export const layer = Layer.effect(
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
       const session = input.session
       const model = input.model
-      if (Diligence.desktop) yield* Diligence.check(Option.getOrThrow(database).db, session.id)
+      const db = Diligence.desktop ? Option.getOrThrow(database).db : undefined
+      const access = db && (yield* Diligence.check(db, session.id))
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
       const tools = input.tools ?? {
         definitions: [],
@@ -524,13 +525,13 @@ export const layer = Layer.effect(
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       // Retries can outlive the selected project revision used to prepare
-      // this request. Reuse the session binding on each actual HTTP call.
+      // this request. A fresh prompt may already have reopened the same session.
       const send = model.fetch
       const scoped =
-        Diligence.desktop && send
+        db && access && send
           ? Object.assign(
               async (input: Request | URL | string, init?: RequestInit) => {
-                await Effect.runPromise(Diligence.check(Option.getOrThrow(database).db, session.id))
+                await Effect.runPromise(Diligence.requireCurrent(db, access))
                 return send(input, init)
               },
               { preconnect: send.preconnect },

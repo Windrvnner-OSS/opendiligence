@@ -150,12 +150,13 @@ for (const [routes, duringSetup, afterLock] of [
 }
 
 // Installation binding is one-shot. Keep it out of other server tests in this process.
-test("installed service checks the receipt at startup and at dispatch and rejects browser origins", async () => {
+test("installed service enforces the receipt, rejects browser origins and continues a narrowed chat after restart", async () => {
   await using dir = await tmpdir()
   const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/installed.ts")], {
     cwd: dir.path,
     env: {
       ...process.env,
+      OPENCODE_FLAGS: "live_access_expansion",
       HOME: dir.path,
       XDG_DATA_HOME: dir.path,
       XDG_CONFIG_HOME: dir.path,

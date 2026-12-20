@@ -35,7 +35,7 @@ WORKBOOK = "synthetic-qa.xlsx"
 NOTES = "synthetic-notes.txt"
 WORKBOOK_PROMPT = "Read the approved workbook and cite the answer cell."
 NOTES_PROMPT = "Read the newly approved notes and cite the first line."
-REVOKED_PROMPT = "Continue after the source was revoked."
+REVOKED_PROMPT = "Read the remaining workbook again and cite its answer."
 EDITED_QUESTION = "Is the blue widget included in the base kit?"
 EDIT_PROMPT = f'Change {SHEET}!B2 to "{EDITED_QUESTION}" and save the workbook.'
 EDIT_RESULT = "The approved question was saved."
@@ -99,7 +99,11 @@ def conversation_reply(body, notes):
     if EDIT_PROMPT in message_text(user):
         return edit_reply(body, messages[-1])
     prompt = json.dumps(user["content"])
-    if WORKBOOK_PROMPT in prompt:
+    if REVOKED_PROMPT in prompt:
+        source, call, marker = WORKBOOK, "fixture-remaining", f"Q&A!C2: {ANSWER}"
+        pattern = r"Q&A!C2: ([^\r\n<]+)"
+        citation = f"{WORKBOOK} Q&A!C2 after narrowing"
+    elif WORKBOOK_PROMPT in prompt:
         source, call, marker = WORKBOOK, "fixture-workbook", f"Q&A!C2: {ANSWER}"
         pattern = r"Q&A!C2: ([^\r\n<]+)"
         citation = f"{WORKBOOK} Q&A!C2"
@@ -277,13 +281,11 @@ def check_chat(api, project, requests, notes, original, office, process):
     require_reply(second, workbook_reply)
     require_reply(second, f"{notes} [{NOTES} line 1]")
     require(selection(WORKBOOK) != initial, "Revoking the added source did not retire the old chat binding")
-    before = requests.count("chat")
-    code, refusal = api(path + "/prompt", {"text": REVOKED_PROMPT})
-    require(code == 400 and "Project access changed" in json.dumps(refusal),
-            "Continuing the chat after revocation was not refused")
-    retained = expected(path + "/message", 200)["data"]
-    require(retained == second and requests.count("chat") == before,
-            "Revocation changed existing history or sent another provider request")
+    require(expected(path + "/message", 200)["data"] == second, "Revoking a source changed existing history")
+    continued = ask(REVOKED_PROMPT)
+    require_reply(continued, workbook_reply)
+    require_reply(continued, f"{notes} [{NOTES} line 1]")
+    require_reply(continued, f"{ANSWER} [{WORKBOOK} Q&A!C2 after narrowing]")
     workbook = project / WORKBOOK
     require(workbook.read_bytes() == original, "Reading the workbook changed its bytes")
 
@@ -330,6 +332,8 @@ def check_chat(api, project, requests, notes, original, office, process):
             "Installed Office did not reopen the saved edit with the other cells intact")
 
     before = requests.count("chat")
+    selection(WORKBOOK, NOTES)
+    selection(WORKBOOK)
     restore = f"/api/experimental/session/{chat}/workbook/restore"
     payload = {"saveID": saved["id"]}
     require(expected(restore, 200, payload) == {"status": "restored"} and workbook.read_bytes() == original,
@@ -501,7 +505,7 @@ def main():
             finally:
                 server.shutdown()
                 worker.join(timeout=5)
-    print("Installed North chat cited both sources and retained history after refusing continuation on revocation")
+    print("Installed North chat cited both sources and continued in the same chat after narrowing access")
     print("Installed Analyze archived and saved an approved Q&A edit and Restore recovered the original bytes")
 
 
