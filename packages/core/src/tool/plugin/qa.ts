@@ -290,7 +290,9 @@ export const Plugin = {
                 ...Workbook.prepare(logs, input),
                 sheet: logs.working.sheet.name,
               }))
-              const bytes = yield* validate(() => WorkbookFiles.verify(scope, pins, batch.changes.length ? "write" : "read"))
+              const bytes = yield* validate(() =>
+                WorkbookFiles.verify(scope, pins, batch.changes.length ? "write" : "read"),
+              )
               if (!batch.changes.length) {
                 if (pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
                 yield* active(call, scope, banker)

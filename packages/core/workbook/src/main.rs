@@ -10,10 +10,12 @@ use betteroffice_xlsx::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::{Read, Write},
 };
 mod package;
+#[cfg(test)]
+mod tests;
 
 #[derive(Deserialize)]
 struct Batch {
@@ -114,13 +116,6 @@ fn main() -> Result<()> {
     } else {
         raw
     };
-    let expanded;
-    let bytes = if batch.append > 0 && !raw.is_empty() {
-        expanded = package::grow(bytes, &batch)?;
-        expanded.as_slice()
-    } else {
-        bytes
-    };
     let text_only = !raw.is_empty()
         && batch.append == 0
         && !batch.changes.is_empty()
@@ -134,11 +129,18 @@ fn main() -> Result<()> {
 }
 
 fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
-    let mut book = if text_only {
-        // Recalculating on open rewrites saved caches even if the edit never reads them.
-        Workbook::open(bytes)?
+    // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
+    let mut book = Workbook::open(bytes)?;
+    let mut original = book.model().clone();
+    let grown;
+    let bytes = if batch.append > 0
+        && let Some(data) = package::grow(bytes, batch, &book, &mut original)?
+    {
+        grown = data;
+        book = Workbook::open(&grown)?;
+        &grown
     } else {
-        Workbook::open_recalculated(bytes, Default::default())?
+        bytes
     };
     let (id, sheet) = book
         .model()
@@ -200,9 +202,7 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
         history: Default::default(),
         calculation: Default::default(),
     };
-    book.validate_edits(&edits)?
-        .ok()
-        .context("Unsupported edits")?;
+    // apply_edits already validates the entire plan before changing the model.
     let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
     let calculation = book.last_calculation();
@@ -214,7 +214,13 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
             && !applied.calculation.truncated,
         "Incomplete calculation after edit"
     );
-    let staged = if text_only {
+    let staged = if text_only
+        && calculation.changed.iter().all(|a| {
+            book.model()
+                .sheet(a.sheet)
+                .and_then(|s| s.cell(a.cell))
+                .is_some_and(|c| c.formula.is_some() && matches!(c.value, CellValue::Text { .. }))
+        }) {
         let mut sheets = BTreeMap::<u32, Vec<package::TextPatch>>::new();
         for change in &batch.changes {
             let address = CellRef::parse_a1(&change.cell)
@@ -232,12 +238,8 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
                 .cell(changed.cell)
                 .context("Missing dependent")?;
             let CellValue::Text { value } = &cell.value else {
-                // Keep the fully calculated save path for other cache types.
-                return edit(bytes, batch, false);
+                bail!("Expected a text formula result");
             };
-            if cell.formula.is_none() {
-                return edit(bytes, batch, false);
-            }
             sheets
                 .entry(changed.sheet.0)
                 .or_default()
@@ -280,20 +282,89 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
     } else {
         package::preserve(bytes, book.save()?)?
     };
-    let reopened = Workbook::open(&staged)?;
+    verify(original, batch, &book, &staged)?;
+    Ok(staged)
+}
+
+// Start with the source, including only the range extensions checked by grow.
+// The writer's own model can be internally consistent even after a stray edit.
+fn verify(
+    mut expected: WorkbookModel,
+    batch: &Batch,
+    book: &Workbook,
+    staged: &[u8],
+) -> Result<()> {
+    let reopened = Workbook::open_for_read(staged)?;
     ensure!(
         reopened.model() == book.model(),
         "Edited workbook failed round-trip verification"
     );
+    let (id, _) = expected
+        .sheet_by_name(&batch.sheet)
+        .context("Missing sheet")?;
+    let sheet = expected.sheet_mut(id).context("Missing sheet")?;
+    let mut seeds = Vec::new();
     for change in &batch.changes {
         let at = CellRef::parse_a1(&change.cell)
             .ok()
             .context("Invalid address")?;
-        let cell = reopened.sheet(id)?.cell(at).context("Lost edit")?;
+        let mut cell = sheet.cell(at).cloned().unwrap_or_default();
         ensure!(
-            cell.formula.is_none() && cell.value == literal(&change.value)?,
-            "Failed edit verification"
+            cell.formula.is_none() && cell.value == literal(&change.before)?,
+            "Changed or formula target"
         );
+        cell.style = sheet.effective_style(at);
+        cell.value = literal(&change.value)?;
+        sheet.set_cell(at, cell);
+        seeds.push((id, at));
     }
-    Ok(staged)
+    // BetterOffice can also refresh volatile formulas. Only accept cache updates
+    // reported by this edit and reachable from a proposed input.
+    let changed = &book.last_calculation().changed;
+    if !changed.is_empty() {
+        let graph = xlsx_calc::graph::DepGraph::build(&expected);
+        let mut dependents = HashSet::new();
+        while let Some((sheet, at)) = seeds.pop() {
+            for next in graph.dependents_of(sheet, at) {
+                if dependents.insert(next) {
+                    seeds.push(next);
+                }
+            }
+        }
+        for a in changed {
+            let sheet = expected.sheet_mut(a.sheet).context("Missing sheet")?;
+            ensure!(
+                dependents.contains(&(a.sheet, a.cell)),
+                "Unexpected change in {}!{}",
+                sheet.name,
+                a.cell.to_a1()
+            );
+            let cell = sheet.cell_mut(a.cell).context("Missing formula")?;
+            ensure!(cell.formula.is_some(), "Missing formula");
+            cell.value = book
+                .sheet(a.sheet)?
+                .cell(a.cell)
+                .context("Lost formula")?
+                .value
+                .clone();
+        }
+    }
+    if &expected != reopened.model() {
+        for (before, after) in expected.sheets.iter().zip(&reopened.model().sheets) {
+            if before == after {
+                continue;
+            }
+            for (at, _) in before.iter_cells().chain(after.iter_cells()) {
+                if before.cell(at) != after.cell(at) {
+                    bail!("Unexpected change in {}!{}", before.name, at.to_a1());
+                }
+            }
+            bail!(
+                "Unexpected change in the formatting or structure of {}",
+                before.name
+            );
+        }
+        bail!("Unexpected change in the workbook structure");
+    }
+    Ok(())
 }

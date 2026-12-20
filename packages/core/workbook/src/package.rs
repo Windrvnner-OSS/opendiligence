@@ -2,7 +2,7 @@
 //! new cells outside the original range but leaves both references unchanged.
 use crate::Batch;
 use anyhow::{Context, Result, anyhow, ensure};
-use betteroffice_xlsx::{CellRange, CellRef, Workbook};
+use betteroffice_xlsx::{CellRange, CellRef, Workbook, WorkbookModel};
 use ooxml_opc::{rezip_parts_preserving, unzip_parts_with_limits};
 use quick_xml::{Reader, events::Event};
 use std::collections::BTreeMap;
@@ -11,9 +11,12 @@ fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))
 }
 
-pub fn grow(bytes: &[u8], batch: &Batch) -> Result<Vec<u8>> {
-    let mut parts = unpack(bytes)?;
-    let book = Workbook::open(bytes)?;
+pub fn grow(
+    bytes: &[u8],
+    batch: &Batch,
+    book: &Workbook,
+    expected: &mut WorkbookModel,
+) -> Result<Option<Vec<u8>>> {
     let (id, sheet) = book
         .model()
         .sheet_by_name(&batch.sheet)
@@ -53,8 +56,11 @@ pub fn grow(bytes: &[u8], batch: &Batch) -> Result<Vec<u8>> {
         }
         Ok(next)
     };
-    let mut changed = false;
-    for table in book.model().tables.iter().filter(|t| t.sheet == id) {
+    if sheet.auto_filter.is_none() && !expected.tables.iter().any(|t| t.sheet == id) {
+        return Ok(None);
+    }
+    let mut parts = unpack(bytes)?;
+    for table in expected.tables.iter_mut().filter(|t| t.sheet == id) {
         ensure!(
             table.totals_rows == 0 && table.header_rows == 1,
             "Clarify table footer"
@@ -77,9 +83,9 @@ pub fn grow(bytes: &[u8], batch: &Batch) -> Result<Vec<u8>> {
             found = true;
         }
         ensure!(found, "Missing table source");
-        changed = true;
+        table.range = next;
     }
-    if let Some(filter) = &sheet.auto_filter {
+    if let Some(filter) = &mut expected.sheets[id.0 as usize].auto_filter {
         ensure!(
             !filter.has_sort_state && filter.source_count == 1,
             "Unsupported filter"
@@ -105,10 +111,9 @@ pub fn grow(bytes: &[u8], batch: &Batch) -> Result<Vec<u8>> {
             .find(|(key, _)| key == part.part.trim_start_matches('/'))
             .context("Missing worksheet")?;
         update_ref(&mut source.1, filter.range, next, false)?;
-        for name in book
-            .model()
+        for name in expected
             .defined_names
-            .iter()
+            .iter_mut()
             .filter(|n| n.local_sheet == Some(id) && n.name == "_xlnm._FilterDatabase")
         {
             let absolute = |mut r: CellRange| {
@@ -133,21 +138,20 @@ pub fn grow(bytes: &[u8], batch: &Batch) -> Result<Vec<u8>> {
             xml.1 = text
                 .replace(&old, &old.replace(&before, &absolute(next)))
                 .into_bytes();
+            name.formula = name.formula.replace(&before, &absolute(next));
         }
-        changed = true;
+        if let Some(raw) = &mut filter.raw_xml {
+            *raw = raw.replacen(
+                &format!("ref=\"{}\"", filter.range.to_a1()),
+                &format!("ref=\"{}\"", next.to_a1()),
+                1,
+            );
+        }
+        filter.range = next;
     }
-    if !changed {
-        return Ok(bytes.to_vec());
-    }
-    let grown = rezip_parts_preserving(&parts, bytes).map_err(|e| anyhow!(e))?;
-    let reopened = Workbook::open(&grown)?;
-    for t in reopened.model().tables.iter().filter(|t| t.sheet == id) {
-        ensure!(t.range.end.row == last, "Table did not expand");
-    }
-    if let Some(filter) = &reopened.sheet(id)?.auto_filter {
-        ensure!(filter.range.end.row == last, "Filter did not expand");
-    }
-    Ok(grown)
+    Ok(Some(
+        rezip_parts_preserving(&parts, bytes).map_err(|e| anyhow!(e))?,
+    ))
 }
 
 fn update_ref(data: &mut Vec<u8>, before: CellRange, after: CellRange, table: bool) -> Result<()> {

@@ -10,13 +10,12 @@ import { Effect, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { Workbook } from "./log.js"
 
-// Only the separate workbook build embeds this digest. The backend does not
-// consult the environment or accept an executable name from a deal or caller.
+// The installed backend trusts only the bundled executable with this digest.
 declare const OPENDILIGENCE_WORKBOOK_SHA256: string
 const pin = typeof OPENDILIGENCE_WORKBOOK_SHA256 === "string" ? OPENDILIGENCE_WORKBOOK_SHA256 : ""
 export const enabled = /^[a-f0-9]{64}$/.test(pin)
 export const unavailableMessage =
-  "Trusted workbook component unavailable. Use a workbook-enabled installation with its matching component."
+  "The workbook component is missing or does not match this installation. Reinstall OpenDiligence before editing."
 const unavailable = () => new ToolFailure({ message: unavailableMessage })
 async function resolve() {
   const file = path.join(
@@ -48,7 +47,15 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
       maxErrorBytes: 512,
     })
     .pipe(Effect.mapError(unavailable))
-  if (result.exitCode || result.stdoutTruncated || !result.stdout.length)
+  if (result.exitCode || result.stdoutTruncated || !result.stdout.length) {
+    const difference = result.stderr
+      .toString()
+      .trim()
+      .match(/^Error: (Unexpected change in [^\r\n]+)$/u)
+    if (difference)
+      return yield* new ToolFailure({
+        message: `${difference[1]}. The workbook is unchanged. Inspect the original and try again.`,
+      })
     return yield* new ToolFailure({
       message: batch
         ? `The workbook component could not safely apply ${batch.sheet}!${batch.changes
@@ -59,6 +66,7 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
             )}${batch.changes.length > 8 ? " and other proposed cells" : ""}. The file is unchanged. Check the target cells and table boundaries in Excel, then inspect the workbook again.`
         : "The workbook component could not complete the inspection. Close the workbook in Excel and confirm the selected file opens before inspecting again.",
     })
+  }
   return result.stdout
 })
 const decode = Schema.decodeUnknownSync(Schema.Array(Workbook.Sheet))
