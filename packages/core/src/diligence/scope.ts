@@ -230,6 +230,7 @@ export const toolNames = [
   "qa_inspect",
   "qa_propose",
   "qa_write",
+  "financial_model",
 ] as const
 
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
@@ -237,7 +238,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
-      if (name === "subagent" || name === "deal_changes") return selected && !reviewer
+      if (name === "subagent" || name === "deal_changes" || name === "financial_model") return selected && !reviewer
       if (name === "qa_inspect") return selected && !reviewer && workbook
       if (name === "qa_propose" || name === "qa_write") return selected && !reviewer && workbook && !!scope.qa
       return selected

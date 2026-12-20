@@ -38,6 +38,7 @@ import { testEffect } from "../lib/effect"
 import { readInitial } from "../lib/instructions"
 import { toolIdentity } from "../lib/tool"
 
+const modeling = process.env.OPENCODE_FLAGS?.split(",").includes("financial_modeling")
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
 
@@ -194,6 +195,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
         ...(changes ? ["deal_changes"] : []),
+        ...(modeling ? ["financial_model"] : []),
         "glob",
         "grep",
         "question",
@@ -600,3 +602,84 @@ it.live("selected documents carry source locations through read and grep for lea
     }
   }),
 )
+
+if (modeling)
+  it.live("financial models receive only selected data and no host tools or bindings from earlier runs", () =>
+    Effect.gen(function* () {
+      const projects = yield* Project.Service
+      const sessions = yield* Session.Service
+      const context = yield* SessionContext.Service
+      const location = yield* Location.Service
+      yield* Plugin.awaitActivation
+      const project = yield* projects.resolve(location.directory)
+      const source = "Inputs/terms.json"
+      const terms = '{"debt":100,"flows":[25,-5,10],"rate":0.1}'
+      const write = (file: string, text: string) =>
+        Effect.promise(() => Bun.write(path.join(location.directory, file), text))
+      yield* write(source, terms)
+      yield* write("Inputs/denied.txt", "Private")
+      yield* write("Inputs/revenue.csv", "10,20,30")
+      yield* write("Inputs/malformed.json", "{")
+      yield* write("Inputs/partial.json", "[1]" + " ".repeat(60_000))
+      yield* write("Private.json", '{"debt":50}')
+      const other = yield* tmpdirScoped()
+      yield* Effect.promise(() => Bun.write(path.join(other.path, "terms.json"), '{"debt":500}'))
+      yield* Effect.promise(() => fs.symlink(other.path, path.join(location.directory, "Inputs/other"), "junction"))
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Inputs"], files: [] } })
+      const lead = yield* sessions.create({ location })
+      const selected = yield* context.select(lead.id)
+      const run = (code: string, source?: string) =>
+        selected.tools.execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "model", name: "financial_model", input: { code, source } },
+        })
+      for (const code of ["const balance = 10", "return 1 / 0"])
+        expect((yield* run(code).pipe(Effect.result))._tag, code).toBe("Failure")
+      const result = yield* run(
+        `
+        let debt = input.debt
+        const path = input.flows.map(flow => {
+          const interest = debt * input.rate
+          debt -= flow - interest
+          return debt
+        })
+        return { path, peak: Math.max(...path) }
+      `,
+        source,
+      )
+      expect(result.content).toEqual([{ type: "text", text: '{"path":[85,98.5,98.35],"peak":98.5}' }])
+      expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, source)).text())).toBe(terms)
+      const total = yield* run(
+        "return input.split(',').reduce((sum, amount) => sum + Number(amount), 0)",
+        "Inputs/revenue.csv",
+      )
+      expect(total.content).toEqual([{ type: "text", text: "60" }])
+      const globals = yield* run(
+        "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
+      )
+      expect(globals.content).toEqual([{ type: "text", text: JSON.stringify([...Array(8).fill("undefined"), []]) }])
+      for (const code of [
+        "return require('node:fs')",
+        "return require('node:child_process')",
+        "return await import('node:http')",
+        "return await tools.read({path: 'Inputs/terms.json'})",
+        "return await tools.shell({})",
+        "return await tools.webfetch({})",
+        "return await tools.qa_write({})",
+        "return 'x'.repeat(60000)",
+      ])
+        expect((yield* run(code).pipe(Effect.result))._tag, code).toBe("Failure")
+      for (const file of [
+        "Private.json",
+        "Inputs/denied.txt",
+        "Inputs/partial.json",
+        "Inputs/malformed.json",
+        "Inputs/other/terms.json",
+        path.join(other.path, "terms.json"),
+      ])
+        expect((yield* run("return input", file).pipe(Effect.result))._tag, file).toBe("Failure")
+      yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+      expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
+    }),
+  )
