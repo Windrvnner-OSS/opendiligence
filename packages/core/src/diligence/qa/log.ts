@@ -235,7 +235,7 @@ export function prepare(
     throw new Error(
       `Hold the entire return${input.transfers?.[0] ? ` from returned row ${input.transfers[0].from}` : ""}. The deal or target evidence is missing or differs. Compare the cover details and select the correct working, returned and sent copies.`,
     )
-  if ((returned && (input.edits || input.append)) || (!returned && (input.transfers || sent)))
+  if ((returned && (create || input.edits || input.append)) || (!returned && (input.transfers || sent)))
     throw new Error("Use only inspected transfers for a return.")
   const changes: Change[] = []
   const targets = new Set<string>()

@@ -304,7 +304,9 @@ def check_chat(api, project, requests, notes, original, office, process):
             and pending[0]["resources"][0] == WORKBOOK
             and f'{SHEET}!B2  "{QUESTION}" → "{EDITED_QUESTION}"' in pending[0]["resources"],
             "Analyze did not request one permission for the expected workbook edit")
-    require(workbook.read_bytes() == original, "Analyze changed workbook bytes before approval")
+    archive = project / "Archive"
+    require(workbook.read_bytes() == original and not archive.exists(),
+            "Analyze changed the log or created an archive before approval")
     expected(permission_path + "/" + pending[0]["id"] + "/reply", 204, {"decision": "once"})
 
     expected(f"/api/experimental/session/{chat}/wait", 204, method="POST")
@@ -317,6 +319,9 @@ def check_chat(api, project, requests, notes, original, office, process):
     ], "Analyze did not complete one inspect, proposal and approved save")
     saved = tools[-1]["state"]["metadata"]["restore"]
     require(saved["file"] == WORKBOOK, "Saved workbook did not expose the expected Restore action")
+    copies = list(archive.iterdir()) if archive.is_dir() else []
+    require(len(copies) == 1 and copies[0].suffix == ".xlsx" and copies[0].read_bytes() == original,
+            "The approved save did not archive the exact original workbook")
     changed = workbook.read_bytes()
     require(changed != original and extract_cells(office, changed) == {**EXPECTED_CELLS, f"{SHEET}!B2": EDITED_QUESTION},
             "Installed Office did not reopen the saved edit with the other cells intact")
@@ -328,6 +333,7 @@ def check_chat(api, project, requests, notes, original, office, process):
             "Restore did not recover the original workbook bytes")
     require(expected(restore, 200, payload) == {"status": "stale"} and workbook.read_bytes() == original,
             "Repeated Restore did not leave the recovered workbook intact")
+    require(copies[0].read_bytes() == original, "Restore changed the archive")
     require(expected(permission_path, 200)["data"] == [] and requests.count("chat") == before,
             "Restore left a permission request or contacted the provider")
 
@@ -491,7 +497,7 @@ def main():
                 server.shutdown()
                 worker.join(timeout=5)
     print("Installed North chat cited both sources and retained history after refusing continuation on revocation")
-    print("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
+    print("Installed Analyze archived and saved an approved Q&A edit and Restore recovered the original bytes")
 
 
 if __name__ == "__main__":

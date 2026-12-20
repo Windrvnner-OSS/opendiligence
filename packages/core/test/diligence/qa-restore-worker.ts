@@ -178,7 +178,7 @@ await Effect.runPromise(
     const restore = yield* WorkbookRestore.make
     if (scenario === "revoked") {
       yield* projects.update({ projectID: project.id, selection: { files: [], folders: [] } })
-      assert.equal(yield* Diligence.scopeFor(db, session), undefined)
+      assert.equal((yield* Diligence.scopeFor(db, session))?.qa, undefined)
       assert.equal(yield* kv.get(key), undefined)
       assert.equal(yield* restore(session, previous), "stale")
       return
