@@ -80,9 +80,9 @@ export const update = Effect.fn("Scope.update")(function* (
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
   const next = selected(project, value)
-  // Revocation or rebinding invalidates Restore immediately. The caller
-  // removes the retired private copy only after the transaction commits.
-  if (retire || old?.qa?.revision !== qa?.revision) {
+  // Keep Restore across unrelated source changes. Only removing or
+  // rebinding the log retires its private copy after commit.
+  if (old?.qa?.revision !== qa?.revision) {
     const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
     const previous = yield* kv.get(backupKey)
     if (previous !== undefined) yield* kv.remove(backupKey)

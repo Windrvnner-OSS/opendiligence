@@ -26,7 +26,6 @@ import { WorkbookFiles } from "./files.js"
 const Saved = Schema.Struct({
   id: Schema.String,
   session: Schema.String,
-  revision: Schema.String,
   binding: Schema.String,
   file: Schema.String,
   backup: Schema.String,
@@ -41,8 +40,8 @@ const Saved = Schema.Struct({
 })
 const decode = Schema.decodeUnknownOption(Saved)
 
-// Commit this record before the filesystem changes. It identifies one tool
-// call and two file identities, never a reusable approval or proposed bytes.
+// Recovery is bound to the session and confirmed workbook. Other selected
+// sources can change independently. Every use still requires a current grant.
 export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,
@@ -58,7 +57,6 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
     session: call.sessionID,
     messageID: call.messageID,
     callID: call.id,
-    revision: scope.revision,
     binding: log.revision,
     file: log.file,
     ...(previous !== undefined && { previous }),
@@ -99,13 +97,7 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
 ) {
   const key = WorkbookFiles.backupKey(scope)
   const saved = Option.getOrUndefined(decode(yield* kv.get(key)))
-  if (
-    !saved ||
-    saved.session !== session ||
-    saved.revision !== scope.revision ||
-    saved.binding !== scope.qa?.revision ||
-    saved.file !== scope.qa.file
-  )
+  if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision || saved.file !== scope.qa.file)
     return
   if (saved.before === undefined) return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
   const status = WorkbookFiles.outcome(scope, { ...saved, before: saved.before }, data)
@@ -260,7 +252,6 @@ export const make = Effect.gen(function* () {
               !saved ||
               saved.id !== id ||
               saved.session !== session ||
-              saved.revision !== scope.revision ||
               saved.binding !== scope.qa.revision ||
               saved.file !== scope.qa.file
             )
