@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [dev, excel-review]
+    branches: [dev, excel-review, diligence-integration]
     paths:
       - packages/**
       - script/owner-test/**
