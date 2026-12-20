@@ -43,14 +43,24 @@ const Log = Schema.Struct({
   sheet: Schema.NonEmptyString,
   create: Schema.Boolean,
 })
-const Selection = Schema.Struct({
+const selectionSources = {
   folders: Schema.Array(item),
   files: Schema.Array(item),
-  qa: optional(Schema.NullOr(Log)),
+}
+const SavedLog = Schema.Struct({ ...Log.fields, revision: Schema.String })
+const Selection = Schema.Struct({
+  ...selectionSources,
+  experimental: optional(Schema.Struct({ qa: optional(Schema.NullOr(Log)) })),
+})
+// Keep the persisted selection format independent of its public projection.
+export const StoredSelection = Schema.Struct({
+  ...selectionSources,
+  qa: optional(SavedLog),
+  revision: Schema.String,
 })
 export const SavedSelection = Schema.Struct({
-  ...Selection.fields,
-  qa: optional(Schema.Struct({ ...Log.fields, revision: Schema.String })),
+  ...selectionSources,
+  experimental: optional(Schema.Struct({ qa: SavedLog })),
   revision: Schema.String,
 }).annotate({
   identifier: "Project.SavedSelection",

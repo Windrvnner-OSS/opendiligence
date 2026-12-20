@@ -2081,7 +2081,14 @@ export type ProjectUpdateInput = {
     | {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
-        readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null | undefined
+        readonly experimental?:
+          | {
+              readonly qa?:
+                | { readonly file: string; readonly sheet: string; readonly create: boolean }
+                | null
+                | undefined
+            }
+          | undefined
       }
     | undefined
   readonly canonical?: AbsolutePath | undefined

@@ -9929,30 +9929,36 @@
                           "pattern": "^(?!\\.{1,2}$)[^/\\\\\\0]+$"
                         }
                       },
-                      "qa": {
-                        "anyOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "file": {
-                                "type": "string",
-                                "minLength": 1
+                      "experimental": {
+                        "type": "object",
+                        "properties": {
+                          "qa": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "file": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "sheet": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "create": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": ["file", "sheet", "create"],
+                                "additionalProperties": false
                               },
-                              "sheet": {
-                                "type": "string",
-                                "minLength": 1
-                              },
-                              "create": {
-                                "type": "boolean"
+                              {
+                                "type": "null"
                               }
-                            },
-                            "required": ["file", "sheet", "create"],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "null"
+                            ]
                           }
-                        ]
+                        },
+                        "additionalProperties": false
                       }
                     },
                     "required": ["folders", "files"],
@@ -28563,25 +28569,32 @@
               "pattern": "^(?!\\.{1,2}$)[^/\\\\\\0]+$"
             }
           },
-          "qa": {
+          "experimental": {
             "type": "object",
             "properties": {
-              "file": {
-                "type": "string",
-                "minLength": 1
-              },
-              "sheet": {
-                "type": "string",
-                "minLength": 1
-              },
-              "create": {
-                "type": "boolean"
-              },
-              "revision": {
-                "type": "string"
+              "qa": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sheet": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "create": {
+                    "type": "boolean"
+                  },
+                  "revision": {
+                    "type": "string"
+                  }
+                },
+                "required": ["file", "sheet", "create", "revision"],
+                "additionalProperties": false
               }
             },
-            "required": ["file", "sheet", "create", "revision"],
+            "required": ["qa"],
             "additionalProperties": false
           },
           "revision": {

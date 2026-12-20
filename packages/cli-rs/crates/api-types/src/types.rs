@@ -8354,7 +8354,7 @@ pub struct ProjectCommands {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ProjectSavedSelectionQa {
+pub struct ProjectSavedSelectionExperimentalQa {
     pub file: String,
     pub sheet: String,
     pub create: bool,
@@ -8362,11 +8362,16 @@ pub struct ProjectSavedSelectionQa {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectSavedSelectionExperimental {
+    pub qa: ProjectSavedSelectionExperimentalQa,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qa: Option<ProjectSavedSelectionQa>,
+    pub experimental: Option<ProjectSavedSelectionExperimental>,
     pub revision: String,
 }
 
@@ -8401,18 +8406,24 @@ pub struct Project {
 pub type ProjectListOutput = Vec<Project>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ProjectUpdateInputSelectionQa {
+pub struct ProjectUpdateInputSelectionExperimentalQa {
     pub file: String,
     pub sheet: String,
     pub create: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateInputSelectionExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub qa: Option<Option<ProjectUpdateInputSelectionExperimentalQa>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectUpdateInputSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
-    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
-    pub qa: Option<Option<ProjectUpdateInputSelectionQa>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProjectUpdateInputSelectionExperimental>,
 }
 
 /// Input of `Client::project_update`.

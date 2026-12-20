@@ -35,9 +35,10 @@ it.live("keeps the previous recovery copy on transaction failure and retires com
     const qa = { file, sheet: "Questions", create: false }
     const selected = (yield* projects.update({
       projectID: project.id,
-      selection: { files: [file], folders: [], qa },
+      selection: { files: [file], folders: [], experimental: { qa } },
     })).selection!
-    const scope = { ...selected, projectId: project.id, root: project.canonical }
+    const { experimental, ...access } = selected
+    const scope = { ...access, qa: experimental!.qa, projectId: project.id, root: project.canonical }
     const dest = path.join(scope.root, file)
     fs.writeFileSync(dest, "first")
     const save = (bytes: string) =>

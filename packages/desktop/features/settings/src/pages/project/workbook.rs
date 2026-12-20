@@ -305,7 +305,9 @@ fn save(s: &mut dyn SettingsHost, tx: &mut Tx) {
     };
     project.access = Access::Saving(std::mem::take(items));
     project.workbook.step(Event::Reset);
-    let body = json!({ "selection": { "folders": selection.folders, "files": selection.files, "qa": qa } });
+    let body = json!({
+        "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "qa": qa } },
+    });
     patch(s, &id, Field::Workbook, body, tx);
 }
 
@@ -316,8 +318,9 @@ pub(super) fn view<H: SettingsHost + PopupHost + 'static>(
 ) -> El {
     let enabled = writable(s);
     let draft = &s.settings_pages().project.workbook;
-    let replacing = selection.qa.is_some();
-    let saved = selection.qa.as_ref().map_or_else(
+    let workbook = selection.experimental.qa.as_deref();
+    let replacing = workbook.is_some();
+    let saved = workbook.map_or_else(
         || {
             "Choose one workbook and sheet for Q&A updates. Other workbooks stay read-only."
                 .to_owned()
@@ -362,7 +365,7 @@ pub(super) fn view<H: SettingsHost + PopupHost + 'static>(
                             enabled && folders,
                             |s, tx| pick::<H>(s, true, tx),
                         ))
-                        .children(selection.qa.is_some().then(|| {
+                        .children(replacing.then(|| {
                             ghost_button::<H>(
                                 p,
                                 "qa-clear",

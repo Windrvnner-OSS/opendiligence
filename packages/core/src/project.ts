@@ -376,12 +376,12 @@ const layer = Layer.effect(
         (!Diligence.desktop ||
           FlagResolve.resolve({ entries: [], channel: "release", overrides: yield* FlagResolve.Overrides })
             .live_access_expansion.enabled)
-      const qa = input.selection?.qa
+      const qa = input.selection?.experimental?.qa
       const validateBinding = Effect.gen(function* () {
         if (!Diligence.desktop || !qa) return
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
-        const old = project.selection?.qa
+        const old = project.selection?.experimental?.qa
         if (old && old.file === qa.file && old.sheet === qa.sheet && old.create === qa.create)
           return { project, existing: old.revision } as const
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
@@ -401,13 +401,16 @@ const layer = Layer.effect(
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
           if ("existing" in checked) {
-            if (checked.existing !== saved.selection?.qa?.revision)
+            if (checked.existing !== saved.selection?.experimental?.qa.revision)
               return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
           } else {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
             const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create)
             const proposed = yield* selectedWorkbook(
-              { ...saved, selection: { ...input.selection!, revision: "", qa: undefined } },
+              {
+                ...saved,
+                selection: { files: input.selection!.files, folders: input.selection!.folders, revision: "" },
+              },
               checked.pin.file,
               checked.pin.create,
             )

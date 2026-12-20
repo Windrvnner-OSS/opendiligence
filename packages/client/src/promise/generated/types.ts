@@ -393,7 +393,7 @@ export type ProjectCommands = { start?: string }
 export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
-  qa?: { file: string; sheet: string; create: boolean; revision: string }
+  experimental?: { qa: { file: string; sheet: string; create: boolean; revision: string } }
   revision: string
 }
 
@@ -5143,7 +5143,9 @@ export type ProjectUpdateInput = {
     | {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
-        readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null
+        readonly experimental?: {
+          readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null
+        }
       }
     | undefined
   readonly canonical?: string | undefined

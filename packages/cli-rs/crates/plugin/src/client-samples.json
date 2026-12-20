@@ -100,7 +100,7 @@
 "credential.activate":{"credentialID":"s0"},
 "credential.remove":{"credentialID":"s0"},
 "project.list":{"archived":true},
-"project.update":{"projectID":"s0","selection":{"folders":["s2"],"files":["s2"],"qa":{"file":"s3","sheet":"s3","create":true}},"canonical":"s0","name":"s0","icon":{"url":"s1","override":"s1","color":"s1"},"commands":{"start":"s1"}},
+"project.update":{"projectID":"s0","selection":{"folders":["s2"],"files":["s2"],"experimental":{"qa":{"file":"s4","sheet":"s4","create":true}}},"canonical":"s0","name":"s0","icon":{"url":"s1","override":"s1","color":"s1"},"commands":{"start":"s1"}},
 "experimental.project.workbookSheets":{"projectID":"s0","file":"s0"},
 "form.list":{"location":{"directory":"s3"}},
 "permission.request.list":{"location":{"directory":"s3"}},

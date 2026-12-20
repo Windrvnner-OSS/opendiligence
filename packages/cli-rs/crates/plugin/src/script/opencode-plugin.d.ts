@@ -3041,11 +3041,13 @@ declare module "opencode:plugin" {
   export type ProjectSavedSelection = {
     folders: string[]
     files: string[]
-    qa?: {
-      file: string
-      sheet: string
-      create: boolean
-      revision: string
+    experimental?: {
+      qa: {
+        file: string
+        sheet: string
+        create: boolean
+        revision: string
+      }
     }
     revision: string
   }
@@ -5868,11 +5870,13 @@ declare module "opencode:plugin" {
         selection?: {
           folders: string[]
           files: string[]
-          qa?: {
-            file: string
-            sheet: string
-            create: boolean
-          } | null
+          experimental?: {
+            qa?: {
+              file: string
+              sheet: string
+              create: boolean
+            } | null
+          }
         }
         canonical?: AbsolutePath
         name?: string
