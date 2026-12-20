@@ -24,6 +24,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import modeling
 from verify import ANSWER, EXPECTED_CELLS, QUESTION, SHEET, create_workbook, extract_cells
 
 
@@ -93,6 +94,8 @@ def conversation_reply(body, notes):
     user = next((item for item in reversed(messages) if item["role"] == "user"), None)
     if user is None:
         return None
+    if modeling.PROMPT in message_text(user):
+        return modeling.reply(body, messages[-1], tool_call, message_text)
     if EDIT_PROMPT in message_text(user):
         return edit_reply(body, messages[-1])
     prompt = json.dumps(user["content"])
@@ -330,6 +333,8 @@ def check_chat(api, project, requests, notes, original, office, process):
             "Repeated Restore did not leave the recovered workbook intact")
     require(expected(permission_path, 200)["data"] == [] and requests.count("chat") == before,
             "Restore left a permission request or contacted the provider")
+
+    modeling.check(project, selection, create_chat, expected, require_reply)
 
 
 def wait_for(action, message, process, timeout=15):
