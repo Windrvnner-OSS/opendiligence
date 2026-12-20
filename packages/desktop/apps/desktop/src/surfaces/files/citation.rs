@@ -15,6 +15,13 @@ pub struct Source {
     file: String,
 }
 
+#[cfg(feature = "perf-monitor")]
+impl Source {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        self.session.capacity() + self.file.capacity()
+    }
+}
+
 enum Destination {
     Source,
     Lines(u32, u32),
