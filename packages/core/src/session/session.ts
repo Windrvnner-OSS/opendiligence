@@ -200,6 +200,8 @@ export const make = Effect.fn("Session.make")(function* () {
                   Effect.gen(function* () {
                     if (yield* Diligence.scopeFor(database.db, sessionID)) return
                     yield* admission.discard(sessionID)
+                    // A prior turn may have stopped before acknowledging its restart claim.
+                    yield* store.release(sessionID)
                     yield* Diligence.reopen(database.db, sessionID, access)
                   }),
                 )
