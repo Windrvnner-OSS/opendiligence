@@ -57,13 +57,18 @@ const workbookUnavailable = new WorkbookError({
   message: WorkbookEngine.unavailableMessage,
   unavailable: true,
 })
-const selectedWorkbook = (project: Info, file: string, create = false) =>
+const selectedWorkbook = (project: Info, file: string, create = false, proposed?: UpdateInput["selection"]) =>
   Effect.tryPromise({
     try: async () => {
       if (!project.selection) throw new Error()
       const scope = { ...project.selection, root: project.canonical, projectId: project.id }
       const absolute = path.resolve(scope.root, file)
-      await Diligence.resolveRead(scope, create ? path.dirname(absolute) : absolute, create ? undefined : "file")
+      const resource = create ? path.dirname(absolute) : absolute
+      const kind = create ? undefined : "file"
+      // Check both grants, then read one pin for the same local workbook.
+      if (proposed)
+        await Diligence.resolveRead({ ...scope, files: proposed.files, folders: proposed.folders }, resource, kind)
+      await Diligence.resolveRead(scope, resource, kind)
       return WorkbookFiles.read(scope, file, create)
     },
     catch: () =>
@@ -424,16 +429,8 @@ const layer = Layer.effect(
               return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
           } else {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
-            const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create)
-            const proposed = yield* selectedWorkbook(
-              {
-                ...saved,
-                selection: { files: input.selection!.files, folders: input.selection!.folders, revision: "" },
-              },
-              checked.pin.file,
-              checked.pin.create,
-            )
-            if (!isDeepStrictEqual(current.pin, checked.pin) || !isDeepStrictEqual(proposed.pin, checked.pin))
+            const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create, input.selection)
+            if (!isDeepStrictEqual(current.pin, checked.pin))
               return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
           }
         }

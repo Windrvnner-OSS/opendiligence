@@ -35,13 +35,12 @@ const Inspect = Schema.Struct({
   sentSheet: field,
   start: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 })
-type Inspection = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[]; roles: typeof Inspect.Type }
+type Logs = Parameters<typeof Workbook.prepare>[0]
 type Cursors = { working?: number; returned?: number; sent?: number }
-type State = Inspection &
-  (
-    | { kind: "inspected"; inspection: string; next: Cursors }
-    | { kind: "proposed"; proposal: string; batch: WorkbookEngine.Batch }
-  )
+type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
+  | { kind: "inspected"; inspection: string; next: Cursors; roles: typeof Inspect.Type; logs: Logs }
+  | { kind: "proposed"; proposal: string; sheet: string; changes: WorkbookEngine.Batch["changes"]; staged: Buffer }
+)
 const stale = "This comparison is no longer current. Inspect the workbooks again."
 const failure = (message: string) => new ToolFailure({ message })
 const validate = <T>(fn: () => T) =>
@@ -161,7 +160,7 @@ export const Plugin = {
         return yield* failure("Only an active lead responding to a fresh banker request can change the log.")
       return { scope, banker: user.id }
     })
-    const inspect = Effect.fnUntraced(function* (
+    const authorize = Effect.fnUntraced(function* (
       scope: Diligence.Scope,
       call: Tool.Context,
       file: string,
@@ -176,6 +175,14 @@ export const Plugin = {
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
       yield* active(call, scope)
+    })
+    const inspect = Effect.fnUntraced(function* (
+      scope: Diligence.Scope,
+      call: Tool.Context,
+      file: string,
+      create = false,
+    ) {
+      yield* authorize(scope, call, file, create)
       const { pin, bytes } = yield* validate(() => WorkbookFiles.read(scope, file, create))
       if (create) return { pin, sheets: [] }
       const result = yield* WorkbookEngine.run(proc, bytes)
@@ -194,11 +201,26 @@ export const Plugin = {
       yield* active(call, scope)
       return yield* validate(() => ({
         pins,
-        create: qa.create,
-        working: qa.create ? Workbook.blank(qa.sheet) : Workbook.log(source.sheets, qa.sheet),
-        returned: returned && Workbook.log(returned.sheets, roles.returnedSheet),
-        sent: sent && Workbook.log(sent.sheets, roles.sentSheet),
+        logs: {
+          create: qa.create,
+          working: qa.create ? Workbook.blank(qa.sheet) : Workbook.log(source.sheets, qa.sheet),
+          returned: returned && Workbook.log(returned.sheets, roles.returnedSheet),
+          sent: sent && Workbook.log(sent.sheets, roles.sentSheet),
+        },
       }))
+    })
+    const recheck = Effect.fnUntraced(function* (
+      scope: Diligence.Scope,
+      call: Tool.Context,
+      pins: readonly WorkbookFiles.Pin[],
+    ) {
+      for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
+      yield* active(call, scope)
+      // Reading a comparison still works while the destination is locked or read-only.
+      for (const pin of pins) {
+        const latest = yield* validate(() => WorkbookFiles.read(scope, pin.file, pin.create))
+        if (!isDeepStrictEqual(latest.pin, pin)) return yield* failure(stale)
+      }
     })
     yield* ctx.tool
       .transform((editor) => {
@@ -245,17 +267,20 @@ export const Plugin = {
                   }),
                 })
               }
-              const data = yield* books(scope, call, roles)
-              if (continuation && !isDeepStrictEqual(previous?.pins, data.pins)) return yield* failure(stale)
-              const cursors =
-                continuation && previous?.kind === "inspected" ? previous.next : { working: 1, returned: 1, sent: 1 }
-              const working = page(data.working, scope.qa!.file, cursors.working)
-              const returned = data.returned && page(data.returned, input.returned!, cursors.returned)
-              const sent = data.sent && page(data.sent, input.sent!, cursors.sent)
+              const inspected = continuation && previous?.kind === "inspected" ? previous : undefined
+              if (inspected) {
+                if (inspected.pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
+                yield* recheck(scope, call, inspected.pins)
+              }
+              const { pins, logs } = inspected ?? (yield* books(scope, call, roles))
+              const cursors = inspected?.next ?? { working: 1, returned: 1, sent: 1 }
+              const working = page(logs.working, scope.qa!.file, cursors.working)
+              const returned = logs.returned && page(logs.returned, input.returned!, cursors.returned)
+              const sent = logs.sent && page(logs.sent, input.sent!, cursors.sent)
               const next = { working: working?.next, returned: returned?.next, sent: sent?.next }
               const inspection = crypto.randomUUID()
               if (current.size >= 32) current.delete(current.keys().next().value!)
-              current.set(call.sessionID, { kind: "inspected", inspection, scope, pins: data.pins, roles, next })
+              current.set(call.sessionID, { kind: "inspected", inspection, scope, pins, roles, next, logs })
               return response({ inspection, working, returned, sent })
             }).pipe(Effect.mapError(failed)),
         })
@@ -270,19 +295,31 @@ export const Plugin = {
               const state = current.get(call.sessionID)
               if (state?.kind !== "inspected" || state.inspection !== input.inspection) return yield* failure(stale)
               const { scope, banker } = yield* active(call, state.scope)
-              const data = yield* books(scope, call, state.roles)
-              if (!isDeepStrictEqual(state.pins, data.pins)) return yield* failure(stale)
+              const { pins, logs } = state
+              yield* recheck(scope, call, pins)
               const batch = yield* validate(() => ({
-                ...Workbook.prepare(data, input),
-                sheet: data.working.sheet.name,
+                ...Workbook.prepare(logs, input),
+                sheet: logs.working.sheet.name,
               }))
-              if (!batch.changes.length) return response({ changes: [] })
-              const bytes = yield* validate(() => WorkbookFiles.verify(scope, data.pins))
-              yield* WorkbookEngine.run(proc, bytes, batch)
+              if (!batch.changes.length) {
+                if (pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
+                yield* active(call, scope, banker)
+                return response({ changes: [] })
+              }
+              const bytes = yield* validate(() => WorkbookFiles.verify(scope, pins))
+              const staged = yield* WorkbookEngine.run(proc, bytes, batch)
               yield* active(call, scope, banker)
               if (state !== current.get(call.sessionID)) return yield* failure(stale)
               const proposal = crypto.randomUUID()
-              current.set(call.sessionID, { ...state, kind: "proposed", proposal, batch })
+              current.set(call.sessionID, {
+                kind: "proposed",
+                proposal,
+                scope,
+                pins,
+                sheet: batch.sheet,
+                changes: batch.changes,
+                staged,
+              })
               return response({ proposal, file: scope.qa!.file, sheet: batch.sheet, changes: batch.changes })
             }).pipe(Effect.mapError(failed)),
         })
@@ -297,24 +334,21 @@ export const Plugin = {
               const state = current.get(call.sessionID)
               if (state?.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
               current.delete(call.sessionID)
-              const { scope, pins, batch } = state
+              const { scope, pins, sheet, staged } = state
               const target = pins[0]!
               return yield* Effect.gen(function* () {
-                yield* active(call, scope)
-                const bytes = yield* validate(() => WorkbookFiles.verify(scope, pins))
-                const staged = yield* WorkbookEngine.run(proc, bytes, batch)
                 const { banker } = yield* active(call, scope)
                 yield* validate(() => WorkbookFiles.verify(scope, pins))
-                const changes = batch.changes.map(
+                const changes = state.changes.map(
                   (c) =>
-                    `${batch.sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(c.value)}${c.source ? "  ·  " + c.source : ""}`,
+                    `${sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(c.value)}${c.source ? "  ·  " + c.source : ""}`,
                 )
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
                   resources: [
                     target.file,
-                    `${path.basename(scope.root)} · ${batch.sheet}${target.create ? " · Create" : ""}`,
+                    `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create" : ""}`,
                     ...pins.slice(1).map((p) => p.file),
                     ...changes,
                   ],
@@ -324,6 +358,8 @@ export const Plugin = {
                   if (current.has(call.sessionID)) return yield* failure(stale)
                 })
                 const transaction = { behavior: "immediate" } as const
+                // Reuse the proposed bytes only while the matching helper is still installed.
+                yield* WorkbookEngine.checkAvailable()
                 yield* check
                 const prepared = yield* validate(() => WorkbookFiles.prepare(scope, pins, staged))
                 const restore = yield* Effect.gen(function* () {
