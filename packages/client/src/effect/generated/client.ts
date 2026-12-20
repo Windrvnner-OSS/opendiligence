@@ -99,6 +99,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionCitationInput,
+  ExperimentalSessionCitationOutput,
   ExperimentalSessionRestoreWorkbookInput,
   ExperimentalSessionRestoreWorkbookOutput,
   ExperimentalSessionWaitInput,
@@ -932,6 +934,15 @@ const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionCitation =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionCitationInput) =>
+    preserveEffect<ExperimentalSessionCitationOutput>()(
+      raw["session.citation"]({
+        params: { sessionID: input["sessionID"] },
+        query: { file: input["file"], location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionRestoreWorkbook =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionRestoreWorkbookInput) =>
     preserveEffect<ExperimentalSessionRestoreWorkbookOutput>()(
@@ -1031,6 +1042,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
+  citation: EndpointExperimentalSessionCitation(raw),
   restoreWorkbook: EndpointExperimentalSessionRestoreWorkbook(raw),
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),

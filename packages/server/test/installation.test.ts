@@ -18,6 +18,7 @@ const setup = [
 ]
 const locked = [
   "GET experimental/project/project_1/workbook/sheets",
+  "GET experimental/session/ses_1/citation",
   "POST experimental/session/ses_1/workbook/restore",
   "GET project",
   "POST project",
@@ -72,6 +73,8 @@ const locked = [
 const denied = [
   "POST experimental/project/project_1/workbook/sheets",
   "GET experimental/project/project_1/workbook/sheets/other",
+  "POST experimental/session/ses_1/citation",
+  "GET experimental/session/ses_1/citation/other",
   "POST session/ses_1/workbook/restore",
   "GET experimental/session/ses_1/workbook/restore",
   "POST experimental/session/ses_1/workbook",

@@ -4677,6 +4677,14 @@ export type ExperimentalSessionSkillInput = {
 
 export type ExperimentalSessionSkillOutput = void
 
+export type ExperimentalSessionCitationInput = {
+  readonly sessionID: string
+  readonly file: string
+  readonly location?: string | undefined
+}
+
+export type ExperimentalSessionCitationOutput = { status: "available" | "stale" | "unavailable"; directory?: string }
+
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
 
 export type ExperimentalSessionRestoreWorkbookOutput = {

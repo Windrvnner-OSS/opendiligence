@@ -5500,6 +5500,14 @@ declare module "opencode:plugin" {
           limit?: number
           cursor?: string
         }) => Promise<SessionAssetListResponse>
+        citation: (input: {
+          sessionID: string
+          file: string
+          location?: string
+        }) => Promise<{
+          status: "available" | "stale" | "unavailable"
+          directory?: string
+        }>
         contextRaw: (input: {
           sessionID: string
           includePrompt?: boolean

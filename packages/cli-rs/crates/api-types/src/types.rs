@@ -3130,6 +3130,29 @@ pub struct ExperimentalSessionSkillInput {
     pub resume: Option<bool>,
 }
 
+/// Input of `Client::experimental_session_citation`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionCitationInput {
+    pub session_id: SessionID,
+    pub file: String,
+    pub location: Option<String>,
+}
+
+literal_enum! {
+ExperimentalSessionCitationOutputStatus {
+    Available => "available",
+    Stale => "stale",
+    Unavailable => "unavailable",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalSessionCitationOutput {
+    pub status: ExperimentalSessionCitationOutputStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+}
+
 /// Input of `Client::experimental_session_restore_workbook`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionRestoreWorkbookInput {

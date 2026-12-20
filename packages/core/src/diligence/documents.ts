@@ -94,9 +94,60 @@ function pageRanges(numbers: number[]) {
   return `${numbers.length === 1 ? "page" : "pages"} ${ranges.map(([first, last]) => (first === last ? first : `${first}–${last}`)).join(", ")}`
 }
 
-async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
+async function openPdf(bytes: Uint8Array) {
   const { resolvePDFJS } = await import("#pdfjs")
   const { getDocument, OPS } = await resolvePDFJS()
+  const task = getDocument({
+    data: new Uint8Array(bytes),
+    // Operator inspection can decode embedded images. Bound individual rasters even in small PDFs.
+    maxImageSize: 4096 * 4096,
+    isEvalSupported: false,
+    useWorkerFetch: false,
+    stopAtErrors: true,
+    verbosity: 0,
+  })
+  return { task, OPS }
+}
+
+// Check the source label the reader supplied, never an extraction line number.
+// PDF pages with no extractable text can still be opened in the viewer.
+export const locate = Effect.fn("Documents.locate")(
+  function* (files: Environment.Files, absolute: AbsolutePath, location: string) {
+    const ext = path.extname(absolute).toLowerCase()
+    if (ext === ".pdf") {
+      const match = /^Page ([1-9]\d*)$/.exec(location)
+      if (!match) return false
+      const media = yield* ReadToolFileSystem.read(files, absolute, absolute)
+      if (media.type !== "media" || media.mime !== "application/pdf") return false
+      return yield* Effect.tryPromise(async () => {
+        const { task } = await openPdf(media.bytes)
+        try {
+          const doc = await task.promise
+          const page = Number(match[1])
+          return page <= doc.numPages && (await doc.getPage(page)).pageNumber === page
+        } finally {
+          await task.destroy()
+        }
+      })
+    }
+    if (ext === ".xlsx") {
+      const proc = yield* AppProcess.Service
+      const doc = yield* extract(proc, files, absolute, absolute)
+      return doc.lines.some(([label]) => label === location)
+    }
+    const line = /^L([1-9]\d*)$/.exec(location)
+    if (!line || supports(absolute)) return false
+    const offset = Number(line[1])
+    if (!Number.isSafeInteger(offset)) return false
+    const page = yield* ReadToolFileSystem.read(files, absolute, absolute, { offset, limit: 1 })
+    // Past EOF the reader intentionally returns a tail page for the model.
+    return page.type === "text" && page.offset === offset && (page.lineCount > 0 || !!page.oversized)
+  },
+  (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
+)
+
+async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
+  const { task, OPS } = await openPdf(media.bytes)
   const images = new Set([
     OPS.paintImageXObject,
     OPS.paintImageXObjectRepeat,
@@ -119,15 +170,6 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
     OPS.closeEOFillStroke,
     OPS.shadingFill,
   ])
-  const task = getDocument({
-    data: new Uint8Array(media.bytes),
-    // Operator inspection can decode embedded images. Bound individual rasters even in small PDFs.
-    maxImageSize: 4096 * 4096,
-    isEvalSupported: false,
-    useWorkerFetch: false,
-    stopAtErrors: true,
-    verbosity: 0,
-  })
   try {
     const doc = await task.promise
     const rows: Row[] = []
