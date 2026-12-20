@@ -40,8 +40,8 @@ Inspect `git diff --stat origin/dev...HEAD` before opening:
 
 ## 5. Linked Issue
 
-- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`. If none exists, search open issues or ask before opening the PR.
-- `feat`, `docs`, and `refactor` PRs are exempt from the automated linked-issue check.
+- For `fix`, `chore`, and `test` PRs, search for a matching open issue first. If none exists, create one using the appropriate issue template. Link it under `### Issue for this PR` with `Closes #<number>` or `Fixes #<number>`.
+- `feat`, `docs`, and `refactor` PRs are exempt from this linking requirement.
 
 ## 6. PR Description
 
