@@ -100,6 +100,8 @@ export interface GlobInput {
   /** Explicit paths relative to cwd. An empty selection must never fall back to ".". */
   readonly targets?: readonly string[]
   readonly pattern: string
+  /** Skip paths before counting results or passing them on to a content search. */
+  readonly exclude?: (relative: string) => boolean
   readonly limit: number
   readonly hidden?: boolean
   readonly follow?: boolean
@@ -240,7 +242,10 @@ const layer = Layer.effect(
             "--",
             ...(input.targets ?? ["."]),
           ],
-          parse: (line) => Effect.succeed(normalizePath(line, input.environment)),
+          parse: (line) => {
+            const relative = normalizePath(line, input.environment)
+            return Effect.succeed(input.exclude?.(relative) ? undefined : relative)
+          },
         }).pipe(
           Effect.map((result) =>
             result.map((relative) =>

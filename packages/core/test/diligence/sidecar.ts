@@ -30,6 +30,8 @@ import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
@@ -53,6 +55,7 @@ const it = testEffect(
     LayerNode.group([
       Agent.node,
       SessionInbox.node,
+      Bus.node,
       Skill.node,
       Database.node,
       KV.node,
@@ -406,6 +409,61 @@ it.live("withdrawal discards a mid-read result and queued work but keeps the con
     yield* Deferred.succeed(release, undefined)
     expect(Exit.isFailure(yield* Fiber.await(stale))).toBe(true)
     expect(JSON.stringify((yield* read("held.txt")).content)).toContain("withdrawn contents")
+  }),
+)
+
+it.live("discovery omits superseded answers before paging and reads only the requested historical file", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const write = (file: string, text: string) =>
+      Effect.promise(() => Bun.write(path.join(location.directory, file), text))
+    const past = "Evidence/Terms/00 - Archives/notice.txt"
+    yield* write(past, "Lease expires 2020")
+    yield* write(past + ".old", "Lease expires 2019")
+    yield* write("Evidence/Terms/99_ARCHIVE/terms.txt", "Lease expires 2018")
+    yield* write("Archive/terms.txt", "Lease expires 2017")
+    yield* write("Outside/Archive/notice.txt", "Lease expires 2016")
+    yield* write("Evidence/Terms/Archive Policy/notice.txt", "Lease expires 2029")
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Archive", "Evidence"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const call = (name: string, input: unknown) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", name, id: name, input },
+      })
+    const read = (path: string) => call("read", { path })
+    const request = Effect.fnUntraced(function* (text: string, metadata?: Record<string, unknown>) {
+      const id = SessionMessage.ID.create()
+      yield* sessions.prompt({ id, sessionID: lead.id, text, metadata, resume: false })
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID: lead.id, inboxID: id })
+    })
+    yield* request("Review the current lease.")
+    expect((yield* read(".")).output).toMatchObject({ entries: ["Evidence" + path.sep] })
+    expect((yield* read("Evidence/Terms")).output).toMatchObject({ entries: ["Archive Policy" + path.sep] })
+    const glob = yield* call("glob", { pattern: "**/*.txt", limit: 1 })
+    expect(glob.output).toEqual([{ type: "file", path: path.normalize("Evidence/Terms/Archive Policy/notice.txt") }])
+    expect(glob.metadata).toMatchObject({ truncated: false })
+    const results = yield* call("grep", { pattern: "Lease" })
+    expect(results.output).toMatchObject([{ text: expect.stringContaining("2029") }])
+    expect((yield* call("grep", { pattern: "Lease", path: past })).output).toEqual([])
+    expect((yield* read(past).pipe(Effect.result))._tag).toBe("Failure")
+    yield* request("Read " + past + ".old and Outside/Archive/notice.txt.")
+    expect((yield* read(past).pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* read("Evidence/Terms/00 - Archives").pipe(Effect.result))._tag).toBe("Failure")
+    expect(JSON.stringify((yield* read(past + ".old")).content)).toContain("Lease expires 2019")
+    yield* request("Review the current lease again.")
+    expect((yield* read(past + ".old").pipe(Effect.result))._tag).toBe("Failure")
+    yield* request("Read the attached old notice.", { attachments: [{ path: past }] })
+    expect(JSON.stringify((yield* read(past)).content)).toContain("Lease expires 2020")
   }),
 )
 

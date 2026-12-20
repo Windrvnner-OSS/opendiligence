@@ -1,6 +1,9 @@
 export * as ReadTool from "./read.js"
 
 import { AppProcess } from "@opencode/util/process"
+import { Database } from "../../database/database.js"
+import { inArchive, isArchiveFolder } from "../../diligence/archive.js"
+import { checkHistoricalFile } from "../../diligence/history.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -49,6 +52,7 @@ export const Plugin = {
   id: "opencode.tool.read",
   effect: Effect.fn("ReadTool.Plugin")(function* (ctx: Context) {
     const scoped = yield* Diligence.access
+    const db = scoped && Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
@@ -80,19 +84,26 @@ export const Plugin = {
                 const scope = yield* scoped(context.sessionID)
                 const absolute = path.resolve(scope.root, input.path)
                 const root = absolute === scope.root
+                const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
+                const historical = inArchive(resource)
                 const validate = root
                   ? Effect.void
                   : Effect.tryPromise({
-                      try: () => Diligence.resolveRead(scope, absolute),
+                      try: () =>
+                        Diligence.resolveRead(
+                          scope,
+                          absolute,
+                          historical || isArchiveFolder(path.basename(resource)) ? "file" : undefined,
+                        ),
                       catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
                     })
                 yield* validate
+                if (db && historical) yield* checkHistoricalFile(db, context.sessionID, scope.root, resource)
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 yield* scoped(context.sessionID)
                 yield* validate
-                const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
                 const info =
                   !root && flags.current().document_readers.enabled
                     ? yield* target.environment.files.stat(target.absolute)

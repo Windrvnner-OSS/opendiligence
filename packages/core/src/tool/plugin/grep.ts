@@ -1,6 +1,7 @@
 import { AppProcess } from "@opencode/util/process"
 import { Flag } from "../../flag.js"
 import { Documents } from "../../diligence/documents.js"
+import { inArchive } from "../../diligence/archive.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -105,7 +106,8 @@ export const Plugin = {
       notices: string[],
     ) {
       if (!options.targets?.length) return []
-      if (!proc || !scoped || !flags?.current().document_readers.enabled) return yield* ripgrep.grep(options)
+      if (!proc || !scoped) return []
+      const extract = flags?.current().document_readers.enabled
       // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
       const start = yield* Clock.currentTimeMillis
       const cap = 2000
@@ -113,6 +115,7 @@ export const Plugin = {
         environment: options.environment,
         cwd: options.cwd,
         targets: options.targets,
+        exclude: inArchive,
         hidden: true,
         pattern: options.include ?? "**/*",
         limit: cap + 1,
@@ -143,7 +146,7 @@ export const Plugin = {
           notices.push("Partial search: read permission unavailable for one or more files.")
           continue
         }
-        if (Documents.supports(file)) documents.push({ file, source })
+        if (extract && Documents.supports(file)) documents.push({ file, source })
         else text.push("./" + file)
       }
       // Preserve ordinary text hits even when the selection contains slow documents.
