@@ -56,6 +56,10 @@ workbook="$(dirname "$office")/opencode-workbook"
 [[ -x "$workbook" && $(lipo -archs "$workbook") == arm64 ]] || { echo 'Expected executable arm64 workbook component.' >&2; exit 1; }
 [[ $(sha256 "$workbook") == "$("$cli" --workbook-sha256)" ]] || { echo 'Wrong packaged workbook digest.' >&2; exit 1; }
 "$exe" --office-check
+# The engines and service are already signed and pinned. Seal the app around them so a downloaded
+# copy offers Open Anyway instead of reading as damaged.
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
 
 package="OpenDiligence-$OPENCODE_RUNE_VERSION-macos-arm64.zip"
 /usr/bin/ditto -c -k --norsrc --keepParent "$app" "$work/$package"
