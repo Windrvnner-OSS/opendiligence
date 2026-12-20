@@ -17,8 +17,64 @@ const PAGE_SIZE: usize = 6;
 #[derive(Default)]
 pub(super) struct Filter {
     query: TextEdit,
-    start: usize,
-    selected: bool,
+    state: FilterState,
+}
+
+enum FilterState {
+    All { start: usize },
+    Selected { start: usize },
+}
+
+impl Default for FilterState {
+    fn default() -> Self {
+        Self::All { start: 0 }
+    }
+}
+
+enum FilterEvent {
+    Search,
+    ToggleMode,
+    Page(usize),
+}
+
+enum FilterEffect {
+    None,
+    Redraw,
+}
+
+impl FilterEffect {
+    fn apply(self, tx: &mut Tx) {
+        if let Self::Redraw = self {
+            tx.instant();
+        }
+    }
+}
+
+impl FilterState {
+    fn step(&mut self, event: FilterEvent) -> FilterEffect {
+        match event {
+            FilterEvent::Search => {
+                match self {
+                    Self::All { start } | Self::Selected { start } => *start = 0,
+                }
+                // The shared search field owns its edit and redraw.
+                FilterEffect::None
+            }
+            FilterEvent::ToggleMode => {
+                *self = match self {
+                    Self::All { .. } => Self::Selected { start: 0 },
+                    Self::Selected { .. } => Self::All { start: 0 },
+                };
+                FilterEffect::Redraw
+            }
+            FilterEvent::Page(target) => {
+                match self {
+                    Self::All { start } | Self::Selected { start } => *start = target,
+                }
+                FilterEffect::Redraw
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +130,10 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     let log = workbook::view(s, p, &selection);
     let enabled = s.can_write() && matches!(state, Access::Ready(_));
     let filter = &settings.access_filter;
+    let (selected_only, offset) = match filter.state {
+        FilterState::All { start } => (false, start),
+        FilterState::Selected { start } => (true, start),
+    };
     let large = items.len() > PAGE_SIZE;
     let query = if large { filter.query.text.trim().to_lowercase() } else { String::new() };
     let selected = |item: &Entry| {
@@ -82,35 +142,34 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     };
     // Keep the original index so a filtered row still toggles the correct grant.
     let matches: Vec<_> = items.iter().enumerate().filter(|(_, item)| {
-        (!large || !filter.selected || selected(item)) && (query.is_empty() || item.name.to_lowercase().contains(&query))
+        (!large || !selected_only || selected(item)) && (query.is_empty() || item.name.to_lowercase().contains(&query))
     }).collect();
     let count = matches.len();
-    let start = if filter.start < count { filter.start } else { 0 };
+    let start = if offset < count { offset } else { 0 };
     let end = (start + PAGE_SIZE).min(count);
     let mut body = body;
     if large {
         let search = filter_field::<H>(p, "access-search", "Find files and folders", &filter.query, |pages| {
-            pages.project.access_filter.start = 0;
-            &mut pages.project.access_filter.query
+            let filter = &mut pages.project.access_filter;
+            filter.state.step(FilterEvent::Search);
+            &mut filter.query
         });
-        let mode = if filter.selected { "Show all" } else { "Selected only" };
+        let mode = if selected_only { "Show all" } else { "Selected only" };
         let label = if count == 0 { "No matches".to_owned() } else { format!("{}–{end} of {count}", start + 1) };
         body = body.child(search).child(
             row().w_full().center_y().gap(6.0)
                 .child(text(label).font(COPY).color(p.muted).grow(1.0))
                 .child(ghost_button::<H>(p, "access-selected", mode, None, false, true, |s, tx| {
                     let filter = &mut s.settings_pages_mut().project.access_filter;
-                    filter.selected = !filter.selected;
-                    filter.start = 0;
-                    tx.instant();
+                    filter.state.step(FilterEvent::ToggleMode).apply(tx);
                 }))
                 .child(ghost_button::<H>(p, "access-back", "Previous", None, false, start > 0, move |s, tx| {
-                    s.settings_pages_mut().project.access_filter.start = start.saturating_sub(PAGE_SIZE);
-                    tx.instant();
+                    let filter = &mut s.settings_pages_mut().project.access_filter;
+                    filter.state.step(FilterEvent::Page(start.saturating_sub(PAGE_SIZE))).apply(tx);
                 }))
                 .child(ghost_button::<H>(p, "access-next", "Next", None, false, end < count, move |s, tx| {
-                    s.settings_pages_mut().project.access_filter.start = end;
-                    tx.instant();
+                    let filter = &mut s.settings_pages_mut().project.access_filter;
+                    filter.state.step(FilterEvent::Page(end)).apply(tx);
                 })),
         );
     }
