@@ -624,6 +624,7 @@ def main():
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
             status["checks"].append("Revocation retained history and allowed a fresh read of the remaining workbook in the same chat")
             status["checks"].append("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
+            status["checks"].append("Code Mode computed two debt balances from selected terms without host tools or writes")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
             original = create_workbook(sample)
             preview = run("installed desktop workbook open", desktop, "--office-check", sample, timeout=150)
