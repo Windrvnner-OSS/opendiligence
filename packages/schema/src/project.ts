@@ -38,8 +38,31 @@ export const Time = Schema.Struct({
 export interface Time extends Schema.Schema.Type<typeof Time> {}
 
 const item = Schema.String.check(Schema.isPattern(/^(?!\.{1,2}$)[^/\\\0]+$/u))
-const Selection = Schema.Struct({ folders: Schema.Array(item), files: Schema.Array(item) })
-export const SavedSelection = Schema.Struct({ ...Selection.fields, revision: Schema.String }).annotate({
+const Log = Schema.Struct({
+  file: Schema.NonEmptyString,
+  sheet: Schema.NonEmptyString,
+  create: Schema.Boolean,
+})
+const selectionSources = {
+  folders: Schema.Array(item),
+  files: Schema.Array(item),
+}
+const SavedLog = Schema.Struct({ ...Log.fields, revision: Schema.String })
+const Selection = Schema.Struct({
+  ...selectionSources,
+  experimental: optional(Schema.Struct({ qa: optional(Schema.NullOr(Log)) })),
+})
+// Keep the persisted selection format independent of its public projection.
+export const StoredSelection = Schema.Struct({
+  ...selectionSources,
+  qa: optional(SavedLog),
+  revision: Schema.String,
+})
+export const SavedSelection = Schema.Struct({
+  ...selectionSources,
+  experimental: optional(Schema.Struct({ qa: SavedLog })),
+  revision: Schema.String,
+}).annotate({
   identifier: "Project.SavedSelection",
 })
 

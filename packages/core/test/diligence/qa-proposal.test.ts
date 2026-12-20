@@ -1,0 +1,262 @@
+import { expect, test } from "bun:test"
+import { Workbook } from "@opencode/core/diligence/qa/log"
+
+const sheet = {
+  name: "Requests",
+  editable: true,
+  internal: false,
+  cells: {
+    A1: "Project Alder",
+    A2: "Number",
+    B2: "Question",
+    C2: "Answer",
+    D2: "Status",
+    E2: "File reference",
+    F2: "Response Date",
+    A3: 7,
+    B3: "Please provide the schedule.",
+    D3: "Open",
+    E3: "North",
+    A4: 2,
+    B4: "Please provide the schedule.",
+    D4: "Open",
+    E4: "South",
+    C4: "Already replied",
+  },
+}
+
+test("append uses the mapped headings under a title, takes the next number and preserves literal text", () => {
+  const working = Workbook.log([sheet], sheet.name)
+  const batch = Workbook.prepare({ working }, { append: [{ question: "=New question" }] })
+  expect(batch.changes).toMatchObject([
+    { cell: "A5", value: 8 },
+    { cell: "D5", value: "Open" },
+    { cell: "B5", value: "=New question" },
+  ])
+  expect(() => Workbook.prepare({ working }, { append: [{ question: "Please provide the schedule." }] })).toThrow()
+  expect(() => Workbook.prepare({ working }, { edits: [{ cell: "C4", value: "Overwrite" }] })).toThrow()
+  expect(() => Workbook.prepare({ working }, { edits: [{ cell: "J4", value: "Other" }] })).toThrow()
+  expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow()
+})
+
+const replies = {
+  ...sheet,
+  name: "Return",
+  cells: {
+    A1: "Question",
+    B1: "Request ID",
+    C1: "File reference",
+    D1: "Date replied",
+    E1: "Response",
+    A2: sheet.cells.B3,
+    B2: 2,
+    C2: "North",
+    D2: "2025-05-30",
+    E2: "Copy to follow.",
+  },
+}
+test("confirmed roles produce exact source and destination cells without importing status", () => {
+  const working = Workbook.log([sheet], sheet.name)
+  const returned = Workbook.log([replies, { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }], replies.name)
+  const proposal = Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 3 }] })
+  expect(proposal.changes).toMatchObject([
+    { cell: "C3", value: "Copy to follow." },
+    { cell: "F3", value: "2025-05-30" },
+  ])
+  expect(proposal.changes[0].source).toContain("Return!E2")
+  expect(() => Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 4 }] })).toThrow()
+  expect(() => Workbook.prepare({ working, returned }, { edits: [{ cell: "C3", value: "Invented" }] })).toThrow()
+})
+
+test("a return cannot cross deals when the project and target are above the column headings", () => {
+  const log = (project: string, target: string, answer = "") =>
+    Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: project, B1: target, C3: answer } }])
+  const working = log("Project Alder", "Target: Alder Ltd")
+  const propose = (returned: typeof working, sent?: typeof working) =>
+    Workbook.prepare({ working, returned, sent }, { transfers: [{ from: 3, to: 3, ...(sent && { sent: 3 }) }] })
+  const good = log(" Project Alder ", "TARGET: Alder Ltd", "Included.")
+  expect(propose(good).changes).toMatchObject([{ cell: "C3", value: "Included." }])
+  expect(() => propose(log("Project Pine", "Target: Alder Ltd", "Included."))).toThrow("deal")
+  expect(() => propose(log("Project Alder", "Target: Pine Ltd", "Included."))).toThrow("deal")
+  expect(() => propose(good, log("Project Pine", "Target: Pine Ltd"))).toThrow("deal")
+})
+
+test("repeating a project label cannot stand in for the missing target", () => {
+  const cover = (target: string) => ({
+    ...sheet,
+    name: "Cover",
+    cells: { A1: "Project Alder", A2: target },
+  })
+  const working = Workbook.log([cover("Target: Alder Ltd"), sheet])
+  const returned = Workbook.log([cover("Project Alder"), replies])
+  expect(() => Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow("deal")
+})
+
+test("clarify duplicate wording introduced by a correction or a mixed batch", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B4: "Confirm the date." } }])
+  const change = { cell: "B3", value: "Supply the annex." }
+  expect(() => Workbook.prepare({ working }, { edits: [{ cell: "B3", value: " confirm  the DATE. " }] })).toThrow(
+    "duplicate",
+  )
+  expect(() => Workbook.prepare({ working }, { edits: [change], append: [{ question: "Supply the annex." }] })).toThrow(
+    "duplicate",
+  )
+  expect(() => Workbook.prepare({ working }, { edits: [change, { cell: "B4", value: "Supply the annex." }] })).toThrow(
+    "duplicate",
+  )
+  expect(Workbook.prepare({ working }, { edits: [change] }).changes).toHaveLength(1)
+  expect(
+    Workbook.prepare({ working: Workbook.log([sheet]) }, { edits: [{ cell: "C3", value: "Done." }] }).changes,
+  ).toMatchObject([{ cell: "C3", value: "Done." }])
+})
+
+test("coverless returns require a unique matching question and document reference", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: "Enquiries", E3: "Budget.pdf § 2" } }])
+  const matching = { ...replies.cells, C2: "Budget.pdf § 2" }
+  const propose = (cells: Record<string, string | number>, to = 3) =>
+    Workbook.prepare({ working, returned: Workbook.log([{ ...replies, cells }]) }, { transfers: [{ from: 2, to }] })
+  expect(propose(matching).changes.map((change) => change.cell)).toEqual(["C3", "F3"])
+  expect(() => propose({ ...matching, C2: "Another.pdf § 2" })).toThrow("unmatched")
+  expect(() => propose({ ...matching, A3: matching.A2, C3: matching.C2 })).toThrow("duplicate")
+
+  const withoutReference = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: "Enquiries", E3: "" } }])
+  const returned = Workbook.log([{ ...replies, cells: { ...matching, C2: "" } }])
+  expect(() => Workbook.prepare({ working: withoutReference, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow(
+    "no cover details or matching document reference",
+  )
+
+  const identified = Workbook.log([sheet])
+  expect(() => Workbook.prepare({ working: identified, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow(
+    "deal or target",
+  )
+})
+
+test("append reports the actual blocking row and supports an explicitly confirmed interior gap", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B3: "", A3: "", D3: "", E3: "" } }])
+  expect(() => Workbook.prepare({ working }, { append: [{ question: "New request." }] })).toThrow("row 3")
+  expect(
+    Workbook.prepare({ working }, { append: [{ question: "New request.", row: 5, number: 3 }] }).changes,
+  ).toMatchObject([
+    { cell: "A5", value: 3 },
+    { cell: "D5", value: "Open" },
+    { cell: "B5", value: "New request." },
+  ])
+})
+
+test("equivalent cover labels match, but identical rows alone cannot identify a deal", () => {
+  const cover = {
+    ...sheet,
+    name: "Cover",
+    cells: { A1: "Project name", B1: "Alder", A2: "Target company", B2: "Alder Ltd" },
+  }
+  const rows = { ...sheet, cells: { ...sheet.cells, A1: "Enquiries" } }
+  const working = Workbook.log([rows, cover])
+  const returned = Workbook.log([replies, { ...cover, cells: { D3: "Target: ALDER LTD", D4: "Project — Alder" } }])
+  const proposed = Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 3 }] })
+  expect(proposed.changes.map((change) => change.cell)).toEqual(["C3", "F3"])
+  const wrong = Workbook.log([replies, { ...cover, cells: { ...cover.cells, B2: "Alder Holdings Ltd" } }])
+  expect(() => Workbook.prepare({ working, returned: wrong }, { transfers: [{ from: 2, to: 3 }] })).toThrow("deal")
+})
+
+test("returns hold duplicate rows and conflicts, and preserve unanswered requests", () => {
+  const cover = { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }
+  const working = Workbook.log([sheet])
+  const transfer = (cells: Record<string, string | number>, to = 3) =>
+    Workbook.prepare(
+      { working, returned: Workbook.log([{ ...replies, cells }, cover]) },
+      { transfers: [{ from: 2, to }] },
+    )
+  expect(() => transfer({ ...replies.cells, A3: replies.cells.A2, C3: "North", E3: "Second response" })).toThrow(
+    "duplicate",
+  )
+  expect(() => transfer({ ...replies.cells, C2: "South" }, 4)).toThrow("existing reply")
+  expect(transfer({ ...replies.cells, E2: "" }).changes).toEqual([])
+  expect(() => transfer({ ...replies.cells, D2: "2025-02-30" })).toThrow("row 2")
+})
+
+test("a uniquely referenced local edit can be matched through its sent version", () => {
+  const cover = { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }
+  const sent = Workbook.log([sheet])
+  const returned = Workbook.log([replies, cover])
+  const transfer = (cells: Record<string, string | number>) =>
+    Workbook.prepare(
+      { working: Workbook.log([{ ...sheet, cells }]), returned, sent },
+      { transfers: [{ from: 2, to: 3, sent: 3 }] },
+    )
+  expect(transfer({ ...sheet.cells, B3: "Please supply the expanded schedule." }).changes.map((c) => c.cell)).toEqual([
+    "C3",
+    "F3",
+  ])
+  expect(() => transfer({ ...sheet.cells, B3: "Please supply the expanded schedule.", E4: "North" })).toThrow(
+    "locally edited",
+  )
+})
+
+test("appends hold footers, repeated numbers and occupied targets even with an explicit row", () => {
+  const prepare = (cells: Record<string, string | number>) =>
+    Workbook.prepare(
+      { working: Workbook.log([{ ...sheet, cells }]) },
+      { append: [{ question: "Follow up", row: 5, number: 8 }] },
+    )
+  expect(() => prepare({ ...sheet.cells, A5: "Totals" })).toThrow("row 5")
+  expect(() => prepare({ ...sheet.cells, A4: 7 })).toThrow("row 4")
+  expect(() => prepare({ ...sheet.cells, A5: "Totals", B6: "Another request" })).toThrow("row 5")
+})
+
+test("34 supplied matches stage only replies and dates across reordered, renumbered logs", () => {
+  const count = 34
+  const requests = Array.from({ length: count }, (_, i) => ({
+    question: `Provide attachment ${i + 1}.`,
+    reference: `Folder ${i + 1}`,
+    answer: `Attachment ${i + 1} is uploaded.`,
+  }))
+  const book = (returned = false) =>
+    Workbook.log([
+      {
+        ...sheet,
+        cells: {
+          A1: "Project Alder",
+          A2: "Number",
+          B2: "Question",
+          C2: "Answer",
+          D2: "Status",
+          E2: "File reference",
+          F2: "Response Date",
+          ...Object.fromEntries(
+            (returned ? requests.toReversed() : requests).flatMap((request, i) => {
+              const row = i + 3
+              return [
+                [`A${row}`, returned ? 100 + i : i + 1],
+                [`B${row}`, request.question],
+                [`C${row}`, returned ? request.answer : ""],
+                [`D${row}`, returned ? "Closed" : "Open"],
+                [`E${row}`, request.reference],
+                [`F${row}`, returned ? "2025-05-30" : ""],
+              ]
+            }),
+          ),
+        },
+      },
+    ])
+  const working = book()
+  const returned = book(true)
+  const { changes } = Workbook.prepare(
+    { working, returned },
+    {
+      transfers: requests.map((_, i) => ({ from: count + 2 - i, to: i + 3 })),
+    },
+  )
+  expect(changes.map(({ cell, value }) => [cell, value])).toEqual(
+    requests.flatMap((request, i) => [
+      [`C${i + 3}`, request.answer],
+      [`F${i + 3}`, "2025-05-30"],
+    ]),
+  )
+})
+
+test("binding lists only editable sheets with one supported Q&A header as eligible", () => {
+  expect(Workbook.eligible(sheet)).toBe(true)
+  expect(Workbook.eligible({ ...sheet, editable: false })).toBe(false)
+  expect(Workbook.eligible({ ...sheet, cells: { A1: "Summary", B2: 550 } })).toBe(false)
+  expect(Workbook.eligible({ ...sheet, cells: { ...sheet.cells, G2: "Response" } })).toBe(false)
+})

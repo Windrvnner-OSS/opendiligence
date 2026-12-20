@@ -19,7 +19,7 @@ import time
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from package_metadata import PACKAGE_VERSIONS, SERVICE_VERSION, package_name
+from package_metadata import PACKAGE_VERSION, SERVICE_VERSION, package_name
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -37,7 +37,7 @@ UNVERIFIED = [
     "Interactive Windows uninstall",
     "Quiet Windows uninstall and local profile retention",
     "Linux package uninstall",
-    "X workbook proposal and apply through the desktop and service, and reopen in Microsoft Excel",
+    "Interactive workbook proposal, approval and restore through the desktop, and reopen in Microsoft Excel",
 ]
 
 
@@ -80,6 +80,13 @@ def probe_failure(stderr):
         "verified manual model": "model listing",
         "returned HTTP": "chat API",
         "missing from the transcript": "chat reply",
+        "Q&A log": "workbook selection",
+        "installed lead agent": "workbook agent",
+        "Analyze did not request": "workbook permission",
+        "before approval": "workbook approval",
+        "one inspect, proposal": "workbook save",
+        "Installed Office did not reopen": "workbook reopen",
+        "Restore": "workbook restore",
         "clean disposable installation receipts": "cleanup",
         "timed out": "timeout",
         "Permission denied": "OS permissions",
@@ -184,29 +191,25 @@ def artifact(output, system):
             f"Verification requires a native {arch} runner")
     manifest = json.loads((output / "result.json").read_text(encoding="utf-8-sig"))
     require(isinstance(manifest, dict), "Artifact manifest must be a JSON object")
-    candidate = os.environ.get("OD_CANDIDATE")
-    require(candidate in PACKAGE_VERSIONS and manifest.get("candidate") == candidate,
-            "Artifact candidate does not match OD_CANDIDATE")
     sha = os.environ.get("OD_BUILD_SHA") or os.environ.get("GITHUB_SHA", "")
     require(re.fullmatch("[0-9a-f]{40}", sha) and manifest.get("sha") == sha,
             "Artifact commit does not match the selected build SHA")
     require(manifest.get("arch") == arch, "Manifest architecture does not match runner")
-    name = package_name(candidate, target, arch)
+    name = package_name(target, arch)
     require(manifest.get("package") == name, "Unexpected package name")
-    version = PACKAGE_VERSIONS[candidate]
-    require(manifest.get("version") == version and manifest.get("service_version") == SERVICE_VERSION,
+    require(manifest.get("version") == PACKAGE_VERSION and manifest.get("service_version") == SERVICE_VERSION,
             "Unexpected package or service version")
     package = output / name
     require(package.is_file() and not package.is_symlink(), "Missing regular downloaded package")
-    candidates = {item.name for item in output.iterdir() if item.suffix.lower() in {".deb", ".zip", ".exe"}}
-    require(candidates == {name}, "Expected exactly one downloaded package")
+    packages = {item.name for item in output.iterdir() if item.suffix.lower() in {".deb", ".zip", ".exe"}}
+    require(packages == {name}, "Expected exactly one downloaded package")
     size = package.stat().st_size
     require(type(manifest.get("size")) is int and manifest["size"] == size and size > 0,
             "Downloaded package size mismatch")
     checksum = digest(package)
     require(manifest.get("sha256") == checksum, "Downloaded package SHA-256 mismatch")
     return package, {
-        "candidate": candidate, "sha": sha, "version": version, "platform": system,
+        "sha": sha, "version": PACKAGE_VERSION, "platform": system,
         "arch": arch, "package": name, "size": size, "sha256": checksum, "service_version": SERVICE_VERSION,
     }
 
@@ -219,10 +222,9 @@ def install(package, system, work, metadata):
         plist = contents / "Info.plist"
         run("app property list lint", "plutil", "-lint", plist)
         bundle = plistlib.loads(plist.read_bytes())
-        marketing_version = version.split("-", 1)[0] if metadata["candidate"] == "F" else version
         require(bundle.get("CFBundleIdentifier") == "app.opendiligence.desktop"
                 and bundle.get("CFBundleDisplayName") == "OpenDiligence"
-                and bundle.get("CFBundleShortVersionString") == marketing_version,
+                and bundle.get("CFBundleShortVersionString") == version,
                 "Unexpected macOS bundle identity or version")
         return contents / "MacOS" / "OpenDiligence", contents / "Resources", "App ZIP extracted with ditto"
     if system == "win32":
@@ -279,12 +281,9 @@ def verify_binaries(desktop, resources, metadata):
     require(run("service's Office pin", cli, "--office-sha256") == digest(office),
             "Installed Office renderer does not match the service's SHA-256 pin")
     workbook = office_dir / f"opencode-workbook{extension}"
-    if metadata["candidate"] == "X":
-        check_arch(workbook, system)
-        require(run("service's workbook pin", cli, "--workbook-sha256") == digest(workbook),
-                "Installed workbook helper does not match the service's SHA-256 pin")
-    else:
-        require(not workbook.exists() and not workbook.is_symlink(), "F contains the X workbook helper")
+    check_arch(workbook, system)
+    require(run("service's workbook pin", cli, "--workbook-sha256") == digest(workbook),
+            "Installed workbook helper does not match the service's SHA-256 pin")
     return cli, office, workbook
 
 
@@ -367,16 +366,16 @@ def workbook_request(cell, before, value, data):
 
 
 def verify_workbook_edit(workbook, office, sample, original):
-    edited = invoke("X workbook correction", workbook, data=workbook_request("C2", ANSWER, CORRECTION, original))
+    edited = invoke("workbook correction", workbook, data=workbook_request("C2", ANSWER, CORRECTION, original))
     require(edited.returncode == 0 and edited.stdout != original and edited.stdout.startswith(b"PK"),
-            f"X workbook correction did not produce edited XLSX bytes (exit {edited.returncode})")
+            f"Workbook correction did not produce edited XLSX bytes (exit {edited.returncode})")
     # A separate read-only Office process checks the edit and every other cited cell.
     require(extract_cells(office, edited.stdout) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
             "Reopened workbook did not retain the correction and surrounding cells")
-    refused = invoke("X workbook formula refusal", workbook, data=workbook_request("D2", 2, 7, edited.stdout))
+    refused = invoke("workbook formula refusal", workbook, data=workbook_request("D2", 2, 7, edited.stdout))
     require(refused.returncode != 0 and not refused.stdout and b"Changed or formula target" in refused.stderr,
-            "X workbook helper did not explicitly refuse replacing a formula")
-    require(sample.read_bytes() == original, "X workbook correction changed the source bytes")
+            "Workbook helper did not explicitly refuse replacing a formula")
+    require(sample.read_bytes() == original, "Workbook correction changed the source bytes")
 
 
 SETUP_TITLE = "Set up OpenDiligence"
@@ -590,8 +589,7 @@ def main():
         status.update(metadata)
         status["verification_sha"] = os.environ.get("GITHUB_SHA")
         status["unverified"] = [item for item in UNVERIFIED
-                                if (metadata["candidate"] == "X" or not item.startswith("X "))
-                                and (sys.platform == "darwin" or not item.startswith("Finder "))
+                                if (sys.platform == "darwin" or not item.startswith("Finder "))
                                 and (sys.platform == "win32" or "Windows uninstall" not in item)
                                 and (sys.platform == "linux" or not item.startswith("Linux "))]
         status["checks"].append("Manifest identity, native host, package size and SHA-256 matched")
@@ -622,9 +620,10 @@ def main():
             status["checks"].append("First-run launch left the OS installation receipt fresh")
             with runner_keychain(Path(directory).resolve(), "connection"):
                 run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
-                    cli, timeout=180)
+                    cli, office, timeout=180)
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
             status["checks"].append("Revocation preserved chat history and blocked continuation before provider dispatch")
+            status["checks"].append("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
             original = create_workbook(sample)
             preview = run("installed desktop workbook open", desktop, "--office-check", sample, timeout=150)
@@ -634,9 +633,8 @@ def main():
             require(cells == EXPECTED_CELLS, "Office did not extract the expected cited workbook cells")
             require(sample.read_bytes() == original, "Opening the workbook changed the source bytes")
             status["checks"].append("Installed desktop opened synthetic XLSX and Office extracted cited cells")
-            if metadata["candidate"] == "X":
-                verify_workbook_edit(workbook, office, sample, original)
-                status["checks"].append("X helper corrected a cell, Office reopened the result, and a formula edit was refused")
+            verify_workbook_edit(workbook, office, sample, original)
+            status["checks"].append("Workbook helper corrected a cell, Office reopened the result, and a formula edit was refused")
             with runner_keychain(Path(directory).resolve(), "lifecycle"):
                 run("receipt-aware installed service smoke", "bun", "run", "script/service-smoke.ts",
                     "--backend", cli, cwd=REPO / "packages" / "cli", timeout=300 if sys.platform == "win32" else 180)

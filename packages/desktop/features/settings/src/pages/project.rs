@@ -8,6 +8,9 @@
 pub mod access;
 mod avatar;
 mod menu;
+mod workbook;
+
+pub(crate) use workbook::sheets_loaded;
 
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_meta};
@@ -59,6 +62,7 @@ pub enum Field {
     Icon,
     Startup,
     Access,
+    Workbook,
 }
 
 /// What the page holds for the project it shows.
@@ -82,6 +86,8 @@ pub struct State {
     /// (`workspaces/location.tsx:63-77`, works on both local and remote servers).
     pub missing: bool,
     pub access: access::Access,
+    access_filter: access::Filter,
+    workbook: workbook::Draft,
     pub extensions: super::project_extensions::State,
 }
 
@@ -101,7 +107,8 @@ fn active_project_id(s: &dyn SettingsHost) -> Option<String> {
 pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
     let server = s.active_server_key();
     let st = &s.settings_pages().project;
-    if st.server.as_ref() != Some(&server) || st.dir != dir {
+    let reset = st.server.as_ref() != Some(&server) || st.dir != dir;
+    if reset {
         let meta = project(s, dir).map(|p| project_meta(&p.id)).unwrap_or_default();
         let shown = if meta.name.is_empty() { super::projects::folder_name(dir) } else { meta.name.clone() };
         let st = &mut s.settings_pages_mut().project;
@@ -113,9 +120,11 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.sent = (shown, meta.start.clone());
         st.failed.clear();
         st.missing = false;
-        st.access = access::Access::Loading;
+        st.access_filter = access::Filter::default();
+        st.workbook = workbook::Draft::default();
     }
-    if !dir.is_empty() {
+    let access = &mut s.settings_pages_mut().project.access;
+    if let access::Effect::CheckLocation = access.step(access::Event::Load { dir, reset }) {
         s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned() }));
     }
     match tab {
@@ -438,7 +447,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
             let typed = st.name.text.trim();
             json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
         }
-        Field::Access => return,
+        Field::Access | Field::Workbook => return,
         Field::Startup if !Page::Worktrees.available() => return,
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
         Field::Icon => avatar::icon_patch(&x.icon.color, &x.icon.override_url),
@@ -447,7 +456,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
 }
 
 fn patch(s: &mut dyn SettingsHost, id: &str, field: Field, body: Value, _tx: &mut Tx) {
-    if field == Field::Access && !s.can_write() { return; }
+    if matches!(field, Field::Access | Field::Workbook) && !s.can_write() { return; }
     s.settings_pages_mut().project.failed.retain(|f| *f != field);
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::PatchProject { id: id.to_owned(), field, body }));
 }

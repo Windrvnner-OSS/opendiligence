@@ -1,5 +1,6 @@
 export * as Diligence from "./scope.js"
 
+import { WorkbookFiles } from "./qa/files.js"
 import { Installation } from "./installation.js"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -17,7 +18,8 @@ import { SessionTable } from "../session/sql.js"
 // The backend binds its installation before importing the service graph.
 export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
-export type Scope = typeof Project.SavedSelection.Type & { projectId: string; root: string }
+type StoredSelection = typeof Project.StoredSelection.Type
+export type Scope = StoredSelection & { projectId: string; root: string }
 const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
 const sessionKey = (id: string) => "selection.session." + id
 const get = (db: DB, key: string) =>
@@ -31,15 +33,21 @@ const get = (db: DB, key: string) =>
       Effect.map((row) => row?.value),
     )
 
-function selected(project: Project.Info, value: KV.Value | undefined) {
+const decodeSelection = Schema.decodeUnknownSync(Project.StoredSelection)
+const storedSelection = (value: KV.Value | undefined) => (value === undefined ? undefined : decodeSelection(value))
+
+function selected(project: Project.Info, value: StoredSelection | undefined): Project.Info {
   if (value === undefined) return project
-  return { ...project, selection: Schema.decodeUnknownSync(Project.SavedSelection)(value) }
+  const { qa, ...selection } = value
+  return { ...project, selection: { ...selection, ...(qa && { experimental: { qa } }) } }
 }
 
 export const selections = Effect.fn("Scope.selections")(function* (kv: KV.Interface, projects: Project.Info[]) {
   const entries = yield* KV.scanAll(kv, '["selection",')
   const saved = new Map(entries.map(({ key, value }) => [key, value]))
-  return projects.map((project) => selected(project, saved.get(selectionKey(project.id, project.canonical))))
+  return projects.map((project) =>
+    selected(project, storedSelection(saved.get(selectionKey(project.id, project.canonical)))),
+  )
 })
 
 export const update = Effect.fn("Scope.update")(function* (
@@ -49,31 +57,58 @@ export const update = Effect.fn("Scope.update")(function* (
   liveAccessExpansion: boolean,
 ) {
   const key = selectionKey(project.id, project.canonical)
-  const saved = selected(project, yield* kv.get(key))
-  if (
-    !input ||
-    (isDeepStrictEqual(input.folders.toSorted(), saved.selection?.folders.toSorted() ?? []) &&
-      isDeepStrictEqual(input.files.toSorted(), saved.selection?.files.toSorted() ?? []))
-  )
-    return saved
-  // Live expansion lets existing readers resolve added grants. Removing any grant
-  // always retires the binding, including an edit that also adds other grants.
+  const old = storedSelection(yield* kv.get(key))
+  const saved = selected(project, old)
+  if (!input) return { project: saved }
+  const same =
+    isDeepStrictEqual(input.folders.toSorted(), old?.folders.toSorted() ?? []) &&
+    isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
+  const proposed = input.experimental?.qa
+  const log = proposed === undefined ? old?.qa : proposed
+  const qa =
+    log && authorizedLog(input, log)
+      ? old?.qa && old.qa.file === log.file && old.qa.sheet === log.sheet && old.qa.create === log.create
+        ? old.qa
+        : { ...log, revision: crypto.randomUUID() }
+      : undefined
+  if (same && qa === old?.qa) return { project: saved }
+  // A log-only change retires its recovery record but does not change read access.
   const removed =
-    saved.selection?.folders.some((name) => !input.folders.includes(name)) ||
-    saved.selection?.files.some((name) => !input.files.includes(name))
-  const revision = removed || !liveAccessExpansion ? crypto.randomUUID() : (saved.selection?.revision ?? key)
-  const value = { folders: [...input.folders], files: [...input.files], revision }
+    old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
+  const retire = removed || (!same && !liveAccessExpansion)
+  const revision = retire ? crypto.randomUUID() : (old?.revision ?? key)
+  const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
-  return { ...project, selection: value }
+  const next = selected(project, value)
+  // Revocation or rebinding invalidates Restore immediately. The caller
+  // removes the retired private copy only after the transaction commits.
+  if (retire || old?.qa?.revision !== qa?.revision) {
+    const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
+    const previous = yield* kv.get(backupKey)
+    if (previous !== undefined) yield* kv.remove(backupKey)
+    return { project: next, previous }
+  }
+  return { project: next }
 })
+
+type Selection = NonNullable<Project.UpdateInput["selection"]>
+
+// A selected root file grants no rights to create a sibling, even with the same extension.
+function authorizedLog(selection: Selection, log: NonNullable<NonNullable<Selection["experimental"]>["qa"]>) {
+  const parts = log.file.split("/")
+  if (
+    !/\.xlsx$/i.test(log.file) ||
+    parts.some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
+  )
+    return false
+  if (log.sheet.length > 31 || /[\\/?*:\[\]\x00-\x1f]/.test(log.sheet)) return false
+  return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
+}
 
 const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
   const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
-  const selected =
-    value === undefined
-      ? { folders: [], files: [], revision: key }
-      : Schema.decodeUnknownSync(Project.SavedSelection)(value)
+  const selected = storedSelection(value) ?? { folders: [], files: [], revision: key }
   // Even a restored copy of an older DB must not rebind old chats or pre-setup queues.
   const installation = Installation.current()
   const revision = installation
@@ -171,14 +206,39 @@ export async function searchTargets(scope: Scope, input: string, pattern?: strin
   })
 }
 
-export const toolNames = ["read", "glob", "grep", "question", "subagent"] as const
+export const created = Effect.fn("Scope.created")(function* (kv: KV.Interface, scope: Scope) {
+  const key = selectionKey(scope.projectId, scope.root)
+  const value = decodeSelection(yield* kv.get(key))
+  if (!value.qa || value.qa.revision !== scope.qa?.revision) return yield* Effect.interrupt
+  const revision = crypto.randomUUID()
+  yield* kv.set(key, {
+    folders: [...value.folders],
+    files: [...value.files],
+    revision: value.revision,
+    qa: { ...value.qa, create: false, revision },
+  })
+  return revision
+})
 
-export function tools(scope: Scope, reviewer: boolean) {
+export const toolNames = [
+  "read",
+  "glob",
+  "grep",
+  "question",
+  "subagent",
+  "qa_inspect",
+  "qa_propose",
+  "qa_write",
+] as const
+
+export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
       if (name === "subagent") return selected && !reviewer
+      if (name === "qa_inspect") return selected && !reviewer && workbook
+      if (name === "qa_propose" || name === "qa_write") return selected && !reviewer && workbook && !!scope.qa
       return selected
     }),
   )

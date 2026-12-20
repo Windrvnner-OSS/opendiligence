@@ -300,6 +300,49 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("requires a new one-time decision for every workbook batch even with an allow rule", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "qa_write", resource: "*", effect: "allow" }])
+      const input = { action: "qa_write", resources: ["Requests.xlsx"], save: ["Requests.xlsx"] }
+      for (const id of [Permission.ID.create("per_first"), Permission.ID.create("per_second")]) {
+        const { service, fiber, request } = yield* waitForRequest({ ...input, id })
+        expect(request.metadata?.required).toBeUndefined()
+        expect(request.save).toBeUndefined()
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        expect(yield* service.reply({ requestID: id, reply: "always" }).pipe(Effect.flip)).toBeInstanceOf(
+          Permission.NotFoundError,
+        )
+        expect(yield* service.get(id)).toBeDefined()
+        yield* service.reply({ requestID: id, reply: "once" })
+        yield* Fiber.join(fiber)
+        expect(yield* service.get(id)).toBeUndefined()
+        expect(yield* service.reply({ requestID: id, reply: "once" }).pipe(Effect.flip)).toBeInstanceOf(
+          Permission.NotFoundError,
+        )
+      }
+      yield* setRules([{ action: "qa_write", resource: "*", effect: "deny" }])
+      const service = yield* Permission.Service
+      expect(yield* service.ask(assertion(input))).toMatchObject({ effect: "deny" })
+    }),
+  )
+
+  it.effect("firm workbook policy can require a manual decision or block the batch", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "qa_write", resource: "*", effect: "allow" }])
+      const manual = { action: "experimental.tool.auto", resource: "qa_write:Requests.xlsx", effect: "deny" } as const
+      yield* setPolicies(manual)
+      const input = { action: "qa_write", resources: ["Requests.xlsx"] }
+      const { service, fiber, request } = yield* waitForRequest(input)
+      expect(request.metadata?.required).toBe(true)
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+      yield* setPolicies({ action: "tool.use", resource: "qa_write:Requests.xlsx", effect: "deny" }, manual)
+      expect(yield* service.assert(assertion(input)).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
   it.effect("denies when Unattended is empty and an evaluate hook downgrades allow to ask", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "read", resource: "*", effect: "allow" }])

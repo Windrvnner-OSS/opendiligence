@@ -578,6 +578,17 @@ pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/workbook/restore` (`restoreWorkbook`)
+pub fn experimental_session_restore_workbook(
+    input: &ExperimentalSessionRestoreWorkbookInput,
+) -> Call<ExperimentalSessionRestoreWorkbookOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/workbook/restore", call.param(&input.session_id));
+    call.object();
+    call.field("saveID", &input.save_id);
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/wait` (`wait`)
 pub fn experimental_session_wait(input: &ExperimentalSessionWaitInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
@@ -1298,7 +1309,7 @@ pub fn project_list(input: &ProjectListInput) -> Call<ProjectListOutput> {
 
 /// `PATCH /api/project/:projectID` (`update`)
 pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
-    let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("PATCH", String::new(), Reply::Json, 200, &[400, 401, 404, 503]);
     call.path = format!("/api/project/{}", call.param(&input.project_id));
     call.object();
     if let Some(value) = &input.selection {
@@ -1316,6 +1327,16 @@ pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
     if let Some(value) = &input.commands {
         call.field("commands", value);
     }
+    call
+}
+
+/// `GET /api/experimental/project/:projectID/workbook/sheets` (`workbookSheets`)
+pub fn experimental_project_workbook_sheets(
+    input: &ExperimentalProjectWorkbookSheetsInput,
+) -> Call<ExperimentalProjectWorkbookSheetsOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404, 503]);
+    call.path = format!("/api/experimental/project/{}/workbook/sheets", call.param(&input.project_id));
+    call.query("file", &input.file);
     call
 }
 
@@ -2933,6 +2954,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "experimental.session.restoreWorkbook" => Some((|| {
+            Ok(experimental_session_restore_workbook(&ExperimentalSessionRestoreWorkbookInput {
+                session_id: field(input, "sessionID")?,
+                save_id: field(input, "saveID")?,
+            })
+            .cast())
+        })()),
         "experimental.session.wait" => Some((|| {
             Ok(experimental_session_wait(&ExperimentalSessionWaitInput { session_id: field(input, "sessionID")? })
                 .cast())
@@ -3308,6 +3336,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 name: field(input, "name")?,
                 icon: field(input, "icon")?,
                 commands: field(input, "commands")?,
+            })
+            .cast())
+        })()),
+        "experimental.project.workbookSheets" => Some((|| {
+            Ok(experimental_project_workbook_sheets(&ExperimentalProjectWorkbookSheetsInput {
+                project_id: field(input, "projectID")?,
+                file: field(input, "file")?,
             })
             .cast())
         })()),

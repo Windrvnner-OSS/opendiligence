@@ -93,6 +93,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionRestoreWorkbookInput,
+  ExperimentalSessionRestoreWorkbookOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
   ExperimentalSessionContextUsageInput,
@@ -195,6 +197,8 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  ExperimentalProjectWorkbookSheetsInput,
+  ExperimentalProjectWorkbookSheetsOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1199,6 +1203,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        restoreWorkbook: (input: ExperimentalSessionRestoreWorkbookInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionRestoreWorkbookOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/workbook/restore`,
+              body: { saveID: input["saveID"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
         wait: (input: ExperimentalSessionWaitInput, requestOptions?: RequestOptions) =>
           request<ExperimentalSessionWaitOutput>(
             {
@@ -1590,6 +1606,20 @@ export function make(options: ClientOptions) {
               requestOptions,
             ),
         },
+      },
+      project: {
+        workbookSheets: (input: ExperimentalProjectWorkbookSheetsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectWorkbookSheetsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/project/${encodeURIComponent(input.projectID)}/workbook/sheets`,
+              query: { file: input["file"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
       },
       file: {
         write: (input: ExperimentalFileWriteInput, requestOptions?: RequestOptions) =>
@@ -2834,7 +2864,7 @@ export function make(options: ClientOptions) {
               commands: input["commands"],
             },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404],
+            declaredStatuses: [400, 401, 404, 503],
             empty: false,
           },
           requestOptions,

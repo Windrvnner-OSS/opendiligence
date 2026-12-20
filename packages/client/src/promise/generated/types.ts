@@ -390,7 +390,12 @@ export type ProjectIcon = { url?: string; override?: string; color?: string }
 
 export type ProjectCommands = { start?: string }
 
-export type ProjectSavedSelection = { folders: Array<string>; files: Array<string>; revision: string }
+export type ProjectSavedSelection = {
+  folders: Array<string>
+  files: Array<string>
+  experimental?: { qa: { file: string; sheet: string; create: boolean; revision: string } }
+  revision: string
+}
 
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
 
@@ -3185,6 +3190,7 @@ export type ConfigEntry =
           session_tools?: boolean
           all_flags?: boolean
           live_access_expansion?: boolean
+          workbook_editing?: boolean
           document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -4669,6 +4675,12 @@ export type ExperimentalSessionSkillInput = {
 
 export type ExperimentalSessionSkillOutput = void
 
+export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
+
+export type ExperimentalSessionRestoreWorkbookOutput = {
+  status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+}
+
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
@@ -5128,7 +5140,15 @@ export type ProjectListOutput = Array<Project>
 
 export type ProjectUpdateInput = {
   readonly projectID: string
-  readonly selection?: { readonly folders: ReadonlyArray<string>; readonly files: ReadonlyArray<string> } | undefined
+  readonly selection?:
+    | {
+        readonly folders: ReadonlyArray<string>
+        readonly files: ReadonlyArray<string>
+        readonly experimental?: {
+          readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null
+        }
+      }
+    | undefined
   readonly canonical?: string | undefined
   readonly name?: string | undefined
   readonly icon?: { readonly url?: string; readonly override?: string; readonly color?: string } | undefined
@@ -5136,6 +5156,10 @@ export type ProjectUpdateInput = {
 }
 
 export type ProjectUpdateOutput = Project
+
+export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
+
+export type ExperimentalProjectWorkbookSheetsOutput = { sheets: Array<{ name: string; eligible: boolean }> }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

@@ -591,6 +591,14 @@ export type ExperimentalSessionSkillOperation<E = never> = (
   input: ExperimentalSessionSkillInput,
 ) => Effect.Effect<ExperimentalSessionSkillOutput, E>
 
+export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: Session.ID; readonly saveID: string }
+export type ExperimentalSessionRestoreWorkbookOutput = {
+  readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+}
+export type ExperimentalSessionRestoreWorkbookOperation<E = never> = (
+  input: ExperimentalSessionRestoreWorkbookInput,
+) => Effect.Effect<ExperimentalSessionRestoreWorkbookOutput, E>
+
 export type ExperimentalSessionWaitInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionWaitOperation<E = never> = (
@@ -1512,6 +1520,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
+  readonly restoreWorkbook: ExperimentalSessionRestoreWorkbookOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>
@@ -2068,7 +2077,20 @@ export type ProjectListOperation<E = never> = (input?: ProjectListInput) => Effe
 
 export type ProjectUpdateInput = {
   readonly projectID: Project.ID
-  readonly selection?: { readonly folders: ReadonlyArray<string>; readonly files: ReadonlyArray<string> } | undefined
+  readonly selection?:
+    | {
+        readonly folders: ReadonlyArray<string>
+        readonly files: ReadonlyArray<string>
+        readonly experimental?:
+          | {
+              readonly qa?:
+                | { readonly file: string; readonly sheet: string; readonly create: boolean }
+                | null
+                | undefined
+            }
+          | undefined
+      }
+    | undefined
   readonly canonical?: AbsolutePath | undefined
   readonly name?: string | undefined
   readonly icon?: Project.Icon | undefined
@@ -2080,6 +2102,18 @@ export type ProjectUpdateOperation<E = never> = (input: ProjectUpdateInput) => E
 export interface ProjectApi<E = never> {
   readonly list: ProjectListOperation<E>
   readonly update: ProjectUpdateOperation<E>
+}
+
+export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: Project.ID; readonly file: string }
+export type ExperimentalProjectWorkbookSheetsOutput = {
+  readonly sheets: ReadonlyArray<{ readonly name: string; readonly eligible: boolean }>
+}
+export type ExperimentalProjectWorkbookSheetsOperation<E = never> = (
+  input: ExperimentalProjectWorkbookSheetsInput,
+) => Effect.Effect<ExperimentalProjectWorkbookSheetsOutput, E>
+
+export interface ExperimentalProjectApi<E = never> {
+  readonly workbookSheets: ExperimentalProjectWorkbookSheetsOperation<E>
 }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
@@ -3658,6 +3692,7 @@ export interface AppApi<E = never> {
     readonly voice: ExperimentalVoiceApi<E>
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
+    readonly project: ExperimentalProjectApi<E>
     readonly file: ExperimentalFileApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>

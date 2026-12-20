@@ -529,6 +529,20 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.restoreWorkbook", "/api/experimental/session/:sessionID/workbook/restore", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ saveID: Schema.String.check(Schema.isUUID()) }),
+        success: Schema.Struct({ status: Schema.Literals(["restored", "changed", "locked", "stale", "unavailable"]) }),
+        error: [SessionNotFoundError, LocationNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.restoreWorkbook",
+          summary: "Restore the preceding version of an unchanged Q&A workbook",
+          description: "Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.wait", "/api/experimental/session/:sessionID/wait", {
         params: { sessionID: Session.ID },
         success: HttpApiSchema.NoContent,

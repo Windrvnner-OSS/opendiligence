@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the installed service's manual North connection in a disposable OS session.
+"""Check installed North chat and Analyze workbook saves in a disposable OS session.
 
 Requires Bun, OpenSSL, a fresh native credential store, and an isolated
 runner where runtime network traffic is confined to loopback.
@@ -20,10 +20,11 @@ import threading
 import time
 from uuid import UUID
 
-from verify import ANSWER, create_workbook
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from verify import ANSWER, EXPECTED_CELLS, QUESTION, SHEET, create_workbook, extract_cells
 
 
 MODEL = "fixture-manual"
@@ -34,6 +35,57 @@ NOTES = "synthetic-notes.txt"
 WORKBOOK_PROMPT = "Read the approved workbook and cite the answer cell."
 NOTES_PROMPT = "Read the newly approved notes and cite the first line."
 REVOKED_PROMPT = "Continue after the source was revoked."
+EDITED_QUESTION = "Is the blue widget included in the base kit?"
+EDIT_PROMPT = f'Change {SHEET}!B2 to "{EDITED_QUESTION}" and save the workbook.'
+EDIT_RESULT = "The approved question was saved."
+
+
+def tool_call(body, name, call, arguments):
+    if not any(item.get("function", {}).get("name") == name for item in body.get("tools", [])):
+        return None
+    return {
+        "conversation_id": call, "finish_reason": "TOOL_CALL",
+        "messages": [{"role": "assistant", "tool_calls": [{
+            "type": "function", "tool_call_id": call,
+            "function": {"name": name, "arguments": json.dumps(arguments)},
+        }]}],
+    }
+
+
+def message_text(message):
+    content = message["content"]
+    if isinstance(content, list):
+        return "\n".join(part["text"] for part in content if part["type"] == "text")
+    return content
+
+
+def edit_reply(body, last):
+    if last["role"] == "user":
+        return tool_call(body, "qa_inspect", "fixture-inspect", {})
+    if last["role"] != "tool":
+        return None
+    try:
+        result = json.loads(message_text(last))
+    except json.JSONDecodeError:
+        return None
+    call = last.get("tool_call_id")
+    if call == "fixture-inspect" and result.get("inspection"):
+        working = result["working"]
+        expected_row = [2, "1", QUESTION, "", ANSWER]
+        if working["file"] == WORKBOOK and working["sheet"] == SHEET and working["rows"][0][:5] == expected_row:
+            return tool_call(body, "qa_propose", "fixture-propose", {
+                "inspection": result["inspection"], "edits": [{"cell": "B2", "value": EDITED_QUESTION}],
+            })
+    if call == "fixture-propose" and result.get("proposal") and result.get("changes") == [
+        {"cell": "B2", "before": QUESTION, "value": EDITED_QUESTION},
+    ]:
+        return tool_call(body, "qa_write", "fixture-write", {"proposal": result["proposal"]})
+    if call == "fixture-write" and result.get("file") == WORKBOOK and result.get("recovery"):
+        return {
+            "conversation_id": call, "finish_reason": "COMPLETE",
+            "messages": [{"role": "assistant", "content": EDIT_RESULT}],
+        }
+    return None
 
 
 def conversation_reply(body, notes):
@@ -41,6 +93,8 @@ def conversation_reply(body, notes):
     user = next((item for item in reversed(messages) if item["role"] == "user"), None)
     if user is None:
         return None
+    if EDIT_PROMPT in message_text(user):
+        return edit_reply(body, messages[-1])
     prompt = json.dumps(user["content"])
     if WORKBOOK_PROMPT in prompt:
         source, call, marker = WORKBOOK, "fixture-workbook", f"Q&A!C2: {ANSWER}"
@@ -56,18 +110,8 @@ def conversation_reply(body, notes):
     tool = next((item for item in messages[index + 1:]
                  if item["role"] == "tool" and item.get("tool_call_id") == call), None)
     if tool is None:
-        if not any(item.get("function", {}).get("name") == "read" for item in body.get("tools", [])):
-            return None
-        return {
-            "conversation_id": call, "finish_reason": "TOOL_CALL",
-            "messages": [{"role": "assistant", "tool_calls": [{
-                "type": "function", "tool_call_id": call,
-                "function": {"name": "read", "arguments": json.dumps({"path": source})},
-            }]}],
-        }
-    content = tool["content"]
-    if isinstance(content, list):
-        content = "\n".join(part["text"] for part in content if part["type"] == "text")
+        return tool_call(body, "read", call, {"path": source})
+    content = message_text(tool)
     match = re.search(pattern, content)
     if not match or marker not in content:
         return None
@@ -180,30 +224,34 @@ def request(opener, base, authorization, path, payload=None, method=None):
         return error.code, json.loads(error.read() or b"null")
 
 
-def check_chat(api, project, requests, notes):
+def check_chat(api, project, requests, notes, original, office, process):
     def expected(path, code, payload=None, method=None):
         actual, body = api(path, payload, method)
         operation = method or ("POST" if payload is not None else "GET")
         require(actual == code, f"{operation} {path.split('?')[0]} returned HTTP {actual}, expected {code}")
         return body
 
-    location_path = "/api/location?" + urlencode({"location[directory]": str(project)})
-    location = expected(location_path, 200)
+    query = "?" + urlencode({"location[directory]": str(project)})
+    location = expected("/api/location" + query, 200)
     require(Path(location["directory"]).resolve() == project, "Service resolved a different project directory")
-    project_path = "/api/project/" + location["project"]["id"]
+    project_id = location["project"]["id"]
+    project_path = "/api/project/" + project_id
 
     def selection(*files):
         result = expected(project_path, 200, {"selection": {"folders": [], "files": list(files)}}, "PATCH")
         require(set(result["selection"]["files"]) == set(files), "Project API did not save the expected grants")
         return result["selection"]["revision"]
 
+    def create_chat(title, **fields):
+        return expected("/api/session", 200, {
+            "title": title,
+            "location": {"directory": str(project)},
+            "model": {"providerID": "cohere-north", "id": MODEL},
+            **fields,
+        })["data"]["id"]
+
     initial = selection(WORKBOOK)
-    created = expected("/api/session", 200, {
-        "title": "Synthetic review",
-        "location": {"directory": str(project)},
-        "model": {"providerID": "cohere-north", "id": MODEL},
-    })
-    chat = created["data"]["id"]
+    chat = create_chat("Synthetic review")
     path = "/api/session/" + chat
 
     def ask(prompt):
@@ -233,9 +281,59 @@ def check_chat(api, project, requests, notes):
     retained = expected(path + "/message", 200)["data"]
     require(retained == second and requests.count("chat") == before,
             "Revocation changed existing history or sent another provider request")
+    workbook = project / WORKBOOK
+    require(workbook.read_bytes() == original, "Reading the workbook changed its bytes")
 
-def wait_for(action, message, process):
-    deadline = time.monotonic() + 15
+    sheets = expected(f"/api/experimental/project/{project_id}/workbook/sheets?" + urlencode({"file": WORKBOOK}), 200)
+    require(sheets["sheets"] == [{"name": SHEET, "eligible": True}], "The fixture was not offered as a Q&A log")
+    binding = {"file": WORKBOOK, "sheet": SHEET, "create": False}
+    bound = expected(project_path, 200, {
+        "selection": {"files": [WORKBOOK], "folders": [], "experimental": {"qa": binding}},
+    }, "PATCH")["selection"]["experimental"]["qa"]
+    require(all(bound[key] == value for key, value in binding.items()), "Project did not bind the expected Q&A log")
+    agent = expected("/api/agent/build" + query, 200)["data"]
+    require(agent["name"] == "Analyze", "The installed lead agent is not Analyze")
+
+    chat = create_chat("Synthetic Q&A edit", agent=agent["id"])
+    path = "/api/session/" + chat
+    permission_path = path + "/permission"
+    expected(path + "/prompt", 200, {"text": EDIT_PROMPT})
+    pending = wait_for(lambda: expected(permission_path, 200)["data"],
+                       "Analyze did not request permission to save the Q&A edit", process, timeout=45)
+    require(len(pending) == 1 and pending[0]["action"] == "qa_write"
+            and pending[0]["resources"][0] == WORKBOOK
+            and f'{SHEET}!B2  "{QUESTION}" → "{EDITED_QUESTION}"' in pending[0]["resources"],
+            "Analyze did not request one permission for the expected workbook edit")
+    require(workbook.read_bytes() == original, "Analyze changed workbook bytes before approval")
+    expected(permission_path + "/" + pending[0]["id"] + "/reply", 204, {"decision": "once"})
+
+    expected(f"/api/experimental/session/{chat}/wait", 204, method="POST")
+    history = expected(path + "/message?order=asc", 200)["data"]
+    require_reply(history, EDIT_RESULT)
+    tools = [part for item in history if item["type"] == "assistant" and item["agent"] == agent["id"]
+             for part in item["content"] if part["type"] == "tool"]
+    require([(part["name"], part["state"]["status"]) for part in tools] == [
+        ("qa_inspect", "completed"), ("qa_propose", "completed"), ("qa_write", "completed"),
+    ], "Analyze did not complete one inspect, proposal and approved save")
+    saved = tools[-1]["state"]["metadata"]["restore"]
+    require(saved["file"] == WORKBOOK, "Saved workbook did not expose the expected Restore action")
+    changed = workbook.read_bytes()
+    require(changed != original and extract_cells(office, changed) == {**EXPECTED_CELLS, f"{SHEET}!B2": EDITED_QUESTION},
+            "Installed Office did not reopen the saved edit with the other cells intact")
+
+    before = requests.count("chat")
+    restore = f"/api/experimental/session/{chat}/workbook/restore"
+    payload = {"saveID": saved["id"]}
+    require(expected(restore, 200, payload) == {"status": "restored"} and workbook.read_bytes() == original,
+            "Restore did not recover the original workbook bytes")
+    require(expected(restore, 200, payload) == {"status": "stale"} and workbook.read_bytes() == original,
+            "Repeated Restore did not leave the recovered workbook intact")
+    require(expected(permission_path, 200)["data"] == [] and requests.count("chat") == before,
+            "Restore left a permission request or contacted the provider")
+
+
+def wait_for(action, message, process, timeout=15):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         require(process.poll() is None, "Installed service exited during the connection check")
         result = action()
@@ -276,7 +374,7 @@ def mac_install(cli, env, root):
     return stdout.decode().strip()
 
 
-def check_connection(cli, root, server, token, requests, cert, project, notes):
+def check_connection(cli, office, root, server, token, requests, cert, project, notes, original):
     # Use the fresh hosted Mac user's own home with its selected test Keychain.
     # Project data, TLS material and any diagnostics stay in the scratch directory.
     hosted_mac = sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted"
@@ -285,6 +383,7 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
     # Only the installed service child receives the ephemeral CA. The OS,
     # verifier and other commands retain their existing trust stores.
     service_env = {**env, "NODE_EXTRA_CA_CERTS": str(cert)}
+    service_env.pop("OPENCODE_FLAGS", None)
 
     def backend(flag):
         if flag == "--install" and hosted_mac:
@@ -340,7 +439,7 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
         def api(path, payload=None, method=None):
             return request(opener, origin, authorization, path, payload, method)
 
-        check_chat(api, project, requests, notes)
+        check_chat(api, project, requests, notes, original, office, process)
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
@@ -366,9 +465,10 @@ def check_connection(cli, root, server, token, requests, cert, project, notes):
 
 
 def main():
-    require(len(sys.argv) == 2, "Usage: connection.py /absolute/path/to/installed/opencode-cli")
-    cli = Path(sys.argv[1])
-    require(cli.is_absolute() and cli.is_file(), "Pass the installed backend's absolute path")
+    require(len(sys.argv) == 3, "Usage: connection.py /absolute/path/to/installed/opencode-cli /absolute/path/to/office-engine")
+    cli, office = map(Path, sys.argv[1:])
+    require(all(executable.is_absolute() and executable.is_file() for executable in (cli, office)),
+            "Pass the absolute paths to the installed backend and Office engine")
     with tempfile.TemporaryDirectory(prefix="od-connect-") as directory:
         root = Path(directory).resolve()
         cert, key = certificate(root)
@@ -386,12 +486,12 @@ def main():
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                check_connection(cli, root, server, token, requests, cert, project, notes)
-                require((project / WORKBOOK).read_bytes() == original, "Reading the workbook changed its bytes")
+                check_connection(cli, office, root, server, token, requests, cert, project, notes, original)
             finally:
                 server.shutdown()
                 worker.join(timeout=5)
     print("Installed North chat cited both sources and retained history after refusing continuation on revocation")
+    print("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
 
 
 if __name__ == "__main__":

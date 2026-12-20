@@ -1,8 +1,12 @@
 mod host;
+mod workbook;
 pub(crate) mod pose;
 pub(crate) mod stamps;
 
 pub(crate) use host::CodeWrapState;
+pub(crate) use workbook::prune_workbook_restores;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use workbook::workbook_restore_bytes;
 
 use rune_kit::ScrollBar;
 

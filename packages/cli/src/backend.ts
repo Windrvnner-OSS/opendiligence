@@ -12,6 +12,7 @@ import { OPENCODE_VERSION } from "./version"
 
 declare const OPENDILIGENCE_BACKEND: boolean
 declare const OPENDILIGENCE_OFFICE_SHA256: string
+declare const OPENDILIGENCE_WORKBOOK_SHA256: string
 const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENCE_OFFICE_SHA256 : ""
 
 const root = path.join(realpathSync(homedir()), ".opendiligence")
@@ -47,7 +48,7 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     XDG_STATE_HOME: profile,
     XDG_CONFIG_HOME: path.join(profile, "config"),
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "document_readers,live_access_expansion",
+    OPENCODE_FLAGS: "document_readers,live_access_expansion,workbook_editing",
   })
 }
 
@@ -71,6 +72,8 @@ export async function officeEngine(executable: string, pin: string) {
 async function main(args: string[]) {
   const command = args.join(" ")
   const reinstall = args.length === 2 && args[0] === "--reinstall"
+  if (args.length === 1 && command === "--workbook-sha256")
+    return console.log(typeof OPENDILIGENCE_WORKBOOK_SHA256 === "string" ? OPENDILIGENCE_WORKBOOK_SHA256 : "")
   if (args.length === 1 && command === "--office-sha256") return console.log(officePin)
   if (args.length === 1 && command === "--version")
     return console.log(`OpenDiligence ${OPENCODE_VERSION} ${process.platform}-${process.arch}`)

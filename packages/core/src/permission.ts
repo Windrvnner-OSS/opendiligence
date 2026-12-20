@@ -277,6 +277,10 @@ const layer = Layer.effect(
           policy: effective,
         }
       }
+      // Q&A batches always use a fresh Rune decision. Firm policy above can
+      // additionally require a manual decision even when Auto Accept is on.
+      if (input.action === "qa_write" && event.effect !== "deny")
+        return { effect: unattended === undefined ? ("ask" as const) : ("deny" as const), policy: effective }
       const save = saveDenied ? undefined : input.save
       if (event.effect !== "ask" || unattended === undefined)
         return { effect: event.effect, message: event.message, policy: effective, save }
@@ -396,7 +400,8 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
-          if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
+          if (!existing || (existing.request.action === "qa_write" && input.reply === "always"))
+            return yield* new NotFoundError({ requestID: input.requestID })
           // A late approval must not save a project rule after this chat lost access.
           const decision =
             db && input.reply !== "reject" && !(yield* Diligence.scopeFor(db, existing.request.sessionID))

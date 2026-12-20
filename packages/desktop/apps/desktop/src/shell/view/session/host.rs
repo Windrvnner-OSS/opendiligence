@@ -681,10 +681,14 @@ impl session_view::TimelineHost for App {
         state::turn_tail_extra_version(self, session)
     }
     fn message_footer(&self, p: &palette::Pal, info: &session_view::timeline::MessageFooterInfo<'_>) -> Vec<rune::El> {
-        plugin_host::message_footer_slots(self, p, info)
+        let mut footer = plugin_host::message_footer_slots(self, p, info);
+        footer.extend(super::workbook::action(self, p, info));
+        footer
     }
     fn message_footer_version(&self) -> u64 {
-        plugin_host::message_footer_version(self)
+        let plugins = plugin_host::message_footer_version(self);
+        let Some(session) = state::active_displayed_session(self) else { return plugins };
+        plugins.wrapping_add(super::workbook::version(self, session))
     }
     fn secret_form_pending(
         &self,

@@ -1,3 +1,4 @@
+import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
@@ -56,6 +57,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
     const assets = yield* SessionAsset.Service
+    const restoreWorkbook = yield* WorkbookRestore.make
     const global = yield* Global.Service
     const locations = yield* LocationServiceMap.Service
     // The route has no Location of its own, so the flag is read from the server's base configuration, as machines' is.
@@ -498,6 +500,18 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 ),
               ),
           }
+        }),
+      )
+      .handle(
+        "session.restoreWorkbook",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          if (info.parentID || info.time.archived) return { status: "stale" as const }
+          const status = yield* restoreWorkbook(info.id, ctx.payload.saveID).pipe(
+            instances.provide(info),
+            locationErrors,
+          )
+          return { status }
         }),
       )
       .handle(

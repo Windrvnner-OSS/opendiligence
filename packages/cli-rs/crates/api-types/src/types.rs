@@ -3130,6 +3130,28 @@ pub struct ExperimentalSessionSkillInput {
     pub resume: Option<bool>,
 }
 
+/// Input of `Client::experimental_session_restore_workbook`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionRestoreWorkbookInput {
+    pub session_id: SessionID,
+    pub save_id: String,
+}
+
+literal_enum! {
+ExperimentalSessionRestoreWorkbookOutputStatus {
+    Restored => "restored",
+    Changed => "changed",
+    Locked => "locked",
+    Stale => "stale",
+    Unavailable => "unavailable",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalSessionRestoreWorkbookOutput {
+    pub status: ExperimentalSessionRestoreWorkbookOutputStatus,
+}
+
 /// Input of `Client::experimental_session_wait`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionWaitInput {
@@ -8332,9 +8354,24 @@ pub struct ProjectCommands {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectSavedSelectionExperimentalQa {
+    pub file: String,
+    pub sheet: String,
+    pub create: bool,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectSavedSelectionExperimental {
+    pub qa: ProjectSavedSelectionExperimentalQa,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProjectSavedSelectionExperimental>,
     pub revision: String,
 }
 
@@ -8369,9 +8406,24 @@ pub struct Project {
 pub type ProjectListOutput = Vec<Project>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateInputSelectionExperimentalQa {
+    pub file: String,
+    pub sheet: String,
+    pub create: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateInputSelectionExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub qa: Option<Option<ProjectUpdateInputSelectionExperimentalQa>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectUpdateInputSelection {
     pub folders: Vec<String>,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProjectUpdateInputSelectionExperimental>,
 }
 
 /// Input of `Client::project_update`.
@@ -8387,6 +8439,24 @@ pub struct ProjectUpdateInput {
 
 /// Output of `Client::project_update`.
 pub type ProjectUpdateOutput = Project;
+
+/// Input of `Client::experimental_project_workbook_sheets`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalProjectWorkbookSheetsInput {
+    pub project_id: ProjectID,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItem {
+    pub name: String,
+    pub eligible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutput {
+    pub sheets: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItem>,
+}
 
 /// Input of `Client::form_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -14975,6 +15045,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub all_flags: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_access_expansion: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbook_editing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_readers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

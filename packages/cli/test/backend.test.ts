@@ -19,6 +19,7 @@ test("backend keeps the OS session and isolates application state from inherited
     OPENDILIGENCE_OFFICE_ENGINE: "foreign",
     OPENDILIGENCE_OFFICE_RESOLVER: "foreign",
     OPENDILIGENCE_OFFICE_SHA256: "foreign",
+    OPENDILIGENCE_WORKBOOK_SHA256: "foreign",
     OPENDILIGENCE_INSTALLATION: "foreign",
     OPENAI_API_KEY: "unused",
     OTEL_EXPORTER_OTLP_ENDPOINT: "unused",
@@ -30,7 +31,7 @@ test("backend keeps the OS session and isolates application state from inherited
   expect(env).toEqual({
     HOME: home,
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "document_readers,live_access_expansion",
+    OPENCODE_FLAGS: "document_readers,live_access_expansion,workbook_editing",
     XDG_CONFIG_HOME: path.join(profile, "config"),
     XDG_DATA_HOME: path.join(profile, "data"),
     XDG_CACHE_HOME: path.join(profile, "cache"),

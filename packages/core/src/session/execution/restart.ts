@@ -3,6 +3,7 @@ export * as SessionRestart from "./restart.js"
 import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
+import { Global } from "@opencode/util/global"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ID } from "@opencode/schema/shell"
 import { ShellPersistent } from "@opencode/schema/shell-persistent"
@@ -11,6 +12,10 @@ import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
 import { Diligence } from "../../diligence/scope.js"
+import { WorkbookEngine } from "../../diligence/qa/engine.js"
+import { WorkbookRestore } from "../../diligence/qa/restore.js"
+import { Installation } from "../../diligence/installation.js"
+import { KV } from "../../kv.js"
 import { Environments } from "../../environments.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
@@ -1083,7 +1088,13 @@ export const layer = (options?: Options) =>
         readonly recovery: Extract<Job.Recovery, { kind: "subagent" }>
       }
 
+      const workbook = yield* Effect.context<
+        Database.Service | KV.Service | Global.Service | Bus.Service | SessionStore.Service
+      >()
       const finishReviewStops = Effect.gen(function* () {
+        // Resolve interrupted saves before admitting new file or access changes.
+        if (WorkbookEngine.enabled && Installation.active()?.state === "locked")
+          yield* WorkbookRestore.recover.pipe(Effect.provideContext(workbook))
         const pending = yield* SessionReviewStop.pending(db)
         if (pending.length === 0) return
         const claimed = new Set(yield* store.listSuspended())
@@ -1660,6 +1671,8 @@ export const node = makeGlobalNode({
     Session.node,
     Instance.node,
     Database.node,
+    KV.node,
+    Global.node,
     Shell.daemonNode,
     CodeModeSnapshotFile.node,
   ],

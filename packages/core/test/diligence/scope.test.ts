@@ -135,6 +135,38 @@ it.live("ordinary folders keep independent selections and revisions", () =>
   }),
 )
 
+it.live("one writable log per project survives access additions and replaces the prior sheet", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const dir = yield* tmpdirScoped()
+    const project = yield* projects.resolve(AbsolutePath.make(dir.path))
+    const files = Array.from({ length: 250 }, (_, i) => `Workbook ${i + 1}.xlsx`)
+    const first = { file: files[0]!, sheet: "Questions", create: false }
+    const second = { file: files[249]!, sheet: "Requests", create: false }
+    const set = (selection: NonNullable<Project.UpdateInput["selection"]>) =>
+      projects.update({ projectID: project.id, selection })
+    const original = yield* set({ files, folders: [], experimental: { qa: first } })
+    const replaced = yield* set({ files, folders: [], experimental: { qa: second } })
+    expect(replaced.selection?.experimental?.qa).toMatchObject(second)
+    expect(replaced.selection?.experimental?.qa.revision).not.toBe(original.selection?.experimental?.qa.revision)
+    expect(replaced.selection?.revision).toBe(original.selection?.revision)
+    expect(replaced.selection?.files).toEqual(files)
+    const expanded = yield* set({ files, folders: ["VDR"] })
+    expect(expanded.selection?.experimental?.qa).toEqual(replaced.selection?.experimental?.qa)
+    const saved = (yield* projects.list()).find((p) => p.id === project.id)
+    expect(saved?.selection?.experimental?.qa).toEqual(replaced.selection?.experimental?.qa)
+    const other = yield* set({ files, folders: ["VDR"], experimental: { qa: { ...second, sheet: "Answers" } } })
+    expect(other.selection?.experimental?.qa.sheet).toBe("Answers")
+    expect(other.selection?.experimental?.qa.revision).not.toBe(replaced.selection?.experimental?.qa.revision)
+    const cleared = yield* set({ files, folders: ["VDR"], experimental: { qa: null } })
+    expect(cleared.selection?.experimental).toBeUndefined()
+    expect(cleared.selection?.files).toEqual(files)
+    yield* set({ files, folders: ["VDR"], experimental: { qa: second } })
+    const revoked = yield* set({ files: files.slice(0, -1), folders: ["VDR"] })
+    expect(revoked.selection?.experimental).toBeUndefined()
+  }),
+)
+
 it.live("live access expansion only preserves revisions for add-only changes when enabled", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service

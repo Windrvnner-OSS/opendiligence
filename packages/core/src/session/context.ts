@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import { WorkbookEngine } from "../diligence/qa/engine.js"
 import { Diligence } from "../diligence/scope.js"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
@@ -237,7 +238,14 @@ const layer = Layer.effect(
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: scope
-          ? { ...available, allowed: Diligence.tools(scope, !!session.parentID || agent.info.mode === "subagent") }
+          ? {
+              ...available,
+              allowed: Diligence.tools(
+                scope,
+                !!session.parentID || agent.info.mode === "subagent",
+                WorkbookEngine.enabled && agent.id === Agent.defaultID,
+              ),
+            }
           : available,
       })
       if (scope) {
