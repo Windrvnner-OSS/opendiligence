@@ -1,6 +1,6 @@
 //! Native recovery for the most recent completed workbook save in this chat.
 //! Only tool metadata can offer the action. Assistant prose never creates a button.
-use std::collections::HashMap;
+use std::collections::VecDeque;
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{Message, Part, ToolStatus};
@@ -9,12 +9,14 @@ use rune::{El, TextStyle, Tx, row, text};
 use session_view::timeline::MessageFooterInfo;
 
 use super::stamps;
-use crate::{App, palette::Pal, status_toast};
+use crate::{App, Route, palette::Pal, status_toast};
 
 const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(18.0);
 const UNDO: &str = "Restore previous version";
+const MAX_RESULTS: usize = 32;
+const MAX_ID_BYTES: usize = 256;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Pending,
     Restored,
@@ -22,7 +24,59 @@ enum Outcome {
     Stale,
 }
 
-static RESULTS: Slot<HashMap<String, (String, Outcome)>> = Slot::new();
+struct RestoreResult {
+    session: Box<str>,
+    save: Box<str>,
+    outcome: Outcome,
+}
+
+static RESULTS: Slot<VecDeque<RestoreResult>> = Slot::new();
+
+pub(crate) fn prune_workbook_restores(app: &mut App) {
+    let Some(results) = app.kernel.slots.try_untracked(&RESULTS) else {
+        return;
+    };
+    let route = rune::Tracked::untracked(&app.route);
+    let tabs = rune::Tracked::untracked(&app.tabs);
+    let stale: Vec<_> = results
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            if entry.outcome == Outcome::Pending {
+                return None;
+            }
+            let open = app.ancestors(&entry.session).any(|id| {
+                matches!(route, Route::Session { id: shown, .. } if shown == id)
+                    || tabs.iter().any(|tab| !tab.is_draft() && tab.id == id)
+            });
+            (!open).then_some(index)
+        })
+        .collect();
+    let keep = results.len() - stale.len();
+    if keep == 0 {
+        app.kernel.slots.remove(&RESULTS);
+    } else if !stale.is_empty() || results.capacity() > keep * 4 {
+        let results = app.kernel.slots.get_mut(&RESULTS);
+        for index in stale.into_iter().rev() {
+            results.remove(index);
+        }
+        if results.capacity() > results.len() * 4 {
+            results.shrink_to(results.len() * 2);
+        }
+    }
+}
+
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn workbook_restore_bytes(app: &App) -> usize {
+    let Some(results) = app.kernel.slots.try_untracked(&RESULTS) else {
+        return 0;
+    };
+    results.capacity() * std::mem::size_of::<RestoreResult>()
+        + results
+            .iter()
+            .map(|entry| entry.session.len() + entry.save.len())
+            .sum::<usize>()
+}
 
 pub(super) fn version(app: &App, session: &str) -> u64 {
     let Some((message, part)) = stamps::last_save(app, session) else {
@@ -62,13 +116,20 @@ pub(super) fn action(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Option
     let save = &metadata["restore"];
     let id = save["id"].as_str()?;
     let file = save["file"].as_str()?;
+    if session.len() > MAX_ID_BYTES || id.len() > MAX_ID_BYTES {
+        return None;
+    }
     let outcome = app
         .kernel
         .slots
         .try_untracked(&RESULTS)
-        .and_then(|results| results.get(session))
-        .filter(|(saved, _)| saved == id)
-        .map(|(_, state)| *state);
+        .and_then(|results| {
+            results.iter().find(|entry| {
+                entry.session.as_ref() == session
+                    && (entry.save.as_ref() == id || entry.outcome == Outcome::Pending)
+            })
+        })
+        .map(|entry| entry.outcome);
     let label = match outcome {
         Some(Outcome::Pending) => "Restoring…",
         Some(Outcome::Restored) => "Previous version restored",
@@ -107,37 +168,70 @@ pub(super) fn action(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Option
 }
 
 fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
-    if !app.can_write()
-        || !app.live_server_ref().is_some_and(|server| server.is_local())
-        || session_view::TimelineHost::displayed_session_id(app) != Some(session)
-    {
+    if !app.can_write() || session_view::TimelineHost::displayed_session_id(app) != Some(session) {
         return;
     }
-    let results = app.kernel.slots.get_or_default(&RESULTS);
-    if results.get(session).is_some_and(|(save, _)| save == id) {
+    let Some(server) = app
+        .live_server_ref()
+        .filter(|server| server.is_local())
+        .cloned()
+    else {
         return;
+    };
+    let results = app.kernel.slots.get_or_default(&RESULTS);
+    if let Some(index) = results
+        .iter()
+        .position(|entry| entry.session.as_ref() == session)
+    {
+        if results[index].outcome == Outcome::Pending || results[index].save.as_ref() == id {
+            return;
+        }
+        results.remove(index);
+    }
+    if results.len() == MAX_RESULTS {
+        let Some(oldest) = results
+            .iter()
+            .position(|entry| entry.outcome != Outcome::Pending)
+        else {
+            tx.instant();
+            status_toast::fail(
+                app,
+                "Restore unavailable",
+                "Wait for a workbook restore to finish and try again.",
+            );
+            return;
+        };
+        results.remove(oldest);
     }
     tx.instant();
-    results.insert(session.to_owned(), (id.to_owned(), Outcome::Pending));
+    results.push_back(RestoreResult {
+        session: session.into(),
+        save: id.into(),
+        outcome: Outcome::Pending,
+    });
     let (session, id) = (session.to_owned(), id.to_owned());
-    app.job(move |server| {
-        let path = format!("/api/session/{session}/workbook/restore");
+    // A server checkout may be refit while the write is running. Its response
+    // must still be able to settle the window-owned pending entry.
+    let deliver = app.deliverer();
+    if rune::task::spawn("workbook-restore", move || {
+        let path = format!("/api/experimental/session/{session}/workbook/restore");
         let result = server.write("POST", &path, Some(serde_json::json!({ "saveID": id })));
-        Box::new(move |app: &mut App, tx: &mut Tx| {
+        deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
             tx.instant();
-            let results = app.kernel.slots.get_or_default(&RESULTS);
-            let Some((pending, outcome)) = results.get_mut(&session) else {
+            let Some(results) = app.kernel.slots.try_get_mut(&RESULTS) else { return };
+            let Some(index) = results.iter().position(|entry| {
+                entry.session.as_ref() == session.as_str()
+                    && entry.save.as_ref() == id.as_str()
+                    && entry.outcome == Outcome::Pending
+            }) else {
                 return;
             };
-            if pending != &id {
-                return;
-            }
             match result.as_ref().ok().and_then(|v| v["status"].as_str()) {
-                Some("restored") => *outcome = Outcome::Restored,
-                Some("changed") => *outcome = Outcome::Changed,
-                Some("stale") => *outcome = Outcome::Stale,
+                Some("restored") => results[index].outcome = Outcome::Restored,
+                Some("changed") => results[index].outcome = Outcome::Changed,
+                Some("stale") => results[index].outcome = Outcome::Stale,
                 other => {
-                    results.remove(&session);
+                    results.remove(index);
                     let message = match other {
                         Some("locked") => {
                             "Nothing was restored. Close the workbook in Excel or LibreOffice and try again."
@@ -152,6 +246,11 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
                     status_toast::fail(app, "Restore unavailable", message);
                 }
             }
-        })
-    });
+            prune_workbook_restores(app);
+        }));
+    }).is_err() {
+        app.kernel.slots.get_mut(&RESULTS).pop_back();
+        prune_workbook_restores(app);
+        status_toast::fail(app, "Restore unavailable", "Could not start the workbook restore. Try again.");
+    }
 }

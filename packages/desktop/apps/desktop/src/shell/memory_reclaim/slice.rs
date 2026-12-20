@@ -537,6 +537,7 @@ pub(super) fn prune_window_tables(
     acc: &mut SweepAccum,
     other_unreported: bool,
 ) {
+    crate::view::prune_workbook_restores(s);
     let (full_rest, full_keep) = (mode.is_full_rest(), mode.is_rest_or_maintenance());
     if !other_unreported {
         let (review_gone, files_gone) = stale_slot_keys(s, &acc.kept_ids);

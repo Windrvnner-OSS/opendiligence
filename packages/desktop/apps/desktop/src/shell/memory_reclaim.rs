@@ -427,6 +427,7 @@ pub(crate) fn on_tab_closed(
     was_shown: bool,
     tx: &mut rune::Tx,
 ) {
+    crate::view::prune_workbook_restores(s);
     let id = id.to_owned();
     let is_active_srv = *server == *crate::servers::runtime::active(s);
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
