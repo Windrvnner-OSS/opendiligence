@@ -10,6 +10,7 @@ export const wildcard = "all"
 export const registry = {
   live_access_expansion:
     "Keep existing Rune chats and reviews running when project file access expands. Off by default in every build; opt in with OPENCODE_FLAGS=live_access_expansion or experimental.live_access_expansion: true.",
+  financial_modeling: "Run read-only financial calculations with Code Mode on selected OpenDiligence inputs.",
   workbook_editing:
     "Enable Analyze’s Q&A workbook tools. OpenDiligence opts in at startup and requires a matching installed workbook component.",
   document_readers: "Read and search selected Office, PDF and CSV files with source locations in Rune.",
@@ -80,6 +81,7 @@ export const ui: readonly Key[] = [
 
 export const optInOnly: ReadonlySet<Key> = new Set([
   "live_access_expansion",
+  "financial_modeling",
   "workbook_editing",
   "todo",
   "codemode_wait",
