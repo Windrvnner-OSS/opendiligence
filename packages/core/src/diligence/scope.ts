@@ -105,7 +105,7 @@ function authorizedLog(selection: Selection, log: NonNullable<NonNullable<Select
   return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
 }
 
-const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
+export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
   const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
   const selected = storedSelection(value) ?? { folders: [], files: [], revision: key }
@@ -221,6 +221,7 @@ export const created = Effect.fn("Scope.created")(function* (kv: KV.Interface, s
 })
 
 export const toolNames = [
+  "deal_changes",
   "read",
   "glob",
   "grep",
@@ -236,7 +237,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
-      if (name === "subagent") return selected && !reviewer
+      if (name === "subagent" || name === "deal_changes") return selected && !reviewer
       if (name === "qa_inspect") return selected && !reviewer && workbook
       if (name === "qa_propose" || name === "qa_write") return selected && !reviewer && workbook && !!scope.qa
       return selected

@@ -25,3 +25,5 @@ Draft one neutral, answerable request per concrete unresolved issue the counterp
 ## Continue in this chat
 
 Leave a short checkpoint with sources and locations, unresolved questions, limitations and the next search. After Stop, resume only on request from this chat’s checkpoint and history. Refresh only when asked. Recheck the current selection and log, new or changed evidence and affected references. Treat earlier conclusions as leads until verified. Explain what changed, withdraw only obsolete drafts and retain other open requests. Never carry findings between projects.
+
+When the banker asks what changed, use `deal_changes` if available and follow each next page. Give the actual relative paths and distinguish additions, revisions, newly accessible files and unavailable sources. Newly accessible files may be old. The reported times are when changes were observed. For a requested review, read the relevant current files and cite the evidence for any change in conclusions.

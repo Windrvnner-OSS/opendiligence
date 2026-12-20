@@ -189,9 +189,17 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         })
         .pipe(Effect.result))._tag,
     ).toBe("Failure")
+    const changes = !process.env.OPENCODE_FLAGS?.split(",").includes("-deal_changes")
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
-      expect(yield* names(lead.id)).toEqual(["glob", "grep", "question", "read", "subagent"])
+      expect(yield* names(lead.id)).toEqual([
+        ...(changes ? ["deal_changes"] : []),
+        "glob",
+        "grep",
+        "question",
+        "read",
+        "subagent",
+      ])
     }
     const selected = yield* context.select(lead.id)
     const call = (name: string, input: unknown) =>
@@ -223,6 +231,10 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
+    if (changes) {
+      const initial = JSON.stringify((yield* call("deal_changes", {})).content)
+      expect(initial).not.toContain("claim.txt")
+    }
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
@@ -232,6 +244,15 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* prompt(lead.id, "Fees/Fee.txt"))._tag).toBe("Failure")
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR", "Fees"], files: ["Log.txt"] } })
     yield* checkSource("Fees/Fee.txt", "Fee marker")
+    if (changes) {
+      yield* write("VDR/claim.txt", "Atlas unique phrase. Revised source")
+      yield* write("VDR/denied.txt", "Still denied")
+      yield* write("VDR/00 - Archives/past.txt", "Superseded")
+      const report = JSON.stringify((yield* call("deal_changes", {})).content)
+      for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
+      for (const value of ["Private.txt", "outside", "denied.txt", "past.txt", "Revised source", root])
+        expect(report).not.toContain(value)
+    }
     expect((yield* Diligence.check(db, child.id)).folders).toContain("Fees")
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
     const general = yield* sessions.create({ location: scratch })

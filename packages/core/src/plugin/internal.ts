@@ -81,6 +81,7 @@ import { Watcher } from "../filesystem/watcher.js"
 import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
 import { EnvSecretTool } from "../tool/plugin/env-secret.js"
+import { DealChangesTool } from "../tool/plugin/deal-changes.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
 import { ClassifyTool } from "../tool/plugin/classify.js"
@@ -341,6 +342,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             WorkbookTools.Plugin,
             ReadTool.Plugin,
             GlobTool.Plugin,
+            DealChangesTool.Plugin,
             GrepTool.Plugin,
             SubagentTool.Plugin,
           ]
