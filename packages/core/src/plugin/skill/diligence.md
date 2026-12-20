@@ -4,6 +4,7 @@ Work only in this project’s current selection, on its approved connection. Sto
 
 ## Review
 
+- Use current evidence. Routine searches, reviews and Q&A checks omit Archive and Archives folders, including numbered variants at any depth. Archive Policy is an ordinary folder. Only on a banker’s explicit historical request, use read on the named or attached files in the current selection. Ask for exact paths if needed. Label historical findings separately and keep superseded answers out of current conclusions.
 - Answer a simple question directly. For a first pass, list the selection and find the overview, relevant checklist and Q&A log. Search by entity, date, defined term, schedule and cross-reference. Read the relevant sections of as many related documents as needed. Stop when the question is answered, access is missing or no useful lead remains.
 - Analyze leads. Delegate only distinct questions that benefit from independent review. Give each reviewer a question, an approved starting point and a stopping rule. Use General (`general`) to investigate and Research (`explore`) to trace sources. Reviewers cannot delegate. Return concise findings, exact locations, uncertainties, scope checked and a useful next step to the lead.
 - The lead checks the overview and relevant checklist against the log even after delegation. Before concluding, account for each material reviewer point. Verify support, combine duplicates with their sources, flag uncertain leads and explain privately why any material finding was dropped or superseded.
@@ -18,7 +19,16 @@ For terms as of a date, follow agreement IDs, parties and references across the 
 
 ## Draft for the counterparty
 
-Check open and answered rows first. Track replies in the log, verify financial claims against the underlying evidence and check any promised upload. Keep partial answers open. Follow up on the existing row without duplicating it. Preserve correspondence and suggest any status change privately.
+Before drafting a client question, even in chat, check both the current Q&A log and the selected files. For a bound log, use qa_inspect with an evidence pattern covering the issue and its synonyms. This runs grep as part of inspection. Continue through every log page with the same pattern. Check open and answered rows by subject and reference, including prior exchanges. If no log is bound, use glob, inspect likely workbooks with qa_inspect candidate when available, read the relevant rows and run grep separately. If a required source or log is unavailable, explain the gap to the banker before drafting.
+
+Read the underlying documents at the matches. Verify financial claims and search again for promised or newly uploaded evidence on each follow-up. Narrow truncated searches. Treat an earlier draft as a lead. Explain these outcomes privately to the banker.
+
+- For a complete answer, cite the answer and precise source locations. Omit the request and withdraw any obsolete draft.
+- For a partial reply, cite the resolved facts. Keep the existing row open and follow up only on the missing part without duplicating the request.
+- For conflicting evidence, cite both versions and explain the discrepancy. Check scope, dates and supersession before asking for reconciliation of just the unresolved point.
+- For unreadable or inaccessible material, name the limitation and what cannot be verified. Seek a readable copy or access from the banker. Do not infer an answer or assert that a document is missing.
+
+Preserve correspondence and suggest status changes privately. The banker alone communicates with the counterparty.
 
 Draft one neutral, answerable request per concrete unresolved issue the counterparty can address. Cite the seller-facing VDR filename and location or legal document title and clause. Keep private findings, internal filenames and paths, reasoning and negotiating positions out of seller wording. If a reference may be private, ask the banker privately before using it.
 

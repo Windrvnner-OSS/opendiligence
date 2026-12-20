@@ -12,6 +12,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Diligence } from "@opencode/core/diligence/scope"
+import { Workbook } from "@opencode/core/diligence/qa/log"
+import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { AbsolutePath } from "@opencode/core/schema"
 import { PermissionSaved } from "@opencode/core/permission/saved"
@@ -376,6 +378,78 @@ it.live("discovery omits superseded answers before paging and reads only the req
     yield* request("Read the attached old notice.", { attachments: [{ path: past }] })
     expect(JSON.stringify((yield* read(past)).content)).toContain("Lease expires 2020")
   }),
+)
+
+it.live(
+  "question review pairs existing replies with current, newly uploaded, conflicting and unreadable evidence",
+  () =>
+    Effect.gen(function* () {
+      const projects = yield* Project.Service
+      const sessions = yield* Session.Service
+      const context = yield* SessionContext.Service
+      const location = yield* Location.Service
+      yield* Plugin.awaitActivation
+      const project = yield* projects.resolve(location.directory)
+      const write = (file: string, text: string) =>
+        Effect.promise(() => Bun.write(path.join(location.directory, file), text))
+      yield* write("Orders/contract.txt", "Alpha volume 30 tonnes")
+      yield* write("Orders/0. Archive/prior.txt", "Alpha volume 17 tonnes")
+      yield* write("Orders/denied.txt", "Alpha volume 99 tonnes")
+      yield* write("Unselected/fees.txt", "Alpha volume 92 tonnes")
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Orders"], files: [] } })
+      const lead = yield* sessions.create({ location })
+      const selected = yield* context.select(lead.id)
+      const call = (name: string, input: unknown) =>
+        selected.tools.execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", name, id: name, input },
+        })
+      const log = Workbook.log([
+        {
+          name: "Requests",
+          editable: true,
+          internal: false,
+          cells: {
+            A1: "Question",
+            B1: "Answer",
+            C1: "Status",
+            A2: "Alpha volume?",
+            B2: "30 tonnes",
+            C2: "Answered",
+            A3: "Alpha volume and price?",
+            B3: "30 tonnes, price schedule to follow.",
+            C3: "Open",
+          },
+        },
+      ])
+      const review = () => WorkbookTools.review({ call }, log, "Log.xlsx", 1, "alpha")
+      const initial = yield* review()
+      expect(initial.working).toMatchObject({
+        file: "Log.xlsx",
+        sheet: "Requests",
+        columns: { answer: "B" },
+        rows: [
+          [2, "", "Alpha volume?", "", "30 tonnes", "", "Answered"],
+          [3, "", "Alpha volume and price?", "", "30 tonnes, price schedule to follow.", "", "Open"],
+        ],
+      })
+      expect(initial.evidence).toContain("Orders/contract.txt")
+      expect(initial.evidence).toContain("Line 1: Alpha volume 30 tonnes")
+      expect(initial.evidence).not.toMatch(/prior|denied|fees|price schedule/)
+      yield* write("Orders/schedule.txt", "Alpha price schedule\nAlpha price USD 40 per tonne")
+      expect((yield* review()).evidence).toContain("Line 2: Alpha price USD 40 per tonne")
+      yield* write("Orders/return.txt", "Alpha volume 22 tonnes")
+      const conflicting = yield* review()
+      expect(conflicting.evidence).toContain("Alpha volume 22 tonnes")
+      expect(conflicting.evidence).toContain("Alpha volume 30 tonnes")
+      if (!process.env.OPENCODE_FLAGS?.includes("-document_readers")) {
+        yield* write("Orders/pricing.xlsm", "Alpha price USD 42 per tonne")
+        const incomplete = yield* review()
+        expect(incomplete.evidence).toContain("Unreviewed Orders/pricing.xlsm")
+        expect(incomplete.evidence).not.toContain("USD 42")
+      }
+    }),
 )
 
 const running = testEffect(
