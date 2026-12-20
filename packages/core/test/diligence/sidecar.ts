@@ -18,7 +18,10 @@ import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
-import { Effect, Exit, Fiber, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Environment } from "@opencode/core/environment/index"
+import { SessionInbox } from "@opencode/core/session/inbox"
+import { transformEnvironmentFiles } from "../fixture/environment"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -41,10 +44,14 @@ import { toolIdentity } from "../lib/tool"
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
 
+// Hold a real read after bytes have arrived, before they reach the tool result.
+const reading = Deferred.makeUnsafe<void>()
+const release = Deferred.makeUnsafe<void>()
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
+      SessionInbox.node,
       Skill.node,
       Database.node,
       KV.node,
@@ -61,6 +68,20 @@ const it = testEffect(
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
+      Environment.node.replace(
+        transformEnvironmentFiles((files) => ({
+          read: (file, range) =>
+            files
+              .read(file, range)
+              .pipe(
+                Effect.tap(() =>
+                  path.basename(file) === "held.txt"
+                    ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                    : Effect.void,
+                ),
+              ),
+        })),
+      ),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
       Bus.node.replace(Bus.configured({ persist: true })),
@@ -280,24 +301,24 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
     expect(Exit.isFailure(yield* Fiber.await(revoked.fiber))).toBe(true)
+    const late = Session.ID.create()
+    expect(Exit.isFailure(yield* sessions.create({ id: late, parentID: lead.id }).pipe(Effect.exit))).toBe(true)
+    expect((yield* sessions.get(late).pipe(Effect.result))._tag).toBe("Failure")
     expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
     expect(Exit.isFailure(yield* context.select(child.id).pipe(Effect.exit))).toBe(true)
-    const late = Session.ID.create()
-    expect(Exit.isFailure(yield* sessions.create({ id: late, parentID: lead.id }).pipe(Effect.exit))).toBe(true)
-    expect((yield* sessions.get(late).pipe(Effect.result))._tag).toBe("Failure")
     const missing = yield* sessions.create({ location })
     yield* (yield* KV.Service).remove("selection.session." + missing.id)
-    for (const session of [missing, lead]) {
-      const failure = yield* sessions
-        .prompt({ sessionID: session.id, text: "Follow up", resume: false })
-        .pipe(Effect.flip)
-      expect(failure).toMatchObject({
-        _tag: "Session.AttachmentError",
-        message: expect.stringContaining("Start a new chat"),
-      })
-    }
+    const failure = yield* sessions
+      .prompt({ sessionID: missing.id, text: "Follow up", resume: false })
+      .pipe(Effect.flip)
+    expect(failure).toMatchObject({
+      _tag: "Session.AttachmentError",
+      message: expect.stringContaining("Start a new chat"),
+    })
+    yield* sessions.prompt({ sessionID: lead.id, text: "Follow up", resume: false })
+    expect(yield* names(lead.id)).toEqual(["question"])
     const current = yield* sessions.create({ location, permissions: rules })
     expect(yield* names(current.id)).toEqual(["question"])
     expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
@@ -305,7 +326,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     )
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     expect(yield* names(current.id)).toContain("read")
-    expect(Exit.isFailure(yield* context.select(lead.id).pipe(Effect.exit))).toBe(true)
+    expect(yield* names(lead.id)).toContain("read")
+    expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
     // "Always" settles matching requests only in chats that still have access.
     const matching = yield* permissions.ask({ sessionID: current.id, ...claim })
     const grant = yield* permissions.ask({ sessionID: current.id, ...claim, save: claim.resources })
@@ -317,6 +339,50 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const saved = yield* PermissionSaved.Service
     expect((yield* saved.list({ projectID: project.id })).map((rule) => rule.resource)).toEqual(claim.resources)
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")
+  }),
+)
+
+it.live("withdrawal discards a mid-read result and queued work but keeps the conversation across regrant", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const context = yield* SessionContext.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const select = (files: string[]) => projects.update({ projectID: project.id, selection: { folders: [], files } })
+    yield* Effect.promise(() => Bun.write(path.join(location.directory, "held.txt"), "withdrawn contents"))
+    yield* Effect.promise(() => Bun.write(path.join(location.directory, "kept.txt"), "retained contents"))
+    yield* select(["held.txt", "kept.txt"])
+    const chat = yield* sessions.create({ location })
+    const sessionID = chat.id
+    const prompt = (text: string) => sessions.prompt({ sessionID, text, resume: false })
+    yield* prompt("Initial request")
+    yield* inbox.promote(sessionID, "input")
+    const history = yield* sessions.messages({ sessionID })
+    expect(history.some((item) => item.type === "user" && item.text === "Initial request")).toBe(true)
+    yield* prompt("Old queued request")
+    const read = Effect.fnUntraced(function* (path: string) {
+      const snapshot = yield* context.select(sessionID)
+      return yield* snapshot.tools.execute({
+        ...toolIdentity,
+        sessionID,
+        call: { name: "read", type: "tool-call", input: { path }, id: "read" },
+      })
+    })
+    const stale = yield* read("held.txt").pipe(Effect.forkScoped)
+    yield* Deferred.await(reading)
+    yield* select(["kept.txt"])
+    yield* prompt("Continue here")
+    expect(yield* sessions.messages({ sessionID })).toEqual(history)
+    expect(yield* sessions.inbox(sessionID)).toMatchObject([{ payload: { text: "Continue here" } }])
+    expect(JSON.stringify((yield* read("kept.txt")).content)).toContain("retained contents")
+    expect(Exit.isFailure(yield* read("held.txt").pipe(Effect.exit))).toBe(true)
+    yield* select(["held.txt", "kept.txt"])
+    yield* Deferred.succeed(release, undefined)
+    expect(Exit.isFailure(yield* Fiber.await(stale))).toBe(true)
+    expect(JSON.stringify((yield* read("held.txt")).content)).toContain("withdrawn contents")
   }),
 )
 

@@ -101,6 +101,7 @@ await Effect.runPromise(
         info,
         { files: [file], folders: [], experimental: { qa: { file, sheet: "Questions", create: false } } },
         true,
+        db,
       )
       yield* db.insert(SessionTable).values({
         id: session,

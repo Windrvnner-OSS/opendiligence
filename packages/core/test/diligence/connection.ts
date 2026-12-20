@@ -1202,7 +1202,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(JSON.stringify(auto.last).split("After auto compaction")).toHaveLength(2)
         expect(auto.last.filter((m) => m.content === "Beacon opening")).toEqual([])
 
-        // Withdrawing the selection mid-request ends that chat at the existing scope boundary.
+        // Withdrawal stops the outstanding request and its queue while preserving this chat.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
         onReply = async () => {
@@ -1214,25 +1214,25 @@ it.live("sidecar connection: " + scenario, () =>
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
         expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
-        expect((yield* sessions.prompt({ sessionID: scoped.id, text: "Stale" }).pipe(Effect.result))._tag).toBe(
-          "Failure",
-        )
-        expect((yield* sessions.prompt({ sessionID: id, text: "Stale" }).pipe(Effect.result))._tag).toBe("Failure")
-        const current = yield* sessions.create({ location, model, title: "New selection" })
-        const narrowed = yield* ask(current.id, "New Atlas")
+        const narrowed = yield* ask(scoped.id, "New Atlas")
         expect(narrowed.turn.tools.map((t) => t.function.name)).toEqual(["question"])
-        expect(narrowed.last).toEqual([user("New Atlas")])
+        expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
+        expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
+        expect(narrowed.last).not.toContainEqual(user("Queued"))
         const history = JSON.stringify(yield* sessions.messages({ sessionID: scoped.id }))
         expect(history).toContain("Answer to Scoped opening")
         expect(history).not.toContain("Answer to Late Atlas")
-        expect(yield* sessions.inbox(scoped.id)).toHaveLength(1)
+        expect(yield* sessions.inbox(scoped.id)).toEqual([])
         const beforeRegrant = turns.length
         yield* projects.update({
           projectID: atlas.id,
           selection: { files: ["a.txt", "b.txt"], folders: ["Fees", "VDR"] },
         })
-        yield* sessions.resume(scoped.id)
         expect(turns).toHaveLength(beforeRegrant)
+        const regranted = yield* ask(scoped.id, "Read again")
+        expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
+        expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
+        expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
         expect((yield* sessions.prompt({ sessionID: restoredReviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
           "Failure",
         )
