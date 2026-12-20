@@ -220,6 +220,9 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
         "Incomplete calculation after edit"
     );
     let staged = if text_only
+        // Even unchanged cached values can accompany an array resize.
+        && original.sheets.iter().zip(&book.model().sheets)
+            .all(|(before, after)| before.array_formulas().eq(after.array_formulas()))
         && calculation.changed.iter().all(|a| {
             book.model()
                 .sheet(a.sheet)
@@ -308,7 +311,36 @@ fn verify(
     // A static dependency walk misses INDIRECT and OFFSET. Establish which
     // volatile caches would refresh even without the proposed inputs.
     let mut graph = DepGraph::build(&expected);
-    let control = graph.volatile_cells().next().map(|_| expected.clone());
+    if graph.volatile_cells().next().is_some() {
+        let mut control = expected.clone();
+        let mut baseline = DepGraph::build(&control);
+        let refresh = recalc_after_with_seed(&mut control, &mut baseline, &[], None, seed);
+        for (id, at) in refresh.changed {
+            let sheet = control.sheet(id).context("Missing sheet")?;
+            ensure!(
+                sheet.cell(at) != reopened.sheet(id)?.cell(at),
+                "Unexpected change in {}!{}",
+                sheet.name,
+                at.to_a1()
+            );
+        }
+        for ((sheet, idle), saved) in expected
+            .sheets
+            .iter()
+            .zip(&control.sheets)
+            .zip(&reopened.model().sheets)
+        {
+            for (at, range) in sheet.array_formulas() {
+                let refreshed = idle.array_formula(at);
+                ensure!(
+                    refreshed == Some(range) || saved.array_formula(at) != refreshed,
+                    "Unexpected change in {}!{}",
+                    sheet.name,
+                    at.to_a1()
+                );
+            }
+        }
+    }
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -329,20 +361,7 @@ fn verify(
         seeds.push((id, at));
     }
     // Check affected formulas even if the writer reported no cache changes.
-    let result = recalc_after_with_seed(&mut expected, &mut graph, &seeds, None, seed);
-    if let Some(mut original) = control.filter(|_| !result.changed.is_empty()) {
-        let mut baseline = DepGraph::build(&original);
-        recalc_after_with_seed(&mut original, &mut baseline, &[], None, seed);
-        for (id, at) in result.changed {
-            let sheet = &expected.sheets[id.0 as usize];
-            ensure!(
-                sheet.cell(at) != original.sheets[id.0 as usize].cell(at),
-                "Unexpected change in {}!{}",
-                sheet.name,
-                at.to_a1()
-            );
-        }
-    }
+    recalc_after_with_seed(&mut expected, &mut graph, &seeds, None, seed);
     if &expected != reopened.model() {
         for (before, after) in expected.sheets.iter().zip(&reopened.model().sheets) {
             if before == after {

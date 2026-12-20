@@ -164,3 +164,32 @@ fn dynamic_formulas_must_follow_the_edit() {
     let output = edit(&fixture(unrelated, "", ""), "A1", "Original", "Revised");
     assert!(!output.status.success() && output.stdout.is_empty());
 }
+
+#[test]
+fn only_resize_array_ranges_that_depend_on_the_edit() {
+    // The range changes even though both cached numbers remain zero.
+    for (cell, value, dependent) in [("A1", "Revised", true), ("B1", "Original", false)] {
+        let cells = format!(
+            r#"<c r="C1"><f t="array" ref="C1:C3">IF(INDIRECT(&quot;{cell}&quot;)=&quot;{value}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))</f><v>0</v></c></row><row r="2"><c r="C2"><v>0</v></c></row><row r="3"><c r="C3"/>"#
+        );
+        let output = edit(&fixture(&cells, "", ""), "A1", "Original", "Revised");
+        if dependent {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
+            assert!(
+                std::str::from_utf8(&parts[SHEET])
+                    .unwrap()
+                    .contains(r#"ref="C1:C2""#)
+            );
+        } else {
+            assert!(!output.status.success() && output.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("Unexpected change in Example!C1")
+            );
+        }
+    }
+}
