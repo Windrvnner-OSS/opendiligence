@@ -75,7 +75,7 @@ export type Pin = ReturnType<typeof read>["pin"]
 
 class Locked extends Error {}
 
-export function verify(scope: Diligence.Scope, pins: readonly Pin[], mode: "read" | "write" = "write") {
+export function verifyInputs(scope: Diligence.Scope, pins: readonly Pin[]) {
   const target = pins[0]!
   const readPin = (pin: Pin) => {
     const current = read(scope, pin.file, pin.create)
@@ -84,12 +84,20 @@ export function verify(scope: Diligence.Scope, pins: readonly Pin[], mode: "read
   }
   const original = readPin(target)
   for (const source of pins.slice(1)) readPin(source)
-  if (mode === "read") return original
+  return original
+}
+
+export function checkWritable(target: Pin) {
   const folder = path.dirname(target.absolute)
   const name = path.basename(target.absolute)
   if ([`~$${name}`, `.~lock.${name}#`].some((lock) => exists(path.join(folder, lock))))
     throw new Locked("Close the open workbook and compare again.")
   fs.accessSync(target.create ? folder : target.absolute, fs.constants.W_OK)
+}
+
+export function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
+  const original = verifyInputs(scope, pins)
+  checkWritable(pins[0]!)
   return original
 }
 

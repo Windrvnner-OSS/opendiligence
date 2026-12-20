@@ -259,7 +259,7 @@ export const Plugin = {
               if (inspected) {
                 if (inspected.pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
                 for (const pin of inspected.pins) yield* authorize(scope, call, pin.file, pin.create)
-                yield* validate(() => WorkbookFiles.verify(scope, inspected.pins, "read"))
+                yield* validate(() => WorkbookFiles.verifyInputs(scope, inspected.pins))
               }
               const { pins, logs } = inspected ?? (yield* books(scope, call, roles))
               const cursors = inspected?.next ?? { working: 1, returned: 1, sent: 1 }
@@ -286,18 +286,17 @@ export const Plugin = {
               const { scope, banker } = yield* active(call, state.scope)
               const { pins, logs } = state
               for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
+              const bytes = yield* validate(() => WorkbookFiles.verifyInputs(scope, pins))
               const batch = yield* validate(() => ({
                 ...Workbook.prepare(logs, input),
                 sheet: logs.working.sheet.name,
               }))
-              const bytes = yield* validate(() =>
-                WorkbookFiles.verify(scope, pins, batch.changes.length ? "write" : "read"),
-              )
               if (!batch.changes.length) {
                 if (pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
                 yield* active(call, scope, banker)
                 return response({ changes: [] })
               }
+              yield* validate(() => WorkbookFiles.checkWritable(pins[0]!))
               const staged = yield* WorkbookEngine.run(proc, bytes, batch)
               yield* active(call, scope, banker)
               if (state !== current.get(call.sessionID)) return yield* failure(stale)
