@@ -59,3 +59,31 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     expect(lines.map((line) => line.slice(prefix.length)).join("")).toBe(expected)
   }),
 )
+
+it.live("checks physical text and Slack lines on every click and skips the reader's past-EOF tail", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/Slack.txt")
+    yield* files.write(file, new TextEncoder().encode("one\r\n\r\nthree\r\n"))
+    expect(yield* Documents.locate(files, file, "L2")).toBe(true)
+    expect(yield* Documents.locate(files, file, "L3")).toBe(true)
+    expect(yield* Documents.locate(files, file, "L4")).toBe(false)
+    expect(yield* Documents.locate(files, file, "L0")).toBe(false)
+    yield* files.write(file, new TextEncoder().encode("one"))
+    expect(yield* Documents.locate(files, file, "L3")).toBe(false)
+    expect(yield* Documents.locate(files, file, "L1")).toBe(true)
+  }),
+)
+
+it.live("checks PDF page numbers against the current PDF, independent of extraction lines", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/Memo.pdf")
+    yield* files.write(file, longPdf())
+    expect(yield* Documents.locate(files, file, "Page 1")).toBe(true)
+    expect(yield* Documents.locate(files, file, "Page 2")).toBe(false)
+    expect(yield* Documents.locate(files, file, "L1")).toBe(false)
+    yield* files.write(file, new TextEncoder().encode("Unreadable"))
+    expect(yield* Documents.locate(files, file, "Page 1")).toBe(false)
+  }),
+)

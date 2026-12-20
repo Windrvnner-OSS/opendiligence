@@ -283,6 +283,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (get && /^\/api\/experimental\/media\/[a-f0-9]{64}$/.test(path)) return true
   // Only subagent jobs use the child session ID as their job ID.
   if (method === "POST" && /^\/api\/experimental\/job\/ses_[\w-]+\/cancel$/.test(path)) return true
+  if (get && /^\/api\/experimental\/session\/ses_[\w-]+\/citation$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/session\/ses_[\w-]+\/workbook\/restore$/.test(path)) return true
   // Rune waits for the active turn before a rewind or Stop take-back.
   if (method === "POST" && /^\/api\/experimental\/session\/[\w-]+\/wait$/.test(path)) return true

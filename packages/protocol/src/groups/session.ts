@@ -529,6 +529,24 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.get("session.citation", "/api/experimental/session/:sessionID/citation", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({ file: Schema.NonEmptyString, location: Schema.NonEmptyString.pipe(Schema.optional) }),
+        success: Schema.Struct({
+          status: Schema.Literals(["available", "stale", "unavailable"]),
+          directory: Schema.optionalKey(Schema.String),
+        }),
+        error: [SessionNotFoundError, LocationNotFoundError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.citation",
+          summary: "Check a selected source and its cited location",
+          description:
+            "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.restoreWorkbook", "/api/experimental/session/:sessionID/workbook/restore", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ saveID: Schema.String.check(Schema.isUUID()) }),
