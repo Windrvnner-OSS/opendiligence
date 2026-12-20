@@ -10,9 +10,11 @@ use betteroffice_xlsx::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
+    hash::{BuildHasher, RandomState},
     io::{Read, Write},
 };
+use xlsx_calc::{graph::DepGraph, recalc_after_with_seed};
 mod package;
 #[cfg(test)]
 mod tests;
@@ -202,6 +204,9 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
         history: Default::default(),
         calculation: Default::default(),
     };
+    // Use one fresh random stream for this batch and its independent checks.
+    let seed = Some(RandomState::new().hash_one(()) as u32);
+    book.set_rand_seed(seed);
     // apply_edits already validates the entire plan before changing the model.
     let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
@@ -282,7 +287,7 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
     } else {
         package::preserve(bytes, book.save()?)?
     };
-    verify(original, batch, &book, &staged)?;
+    verify(original, batch, &book, &staged, seed)?;
     Ok(staged)
 }
 
@@ -293,6 +298,7 @@ fn verify(
     batch: &Batch,
     book: &Workbook,
     staged: &[u8],
+    seed: Option<u32>,
 ) -> Result<()> {
     let reopened = Workbook::open_for_read(staged)?;
     ensure!(
@@ -301,11 +307,8 @@ fn verify(
     );
     // A static dependency walk misses INDIRECT and OFFSET. Establish which
     // volatile caches would refresh even without the proposed inputs.
-    let calculation = (!book.last_calculation().changed.is_empty()).then(|| {
-        let mut graph = xlsx_calc::graph::DepGraph::build(&expected);
-        let baseline = xlsx_calc::recalc_after(&mut expected, &mut graph, &[], None);
-        (graph, baseline.changed)
-    });
+    let mut graph = DepGraph::build(&expected);
+    let control = graph.volatile_cells().next().map(|_| expected.clone());
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -325,15 +328,17 @@ fn verify(
         sheet.set_cell(at, cell);
         seeds.push((id, at));
     }
-    if let Some((mut graph, baseline)) = calculation {
-        // Recalculate just the affected formulas independently of the writer.
-        let result = xlsx_calc::recalc_after(&mut expected, &mut graph, &seeds, None);
-        let affected: HashSet<_> = result.changed.into_iter().collect();
-        for (id, at) in baseline {
+    // Check affected formulas even if the writer reported no cache changes.
+    let result = recalc_after_with_seed(&mut expected, &mut graph, &seeds, None, seed);
+    if let Some(mut original) = control.filter(|_| !result.changed.is_empty()) {
+        let mut baseline = DepGraph::build(&original);
+        recalc_after_with_seed(&mut original, &mut baseline, &[], None, seed);
+        for (id, at) in result.changed {
+            let sheet = &expected.sheets[id.0 as usize];
             ensure!(
-                affected.contains(&(id, at)),
+                sheet.cell(at) != original.sheets[id.0 as usize].cell(at),
                 "Unexpected change in {}!{}",
-                expected.sheets[id.0 as usize].name,
+                sheet.name,
                 at.to_a1()
             );
         }
