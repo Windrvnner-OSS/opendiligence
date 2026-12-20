@@ -112,7 +112,7 @@ async function openPdf(bytes: Uint8Array) {
 // Check the source label the reader supplied, never an extraction line number.
 // PDF pages with no extractable text can still be opened in the viewer.
 export const locate = Effect.fn("Documents.locate")(
-  function* (files: Environment.Files, absolute: AbsolutePath, location: string) {
+  function* (proc: AppProcess.Interface, files: Environment.Files, absolute: AbsolutePath, location: string) {
     const ext = path.extname(absolute).toLowerCase()
     if (ext === ".pdf") {
       const match = /^Page ([1-9]\d*)$/.exec(location)
@@ -131,7 +131,6 @@ export const locate = Effect.fn("Documents.locate")(
       })
     }
     if (ext === ".xlsx") {
-      const proc = yield* AppProcess.Service
       const doc = yield* extract(proc, files, absolute, absolute)
       return doc.lines.some(([label]) => label === location)
     }
