@@ -83,6 +83,7 @@ fn next_bitmap_seq() -> u64 {
 }
 
 pub(super) struct Doc {
+    pub(super) target: Option<(String, Cell)>,
     kind: Kind,
     /// Original OOXML bytes retained so the document can reopen on engine restart/retry.
     pub(super) bytes: Arc<[u8]>,
@@ -100,8 +101,17 @@ pub(super) struct Doc {
 
 impl Doc {
     fn new(kind: Kind, bytes: Arc<[u8]>, state: State, opened_with_cjk: bool) -> Self {
-        Self { kind, bytes, state, version: 1, wants_cjk: false, opened_with_cjk, needs_engine_reopen: false, zoom: 1.0, width: 0.0 }
+        Self { kind, bytes, state, target: None, version: 1, wants_cjk: false, opened_with_cjk, needs_engine_reopen: false, zoom: 1.0, width: 0.0 }
     }
+}
+
+/// Apply a checked citation to this open only, once the engine supplies the sheet list.
+pub fn target_on_open(id: u64, sheet: String, cell: Cell) {
+    REGISTRY.with_borrow_mut(|r| {
+        if let Some(doc) = r.docs.get_mut(&id) {
+            doc.target = Some((sheet, cell));
+        }
+    });
 }
 
 /// Summary of an opened Office document returned to the caller of open.

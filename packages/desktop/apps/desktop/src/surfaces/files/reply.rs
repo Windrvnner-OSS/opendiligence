@@ -532,6 +532,14 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
         });
         return true;
     }
+    if super::citation::is_citation(app, href) {
+        let href = href.to_owned();
+        let menu = menu.item(Item::new("open", t!("ui.sessionReview.openFile")));
+        popup::open(app, menu, press, tx, move |app, id, tx| {
+            if id == Some("open") { app.open_reply_link(&href, tx); }
+        });
+        return true;
+    }
     if !app.can_reveal_outside() { return false; }
     let Some(resolved) = target(app, None, href, TargetMode::StrictMenu) else { return false };
     let dir = resolved.dir;

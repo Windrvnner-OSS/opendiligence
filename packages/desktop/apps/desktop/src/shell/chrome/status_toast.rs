@@ -54,6 +54,7 @@ impl std::fmt::Debug for PluginButton {
 /// Desktop-specific toast action payloads carried by `opencode_ui::toast`.
 #[derive(Clone, Debug)]
 pub enum DesktopToastAction {
+    OpenSource(crate::files::citation::Source),
     UndoRewind(UndoRewind),
     /// Puts back what the toast says was done (`crate::undo`): its offer goes with the toast.
     Undo,
@@ -141,6 +142,11 @@ impl ToastHost for App {
 
     fn custom_action_meta(&self, action: &DesktopToastAction) -> ActionMeta {
         match action {
+            DesktopToastAction::OpenSource(source) => ActionMeta {
+                key: "toast-open-source",
+                label: "Open source".to_owned(),
+                dedup: format!("open-source-{source:?}"),
+            },
             DesktopToastAction::UndoRewind(_) | DesktopToastAction::Undo => ActionMeta {
                 key: "toast-undo",
                 label: opencode_i18n::t!("session.rewind.toast.undo").to_owned(),
@@ -176,6 +182,10 @@ impl ToastHost for App {
 
     fn on_custom_action(&mut self, id: u64, action: DesktopToastAction, tx: &mut Tx) {
         match action {
+            DesktopToastAction::OpenSource(source) => {
+                dismiss_id(self, id);
+                crate::files::citation::open_source(self, source);
+            }
             DesktopToastAction::Undo => {
                 // The offer is taken before its toast goes, which would withdraw it.
                 crate::undo::pressed(self, id, tx);
