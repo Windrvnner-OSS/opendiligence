@@ -13,7 +13,6 @@ fi
 : "${OD_OUTPUT:?Set the package output directory}"
 [[ "${OPENCODE_RUNE_BUILD_CHANNEL:-}" == stable ]] || { echo 'Set OPENCODE_RUNE_BUILD_CHANNEL=stable.' >&2; exit 1; }
 [[ "$OPENCODE_RUNE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || { echo 'Invalid build version.' >&2; exit 1; }
-case "${OD_CANDIDATE:-}" in F|X) ;; *) echo 'Set OD_CANDIDATE to F or X.' >&2; exit 1 ;; esac
 if [[ "$OPENCODE_RUNE_CLI_BIN" != /* || ! -x "$OPENCODE_RUNE_CLI_BIN" ||
       "$OPENDILIGENCE_ENGINES" != /* || ! -d "$OPENDILIGENCE_ENGINES" ]]; then
   echo 'Use absolute paths to the native CLI and engines.' >&2
@@ -35,11 +34,6 @@ unset GITHUB_HEAD_REF OPENCODE_RUNE_PGO_PROFILE OPENCODE_RUNE_PGO_STAMP
 )
 
 app="$work/OpenDiligence.app"
-# Apple's marketing version is a numeric triplet. The prerelease label stays
-# in the desktop build identity and the distributed archive name.
-if [[ "$OD_CANDIDATE" == F ]]; then
-  /usr/bin/plutil -replace CFBundleShortVersionString -string "${OPENCODE_RUNE_VERSION%%-*}" "$app/Contents/Info.plist"
-fi
 exe="$app/Contents/MacOS/OpenDiligence"
 cli="$app/Contents/Resources/opencode-cli"
 engines="$app/Contents/Resources/engines"
@@ -59,13 +53,8 @@ sha256() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 [[ $(sha256 "$cli") == "$("$exe" --backend-sha256)" ]] || { echo 'Wrong packaged backend digest.' >&2; exit 1; }
 [[ $(sha256 "$office") == "$("$cli" --office-sha256)" ]] || { echo 'Wrong packaged Office digest.' >&2; exit 1; }
 workbook="$(dirname "$office")/opencode-workbook"
-if [[ "$OD_CANDIDATE" == X ]]; then
-  [[ -x "$workbook" && $(lipo -archs "$workbook") == arm64 ]] || { echo 'Expected executable arm64 workbook component.' >&2; exit 1; }
-  [[ $(sha256 "$workbook") == "${OPENDILIGENCE_WORKBOOK_SHA256:-}" ]] || { echo 'Wrong packaged workbook digest.' >&2; exit 1; }
-elif [[ -e "$workbook" ]]; then
-  echo 'Unexpected workbook component in F.' >&2
-  exit 1
-fi
+[[ -x "$workbook" && $(lipo -archs "$workbook") == arm64 ]] || { echo 'Expected executable arm64 workbook component.' >&2; exit 1; }
+[[ $(sha256 "$workbook") == "$("$cli" --workbook-sha256)" ]] || { echo 'Wrong packaged workbook digest.' >&2; exit 1; }
 "$exe" --office-check
 
 package="OpenDiligence-$OPENCODE_RUNE_VERSION-macos-arm64.zip"

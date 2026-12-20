@@ -11,7 +11,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-from package_metadata import PACKAGE_VERSIONS, SERVICE_VERSION, package_name
+from package_metadata import PACKAGE_VERSION, SERVICE_VERSION, package_name
 
 ROOT = Path(__file__).resolve().parents[2]
 DESK = ROOT / "packages/desktop"
@@ -36,13 +36,12 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_backend(backend, candidate):
+def verify_backend(backend):
     expected = {
         "--version": f"OpenDiligence {SERVICE_VERSION} {sys.platform}-{ARCH}",
         "--office-sha256": os.environ["OPENDILIGENCE_OFFICE_SHA256"],
+        "--workbook-sha256": os.environ["OPENDILIGENCE_WORKBOOK_SHA256"],
     }
-    if candidate == "X":
-        expected["--workbook-sha256"] = os.environ["OPENDILIGENCE_WORKBOOK_SHA256"]
     failures = []
     for option, value in expected.items():
         probe = subprocess.run([backend, option], capture_output=True, timeout=30)
@@ -121,10 +120,10 @@ def fonts(engines):
         (dest / name).write_bytes(data)
 
 
-def build(work, dest, candidate):
+def build(work, dest):
     engines = work / "engines"
     os.environ.update(OPENCODE_VERSION=SERVICE_VERSION, OPENCODE_CHANNEL="latest",
-                      OPENCODE_CLI_VERSION=SERVICE_VERSION, OPENCODE_RUNE_VERSION=PACKAGE_VERSIONS[candidate],
+                      OPENCODE_CLI_VERSION=SERVICE_VERSION, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
                       OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
                       CEF_PATH=str(work / "cef"))
     os.environ.pop("OPENDILIGENCE_WORKBOOK_SHA256", None)
@@ -132,19 +131,16 @@ def build(work, dest, candidate):
     office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
     os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
     engine = ROOT / "packages/core/workbook"
-    if candidate == "X":
-        run("cargo", "test", "--locked", cwd=engine)
-        run("cargo", "build", "--release", "--locked", cwd=engine)
-        helper = "opencode-workbook" + EXT
-        shutil.copy2(engine / "target/release" / helper, office / helper)
-        os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / helper)
-    elif candidate != "F" or engine.exists():
-        raise ValueError("F must have no workbook writer")
+    run("cargo", "test", "--locked", cwd=engine)
+    run("cargo", "build", "--release", "--locked", cwd=engine)
+    helper = "opencode-workbook" + EXT
+    shutil.copy2(engine / "target/release" / helper, office / helper)
+    os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / helper)
     cli = ROOT / "packages/cli"
     run("bun", "run", "build", "--single", "--skip-install", "--skip-web-ui", cwd=cli)
     target = "darwin" if MAC else OS
     backend = cli / f"dist/cli-{target}-{ARCH}/bin" / ("opencode" + EXT)
-    verify_backend(backend, candidate)
+    verify_backend(backend)
     os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
     renderer("browser", work, engines)
     fonts(engines)
@@ -156,7 +152,7 @@ def build(work, dest, candidate):
         run("cargo", "build", "--locked", "--profile", "release-thin", "-p", "opencode-desktop", cwd=DESK)
         run("bash", "apps/desktop/scripts/package-linux.sh", DESK / "target/release-thin/opencode-desktop",
             dest, "--deb", cwd=DESK)
-    package = dest / package_name(candidate, OS, ARCH)
+    package = dest / package_name(OS, ARCH)
     if package.is_symlink() or not package.is_file() or not package.stat().st_size:
         raise ValueError("Missing test package")
     return package
@@ -164,15 +160,14 @@ def build(work, dest, candidate):
 
 def main():
     sha = os.environ["GITHUB_SHA"]
-    candidate = os.environ["OD_CANDIDATE"]
     verify_host(sha)
     dest = Path(os.environ["OD_OUTPUT"])
     if not dest.is_absolute():
         raise ValueError("Expected absolute output directory")
     dest.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="od-") as temp:
-        package = build(Path(temp), dest, candidate)
-    result = dict(candidate=candidate, sha=sha, arch=ARCH, version=PACKAGE_VERSIONS[candidate],
+        package = build(Path(temp), dest)
+    result = dict(sha=sha, arch=ARCH, version=PACKAGE_VERSION,
                   service_version=SERVICE_VERSION, package=package.name,
                   size=package.stat().st_size, sha256=digest(package), publisher_signed=False,
                   notarized=False, installed_test="separate job")

@@ -12,7 +12,6 @@ $version = $env:OPENCODE_RUNE_VERSION
 if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$') { throw 'Invalid build version.' }
 if (!$env:OPENCODE_CLI_VERSION) { throw 'Set the bundled service version.' }
 if (!$env:OD_OUTPUT) { throw 'Set the package output directory with OD_OUTPUT.' }
-if ($env:OD_CANDIDATE -cnotin @('F', 'X')) { throw 'Set OD_CANDIDATE to F or X.' }
 foreach ($name in @('OPENCODE_RUNE_CLI_BIN', 'OPENDILIGENCE_ENGINES')) {
     $path = [Environment]::GetEnvironmentVariable($name)
     if (!$path -or ![IO.Path]::IsPathFullyQualified($path) -or !(Test-Path -LiteralPath $path)) {
@@ -70,12 +69,9 @@ try {
     $officePin = (& $cli --office-sha256 | Out-String).Trim()
     if ($officePin -cnotmatch '^[0-9a-f]{64}$') { throw 'Backend did not report a valid Office digest.' }
     if ((Get-Sha256 $office) -cne $officePin) { throw 'Wrong packaged Office digest.' }
-    if ($env:OD_CANDIDATE -ceq 'X') {
-        Assert-X64PE $workbook
-        if ((Get-Sha256 $workbook) -cne $env:OPENDILIGENCE_WORKBOOK_SHA256) { throw 'Wrong packaged workbook digest.' }
-    } elseif (Test-Path -LiteralPath $workbook) {
-        throw 'Unexpected workbook component in F.'
-    }
+    Assert-X64PE $workbook
+    $workbookPin = (& $cli --workbook-sha256 | Out-String).Trim()
+    if ((Get-Sha256 $workbook) -cne $workbookPin) { throw 'Wrong packaged workbook digest.' }
     & $exe --office-check | Out-Host
 
     # Embed the validated stage into the setup executable using the Rune installer recipe.
