@@ -24,7 +24,7 @@ export const make = Effect.gen(function* () {
         return unavailable
       if (input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part)))
         return unavailable
-      const scope = yield* Diligence.scopeFor(db, sessionID)
+      const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
       if (!scope) return unavailable
       const file = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, input.file, "file"))
       const access = yield* FileAccess.Service
@@ -41,7 +41,7 @@ export const make = Effect.gen(function* () {
       const valid =
         !input.location || (yield* Documents.locate(target.environment.files, target.absolute, input.location))
       // A document reader can run while the user changes the selection.
-      const current = yield* Diligence.scopeFor(db, sessionID)
+      const current = yield* Diligence.scopeFor(db, sessionID, "chat")
       if (
         !current ||
         current.root !== scope.root ||
