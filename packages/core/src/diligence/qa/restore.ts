@@ -13,6 +13,7 @@ import { SessionStore } from "../../session/store.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
+import { Project } from "../../project.js"
 import { SessionTable } from "../../session/sql.js"
 import { Database } from "../../database/database.js"
 import { FileMutation } from "../../file-mutation.js"
@@ -76,7 +77,7 @@ export const finish = Effect.fn("WorkbookRestore.finish")(function* (
   if (before === "missing") {
     const binding = yield* Diligence.created(kv, scope)
     yield* kv.set(key, { ...saved, binding, created: true })
-    return { ...saved, previous, status: "created" as const }
+    return { ...saved, previous, projectID: scope.projectId, status: "created" as const }
   }
   // A crash after COMMIT may precede cleanup. Keep just the old private
   // filename and hash for an idempotent retry, never an undo history.
@@ -123,6 +124,22 @@ export const retire = Effect.fn("WorkbookRestore.retire")(function* (data: strin
     yield* Effect.logWarning("Could not discard retired workbook backup")
 })
 
+// Only announce a committed Save As. Read the current selection so a later
+// access change cannot be replaced by an older snapshot from the proposal.
+export const afterCommit = Effect.gen(function* () {
+  const { db } = yield* Database.Service
+  const kv = yield* KV.Service
+  const bus = yield* Bus.Service
+  const global = yield* Global.Service
+  return Effect.fn("WorkbookRestore.afterCommit")(function* (result?: { previous?: unknown; projectID?: string }) {
+    yield* retire(global.data, result?.previous)
+    if (result?.projectID)
+      yield* Project.publishSelection(db, kv, bus, result.projectID).pipe(
+        Effect.ignoreCause({ log: "Warn", message: "Could not refresh the project after workbook creation" }),
+      )
+  })
+})
+
 // Use the original running tool part so Rune can offer the usual Restore
 // button. Close the interrupted turn without asking a model to repeat it.
 export const recover = Effect.gen(function* () {
@@ -131,6 +148,7 @@ export const recover = Effect.gen(function* () {
   const global = yield* Global.Service
   const bus = yield* Bus.Service
   const store = yield* SessionStore.Service
+  const committed = yield* afterCommit
   const claimed = new Set(yield* store.listSuspended())
   // A failed database commit may leave a pending save even when the turn
   // itself finished. Repair that binding without reopening the conversation.
@@ -190,7 +208,7 @@ export const recover = Effect.gen(function* () {
       continue
     }
     const result = yield* db.transaction(() => settle(id), { behavior: "immediate" }).pipe(Effect.orDie)
-    yield* retire(global.data, result?.previous)
+    yield* committed(result)
   }
 })
 

@@ -197,6 +197,25 @@ function fromRow(row: typeof ProjectTable.$inferSelect): Info {
   }
 }
 
+// A transaction that changes a binding outside Project.update must refresh
+// Rune with the current selection. Do not submit the old grants as an edit.
+export const publishSelection = Effect.fn("Project.publishSelection")(function* (
+  db: Database.Interface["db"],
+  kv: KV.Interface,
+  bus: Bus.Interface,
+  projectID: string,
+) {
+  const row = yield* db
+    .select()
+    .from(ProjectTable)
+    .where(and(visibleProject(), eq(ProjectTable.id, ID.make(projectID))))
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return
+  const [project] = yield* Diligence.selections(kv, [fromRow(row)])
+  if (project) yield* bus.publish(ProjectSchema.Event.Updated, project)
+})
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {

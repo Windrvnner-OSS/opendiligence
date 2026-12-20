@@ -91,6 +91,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const mutations = yield* FileMutation.Service
     const global = yield* Global.Service
+    const committed = yield* WorkbookRestore.afterCommit
     // Only live, location-local choices survive between adjacent chat requests. No durable approval tokens.
     const current = new Map<string, State>()
     const started = Date.now() - process.uptime() * 1000
@@ -344,7 +345,7 @@ export const Plugin = {
                     )
                     .pipe(Effect.exit)
                   if (Exit.isSuccess(result)) {
-                    yield* WorkbookRestore.retire(global.data, result.value.previous)
+                    yield* committed(result.value)
                     return target.create ? undefined : pending
                   }
                   // A failed COMMIT does not undo a rename. The first transaction
@@ -362,7 +363,7 @@ export const Plugin = {
                         }),
                       transaction,
                     )
-                    .pipe(Effect.flatMap((outcome) => WorkbookRestore.retire(global.data, outcome?.previous)))
+                    .pipe(Effect.flatMap(committed))
                   return yield* Effect.failCause(result.cause)
                 }).pipe(
                   Effect.ensuring(Effect.sync(() => WorkbookFiles.unstage(target.absolute, prepared))),

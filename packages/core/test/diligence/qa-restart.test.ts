@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -10,6 +10,7 @@ import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
 import { Project } from "@opencode/core/project"
+import { ProjectSchema } from "@opencode/core/project/schema"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -69,6 +70,12 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     const staged = WorkbookFiles.prepare(scope, pins, Buffer.from("approved"))
     const call = { sessionID, messageID: SessionMessage.ID.create(), id: "call_create" }
     const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
+    const updates: Project.Info[] = []
+    const bus = yield* Bus.Service
+    yield* bus.subscribe(ProjectSchema.Event.Updated).pipe(
+      Stream.runForEach((event) => Effect.sync(() => updates.push(event.data))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     const rollback = yield* db
       .transaction(() =>
         Effect.gen(function* () {
@@ -80,11 +87,40 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
       .pipe(Effect.flip)
     expect(rollback).toBe("rollback")
     expect((yield* Diligence.check(db, sessionID)).qa?.create).toBe(true)
+    yield* Effect.yieldNow
+    expect(updates).toEqual([])
     const claimed = yield* store.listSuspended()
     expect(claimed).toEqual([])
     yield* WorkbookRestore.recover
-    expect((yield* Diligence.check(db, sessionID)).qa?.create).toBe(false)
+    const current = yield* Diligence.check(db, sessionID)
+    expect(current.qa?.create).toBe(false)
+    yield* Effect.yieldNow
+    expect(updates.map((info) => info.selection?.experimental?.qa)).toEqual([current.qa])
+    yield* WorkbookRestore.recover
+    yield* Effect.yieldNow
+    expect(updates).toHaveLength(1)
     expect(fs.readFileSync(path.join(project.canonical, file), "utf8")).toBe("approved")
     expect(yield* store.messages({ sessionID })).toEqual([])
+  }),
+)
+
+it.live("a failed project notification cannot turn a committed save into a failed write", () =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const projects = yield* Project.Service
+    const dir = yield* tmpdirScoped()
+    const project = yield* projects.resolve(AbsolutePath.make(dir.path))
+    let attempted = false
+    const committed = yield* WorkbookRestore.afterCommit.pipe(
+      Effect.provideService(Bus.Service, {
+        ...bus,
+        publish: () => {
+          attempted = true
+          return Effect.die(new Error("notification unavailable"))
+        },
+      }),
+    )
+    yield* committed({ projectID: project.id })
+    expect(attempted).toBe(true)
   }),
 )
