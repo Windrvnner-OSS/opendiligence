@@ -1188,12 +1188,14 @@ describe("ShellTool", () => {
           const command = isWindows
             ? "[Console]::Out.Write('partial'); Start-Sleep -Seconds 60"
             : "echo $$ > pid; printf partial; sleep 60"
+          // Allow PowerShell to start and print before the timeout interrupts its 60-second sleep.
+          const timeout = isWindows ? 2_000 : 200
           const result = yield* runScript(registry, "call-shell-timeout", {
-            code: `return await tools.shell({ command: ${JSON.stringify(command)}, timeout: 200 })`,
+            code: `return await tools.shell({ command: ${JSON.stringify(command)}, timeout: ${timeout} })`,
           })
           expect(result.output).toMatchObject({ error: true })
           expect(result.output.output).toContain(
-            `\`${command}\` was stopped at its 0.2-second timeout. If it needs longer, pass a larger timeout (max 7200000).\n\nOutput so far:\npartial`,
+            `\`${command}\` was stopped at its ${timeout / 1000}-second timeout. If it needs longer, pass a larger timeout (max 7200000).\n\nOutput so far:\npartial`,
           )
           if (isWindows) return
           // The call settles once the command's whole process group has exited.
