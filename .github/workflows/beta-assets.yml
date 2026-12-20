@@ -9,14 +9,18 @@ on:
         options: [stage, verify]
         required: true
       run_id:
-        description: Successful owner-test-f Actions run ID
+        description: Successful owner test Actions run ID
+        type: string
+        required: true
+      tag:
+        description: Existing release tag (v0.1.0-beta is verify-only)
         type: string
         required: true
 
 permissions: {}
 
 concurrency:
-  group: beta-assets-v0.1.0-beta
+  group: beta-assets-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -37,6 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OD_RELEASE_RUN: ${{ inputs.run_id }}
+          OD_RELEASE_TAG: ${{ inputs.tag }}
         run: python3 script/owner-test/release.py stage
 
   verify:
@@ -56,4 +61,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OD_RELEASE_RUN: ${{ inputs.run_id }}
+          OD_RELEASE_TAG: ${{ inputs.tag }}
         run: python3 script/owner-test/release.py verify
