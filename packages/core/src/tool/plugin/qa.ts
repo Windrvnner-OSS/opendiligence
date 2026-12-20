@@ -20,6 +20,7 @@ import { Workbook } from "../../diligence/qa/log.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
+import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
 import { KV } from "../../kv.js"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "../../session/sql.js"
@@ -82,7 +83,7 @@ export function page(log: ReturnType<typeof Workbook.log>, file: string, start: 
 export const Plugin = {
   id: "opencode.tool.workbook",
   effect: Effect.fn("WorkbookTools.Plugin")(function* (ctx: Context) {
-    if (!Diligence.desktop || !WorkbookEngine.enabled) return
+    if (!Diligence.desktop || !WorkbookEngine.enabled || !(yield* Flag.enabled("workbook_editing"))) return
     const db = (yield* Database.Service).db
     const kv = yield* KV.Service
     const proc = yield* AppProcess.Service
