@@ -74,7 +74,9 @@ export const Plugin = {
               if (!(yield* Diligence.isCurrent(db, scope))) return yield* Effect.interrupt
               if (!result.ok) return yield* new ToolFailure({ message: result.error.message.slice(0, 1000) })
               if (result.value === null)
-                return yield* new ToolFailure({ message: "No calculation result. Return a finite number or JSON data." })
+                return yield* new ToolFailure({
+                  message: "No calculation result. Return a finite number or JSON data.",
+                })
               const content = JSON.stringify(result.value)
               if (result.truncated || Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
                 return yield* new ToolFailure({
