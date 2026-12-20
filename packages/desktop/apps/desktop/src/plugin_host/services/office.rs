@@ -148,6 +148,7 @@ pub fn document_id(ctx: &HostCtx<'_>, doc: Val) -> JsResult<u64> {
         .ok_or_else(|| JsError::runtime("not an OfficeDocument"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_open(
     half: &Weak<Half>,
     vm: u64,
@@ -156,6 +157,7 @@ fn finish_open(
     waker: Option<rune::Waker>,
     done: TypedCompleter<spec::OfficeFile>,
     bytes: Result<Vec<u8>, (u64, String)>,
+    target: Option<(String, [u32; 2])>,
 ) {
     // Drop bytes and completion immediately if the requesting half/VM stopped, reloaded,
     // or went dormant while the file read was in flight so nothing leaks into `REGISTRY`.
@@ -172,6 +174,9 @@ fn finish_open(
     if bytes.starts_with(ZIP) {
         if let Some(id) = registry::open(kind, bytes, size, waker, done.into_raw()) {
             track_doc(token, vm, id);
+            if let Some((sheet, cell)) = target {
+                registry::target_on_open(id, sheet, cell);
+            }
         }
     } else {
         let sig = if bytes.starts_with(COMPOUND) {
@@ -217,7 +222,7 @@ fn open(
             #[cfg(target_arch = "wasm32")]
             let bytes: Result<Vec<u8>, (u64, String)> =
                 Err((0, "Office.OpenAsync requires a live server on wasm32".into()));
-            finish_open(&half, vm, true, kind, waker, done, bytes);
+            finish_open(&half, vm, true, kind, waker, done, bytes, None);
             return;
         }
         let url = if opencode_kit::machine_path::is_machine_path(&path) {
@@ -230,6 +235,7 @@ fn open(
                 crate::switcher::encode(&loc)
             )
         };
+        let citation = app.active_session_id().and_then(|sid| crate::files::citation::workbook_request(app, sid, &path));
         let req_id = NEXT_OPEN_REQ.fetch_add(1, Ordering::Relaxed);
         PENDING_OPENS.with_borrow_mut(|pending| {
             pending.insert(req_id, (half_token, vm, half));
@@ -242,11 +248,12 @@ fn open(
                 };
                 (size, e.to_string())
             });
-            Box::new(move |_: &mut App, _: &mut rune::Tx| {
+            Box::new(move |app: &mut App, _: &mut rune::Tx| {
                 let Some((_, _, half)) = PENDING_OPENS.with_borrow_mut(|pending| pending.remove(&req_id)) else {
                     return;
                 };
-                finish_open(&half, vm, false, kind, waker, done, bytes);
+                let target = citation.and_then(|ticket| crate::files::citation::take_cell(app, ticket));
+                finish_open(&half, vm, false, kind, waker, done, bytes, target);
             }) as crate::jobs::Apply
         });
     })

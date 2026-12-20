@@ -387,6 +387,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         drop((menu, anchor, tx, on_pick));
     }
 
+    /// Checks a cited local source before any plugin or file manager can consume it.
+    fn open_citation(&mut self, href: &str, tx: &mut Tx) -> bool;
     /// Gives host plugins first chance to handle a clicked link; returns `true` if handled.
     fn plugin_open_link(&mut self, href: &str, tx: &mut Tx) -> bool {
         let _ = (href, tx);

@@ -127,10 +127,19 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             for (done, size) in waiters.drain(..) {
                 done(OpenAnswer { size, document: Some(record.clone()), error: None });
             }
-            if doc.kind == Kind::Spreadsheet && !opened.sheets.is_empty() {
-                engine::send(Request::Layout { doc_id: id, sheet: 0 }, None);
+            let mut open = Open::new(opened.pages, opened.sheets);
+            if doc.kind == Kind::Spreadsheet && !open.sheets.is_empty() {
+                if let Some((sheet, cell)) = doc.target.take() {
+                    if let Some(index) = open.sheets.iter().position(|s| *s == sheet) {
+                        open.sheet.index = index;
+                        open.sheet.target = Some(cell);
+                    } else {
+                        push_ui(Some(UiEffect::Toast("The cited sheet is no longer available.".to_owned())));
+                    }
+                }
+                engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, None);
             }
-            doc.state = State::Open(Box::new(Open::new(opened.pages, opened.sheets)));
+            doc.state = State::Open(Box::new(open));
             true
         }
         (State::Opening { waiters }, Response::Failed { error, .. }) => {

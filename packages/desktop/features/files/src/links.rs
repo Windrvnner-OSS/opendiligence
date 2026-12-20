@@ -195,6 +195,9 @@ pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileCl
     if tx.button() == rune::PointerButton::Middle {
         return open_middle_link(host, href, tx);
     }
+    if host.open_citation(href, tx) {
+        return;
+    }
     // Inline code naming a file (`code_paths`).
     if let Some(code) = href.strip_prefix(opencode_ui::style::CODE_LINK) {
         return code_paths::open_code_path(host, code, tx);

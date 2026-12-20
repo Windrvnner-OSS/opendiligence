@@ -39,7 +39,7 @@ machine.step = function (state, event) {
     if (event.type === "shown") {
         const file = state.files[event.path];
         const at = state.order.indexOf(event.path);
-        if (file && file.kind === event.kind && file.directory === event.directory) {
+        if (file && file.kind === event.kind && file.directory === event.directory && (!event.citation || event.citation === file.citation)) {
             if (at !== -1 && at !== state.order.length - 1) {
                 state.order.splice(at, 1);
                 state.order.push(event.path);
@@ -53,6 +53,7 @@ machine.step = function (state, event) {
         state.files[event.path] = {
             kind: event.kind,
             directory: event.directory,
+            citation: event.citation,
             status: { kind: "reading", attempt: state.issued },
         };
         state.order.push(event.path);
