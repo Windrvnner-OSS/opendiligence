@@ -6,7 +6,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema } from "effect"
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, inArray } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { Agent } from "../../agent.js"
@@ -22,7 +22,7 @@ import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { Permission } from "../../permission.js"
 import { KV } from "../../kv.js"
-import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable } from "../../session/sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "../../session/sql.js"
 import { toolFailure } from "../runtime.js"
 
 const field = Schema.optional(Schema.NonEmptyString)
@@ -40,7 +40,7 @@ type Cursors = { working?: number; returned?: number; sent?: number }
 type State = Inspection &
   (
     | { kind: "inspected"; inspection: string; next: Cursors }
-    | { kind: "proposed"; proposal: string; batch: WorkbookEngine.Batch; banker: BankerMessage["id"] }
+    | { kind: "proposed"; proposal: string; batch: WorkbookEngine.Batch }
   )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
 const failure = (message: string) => new ToolFailure({ message })
@@ -55,80 +55,6 @@ const descriptions = [
   "Report both numbers, source and destination cells, request and reference privately. Hold conflicts, ambiguous dates, duplicate matches and uncertain rows. Flag internal or hidden content. Never copy it into a request.",
   "Keep partial replies open. Ask only for missing evidence. Use the seller number only when unambiguous in a seller-facing follow-up.",
 ].join(" ")
-
-type BankerMessage = Pick<typeof SessionMessageTable.$inferSelect, "id" | "type" | "data">
-type DirectEdit = { banker: BankerMessage["id"]; batch: WorkbookEngine.Batch; direct: boolean }
-
-export function requiresManualWorkbookApproval(banker: BankerMessage, proposal: DirectEdit) {
-  if (!proposal.direct || banker.type !== "user" || banker.id !== proposal.banker) return true
-  const { data } = banker
-  // The stored user message separates text from attachments. Rune's plain composer
-  // supplies only agent/model metadata. Quotes, forwarded prompts and other origins
-  // must retain the manual decision even if their text matches the edit.
-  if (
-    !("text" in data) ||
-    ("files" in data && data.files?.length) ||
-    ("agents" in data && data.agents?.length) ||
-    ("skills" in data && data.skills?.length) ||
-    (data.metadata?.agent !== undefined && data.metadata.agent !== Agent.defaultID) ||
-    Object.keys(data.metadata ?? {}).some((key) => key !== "agent" && key !== "model")
-  )
-    return true
-  const { batch } = proposal
-  const change = batch.changes[0]
-  if (batch.append || batch.changes.length !== 1 || !change || change.source || typeof change.value !== "string")
-    return true
-  const command = /^(?:please )?(?:change|set|correct) /i.exec(data.text)
-  const target = `${batch.sheet}!${change.cell} to `
-  if (!command || !data.text.startsWith(target, command[0].length)) return true
-
-  const remaining = data.text.slice(command[0].length + target.length)
-  const quotes = [JSON.stringify(change.value)]
-  if (!/[“”\r\n]/u.test(change.value)) quotes.push(`“${change.value}”`)
-  return !quotes.some(
-    (quoted) =>
-      remaining.startsWith(quoted) &&
-      [" and save.", " and save that one edit.", ". Save this edit."].includes(remaining.slice(quoted.length)),
-  )
-}
-
-// The runner projects its own tool call before executing it. Nested calls have
-// no matching assistant part. A second write in one banker turn needs a fresh
-// manual decision, even if an external edit makes the same correction possible.
-export const firstWorkbookWrite = Effect.fnUntraced(function* (
-  db: Database.Interface["db"],
-  call: Pick<Tool.Context, "sessionID" | "messageID" | "id">,
-  turn: number,
-  proposal: string,
-) {
-  const attempts = yield* db
-    .select({ messageID: SessionPartTable.message_id, data: SessionPartTable.data })
-    .from(SessionPartTable)
-    .innerJoin(SessionMessageTable, eq(SessionMessageTable.id, SessionPartTable.message_id))
-    .where(
-      and(
-        eq(SessionPartTable.session_id, call.sessionID),
-        eq(SessionMessageTable.session_id, call.sessionID),
-        eq(SessionMessageTable.type, "assistant"),
-        gt(SessionMessageTable.seq, turn),
-        eq(SessionPartTable.type, "tool"),
-        sql`json_extract(${SessionPartTable.data}, '$.name') = 'qa_write'`,
-      ),
-    )
-    .limit(2)
-    .all()
-    .pipe(Effect.orDie)
-  const attempt = attempts[0]
-  return (
-    attempts.length === 1 &&
-    attempt?.messageID === call.messageID &&
-    attempt.data.type === "tool" &&
-    attempt.data.id === call.id &&
-    !attempt.data.executed &&
-    attempt.data.state.status === "running" &&
-    attempt.data.state.input.proposal === proposal
-  )
-})
 
 export function page(log: ReturnType<typeof Workbook.log>, file: string, start: number | undefined) {
   if (start === undefined) return undefined
@@ -171,7 +97,7 @@ export const Plugin = {
     const active = Effect.fnUntraced(function* (
       call: Tool.Context,
       expected?: Diligence.Scope,
-      expectedBanker?: BankerMessage["id"],
+      expectedBanker?: Tool.Context["messageID"],
     ) {
       const scope = yield* Diligence.check(db, call.sessionID)
       if (
@@ -198,9 +124,7 @@ export const Plugin = {
         .select({
           id: SessionMessageTable.id,
           type: SessionMessageTable.type,
-          seq: SessionMessageTable.seq,
           created: SessionMessageTable.time_created,
-          data: SessionMessageTable.data,
         })
         .from(SessionMessageTable)
         .where(
@@ -234,7 +158,7 @@ export const Plugin = {
         Installation.active()?.state !== "locked"
       )
         return yield* failure("Only an active lead responding to a fresh banker request can change the log.")
-      return { scope, banker: user }
+      return { scope, banker: user.id }
     })
     const inspect = Effect.fnUntraced(function* (
       scope: Diligence.Scope,
@@ -354,10 +278,10 @@ export const Plugin = {
               if (!batch.changes.length) return response({ changes: [] })
               const bytes = yield* validate(() => WorkbookFiles.verify(scope, data.pins))
               yield* WorkbookEngine.run(proc, bytes, batch)
-              yield* active(call, scope, banker.id)
+              yield* active(call, scope, banker)
               if (state !== current.get(call.sessionID)) return yield* failure(stale)
               const proposal = crypto.randomUUID()
-              current.set(call.sessionID, { ...state, kind: "proposed", proposal, batch, banker: banker.id })
+              current.set(call.sessionID, { ...state, kind: "proposed", proposal, batch })
               return response({ proposal, file: scope.qa!.file, sheet: batch.sheet, changes: batch.changes })
             }).pipe(Effect.mapError(failed)),
         })
@@ -380,12 +304,6 @@ export const Plugin = {
                 const staged = yield* WorkbookEngine.run(proc, bytes, batch)
                 const { banker } = yield* active(call, scope)
                 yield* validate(() => WorkbookFiles.verify(scope, pins))
-                const required =
-                  requiresManualWorkbookApproval(banker, {
-                    banker: state.banker,
-                    batch,
-                    direct: !target.create && pins.length === 1,
-                  }) || !(yield* firstWorkbookWrite(db, call, banker.seq, state.proposal))
                 const changes = batch.changes.map(
                   (c) =>
                     `${batch.sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(c.value)}${c.source ? "  ·  " + c.source : ""}`,
@@ -393,7 +311,6 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
-                  ...(required && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${batch.sheet}${target.create ? " · Create" : ""}`,
@@ -404,7 +321,7 @@ export const Plugin = {
                 const restore = yield* db.transaction(
                   () =>
                     Effect.gen(function* () {
-                      yield* active(call, scope, banker.id)
+                      yield* active(call, scope, banker)
                       if (current.has(call.sessionID)) return yield* failure(stale)
                       const backup = yield* validate(() => WorkbookFiles.install(scope, pins, staged, global.data))
                       if (target.create) yield* Diligence.created(kv, scope)
