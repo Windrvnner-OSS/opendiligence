@@ -68,6 +68,22 @@ test("confirmed roles produce exact source and destination cells without importi
   expect(() => Workbook.prepare({ working, returned }, { edits: [{ cell: "C3", value: "Invented" }] })).toThrow()
 })
 
+test("a valid returned reply cannot carry an unrelated edit, append or new-log headers", () => {
+  const working = Workbook.log([sheet])
+  const returned = Workbook.log([replies, { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }], replies.name)
+  const transfers = [{ from: 2, to: 3 }]
+  const edits = [{ cell: "D4", value: "Closed" }]
+  const append = [{ question: "Supply a different schedule." }]
+  expect(Workbook.prepare({ working }, { edits }).changes).toMatchObject(edits)
+  expect(() => Workbook.prepare({ working, returned }, { transfers, edits })).toThrow("transfers")
+  expect(() => Workbook.prepare({ working, returned }, { transfers, append })).toThrow("transfers")
+  const blank = Workbook.blank()
+  const reply = Workbook.log([replies])
+  expect(() => Workbook.prepare({ working: blank, returned: reply, create: true }, { transfers: [] })).toThrow(
+    "transfers",
+  )
+})
+
 test("a return cannot cross deals when the project and target are above the column headings", () => {
   const log = (project: string, target: string, answer = "") =>
     Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: project, B1: target, C3: answer } }])
