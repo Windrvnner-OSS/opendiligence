@@ -6,23 +6,15 @@ For a blind run, work from this guide and leave the publisher page, prior result
 
 ## Install the application
 
-Download the [OpenDiligence beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta) and compare your package with the release's [SHA256SUMS](https://github.com/Windrvnner-OSS/opendiligence/releases/download/v0.1.0-beta/SHA256SUMS). These builds have no publisher signature or Apple notarization. Follow your operating system's normal security prompts and organization policy. If installation is blocked, stop and record the limitation.
+Download the [OpenDiligence beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta) for your computer. These builds have no publisher signature or Apple notarization. Follow your operating system's normal security prompts and organization policy. If installation is blocked, stop and record the limitation.
 
 - On an Apple silicon Mac, expand the ZIP and move OpenDiligence.app to Applications.
 - On Windows x64, run the setup EXE and open OpenDiligence from Start.
 - On an Ubuntu 24.04 x64 desktop, open a terminal in Downloads and run `sudo apt install ./OpenDiligence-0.1.0-beta-linux-x64.deb`. Use a graphical login with an unlocked Secret Service keyring.
 
-To verify the download, run the command below from the folder that contains your package. Compare all 64 hexadecimal characters with the entry for that filename. Case does not matter. Stop if they differ.
-
-| Platform | Command |
-| --- | --- |
-| macOS | `shasum -a 256 OpenDiligence-0.1.0-beta-macos-arm64.zip` |
-| Windows PowerShell | `Get-FileHash .\OpenDiligence-0.1.0-beta-windows-x64-setup.exe -Algorithm SHA256` |
-| Linux | `sha256sum OpenDiligence-0.1.0-beta-linux-x64.deb` |
-
 No development tools are needed to run the app. For the sample, install Python 3.9 or newer. Save [setup.py](https://raw.githubusercontent.com/Windrvnner-OSS/opendiligence/v0.1.0-beta/docs/evaluations/aurora/setup.py) and [inputs.json](https://raw.githubusercontent.com/Windrvnner-OSS/opendiligence/v0.1.0-beta/docs/evaluations/aurora/inputs.json) together in a separate folder. Open a terminal there. If you already have the source tree, change to `docs/evaluations/aurora` instead.
 
-The original comparisons used an earlier build than the beta. Record the revision you actually use. Provider calls during the exercise may incur charges. The setup script makes no inference calls. The runs used a 45-minute window. Sonnet and the mixed run lifted the initial USD 10 spending cap. Agree your own limits before incurring charges and report any differences.
+The setup script makes no inference calls. Your provider may charge for the review. Set your own time and spending limits before starting.
 
 ## Prepare and verify a fresh room
 
@@ -48,9 +40,17 @@ If a command fails, record the diagnostic and stop before sending a prompt. Retr
 
 ## Configure OpenDiligence
 
-1. Open the desktop build on a graphical session and record the build, commit and OS. The three comparison runs used OpenDiligence F 2.5.1-od.2, commit `aa57c9616dcf13d4811a07abfefd3b25e0ba441c`, installed as a DEB on Ubuntu 24.04 x86-64. Record any build or environment differences.
-2. Connect to Anthropic through the app's Connect screen using your authorized API key. Keep credentials out of the project, prompts and captures. Choose one of the configurations below and keep the lead model and variant throughout the run.
+1. Open OpenDiligence. Use your existing connection or, on first setup, choose any supported provider in **Connect**. Keep credentials out of the project, prompts and screenshots.
+2. Choose a model that supports tools. Record the provider, lead model, variant, app build, commit and operating system. Keep the lead model and variant the same for all eight turns.
 3. Open the new room as a fresh project. In **Project Settings → Agent file access**, grant only `shared/` and `week/`, including subfolders. Confirm the saved grants. Start one empty **Analyze** chat.
+
+[Start the eight turns](#run-the-eight-turns-in-order). If you compare configurations, use a fresh room, project and chat for each run. Keep the same base prompts, document release timing and scoring. Record any differences. Capture reviewer models, roles and statuses where shown. Mark the routing as unknown if you cannot confirm it.
+
+## Optional · Reproduce the published comparison
+
+The three published runs used Anthropic. To match one of them, use an installation connected to Anthropic through **Connect** with an authorized API key. Choose the corresponding configuration below. Only the mixed run used the extra routing paragraph.
+
+The comparison used OpenDiligence F 2.5.1-od.2, commit `aa57c9616dcf13d4811a07abfefd3b25e0ba441c`, installed as a DEB on Ubuntu 24.04 x86-64. This build predates the public beta. Each run had a 45-minute window. The Sonnet and mixed runs lifted the initial USD 10 spending cap.
 
 | Configuration | Lead and variant | Routing instruction |
 | --- | --- | --- |
@@ -61,8 +61,6 @@ If a command fails, record the diagnostic and stop before sending a prompt. Retr
 ### Routing paragraph for the Sonnet with Haiku reviewers configuration
 
 > For this entire conversation, act as the supervising analyst. On the first question, launch two parallel reviewers, one General and one Research. Assign them distinct responsibilities of your choosing. Explicitly set their subagent model parameter to anthropic/claude-haiku-5-5. Use Haiku 5.5 for all subsequent reviewers as well. Retain responsibility for synthesis, verification and final answers yourself. Delegate subsequent work when useful.
-
-Capture the actual reviewer models, roles and statuses where shown. Mark unknown routing when the app or recorded evidence cannot confirm it. To repeat with another supported provider, connect through the app, choose its lead model and variant in advance, prepare a fresh room and open a fresh project and chat. Keep the same base prompts, release timing and scoring. Record the provider and any configuration changes. The routing paragraph above applies to the stated Anthropic combination.
 
 ## Run the eight turns in order
 
