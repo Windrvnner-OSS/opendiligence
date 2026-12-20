@@ -5,7 +5,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
-import { Effect, Schema } from "effect"
+import { Effect, Exit, Schema } from "effect"
 import { and, desc, eq, inArray } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -318,18 +318,56 @@ export const Plugin = {
                     ...changes,
                   ],
                 })
-                const restore = yield* db.transaction(
-                  () =>
-                    Effect.gen(function* () {
-                      yield* active(call, scope, banker)
-                      if (current.has(call.sessionID)) return yield* failure(stale)
-                      const backup = yield* validate(() => WorkbookFiles.install(scope, pins, staged, global.data))
-                      if (target.create) yield* Diligence.created(kv, scope)
-                      if (backup) return yield* WorkbookRestore.remember(kv, scope, call.sessionID, backup)
-                    }),
-                  { behavior: "immediate" },
+                const check = Effect.gen(function* () {
+                  yield* active(call, scope, banker)
+                  if (current.has(call.sessionID)) return yield* failure(stale)
+                })
+                const transaction = { behavior: "immediate" } as const
+                yield* check
+                const prepared = yield* validate(() => WorkbookFiles.prepare(scope, pins, staged))
+                const restore = yield* Effect.gen(function* () {
+                  const pending = yield* db.transaction(
+                    () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared))),
+                    transaction,
+                  )
+                  let replaced = false
+                  const result = yield* db
+                    .transaction(
+                      () =>
+                        Effect.gen(function* () {
+                          yield* check
+                          yield* validate(() => WorkbookFiles.commit(scope, pins, prepared, global.data))
+                          replaced = true
+                          return yield* WorkbookRestore.finish(kv, scope, pending)
+                        }),
+                      transaction,
+                    )
+                    .pipe(Effect.exit)
+                  if (Exit.isSuccess(result)) {
+                    yield* WorkbookRestore.retire(global.data, result.value.previous)
+                    return target.create ? undefined : pending
+                  }
+                  // A failed COMMIT does not undo a rename. The first transaction
+                  // already made this ID usable, even if the database stays full.
+                  if (replaced) {
+                    yield* Effect.logWarning("Workbook saved with recovery pending")
+                    return target.create ? undefined : pending
+                  }
+                  yield* db
+                    .transaction(
+                      () =>
+                        Effect.gen(function* () {
+                          const current = yield* Diligence.scopeFor(db, call.sessionID)
+                          if (current) return yield* WorkbookRestore.reconcile(kv, current, call.sessionID, global.data)
+                        }),
+                      transaction,
+                    )
+                    .pipe(Effect.flatMap((outcome) => WorkbookRestore.retire(global.data, outcome?.previous)))
+                  return yield* Effect.failCause(result.cause)
+                }).pipe(
+                  Effect.ensuring(Effect.sync(() => WorkbookFiles.unstage(target.absolute, prepared))),
+                  Effect.uninterruptible,
                 )
-                if (restore) yield* WorkbookRestore.retire(global.data, restore.previous)
                 return {
                   ...response({
                     file: target.file,

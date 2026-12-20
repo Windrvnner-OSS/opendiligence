@@ -73,6 +73,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
+      Global.node,
       Bus.node,
       SessionStore.node,
       SessionInbox.node,
@@ -2777,6 +2778,8 @@ function buildExecution(
       SessionRestart.layer(options).pipe(
         Layer.provideMerge(sessionLayer),
         Layer.provideMerge(Layer.fresh(SessionExecution.layer)),
+        Layer.provide(Layer.succeed(KV.Service, yield* KV.Service)),
+        Layer.provide(Layer.succeed(Global.Service, yield* Global.Service)),
         Layer.provide(Layer.succeed(Database.Service, database)),
         Layer.provide(Layer.succeed(Bus.Service, bus)),
         Layer.provide(Layer.succeed(SessionStore.Service, store)),

@@ -210,12 +210,14 @@ export const created = Effect.fn("Scope.created")(function* (kv: KV.Interface, s
   const key = selectionKey(scope.projectId, scope.root)
   const value = decodeSelection(yield* kv.get(key))
   if (!value.qa || value.qa.revision !== scope.qa?.revision) return yield* Effect.interrupt
+  const revision = crypto.randomUUID()
   yield* kv.set(key, {
     folders: [...value.folders],
     files: [...value.files],
     revision: value.revision,
-    qa: { ...value.qa, create: false, revision: crypto.randomUUID() },
+    qa: { ...value.qa, create: false, revision },
   })
+  return revision
 })
 
 export const toolNames = [

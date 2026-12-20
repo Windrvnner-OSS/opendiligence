@@ -1,11 +1,15 @@
 export * as WorkbookRestore from "./restore.js"
 
 import { Global } from "@opencode/util/global"
-import type { Session } from "@opencode/schema/session"
+import { Session } from "@opencode/schema/session"
 import { eq } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import path from "node:path"
 import { Agent } from "../../agent.js"
+import { Bus } from "../../bus.js"
+import { SessionEvent } from "../../session/event.js"
+import { SessionMessage } from "../../session/message.js"
+import { SessionStore } from "../../session/store.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
@@ -18,34 +22,98 @@ import { Installation } from "../installation.js"
 import { WorkbookEngine } from "./engine.js"
 import { WorkbookFiles } from "./files.js"
 
-const decode = Schema.decodeUnknownOption(
-  Schema.Struct({
-    id: Schema.String,
-    session: Schema.String,
-    revision: Schema.String,
-    binding: Schema.String,
-    file: Schema.String,
-    backup: Schema.String,
-    hash: Schema.String,
-    stamp: Schema.String,
-    parent: Schema.String,
-  }),
-)
+const Saved = Schema.Struct({
+  id: Schema.String,
+  session: Schema.String,
+  revision: Schema.String,
+  binding: Schema.String,
+  file: Schema.String,
+  backup: Schema.String,
+  hash: Schema.String,
+  stamp: Schema.String,
+  parent: Schema.String,
+  messageID: Schema.optionalKey(Schema.String),
+  callID: Schema.optionalKey(Schema.String),
+  before: Schema.optionalKey(Schema.String),
+  previous: Schema.optionalKey(Schema.Json),
+  created: Schema.optionalKey(Schema.Boolean),
+})
+const decode = Schema.decodeUnknownOption(Saved)
 
-// Kept in the same private database transaction as the approved save. Only
-// the opaque save ID and display name go back to the native transcript.
-export const remember = Effect.fn("WorkbookRestore.remember")(function* (
+// Commit this record before the filesystem changes. It identifies one tool
+// call and two file identities, never a reusable approval or proposed bytes.
+export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,
-  session: Session.ID,
-  saved: NonNullable<ReturnType<typeof WorkbookFiles.install>>,
+  call: { sessionID: Session.ID; messageID: string; id: string },
+  staged: WorkbookFiles.Prepared,
 ) {
   const key = WorkbookFiles.backupKey(scope)
   const previous = yield* kv.get(key)
-  const id = crypto.randomUUID()
   const log = scope.qa!
-  yield* kv.set(key, { id, session, revision: scope.revision, binding: log.revision, file: log.file, ...saved })
-  return { id, file: log.file, previous }
+  const pending = {
+    ...staged,
+    id: crypto.randomUUID(),
+    session: call.sessionID,
+    messageID: call.messageID,
+    callID: call.id,
+    revision: scope.revision,
+    binding: log.revision,
+    file: log.file,
+    ...(previous !== undefined && { previous }),
+  }
+  yield* kv.set(key, pending)
+  return pending
+})
+
+export const finish = Effect.fn("WorkbookRestore.finish")(function* (
+  kv: KV.Interface,
+  scope: Diligence.Scope,
+  pending: typeof Saved.Type,
+) {
+  const { before, previous, ...saved } = pending
+  const key = WorkbookFiles.backupKey(scope)
+  if (before === "missing") {
+    const binding = yield* Diligence.created(kv, scope)
+    yield* kv.set(key, { ...saved, binding, created: true })
+    return { ...saved, previous, status: "created" as const }
+  }
+  // A crash after COMMIT may precede cleanup. Keep just the old private
+  // filename and hash for an idempotent retry, never an undo history.
+  const prior = Option.getOrUndefined(decode(previous))
+  yield* kv.set(key, {
+    ...saved,
+    ...(prior && !prior.created && { previous: { backup: prior.backup, hash: prior.hash } }),
+  })
+  return { ...saved, previous, status: "saved" as const }
+})
+
+// Under the same immediate transaction as the grant check. Only observe
+// the destination. In particular, never finish a rename on behalf of a user.
+export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
+  kv: KV.Interface,
+  scope: Diligence.Scope,
+  session: Session.ID,
+  data: string,
+) {
+  const key = WorkbookFiles.backupKey(scope)
+  const saved = Option.getOrUndefined(decode(yield* kv.get(key)))
+  if (
+    !saved ||
+    saved.session !== session ||
+    saved.revision !== scope.revision ||
+    saved.binding !== scope.qa?.revision ||
+    saved.file !== scope.qa.file
+  )
+    return
+  if (saved.before === undefined) return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
+  const status = WorkbookFiles.outcome(scope, { ...saved, before: saved.before }, data)
+  if (status === "saved" || status === "created") return yield* finish(kv, scope, saved)
+  const { previous, ...attempt } = saved
+  if (status === "uncertain") return { ...attempt, status, previous: undefined }
+  if (previous === undefined) yield* kv.remove(key)
+  else yield* kv.set(key, previous)
+  return { ...attempt, status, previous: attempt }
 })
 
 // Run only after the database transaction commits. A rollback must leave
@@ -53,6 +121,77 @@ export const remember = Effect.fn("WorkbookRestore.remember")(function* (
 export const retire = Effect.fn("WorkbookRestore.retire")(function* (data: string, previous: unknown) {
   if (previous !== undefined && !WorkbookFiles.discard(data, previous))
     yield* Effect.logWarning("Could not discard retired workbook backup")
+})
+
+// Use the original running tool part so Rune can offer the usual Restore
+// button. Close the interrupted turn without asking a model to repeat it.
+export const recover = Effect.gen(function* () {
+  const db = (yield* Database.Service).db
+  const kv = yield* KV.Service
+  const global = yield* Global.Service
+  const bus = yield* Bus.Service
+  const store = yield* SessionStore.Service
+  const claimed = new Set(yield* store.listSuspended())
+  // A failed database commit may leave a pending save even when the turn
+  // itself finished. Repair that binding without reopening the conversation.
+  const settle = Effect.fnUntraced(function* (sessionID: Session.ID) {
+    const scope = yield* Diligence.scopeFor(db, sessionID)
+    if (!scope?.qa) return
+    const result = yield* reconcile(kv, scope, sessionID, global.data)
+    if (!result?.messageID || !result.callID || !claimed.has(sessionID)) return result
+    const record = yield* store.message(SessionMessage.ID.make(result.messageID))
+    if (record?.sessionID !== sessionID || record.message.type !== "assistant") return result
+    const step = record.message
+    const part = step.content.find((part) => part.type === "tool" && part.id === result.callID)
+    if (part?.type !== "tool" || part.name !== "qa_write" || part.state.status !== "running") return result
+    const tool = { sessionID, assistantMessageID: step.id, id: part.id, executed: part.executed === true }
+    const release = { commit: (seq: number) => store.release(sessionID, seq) }
+    if (result.status === "original" || result.status === "uncertain") {
+      const error = {
+        type: "workbook",
+        message:
+          result.status === "original"
+            ? "Saving was interrupted. The original workbook is unchanged."
+            : "Could not confirm whether the workbook was saved. Check the current file before making another change. Nothing was replayed.",
+      }
+      yield* bus.publishAll([
+        [SessionEvent.Tool.Failed, { ...tool, error }],
+        [SessionEvent.Execution.Failed, { sessionID, error }, release],
+      ])
+    } else {
+      const text = "The workbook was saved before the interruption. No edit was repeated."
+      const notice = {
+        sessionID,
+        assistantMessageID: step.id,
+        ordinal: step.content.filter((part) => part.type === "text").length,
+      }
+      yield* bus.publishAll([
+        [
+          SessionEvent.Tool.Success,
+          {
+            ...tool,
+            content: [{ type: "text", text }],
+            ...(result.status === "saved" && { metadata: { restore: { id: result.id, file: result.file } } }),
+          },
+        ],
+        [SessionEvent.Text.Started, notice],
+        [SessionEvent.Text.Ended, { ...notice, text }],
+        [SessionEvent.Execution.Interrupted, { sessionID, reason: "user" }, release],
+      ])
+    }
+    return result
+  })
+  for (const { value } of yield* KV.scanAll(kv, '["qa.lastSave",')) {
+    const saved = Option.getOrUndefined(decode(value))
+    if (!saved || !Schema.is(Session.ID)(saved.session)) continue
+    const id = saved.session
+    if (saved.before === undefined && !claimed.has(id)) {
+      yield* retire(global.data, saved.previous)
+      continue
+    }
+    const result = yield* db.transaction(() => settle(id), { behavior: "immediate" }).pipe(Effect.orDie)
+    yield* retire(global.data, result?.previous)
+  }
 })
 
 // Native user action only. Never accept a path or a workbook from the client,

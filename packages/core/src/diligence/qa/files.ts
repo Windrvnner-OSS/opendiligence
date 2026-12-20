@@ -215,8 +215,10 @@ function lockTarget(target: Pin) {
   throw new Error("Could not obtain a workbook lock.")
 }
 
+const backupName = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.xlsx$/
+
 function backupFile(data: string, name: string, create = false) {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.xlsx$/.test(name)) throw new Error("Invalid backup name.")
+  if (!backupName.test(name)) throw new Error("Invalid backup name.")
   const dir = path.join(data, "qa-backups")
   if (create) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const stat = fs.lstatSync(dir)
@@ -243,7 +245,7 @@ function readBackup(data: string, saved: { backup: string; hash: string }) {
 export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">) =>
   JSON.stringify(["qa.lastSave", scope.projectId, scope.root])
 
-export function discard(data: string, saved: unknown) {
+export function discard(data: string, saved: unknown): boolean {
   if (
     !saved ||
     typeof saved !== "object" ||
@@ -253,79 +255,110 @@ export function discard(data: string, saved: unknown) {
     typeof saved.hash !== "string"
   )
     return false
+  const prior = !("previous" in saved) || discard(data, saved.previous)
+  if ("created" in saved && saved.created === true) return prior
   try {
     fs.unlinkSync(readBackup(data, { backup: saved.backup, hash: saved.hash }).file)
-    return true
-  } catch {
-    return false
+    return prior
+  } catch (error) {
+    return prior && (error as NodeJS.ErrnoException).code === "ENOENT"
   }
 }
 
-// FileMutation.withLock serializes the approved commit by canonical filename.
-// No await between final hash check and atomic rename or exclusive link.
-export function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer, data: string) {
+type Saved = { backup: string; hash: string; parent: string; stamp: string }
+export type Prepared = Saved & { before: string }
+
+function temporary(absolute: string, backup: string) {
+  if (!backupName.test(backup)) throw new Error(changed)
+  return path.join(path.dirname(absolute), ".qa-" + backup.slice(0, -5) + ".tmp")
+}
+
+// Stage next to the destination so the identity recorded before the rename
+// is the one Restore must find afterwards, even if another writer races us.
+export function prepare(scope: Diligence.Scope, pins: readonly Pin[], bytes: Buffer): Prepared {
   const original = verify(scope, pins)
   const target = pins[0]!
-  if (target.create) {
-    replace(scope, pins, staged)
-    return
-  }
-  const saved = { backup: randomUUID() + ".xlsx", hash: digest(original) }
-  exclusive(backupFile(data, saved.backup, true), original)
-  try {
-    const stamp = replace(scope, pins, staged)!
-    return { ...saved, parent: target.parent, stamp }
-  } catch (error) {
-    if (!discard(data, saved))
-      throw new Error("The workbook was not saved. Its private recovery copy could not be removed.", { cause: error })
-    throw error
+  const backup = randomUUID() + ".xlsx"
+  const temp = temporary(target.absolute, backup)
+  const stat = exclusive(temp, bytes, target.create ? undefined : target.absolute)
+  return {
+    backup,
+    hash: digest(original),
+    parent: target.parent,
+    before: target.stamp,
+    stamp: [identity(stat), stat.mtimeNs, stat.ctimeNs, stat.size, digest(bytes), stat.birthtimeNs].join("/"),
   }
 }
 
-function replace(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer) {
+export function unstage(absolute: string, saved: Saved) {
+  const dir = path.dirname(absolute)
+  const temp = temporary(absolute, saved.backup)
+  if (fs.realpathSync(dir) !== dir || identity(fs.lstatSync(dir, { bigint: true })) !== saved.parent) return
+  const stat = fs.lstatSync(temp, { bigint: true, throwIfNoEntry: false })
+  if (stat?.isFile() && identity(stat) === saved.stamp.split("/", 2).join("/")) fs.unlinkSync(temp)
+}
+
+// No await between the last check of the original and all inputs and the
+// rename. The caller has committed the recovery record before we get here.
+export function commit(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared, data?: string) {
   const target = pins[0]!
-  const temp = path.join(path.dirname(target.absolute), ".qa-" + randomUUID() + ".tmp")
+  const temp = temporary(target.absolute, saved.backup)
   const lock = lockTarget(target)
   try {
-    const before = exclusive(temp, staged, target.create ? undefined : target.absolute)
+    const original = verify(scope, pins)
+    if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
+    if (!target.create && data !== undefined) exclusive(backupFile(data, saved.backup, true), original)
+    if (readFile(temp).stamp !== saved.stamp) throw new Error(changed)
+    verify(scope, pins)
+    if (target.create) {
+      fs.linkSync(temp, target.absolute)
+      fs.unlinkSync(temp)
+      return
+    }
     try {
-      // Use the staged file's identity and bytes, never a later writer's.
-      const stamp = [
-        identity(before),
-        before.mtimeNs,
-        before.ctimeNs,
-        before.size,
-        digest(staged),
-        before.birthtimeNs,
-      ].join("/")
-      verify(scope, pins)
-      if (target.create) {
-        fs.linkSync(temp, target.absolute)
-        fs.unlinkSync(temp)
-        return
-      }
-      try {
-        fs.renameSync(temp, target.absolute)
-      } catch (error) {
-        if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EBUSY")
-          throw new Locked("Close the open workbook and compare again.", { cause: error })
-        throw error
-      }
-      return stamp
+      fs.renameSync(temp, target.absolute)
     } catch (error) {
-      try {
-        fs.rmSync(temp, { force: true })
-      } catch (cleanup) {
-        throw new AggregateError([error, cleanup], "Could not replace the workbook or remove its temporary file.")
-      }
+      if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EBUSY")
+        throw new Locked("Close the open workbook and compare again.", { cause: error })
       throw error
     }
+    return saved
   } finally {
     if (lock !== undefined) fs.closeSync(lock)
   }
 }
 
-type Saved = NonNullable<ReturnType<typeof install>>
+// Standalone replacement, including undo (which must not create an undo of the undo).
+export function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer, data?: string) {
+  const prepared = prepare(scope, pins, staged)
+  try {
+    return commit(scope, pins, prepared, data)
+  } catch (error) {
+    unstage(pins[0]!.absolute, prepared)
+    if (data) discard(data, prepared)
+    throw error
+  }
+}
+
+export function outcome(scope: Diligence.Scope, saved: Prepared, data: string) {
+  const file = scope.qa!.file
+  try {
+    const absolute = path.join(scope.root, file)
+    unstage(absolute, saved)
+    if (saved.before === "missing" && !exists(absolute)) return "original"
+    const { pin } = read(scope, file)
+    if (pin.parent !== saved.parent) return "uncertain"
+    if (sameSavedFile(pin.stamp, saved.stamp)) {
+      if (saved.before === "missing") return "created"
+      readBackup(data, saved)
+      return "saved"
+    }
+    if (sameSavedFile(pin.stamp, saved.before)) return "original"
+  } catch {
+    // Missing or unreadable is not proof that the original survived.
+  }
+  return "uncertain"
+}
 
 function sameSavedFile(current: string, saved: string) {
   const [dev, ino, mtime, ctime, size, hash, birth] = saved.split("/")
@@ -349,7 +382,7 @@ export function restore(
     const current = read(scope, log.file).pin
     if (current.parent !== saved.parent || !sameSavedFile(current.stamp, saved.stamp)) return "changed"
     // Strictly recheck the newly read pin, including metadata, before rename.
-    replace(scope, [current], original.bytes)
+    install(scope, [current], original.bytes)
     return "restored"
   } catch (error) {
     if (error instanceof Locked) return "locked"

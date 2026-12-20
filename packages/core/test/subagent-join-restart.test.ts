@@ -34,6 +34,7 @@ import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
+import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
 import { eq } from "drizzle-orm"
@@ -43,6 +44,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
+      Global.node,
       Bus.node,
       SessionStore.node,
       SessionInbox.node,
@@ -170,6 +172,8 @@ describe("subagent_join held subagent restart recovery", () => {
         SessionRestart.layer().pipe(
           Layer.provideMerge(sessionLayer),
           Layer.provideMerge(Layer.fresh(SessionExecution.layer)),
+          Layer.provide(Layer.succeed(KV.Service, yield* KV.Service)),
+          Layer.provide(Layer.succeed(Global.Service, yield* Global.Service)),
           Layer.provide(Layer.succeed(Database.Service, database)),
           Layer.provide(Layer.succeed(Bus.Service, bus)),
           Layer.provide(Layer.succeed(SessionStore.Service, store)),
