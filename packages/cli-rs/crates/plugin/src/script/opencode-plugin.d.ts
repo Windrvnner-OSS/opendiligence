@@ -1477,6 +1477,7 @@ declare module "opencode:plugin" {
       live_access_expansion?: boolean
       financial_modeling?: boolean
       workbook_editing?: boolean
+      deal_changes?: boolean
       document_readers?: boolean
       todo?: boolean
       media_blob?: boolean

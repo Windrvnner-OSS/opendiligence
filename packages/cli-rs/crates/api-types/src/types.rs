@@ -15050,6 +15050,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbook_editing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deal_changes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_readers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
