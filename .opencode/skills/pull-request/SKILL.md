@@ -1,11 +1,11 @@
 ---
 name: pull-request
-description: Use when preparing, opening, or editing a GitHub pull request in this repository (before running gh pr create or gh pr edit). Enforces PR title format, linked-issue rules, the PR template sections checked by .github/workflows/triage-pr-standards.yml, PR sizing, and pre-push checks including bun run lint:changed.
+description: Use when preparing, opening, or editing a GitHub pull request in this repository. Covers branch handoff, PR titles, template sections, sizing, and pre-push checks including bun run lint:changed.
 ---
 
 # Opening and Updating Pull Requests
 
-Run this checklist before `gh pr create` (or when fixing a flagged PR with `gh pr edit`). The automated checks live in `.github/workflows/triage-pr-standards.yml` and `.github/workflows/check.yml`.
+Run this checklist before `gh pr create` or `gh pr edit`.
 
 ## 1. Branch and Base
 
@@ -29,29 +29,28 @@ Inspect `git diff --stat origin/dev...HEAD` before opening:
 
 ## 4. PR Title
 
-`check-standards` validates titles against:
+Use a title that matches the following pattern.
 
 ```regex
 ^(feat|fix|docs|chore|refactor|test)\s*(\([a-zA-Z0-9-]+\))?\s*:
 ```
 
 - Use a **single** `[a-zA-Z0-9-]+` scope or omit the scope.
-- Never use comma-separated scopes like `feat(tui,desktop):` — they fail `needs:title` and also fail the `feat`/`docs`/`refactor` exemption check in `check-compliance`.
+- Never use comma-separated scopes like `feat(tui,desktop):`.
 
-## 5. Linked Issue
+## 5. Branch Handoff
 
-- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`. If none exists, search open issues or ask before opening the PR.
-- `feat`, `docs`, and `refactor` PRs are exempt from the automated linked-issue check.
+Open a PR for every implementation branch. A draft PR counts. If you stop without a PR, document the branch name, why work stopped and what remains in the handoff.
 
 ## 6. PR Description
 
 Read `.github/pull_request_template.md` and preserve all required `###` headings verbatim:
 
-- `### Issue for this PR` — `Closes #<number>` (required for `fix`/`chore`/`test`), or `N/A` / `Related to #<number>` for exempt types.
+- `### Issue for this PR` — issue links are optional for every PR type. Leave `N/A` when no issue applies.
 - `### Type of change` — at least one `- [x]` checkbox selected.
 - `### What does this PR do?` — concise explanation of the problem, change, why it works, and which feature flag guards it (or why none is needed, per `AGENTS.md`). Remove template placeholder text and avoid long AI-generated walls of text.
 - `### How did you verify your code works?` — concrete commands and checks run (must be non-empty).
 - `### Screenshots / recordings` — before/after screenshots or a short recording for UI changes; brief `N/A` note otherwise.
-- `### Checklist` — both `- [x]` checkboxes checked (`check-compliance` requires at least 2 checked items).
+- `### Checklist` — both `- [x]` checkboxes checked.
 
 Verify all of the above before calling `gh pr create`.

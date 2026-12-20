@@ -86,11 +86,11 @@ Follow the repository [style guide](./AGENTS.md).
 
 ## Pull Requests
 
-### Link Issues When Required
+### Opening a Pull Request
 
-Bug fixes, chores, and tests must reference an existing issue. Documentation, refactor, and feature PRs are exempt from the automated linked-issue check. When required, use `Fixes #123` or `Closes #123` in the PR description.
+Issue links are optional for every PR type. Leave `N/A` in the template when no issue applies.
 
-Before implementing new functionality, open a feature request describing the problem, why it belongs in OpenCode, and your proposed approach if you have one. Wait for design approval before opening the implementation PR.
+For new functionality, wait for design approval before opening the implementation PR.
 
 Base branches on `dev` and complete the provided pull request template.
 
