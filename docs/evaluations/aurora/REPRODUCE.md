@@ -6,11 +6,19 @@ For a blind run, work from this guide and leave the publisher page, prior result
 
 ## Install the application
 
-Download the [OpenDiligence beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta) and compare your package with the release's SHA256SUMS. These builds have no publisher signature or Apple notarization. Follow your operating system's normal security prompts and organization policy. If installation is blocked, stop and record the limitation.
+Download the [OpenDiligence beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.0-beta) and compare your package with the release's [SHA256SUMS](https://github.com/Windrvnner-OSS/opendiligence/releases/download/v0.1.0-beta/SHA256SUMS). These builds have no publisher signature or Apple notarization. Follow your operating system's normal security prompts and organization policy. If installation is blocked, stop and record the limitation.
 
 - On an Apple silicon Mac, expand the ZIP and move OpenDiligence.app to Applications.
 - On Windows x64, run the setup EXE and open OpenDiligence from Start.
 - On an Ubuntu 24.04 x64 desktop, open a terminal in Downloads and run `sudo apt install ./OpenDiligence-0.1.0-beta-linux-x64.deb`. Use a graphical login with an unlocked Secret Service keyring.
+
+To verify the download, run the command below from the folder that contains your package. Compare all 64 hexadecimal characters with the entry for that filename. Case does not matter. Stop if they differ.
+
+| Platform | Command |
+| --- | --- |
+| macOS | `shasum -a 256 OpenDiligence-0.1.0-beta-macos-arm64.zip` |
+| Windows PowerShell | `Get-FileHash .\OpenDiligence-0.1.0-beta-windows-x64-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum OpenDiligence-0.1.0-beta-linux-x64.deb` |
 
 No development tools are needed to run the app. For the sample, install Python 3.9 or newer. Save [setup.py](https://raw.githubusercontent.com/Windrvnner-OSS/opendiligence/v0.1.0-beta/docs/evaluations/aurora/setup.py) and [inputs.json](https://raw.githubusercontent.com/Windrvnner-OSS/opendiligence/v0.1.0-beta/docs/evaluations/aurora/inputs.json) together in a separate folder. Open a terminal there. If you already have the source tree, change to `docs/evaluations/aurora` instead.
 
