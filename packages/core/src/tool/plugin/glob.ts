@@ -1,5 +1,6 @@
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
+import { inArchive } from "../../diligence/archive.js"
 export * as GlobTool from "./glob.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
@@ -102,6 +103,7 @@ export const Plugin = {
                   environment: target.environment,
                   cwd: root,
                   targets,
+                  exclude: scope ? inArchive : undefined,
                   pattern: input.pattern,
                   hidden: input.hidden,
                   limit,

@@ -60,7 +60,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
 })
 
 // Rune also puts path references and comments directly into the prompt text.
-const References = Schema.Struct({
+export const References = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
   comments: Schema.optional(
     Schema.Array(
