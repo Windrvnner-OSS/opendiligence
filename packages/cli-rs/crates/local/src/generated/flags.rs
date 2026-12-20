@@ -4,6 +4,7 @@
 pub const FLAGS: &[&str] = &[
     "live_access_expansion",
     "workbook_editing",
+    "deal_changes",
     "document_readers",
     "todo",
     "media_blob",

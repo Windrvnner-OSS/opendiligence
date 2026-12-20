@@ -22391,6 +22391,9 @@
               "workbook_editing": {
                 "type": "boolean"
               },
+              "deal_changes": {
+                "type": "boolean"
+              },
               "document_readers": {
                 "type": "boolean"
               },

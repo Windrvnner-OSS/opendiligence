@@ -1476,6 +1476,7 @@ declare module "opencode:plugin" {
       all_flags?: boolean
       live_access_expansion?: boolean
       workbook_editing?: boolean
+      deal_changes?: boolean
       document_readers?: boolean
       todo?: boolean
       media_blob?: boolean
