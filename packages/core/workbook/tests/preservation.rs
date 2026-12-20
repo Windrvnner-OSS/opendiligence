@@ -138,3 +138,29 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
         assert!(error.contains(refusal), "{error}");
     }
 }
+
+#[test]
+fn dynamic_formulas_must_follow_the_edit() {
+    for formula in [r#"INDIRECT(&quot;A1&quot;)"#, "OFFSET(B1,0,D1)"] {
+        let cells = format!(
+            r#"<c r="C1" t="str"><f>{formula}</f><v>Original</v></c><c r="D1"><v>-1</v></c>"#
+        );
+        let source = fixture(&cells, "", "");
+        let output = edit(&source, "A1", "Original", "Revised");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
+        assert!(
+            std::str::from_utf8(&parts[SHEET])
+                .unwrap()
+                .contains(&format!("<f>{formula}</f><v>Revised</v>"))
+        );
+    }
+    // This cache would refresh even without the edit. Never silently accept it.
+    let unrelated = r#"<c r="C1" t="str"><f>INDIRECT(&quot;B1&quot;)</f><v>Stale</v></c>"#;
+    let output = edit(&fixture(unrelated, "", ""), "A1", "Original", "Revised");
+    assert!(!output.status.success() && output.stdout.is_empty());
+}

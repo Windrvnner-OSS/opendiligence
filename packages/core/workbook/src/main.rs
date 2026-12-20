@@ -299,6 +299,13 @@ fn verify(
         reopened.model() == book.model(),
         "Edited workbook failed round-trip verification"
     );
+    // A static dependency walk misses INDIRECT and OFFSET. Establish which
+    // volatile caches would refresh even without the proposed inputs.
+    let calculation = (!book.last_calculation().changed.is_empty()).then(|| {
+        let mut graph = xlsx_calc::graph::DepGraph::build(&expected);
+        let baseline = xlsx_calc::recalc_after(&mut expected, &mut graph, &[], None);
+        (graph, baseline.changed)
+    });
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -318,35 +325,17 @@ fn verify(
         sheet.set_cell(at, cell);
         seeds.push((id, at));
     }
-    // BetterOffice can also refresh volatile formulas. Only accept cache updates
-    // reported by this edit and reachable from a proposed input.
-    let changed = &book.last_calculation().changed;
-    if !changed.is_empty() {
-        let graph = xlsx_calc::graph::DepGraph::build(&expected);
-        let mut dependents = HashSet::new();
-        while let Some((sheet, at)) = seeds.pop() {
-            for next in graph.dependents_of(sheet, at) {
-                if dependents.insert(next) {
-                    seeds.push(next);
-                }
-            }
-        }
-        for a in changed {
-            let sheet = expected.sheet_mut(a.sheet).context("Missing sheet")?;
+    if let Some((mut graph, baseline)) = calculation {
+        // Recalculate just the affected formulas independently of the writer.
+        let result = xlsx_calc::recalc_after(&mut expected, &mut graph, &seeds, None);
+        let affected: HashSet<_> = result.changed.into_iter().collect();
+        for (id, at) in baseline {
             ensure!(
-                dependents.contains(&(a.sheet, a.cell)),
+                affected.contains(&(id, at)),
                 "Unexpected change in {}!{}",
-                sheet.name,
-                a.cell.to_a1()
+                expected.sheets[id.0 as usize].name,
+                at.to_a1()
             );
-            let cell = sheet.cell_mut(a.cell).context("Missing formula")?;
-            ensure!(cell.formula.is_some(), "Missing formula");
-            cell.value = book
-                .sheet(a.sheet)?
-                .cell(a.cell)
-                .context("Lost formula")?
-                .value
-                .clone();
         }
     }
     if &expected != reopened.model() {
