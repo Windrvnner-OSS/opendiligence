@@ -22388,6 +22388,9 @@
               "live_access_expansion": {
                 "type": "boolean"
               },
+              "financial_modeling": {
+                "type": "boolean"
+              },
               "workbook_editing": {
                 "type": "boolean"
               },
