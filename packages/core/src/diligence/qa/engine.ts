@@ -1,6 +1,7 @@
 export * as WorkbookEngine from "./engine.js"
 
 import { createHash } from "node:crypto"
+import { createReadStream } from "node:fs"
 import { realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
@@ -27,7 +28,7 @@ async function resolve() {
   )
   if (!enabled || (await realpath(file)) !== file || !(await stat(file)).isFile()) throw unavailable()
   const hash = createHash("sha256")
-  for await (const chunk of Bun.file(file).stream()) hash.update(chunk)
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
   if (hash.digest("hex") !== pin) throw unavailable()
   return file
 }
