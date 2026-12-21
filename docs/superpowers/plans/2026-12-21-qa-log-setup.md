@@ -38,7 +38,7 @@
 
 **Produces:**
 - `fn catalog(book: &Workbook) -> Result<Value>`, printed by `inspect`. Each sheet entry gains `"visibility": "visible" | "hidden" | "veryHidden"`. Hidden and very hidden sheets are listed with `editable: false` and `cells: {}`.
-- A formula cell reads as its saved value, or null if it has none. A merged area reads its text at the first cell and stays null elsewhere.
+- A formula cell reads as its saved value, or null if it has none. A merged area reads its text at the first cell. Its other cells stay null, or are left out if the file has no entry for them.
 - `Change.value` accepts `{"days": n}`, days since 1970-01-01, the same form the read side already returns for dates. If the target cell's effective format is a date format, the helper writes the Excel serial. Otherwise it writes the text `YYYY-MM-DD`. Turn each date into a plain value once, before the rest of `edit` runs, so the existing checks and `verify` need no change.
 
 Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `xlsx-model`. Reading and writing share one date test: a format is a date if it shows both the day and the year of a sample date (`format_value`). Looking for the letters y and d, as today, takes `0 "days"` for a date. The serial is `n` + 25569 (1900 system) or + 24107 (1904). Refuse it unless `date_system.serial_to_unix_days` gives `n` back. `numfmt::format_value(serial, "yyyy-mm-dd", system)` gives the text.
@@ -167,7 +167,7 @@ Reasons, exactly:
 **Files:** `packages/core/src/diligence/qa/log.ts`, `packages/core/src/tool/plugin/qa.ts`, `packages/core/test/diligence/qa-proposal.test.ts`.
 
 **Produces:**
-- `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next empty cell right of the last heading, before any other change in the batch. A field that already has a column is refused. The helper already refuses hidden and merged targets.
+- `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next empty cell right of the last heading, before any other change in the batch. A field that already has a column is refused. If that cell is hidden or part of a merged heading, the helper refuses it; check that the message names the cell and says to check it in Excel.
 - If the saved log has `columns`, `qa_write` updates the added fields in it through `saveLog`, in the same transaction as the save.
 - When every existing question's Number cell is blank, an append first numbers them 1..n in row order. If only some are numbered, or some numbers aren't whole, it is refused: `Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered.` (one row: `Row 4 isn't numbered.`).
 
