@@ -50,8 +50,7 @@ test("Save As is exclusive inside a selected folder", async () => {
   expect(fs.readFileSync(path.join(temp.path, "room", "New.xlsx"), "utf8")).toBe("new")
 })
 
-function workbook(root: string) {
-  const file = "Working.xlsx"
+function workbook(root: string, file = "Working.xlsx") {
   const scope = {
     projectId: "Sample",
     root,
@@ -89,6 +88,25 @@ test("a workbook-only grant archives pre-save bytes without granting access to t
   expect(later).toHaveLength(1)
   expect(fs.readFileSync(path.join(dir, later[0]!), "utf8")).toBe("first")
   expect(fs.readdirSync(path.join(temp.path, "Archive Policy"))).toEqual([])
+})
+
+test.each([
+  ["ASCII", "Q".repeat(220), "Q".repeat(216)],
+  ["Unicode", "Q" + "📊".repeat(62), "Q" + "📊".repeat(53)],
+])("long %s workbook names keep the archive timestamp and ID on save", async (_, stem, prefix) => {
+  await using temp = await tmpdir()
+  const { scope, dest, original, save } = workbook(temp.path, stem + ".xlsx")
+  const saved = save("approved")
+  const dir = path.join(temp.path, "Archive")
+  const [name] = fs.readdirSync(dir)
+  expect(Buffer.byteLength(name!)).toBeLessThanOrEqual(255)
+  expect(name!.slice(0, prefix.length)).toBe(prefix)
+  expect(name!.slice(prefix.length)).toMatch(/^ \d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z [a-f0-9]{8}\.xlsx$/)
+  expect(name!.endsWith(" " + saved.backup.slice(0, 8) + ".xlsx")).toBe(true)
+  expect(fs.readFileSync(path.join(dir, name!))).toEqual(original)
+  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  expect(fs.readFileSync(dest)).toEqual(original)
 })
 
 test("an existing numbered Archive beside a nested log keeps its name and earlier copies", async () => {
