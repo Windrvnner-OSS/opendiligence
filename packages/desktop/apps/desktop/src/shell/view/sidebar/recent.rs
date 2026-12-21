@@ -67,7 +67,7 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
         here,
         stamp,
         || {
-            let shown = |i: &SessionInfo| !preferences::hidden(here, &i.id);
+            let shown = |i: &SessionInfo| !preferences::hidden(here, &i.id) && !s.session_in_removed_project(i);
             let pinned: Vec<usize> = s.project_state.recent.pins.iter()
                 .filter_map(|k| super::state::split(k))
                 .filter(|(server, _)| *server == here.as_str())
@@ -253,7 +253,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
         || {
             let mut all: Vec<usize> = sessions.iter().enumerate()
                 .filter(|(_, i)| i.parent.is_none() && !i.is_archived() && !crate::view::is_automation(&i.title)
-                    && !preferences::hidden(here, &i.id) && !crate::tabs::pins::holds_session(s, here, &i.id))
+                    && !preferences::hidden(here, &i.id) && !s.session_in_removed_project(i) && !crate::tabs::pins::holds_session(s, here, &i.id))
                 .map(|(idx, _)| idx)
                 .collect();
             let (limit, more) = sort_and_window(s, sessions, &mut all, stamp.4);

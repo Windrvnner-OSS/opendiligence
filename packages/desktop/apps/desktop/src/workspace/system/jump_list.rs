@@ -129,6 +129,7 @@ mod native {
             .collect();
         let mut top: Vec<(&opencode_kit::model::SessionInfo, i64)> = Vec::with_capacity(RECENT);
         for info in s.sessions.iter().filter(|i| i.parent.is_none() && !i.is_archived() && !i.title.is_empty()) {
+            if s.session_in_removed_project(info) { continue; }
             let ms = s.recent_page.active_ms(info);
             if top.len() == RECENT && ms <= top[RECENT - 1].1 {
                 continue;

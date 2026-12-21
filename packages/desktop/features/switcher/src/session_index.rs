@@ -111,6 +111,8 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         }
     }
     hits.into_iter()
+        // Server searches, direct IDs and full-text matches can bypass the local index.
+        .filter(|(_, _, s)| !host.session_in_removed_project(s))
         .map(|(_, _, s)| Entry {
             key: format!("session:{}", s.id),
             action: Action::Session(s.id.to_string()),
