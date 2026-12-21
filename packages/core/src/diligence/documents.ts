@@ -3,7 +3,7 @@ export * as Documents from "./documents.js"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Cache, Context, Effect, Exit, Schema } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Pdf } from "../pdf.js"
@@ -322,12 +322,59 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
 // file or a dropped share is read again on the next call. Concurrent requests for one version share one run.
-const snapshots = (proc: AppProcess.Interface, files: Environment.Files) =>
-  Cache.makeWith((version: Version) => snapshot(proc, files, version), {
-    capacity: 8,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
-  })
+const snapshots = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files) {
+  const prefix = crypto.randomUUID()
+  const id = (version: Version) => `${prefix}\0${version.join("\0")}`
+  const cache: Snapshots = yield* Cache.makeWith(
+    (version: Version) =>
+      snapshot(proc, files, version).pipe(
+        Effect.tap((result) => keep(id(version), { size: cost(result), drop: Cache.invalidate(cache, version) })),
+      ),
+    // Only the memory budget drops a kept extraction.
+    { capacity: Number.POSITIVE_INFINITY, timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : 0) },
+  )
+  return (version: Version) => Cache.get(cache, version).pipe(Effect.tap(() => keep(id(version))))
+})
+type Snapshot = Effect.Success<ReturnType<typeof snapshot>>
+type Snapshots = Cache.Cache<Version, Snapshot, Effect.Error<ReturnType<typeof snapshot>>>
 const caches = new WeakMap<Environment.Files, Effect.Success<ReturnType<typeof snapshots>>>()
+
+// Extractions stay in memory. Together they keep about this much, least recently used dropped first. The latest one
+// stays even when it alone is larger, so paging through a large workbook never extracts it again. Tests lower it.
+export const MemoryBudget = Context.Reference<number>("@opencode/Documents/MemoryBudget", {
+  defaultValue: () => 100 * 1024 * 1024,
+})
+const kept = new Map<string, { readonly size: number; readonly drop: Effect.Effect<void> }>()
+
+// Bun's heap statistics put a cached row at about 200 bytes plus 2 per character. PDF bytes stay in memory too.
+function cost(result: Snapshot) {
+  const rows: ReadonlyArray<Row> = result.rows
+  return rows.reduce(
+    (size, [label, value]) => size + 200 + 2 * (label.length + value.length),
+    result.media?.bytes.length ?? 0,
+  )
+}
+
+// Marks an extraction most recently used, adding a new one, then drops the oldest while the total is over budget.
+const keep = Effect.fnUntraced(function* (
+  id: string,
+  added?: { readonly size: number; readonly drop: Effect.Effect<void> },
+) {
+  const entry = kept.get(id) ?? added
+  // Already dropped by a newer extraction.
+  if (!entry) return
+  kept.delete(id)
+  kept.set(id, entry)
+  const budget = yield* MemoryBudget
+  let total = kept.values().reduce((size, entry) => size + entry.size, 0)
+  const dropped = [...kept].filter(([key, value]) => {
+    if (total <= budget || key === id) return false
+    total -= value.size
+    return true
+  })
+  dropped.forEach(([key]) => kept.delete(key))
+  yield* Effect.forEach(dropped, ([, value]) => value.drop, { discard: true })
+})
 
 // Only called after local scope and permissions have been checked. Both tools consume this same snapshot.
 export const extract = Effect.fn("Documents.extract")(
@@ -339,15 +386,9 @@ export const extract = Effect.fn("Documents.extract")(
     const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
     const day = Math.floor(yield* localSerial)
     const existing = caches.get(files)
-    const cache = existing ?? (yield* snapshots(proc, files))
-    if (!existing) caches.set(files, cache)
-    const { rows, warnings, media } = yield* Cache.get(cache, [
-      absolute,
-      numbers,
-      day,
-      info.size,
-      info.mtimeMs,
-    ] as const)
+    const snapshotOf = existing ?? (yield* snapshots(proc, files))
+    if (!existing) caches.set(files, snapshotOf)
+    const { rows, warnings, media } = yield* snapshotOf([absolute, numbers, day, info.size, info.mtimeMs])
     if (!rows.length && !media) return yield* new ToolFailure({ message: "No readable text." })
     const lines = rows.map(
       ([label, value]) => [label.replace(/[\r\n\0]+/g, " "), value.replace(/[\r\n\0]+/g, " ")] as const,

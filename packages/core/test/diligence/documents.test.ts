@@ -241,6 +241,34 @@ it.live("shares one extraction between concurrent readers of a file", () =>
   }),
 )
 
+it.live("keeps recent extractions within the memory budget and always the latest", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const [a, b] = ["a.pdf", "b.pdf"]
+    yield* files.write(AbsolutePath.make(`/${a}`), longPdf())
+    yield* files.write(AbsolutePath.make(`/${b}`), longPdf())
+    const extract = (name: string) => Documents.extract(proc, files, AbsolutePath.make(`/${name}`), name)
+    // With no budget, only the most recently used extraction stays.
+    const latest = (name: string) => extract(name).pipe(Effect.provideService(Documents.MemoryBudget, 0))
+
+    yield* extract(a)
+    const once = state.reads
+    yield* extract(b)
+    yield* extract(a)
+    yield* extract(b)
+    expect(state.reads).toBe(2 * once)
+
+    yield* latest(a)
+    yield* latest(a)
+    expect(state.reads).toBe(2 * once)
+    yield* latest(b)
+    expect(state.reads).toBe(3 * once)
+    yield* latest(a)
+    expect(state.reads).toBe(4 * once)
+  }),
+)
+
 it.live("reads again after a dropped connection instead of keeping the failure", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
