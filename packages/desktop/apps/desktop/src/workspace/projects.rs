@@ -380,6 +380,17 @@ impl App {
         is_project_closed(self, id)
     }
 
+    /// Keep history in storage while the project is absent from the installed app's lists.
+    pub(crate) fn session_in_removed_project(&self, session: &SessionInfo) -> bool {
+        if self.project_state.closed.is_empty() || !crate::connect::installation::applies(self) {
+            return false;
+        }
+        if !session.project.is_empty() && session.project != "global" {
+            return self.is_project_closed(&session.project);
+        }
+        self.project_for_session(session).is_some_and(|p| self.is_project_closed(&p.id))
+    }
+
     pub fn hide_project(&mut self, id: &str, tx: &mut Tx) {
         let removed_dir = self.project(id).map(|p| p.directory.clone());
         let server = crate::plugin_host::services::session::server_id(crate::servers::runtime::active(self));
