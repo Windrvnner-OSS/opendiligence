@@ -258,7 +258,10 @@ impl BrowserHost {
             cpu_slots: self.cpu_slots.clone(),
         };
         let prefetch = self.prefetch.clone();
+        // Cancellation can drop a temporary host while its engine is still starting.
+        let directory = self.profile_dir.clone();
         let spawned = std::thread::Builder::new().name("opencode-browser-connect".into()).spawn(move || {
+            let _directory = directory;
             if !link.current() {
                 return;
             }

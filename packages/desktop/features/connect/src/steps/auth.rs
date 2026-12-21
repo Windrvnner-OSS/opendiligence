@@ -225,18 +225,11 @@ fn key_step_frame(p: &Pal, description: String, form: El) -> El {
     col().key("connect-key").px(8.0).gap(20.0).child(step_text(p, description)).child(form)
 }
 
-fn north_deployment(sel: &conn::Sel) -> Option<&str> {
-    match sel.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
-        Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
-        Some(InstallationState::Setup { .. }) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
-    }
-}
-
 pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
     if id == "cohere-north" {
-        let Some(entered) = conn::sel(c).and_then(north_deployment) else {
+        let Some(entered) = conn::sel(c).and_then(conn::Sel::north_deployment) else {
             return step_text(p, "Cannot verify the North API address. Reopen Connect and check the deployment URL.".into());
         };
         if conn::sel(c).is_some_and(conn::Sel::north_browser) {
@@ -271,7 +264,7 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
 fn destination(c: &Conn) -> Option<String> {
     let sel = conn::sel(c)?;
     if sel.catalog.integration.as_ref().is_some_and(|i| i.id == "cohere-north") {
-        let instance = north_deployment(sel)?.trim_end_matches('/');
+        let instance = sel.north_deployment()?.trim_end_matches('/');
         return Some(format!("{}/api", instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/')));
     }
     match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
@@ -326,12 +319,10 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
 
 }
 fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> El {
-    let busy = conn::north_browser_waiting(current(s)) || conn::submitting(current(s));
+    let busy = conn::submitting(current(s));
     let error = entry_error(current(s), false);
     let instance = deployment.trim_end_matches('/').strip_suffix("/api").unwrap_or(deployment.trim_end_matches('/'));
-    let open = if conn::north_browser_waiting(current(s)) {
-        wait_button(p, "Waiting for North sign-in")
-    } else if conn::submitting(current(s)) {
+    let open = if busy {
         wait_button(p, "Connecting North account")
     } else {
         ui::button("Continue in integrated browser", ButtonVariant::Submit)
@@ -350,7 +341,7 @@ fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> 
         .child(step_text(
             p,
             format!(
-                "Sign in to {instance} in OpenDiligence's integrated browser. After North signs you in, OpenDiligence saves the session JWT as your North bearer credential."
+                "Sign in to {instance} in a temporary browser. When you choose Connect this account, OpenDiligence verifies and saves your North session token for API access."
             ),
         ))
         .children(error.map(|message| text(message).key("north-browser-error").role("alert").font(BODY).color(p.danger).wrap()))

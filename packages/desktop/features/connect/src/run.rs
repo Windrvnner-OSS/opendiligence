@@ -558,7 +558,7 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
                 reply: ConnectReply::NorthBrowserPoll { session, attempt },
             });
         }
-        SignIn::NorthBrowserStop => host.stop_north_browser_cookie_read(),
+        SignIn::NorthBrowserStop => host.close_north_browser(),
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;
             refresh_connection(host, dir, provider, session, attempt, wait.then_some(CONSOLE_SETTLE_TRIES));

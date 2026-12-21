@@ -357,16 +357,20 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
         false
     }
 
-    /// Opens North's login page in the embedded browser's default profile.
+    /// Opens North's login page in a temporary browser dedicated to this attempt.
     fn open_north_browser(&mut self, _base_url: &str, _tx: &mut Tx) -> Result<(), String> {
         Err("The integrated browser is unavailable. Paste a North API token instead.".to_owned())
     }
-    /// Returns a valid North auth cookie from the profile, if the user has signed in.
+    /// Renders just the sign-in page and indicates when the user can confirm the account.
+    fn north_browser_view(&self, _base_url: &str, _p: &opencode_ui::palette::Pal) -> Option<(rune::El, bool)> {
+        None
+    }
+    /// Completes a user-confirmed sign-in from this attempt's browser only.
     fn north_browser_cookie(&mut self, _base_url: &str) -> Result<Option<String>, String> {
         Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
     }
-    /// Drops a pending host-scoped cookie read when the sign-in step ends.
-    fn stop_north_browser_cookie_read(&mut self) {}
+    /// Releases the temporary browser and any pending request.
+    fn close_north_browser(&mut self) {}
 
     /// Whether this window may mutate server state (defaults to [`opencode_kernel::AppEnv::is_live`]).
     fn can_write(&self) -> bool {

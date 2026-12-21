@@ -2,10 +2,9 @@
 //!
 //! CEF lets one engine use a profile at a time, and the engine falls back to a throwaway profile
 //! when its profile is locked. So each app (by executable path, like its socket) keeps its own
-//! lasting profile. An app can choose another dir with `BrowserHost::set_profile_dir`, and
-//! `OPENCODE_BROWSER_PROFILE` in the app's environment wins over both.
+//! lasting profile. `OPENCODE_BROWSER_PROFILE` can override that profile. A temporary host
+//! always gets its own private directory and socket, independent of the app's profile.
 
-use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -33,19 +32,49 @@ pub fn profile_dir_for(root: &Path, exe: &Path) -> PathBuf {
     root.join(format!("browser-profile-{}", exe_tag(exe)))
 }
 
-/// The profile the engine gets: the environment's, then the app's choice, then its own.
-pub(crate) fn resolve(env: Option<OsString>, chosen: Option<&Path>, exe: &Path) -> Option<PathBuf> {
-    if let Some(dir) = env.filter(|d| !d.is_empty()) {
+pub(crate) fn for_spawn(temporary: Option<&Temporary>) -> Option<PathBuf> {
+    if let Some(dir) = temporary {
+        return Some(dir.0.join("profile"));
+    }
+    if let Some(dir) = std::env::var_os(PROFILE_ENV).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    if let Some(dir) = chosen {
-        return Some(dir.to_owned());
-    }
-    Some(profile_dir_for(crate::installer::engine_dirs()?.state(), exe))
+    Some(profile_dir_for(crate::installer::engine_dirs()?.state(), &profile_exe()))
 }
 
-pub(crate) fn for_spawn(chosen: Option<&Path>) -> Option<PathBuf> {
-    resolve(std::env::var_os(PROFILE_ENV), chosen, &profile_exe())
+/// Only a directory created exclusively by `temporary` can own this cleanup guard.
+pub(crate) struct Temporary(PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl crate::BrowserHost {
+    /// A single-use engine. A different profile alone would still reconnect to the app's
+    /// running sidecar, so put the socket in the new private directory too.
+    pub fn temporary() -> Result<Self, &'static str> {
+        use ring::rand::{SecureRandom, SystemRandom};
+        const ERR: &str = "Could not create a private browser.";
+        let mut random = [0; 8];
+        SystemRandom::new().fill(&mut random).map_err(|_| ERR)?;
+        let root = crate::installer::try_socket_path()?
+            .with_file_name(format!("t{:016x}", u64::from_ne_bytes(random)));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&root).map_err(|_| ERR)?;
+        let dir = Temporary(root);
+        let socket = crate::installer::custom_socket(&dir.0.join("s"))?;
+        let mut host = Self::new();
+        host.profile_dir = Some(std::sync::Arc::new(dir));
+        host.socket_override = Some(socket);
+        Ok(host)
+    }
 }
 
 /// The path an app's profile and socket are tagged by: its executable, or on Linux its AppImage
