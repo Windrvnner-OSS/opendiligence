@@ -438,8 +438,7 @@ export const Plugin = {
                 // Reuse the proposed bytes only while the matching helper is still installed.
                 yield* WorkbookEngine.checkAvailable()
                 yield* check
-                const prepared = yield* attempt(() => WorkbookFiles.prepare(scope, pins, staged))
-                const restore = yield* Effect.gen(function* () {
+                const save = Effect.fnUntraced(function* (prepared: WorkbookFiles.Prepared) {
                   const pending = yield* db.transaction(
                     () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared))),
                     transaction,
@@ -486,9 +485,16 @@ export const Plugin = {
                     )
                     .pipe(Effect.flatMap(committed))
                   return yield* Effect.failCause(result.cause)
-                }).pipe(
-                  Effect.ensuring(Effect.promise(() => WorkbookFiles.unstage(target.absolute, prepared))),
-                  Effect.uninterruptible,
+                }, Effect.uninterruptible)
+                // Nothing cuts staging short, so the staged copy is always removed again. A Stop
+                // pressed meanwhile takes effect before the save is recorded, and none after that.
+                const restore = yield* Effect.acquireUseRelease(
+                  attempt(() => WorkbookFiles.prepare(scope, pins, staged)),
+                  save,
+                  (prepared) =>
+                    Effect.promise(() => WorkbookFiles.unstage(target.absolute, prepared)).pipe(
+                      Effect.ignoreCause({ log: "Warn", message: "Could not remove the staged workbook copy" }),
+                    ),
                 )
                 return {
                   ...response({
