@@ -7,8 +7,11 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { Effect, Scheduler } from "effect"
+import { Effect, Exit, Scheduler } from "effect"
+import { Database } from "@opencode/core/database/database"
+import { Template } from "@opencode/core/diligence/qa/template"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { KV } from "@opencode/core/kv"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -16,7 +19,7 @@ import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Project.node, Environment.node, Ripgrep.node]), [
+  AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, KV.node, Environment.node, Ripgrep.node]), [
     Location.node.replace(tempLocationLayer),
   ]),
 )
@@ -164,6 +167,38 @@ it.live("one writable log per project survives access additions and replaces the
     yield* set({ files, folders: ["VDR"], experimental: { qa: second } })
     const revoked = yield* set({ files: files.slice(0, -1), folders: ["VDR"] })
     expect(revoked.selection?.experimental).toBeUndefined()
+  }),
+)
+
+it.live("saveLog refuses when the log setting changed meanwhile", () =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const kv = yield* KV.Service
+    const projects = yield* Project.Service
+    const dir = yield* tmpdirScoped()
+    const project = yield* projects.resolve(AbsolutePath.make(dir.path))
+    const scope = Diligence.current(db, project.id, project.canonical)
+    const log = { file: "Log.xlsx", sheet: "Requests", create: false }
+    const set = (qa: typeof log | null) =>
+      projects
+        .update({ projectID: project.id, selection: { files: [log.file], folders: [], experimental: { qa } } })
+        .pipe(Effect.andThen(scope))
+    const other = { ...log, sheet: "Answers" }
+    for (const [before, meanwhile] of [
+      [null, other],
+      [other, { ...other, sheet: "Questions" }],
+      [other, null],
+    ]) {
+      const approved = yield* set(before)
+      const changed = yield* set(meanwhile)
+      expect(Exit.hasInterrupts(yield* Diligence.saveLog(kv, approved, log).pipe(Effect.exit))).toBe(true)
+      expect(yield* scope).toEqual(changed)
+    }
+    const revision = yield* Diligence.saveLog(kv, yield* scope, log)
+    // Restore finds its backup by the revision, so a new column map keeps it.
+    const mapped = { ...log, columns: Template.columns }
+    expect(yield* Diligence.saveLog(kv, yield* scope, mapped)).toBe(revision)
+    expect((yield* scope).qa).toEqual({ ...mapped, revision })
   }),
 )
 

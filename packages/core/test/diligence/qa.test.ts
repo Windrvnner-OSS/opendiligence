@@ -1,19 +1,39 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
+import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Layer, Stream } from "effect"
+import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
+import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Hash } from "@opencode/util/hash"
 import { AppProcess } from "@opencode/util/process"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { Workbook } from "@opencode/core/diligence/qa/log"
+import { Template } from "@opencode/core/diligence/qa/template"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { KV } from "@opencode/core/kv"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Permission } from "@opencode/core/permission"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionMessage } from "@opencode/core/session/message"
+import { offlineModels } from "../fixture/models"
+import { promptLocationNode } from "../fixture/prompt-location"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { toolIdentity } from "../lib/tool"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, KV.node])))
 
@@ -112,36 +132,33 @@ const checked = "a log checked against the workbook"
 if (Diligence.desktop) {
   process.execPath = path.join(path.dirname(process.env.OPENDILIGENCE_INSTALLATION!), "bun")
   let during: Effect.Effect<unknown, unknown> = Effect.void
-  const it = testEffect(
-    AppNodeBuilder.build(LayerNode.group([Project.node, KV.node]), [
-      AppProcess.node.replace(
-        Layer.effect(
-          AppProcess.Service,
-          Effect.gen(function* () {
-            const processes = yield* AppProcess.Service
-            return AppProcess.Service.of({
-              ...processes,
-              // Stands in for the workbook component. The test's workbook holds its sheets as JSON.
-              run: (command, options) =>
-                options?.stdin instanceof Buffer
-                  ? during.pipe(
-                      Effect.orDie,
-                      Effect.as({
-                        command: "opencode-workbook",
-                        exitCode: 0,
-                        stdout: options.stdin.subarray("null\n".length),
-                        stderr: Buffer.alloc(0),
-                        stdoutTruncated: false,
-                        stderrTruncated: false,
-                      }),
-                    )
-                  : processes.run(command, options),
-            })
-          }),
-        ).pipe(Layer.provide(LayerNode.compile(AppProcess.node))),
-      ),
-    ]),
+  const helper = AppProcess.node.replace(
+    Layer.effect(
+      AppProcess.Service,
+      Effect.gen(function* () {
+        const processes = yield* AppProcess.Service
+        return AppProcess.Service.of({
+          ...processes,
+          // Stands in for the workbook component. The test's workbook holds its sheets as JSON, and edits do nothing.
+          run: (command, options) =>
+            options?.stdin instanceof Buffer
+              ? during.pipe(
+                  Effect.orDie,
+                  Effect.as({
+                    command: "opencode-workbook",
+                    exitCode: 0,
+                    stdout: options.stdin.subarray(options.stdin.indexOf("\n") + 1),
+                    stderr: Buffer.alloc(0),
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  }),
+                )
+              : processes.run(command, options),
+        })
+      }),
+    ).pipe(Layer.provide(LayerNode.compile(AppProcess.node))),
   )
+  const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, KV.node]), [helper]))
   const headings = { A1: "Q #", B1: "Questions", C1: "Response", D1: "Status" }
   const sheet = { name: "Requests", visibility: "visible" as const, editable: true, internal: false, cells: headings }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }
@@ -207,7 +224,9 @@ if (Diligence.desktop) {
         yield* save(first, both)
         during = save(qa, folders)
         const error = yield* save(next, both).pipe(Effect.flip)
-        expect(error).toMatchObject({ message: "The workbook selection changed. Choose the workbook again." })
+        expect(error).toMatchObject({
+          message: "The selected files or the Q&A log changed. Choose the workbook again.",
+        })
         during = Effect.void
         const current = (yield* projects.list()).find((entry) => entry.id === project.id)?.selection
         expect(current?.folders).toEqual(folders)
@@ -220,6 +239,170 @@ if (Diligence.desktop) {
         return save(next, both.toReversed())
       })
       expect(yield* save(next, both)).toMatchObject(next)
+    }),
+  )
+
+  const room = await tmpdir()
+  afterAll(() => room[Symbol.asyncDispose]())
+  const chat = testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Bus.node,
+        Location.node,
+        Permission.node,
+        Plugin.node,
+        PluginSupervisor.node,
+        Project.node,
+        Session.node,
+        SessionContext.node,
+      ]),
+      [
+        helper,
+        offlineModels,
+        Bus.node.replace(Bus.configured({ persist: true })),
+        Config.node.replace(Config.testLayer()),
+        Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
+        LocationServiceMap.node.replace(promptLocationNode),
+        SessionExecution.node.replace(SessionExecution.noopLayer),
+      ],
+    ),
+  )
+  chat.live(`${checked} is chosen or created in the chat only as approved`, () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const permissions = yield* Permission.Service
+      const projects = yield* Project.Service
+      const sessions = yield* Session.Service
+      const context = yield* SessionContext.Service
+      const location = yield* Location.Service
+      yield* Plugin.awaitActivation
+      const project = yield* projects.resolve(location.directory)
+      yield* Effect.promise(() => Bun.write(path.join(room.path, log.file), JSON.stringify(sheets)))
+      const both = ["Room", "Notes"]
+      type Mapped = typeof log & { columns: Columns }
+      const save = (qa: Mapped | null, folders: string[]) =>
+        projects.update({ projectID: project.id, selection: { files: [], folders, experimental: { qa } } })
+      const selection = projects
+        .list()
+        .pipe(Effect.map((list) => list.find((entry) => entry.id === project.id)?.selection))
+
+      const open = Effect.gen(function* () {
+        const { id: sessionID } = yield* sessions.create({ location })
+        const { tools } = yield* context.select(sessionID)
+        const inboxID = SessionMessage.ID.create()
+        const identity = { ...toolIdentity, sessionID, messageID: SessionMessage.ID.create() }
+        yield* sessions.prompt({ id: inboxID, sessionID, text: "Set up the Q&A log.", resume: false })
+        yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+        yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+        yield* bus.publish(SessionEvent.Step.Started, {
+          sessionID,
+          assistantMessageID: identity.messageID,
+          agent: Agent.defaultID,
+          model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+          started: 0,
+        })
+        return (name: string, input: unknown) =>
+          tools.execute({ ...identity, call: { type: "tool-call", name, id: name, input } }).pipe(
+            Effect.map(({ content }) => {
+              const part = content?.[0]
+              return part?.type === "text" ? JSON.parse(part.text) : undefined
+            }),
+          )
+      })
+      const prompts: (readonly string[])[] = []
+      let reply: "once" | "reject" = "once"
+      let waiting: Effect.Effect<unknown, unknown> = Effect.void
+      yield* bus.subscribe(Permission.Event.Asked).pipe(
+        Stream.runForEach(({ data }) =>
+          Effect.gen(function* () {
+            prompts.push([data.action, ...data.resources])
+            yield* waiting
+            yield* permissions.reply({ requestID: data.id, reply })
+          }).pipe(Effect.orDie),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const root = path.basename(room.path)
+      const newer = { ...log, columns: { ...columns, status: null } }
+      const choose = {
+        saved: { ...log, columns },
+        changed: "The workbook or selection changed.",
+        prompt: [
+          "qa_write",
+          log.file,
+          `${root} · Requests · Use as the Q&A log`,
+          "Number → Q #",
+          "Date of Question → Not in this sheet",
+          "Asking Party / Firm → Not in this sheet",
+          "Category → Not in this sheet",
+          "Status → Status",
+          "Priority → Not in this sheet",
+          "Question / Request → Questions",
+          "Response Date → Not in this sheet",
+          "Answer → Response",
+          "VDR Reference Folder / referenced file → Not in this sheet",
+        ],
+      }
+      const create = {
+        saved: { file: "Room/New.xlsx", sheet: "Q&A", create: false, columns: Template.columns },
+        changed: "Save As requires a new filename.",
+        prompt: [
+          "qa_write",
+          "Room/New.xlsx",
+          `${root} · Q&A · Create from the standard template · Use as the Q&A log`,
+          'Q&A!E3  "Project []" → "Project Alder"',
+        ],
+      }
+      const stale = "This comparison is no longer current."
+      const all = [...both, "Fees"]
+      for (const { saved, changed, prompt } of [choose, create]) {
+        yield* save(null, both)
+        const call = yield* open
+        const setup = Effect.gen(function* () {
+          if (saved.file === log.file) return yield* call("qa_select", { file: log.file, sheet: log.sheet, columns })
+          const { inspection } = yield* call("qa_inspect", { create: saved.file })
+          const { proposal } = yield* call("qa_propose", { inspection, project: "Alder" })
+          return yield* call("qa_write", { proposal })
+        })
+        const file = path.join(room.path, saved.file)
+        const text = Effect.promise(() => fs.readFile(file, "utf8").catch(() => undefined))
+        const before = yield* text
+        const reset = Effect.promise(() => (before === undefined ? fs.rm(file) : fs.writeFile(file, before)))
+        const refused = Effect.fnUntraced(function* (message: string, qa?: Mapped, folders = both) {
+          expect(Cause.pretty(yield* setup.pipe(Effect.sandbox, Effect.flip))).toContain(message)
+          waiting = Effect.void
+          const current = yield* selection
+          expect(current?.folders).toEqual(folders)
+          expect(current?.experimental?.qa).toEqual(qa && { ...qa, revision: expect.any(String) })
+        })
+
+        reply = "reject"
+        yield* refused("Permission.DeclinedError")
+        expect(yield* text).toBe(before)
+        reply = "once"
+        waiting = Effect.promise(() => fs.writeFile(file, "Changed"))
+        yield* refused(changed)
+        expect(yield* text).toBe("Changed")
+        yield* reset
+
+        // A newer choice of log or folders is kept. Removing a folder also ends the chat's access, so it comes last.
+        waiting = save(newer, both)
+        yield* refused(stale, newer)
+        yield* save(null, both)
+        waiting = save(null, all)
+        yield* refused(stale, undefined, all)
+        expect(yield* text).toBe(before)
+        yield* setup
+        expect((yield* selection)?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
+        expect((yield* text) === before).toBe(before !== undefined)
+        yield* refused("already has a Q&A log", saved, all)
+        yield* save(null, all)
+        yield* reset
+        waiting = save(null, ["Room"])
+        yield* refused("Permission.DeclinedError", undefined, ["Room"])
+        expect(yield* text).toBe(before)
+        expect(prompts.splice(0)).toEqual(Array(6).fill(prompt))
+      }
     }),
   )
 } else
@@ -256,7 +439,14 @@ if (Diligence.desktop) {
         checked,
         import.meta.path,
       ],
-      { env: { ...process.env, OPENDILIGENCE_INSTALLATION: file }, stderr: "pipe" },
+      {
+        env: {
+          ...process.env,
+          OPENCODE_FLAGS: "live_access_expansion,workbook_editing",
+          OPENDILIGENCE_INSTALLATION: file,
+        },
+        stderr: "pipe",
+      },
     )
     const output = await new Response(child.stderr).text()
     expect(await child.exited, output).toBe(0)

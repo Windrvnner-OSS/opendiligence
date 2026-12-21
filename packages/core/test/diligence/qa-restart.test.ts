@@ -7,6 +7,7 @@ import { Database } from "@opencode/core/database/database"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
+import { Template } from "@opencode/core/diligence/qa/template"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
 import { Project } from "@opencode/core/project"
@@ -41,7 +42,8 @@ const it = testEffect(
   ),
 )
 
-it.live("finishes Save As after the turn settled but the binding commit failed", () =>
+const file = "room/Working.xlsx"
+const finishes = (qa: { file: string; sheet: string; create: boolean } | null) =>
   Effect.gen(function* () {
     const { db } = yield* Database.Service
     const kv = yield* KV.Service
@@ -50,11 +52,10 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     const global = yield* Global.Service
     const dir = yield* tmpdirScoped()
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
-    const file = "room/Working.xlsx"
     fs.mkdirSync(path.join(project.canonical, "room"))
     yield* projects.update({
       projectID: project.id,
-      selection: { files: [], folders: ["room"], experimental: { qa: { file, sheet: "Requests", create: true } } },
+      selection: { files: [], folders: ["room"], experimental: { qa } },
     })
     const sessionID = Session.ID.make("ses_workbook_created")
     yield* db.insert(SessionTable).values({
@@ -86,14 +87,14 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
       )
       .pipe(Effect.flip)
     expect(rollback).toBe("rollback")
-    expect((yield* Diligence.check(db, sessionID)).qa?.create).toBe(true)
+    expect(yield* Diligence.check(db, sessionID)).toEqual(scope)
     yield* Effect.yieldNow
     expect(updates).toEqual([])
     const claimed = yield* store.listSuspended()
     expect(claimed).toEqual([])
     yield* WorkbookRestore.recover
     const current = yield* Diligence.check(db, sessionID)
-    expect(current.qa?.create).toBe(false)
+    expect(current.qa).toMatchObject({ file, sheet: "Q&A", create: false, columns: Template.columns })
     yield* Effect.yieldNow
     expect(updates.map((info) => info.selection?.experimental?.qa)).toEqual([current.qa])
     yield* WorkbookRestore.recover
@@ -101,8 +102,11 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     expect(updates).toHaveLength(1)
     expect(fs.readFileSync(path.join(project.canonical, file), "utf8")).toBe("approved")
     expect(yield* store.messages({ sessionID })).toEqual([])
-  }),
+  })
+it.live("finishes Save As after the turn settled but the binding commit failed", () =>
+  finishes({ file, sheet: "Requests", create: true }),
 )
+it.live("finishes a log created in the chat after the turn settled but the binding commit failed", () => finishes(null))
 
 it.live("a failed project notification cannot turn a committed save into a failed write", () =>
   Effect.gen(function* () {

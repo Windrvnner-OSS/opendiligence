@@ -94,6 +94,16 @@ const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface,
   })
 })
 
+// Throws the reason why a sheet can't be the Q&A log with these columns.
+export const checkLog = (...[sheets, name, columns]: Parameters<typeof Workbook.log>) => {
+  const sheet = sheets.find((sheet) => sheet.name === name)
+  if (!sheet) throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
+  const { usable, reason } = Workbook.describe(sheet)
+  if (reason && (!usable || !columns)) throw new Error(reason)
+  if (columns && !columns.question) throw new Error("Choose the Question column.")
+  Workbook.log(sheets, name, columns)
+}
+
 export interface Resolved {
   readonly previous?: ID
   readonly id: ID
@@ -415,14 +425,7 @@ const layer = Layer.effect(
         if (!qa.create) {
           const sheets = yield* workbookCatalog(proc, entry.bytes)
           yield* Effect.try({
-            try: () => {
-              const sheet = sheets.find((sheet) => sheet.name === qa.sheet)
-              if (!sheet) throw new Error(`The workbook has no sheet named "${qa.sheet}". Choose the workbook again.`)
-              const { usable, reason } = Workbook.describe(sheet)
-              if (reason && (!usable || !qa.columns)) throw new Error(reason)
-              if (qa.columns && !qa.columns.question) throw new Error("Choose the Question column.")
-              Workbook.log(sheets, qa.sheet, qa.columns)
-            },
+            try: () => checkLog(sheets, qa.sheet, qa.columns),
             catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
           })
         }
@@ -443,7 +446,9 @@ const layer = Layer.effect(
           ]
           const stored = [new Set(now?.folders), new Set(now?.files), now?.experimental?.qa]
           if (!isDeepStrictEqual(checked.project.selection, now) && !isDeepStrictEqual(asked, stored))
-            return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
+            return yield* new WorkbookError({
+              message: "The selected files or the Q&A log changed. Choose the workbook again.",
+            })
           if (checked.pin) {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
             const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create, input.selection)

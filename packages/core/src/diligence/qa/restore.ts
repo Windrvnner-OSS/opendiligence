@@ -22,11 +22,13 @@ import { Diligence } from "../scope.js"
 import { Installation } from "../installation.js"
 import { WorkbookEngine } from "./engine.js"
 import { WorkbookFiles } from "./files.js"
+import { Template } from "./template.js"
 
 const Saved = Schema.Struct({
   id: Schema.String,
   session: Schema.String,
-  binding: Schema.String,
+  // Missing until a log created without a saved setting is finished.
+  binding: Schema.optionalKey(Schema.String),
   file: Schema.String,
   backup: Schema.String,
   hash: Schema.String,
@@ -50,15 +52,13 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
 ) {
   const key = WorkbookFiles.backupKey(scope)
   const previous = yield* kv.get(key)
-  const log = scope.qa!
   const pending = {
     ...staged,
     id: crypto.randomUUID(),
     session: call.sessionID,
     messageID: call.messageID,
     callID: call.id,
-    binding: log.revision,
-    file: log.file,
+    ...(scope.qa && { binding: scope.qa.revision }),
     ...(previous !== undefined && { previous }),
   }
   yield* kv.set(key, pending)
@@ -73,7 +73,12 @@ export const finish = Effect.fn("WorkbookRestore.finish")(function* (
   const { before, previous, ...saved } = pending
   const key = WorkbookFiles.backupKey(scope)
   if (before === "missing") {
-    const binding = yield* Diligence.created(kv, scope)
+    const binding = yield* Diligence.saveLog(kv, scope, {
+      file: saved.file,
+      sheet: Template.sheet,
+      create: false,
+      columns: Template.columns,
+    })
     yield* kv.set(key, { ...saved, binding, created: true })
     return { ...saved, previous, projectID: scope.projectId, status: "created" as const }
   }
@@ -97,8 +102,8 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
 ) {
   const key = WorkbookFiles.backupKey(scope)
   const saved = Option.getOrUndefined(decode(yield* kv.get(key)))
-  if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision || saved.file !== scope.qa.file)
-    return
+  if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision) return
+  if (scope.qa && saved.file !== scope.qa.file) return
   if (saved.before === undefined) return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
   const status = WorkbookFiles.outcome(scope, { ...saved, before: saved.before }, data)
   if (status === "saved" || status === "created") return yield* finish(kv, scope, saved)
@@ -116,7 +121,7 @@ export const retire = Effect.fn("WorkbookRestore.retire")(function* (data: strin
     yield* Effect.logWarning("Could not discard retired workbook backup")
 })
 
-// Only announce a committed Save As. Read the current selection so a later
+// Only announce a committed new log. Read the current selection so a later
 // access change cannot be replaced by an older snapshot from the proposal.
 export const afterCommit = Effect.gen(function* () {
   const { db } = yield* Database.Service
@@ -146,7 +151,7 @@ export const recover = Effect.gen(function* () {
   // itself finished. Repair that binding without reopening the conversation.
   const settle = Effect.fnUntraced(function* (sessionID: Session.ID) {
     const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
-    if (!scope?.qa) return
+    if (!scope) return
     const result = yield* reconcile(kv, scope, sessionID, global.data)
     if (!result?.messageID || !result.callID || !claimed.has(sessionID)) return result
     const record = yield* store.message(SessionMessage.ID.make(result.messageID))

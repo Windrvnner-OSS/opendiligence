@@ -20,7 +20,7 @@ export function read(scope: Diligence.Scope, file: string, create = false) {
   const parts = file.split("/")
   if (
     !/\.xlsx$/i.test(file) ||
-    parts.some((p) => !p || p === "." || p === ".." || /[\\:\0]/.test(p)) ||
+    parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)) ||
     (parts.length > 1 ? !scope.folders.includes(parts[0]!) : create || !scope.files.includes(file))
   )
     throw new Error("Choose an XLSX workbook in the current selection.")
@@ -314,7 +314,7 @@ export function discard(data: string, saved: unknown): boolean {
 }
 
 type Saved = { backup: string; hash: string; parent: string; stamp: string }
-export type Prepared = Saved & { before: string }
+export type Prepared = Saved & { file: string; before: string }
 
 function temporary(absolute: string, backup: string) {
   if (!backupName.test(backup)) throw new Error(changed)
@@ -330,6 +330,7 @@ export function prepare(scope: Diligence.Scope, pins: readonly Pin[], bytes: Buf
   const temp = temporary(target.absolute, backup)
   const stat = exclusive(temp, bytes, target.create ? undefined : target.absolute)
   return {
+    file: target.file,
     backup,
     hash: target.create ? digest(Buffer.alloc(0)) : target.stamp.split("/")[5]!,
     parent: target.parent,
@@ -392,12 +393,11 @@ export function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Bu
 }
 
 export function outcome(scope: Diligence.Scope, saved: Prepared, data: string) {
-  const file = scope.qa!.file
   try {
-    const absolute = path.join(scope.root, file)
+    const absolute = path.join(scope.root, saved.file)
     unstage(absolute, saved)
     if (saved.before === "missing" && !exists(absolute)) return "original"
-    const { pin } = read(scope, file)
+    const { pin } = read(scope, saved.file)
     if (pin.parent !== saved.parent) return "uncertain"
     if (sameSavedFile(pin.stamp, saved.stamp)) {
       if (saved.before === "missing") return "created"
