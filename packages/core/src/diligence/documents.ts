@@ -3,7 +3,7 @@ export * as Documents from "./documents.js"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Context, Effect, Schema } from "effect"
+import { Cache, Context, Effect, Exit, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Pdf } from "../pdf.js"
@@ -27,6 +27,7 @@ const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String)])),
 )
 type Row = typeof Row.Type
+type Numbers = "display" | "full"
 
 // Mirrors office_protocol::MAX_BIN_BYTES, the Office engine's stdin limit.
 const officeLimit = 512 * 1024 * 1024
@@ -65,13 +66,21 @@ const engine = Effect.fn("Documents.engine")(function* (proc: AppProcess.Interfa
   return bin
 })
 
-const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interface, ext: string, bytes: Uint8Array) {
+// Same local 1900-system serial as Rune's office registry.
+const localSerial = Effect.clockWith((clock) => clock.currentTimeMillis).pipe(
+  Effect.map((now) => (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569),
+)
+
+const office = Effect.fn("Documents.office")(function* (
+  proc: AppProcess.Interface,
+  ext: string,
+  bytes: Uint8Array,
+  numbers: Numbers,
+) {
   const bin = yield* engine(proc)
-  // Same local 1900-system serial as Rune's office registry. No filenames or shell commands.
-  const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
-  const serial = (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569
-  // An older engine rejects the new command instead of silently supplying rounded figures.
-  const mode = ext === ".xlsx" && (yield* WorkbookNumbers) === "full" ? "--extract-values" : "--extract"
+  const serial = yield* localSerial
+  // An older engine rejects the new command instead of silently supplying rounded figures. No filenames or shell commands.
+  const mode = numbers === "full" ? "--extract-values" : "--extract"
   const result = yield* proc
     .run(ChildProcess.make(bin, [mode, ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
@@ -269,29 +278,62 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   }
 }
 
+// A file version is its path, number mode, local day and the size and time from stat. The day is part of it
+// because TODAY() and NOW() are evaluated at extraction; NOW() keeps the first read's time until the key changes.
+type Version = readonly [absolute: AbsolutePath, numbers: Numbers, day: number, size: number, mtimeMs: number]
+
+const snapshot = Effect.fn("Documents.snapshot")(function* (
+  proc: AppProcess.Interface,
+  files: Environment.Files,
+  version: Version,
+) {
+  const [absolute, numbers, , size] = version
+  const ext = path.extname(absolute).toLowerCase()
+  if (ext === ".pdf") {
+    if (size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
+      return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
+    const input = yield* ReadToolFileSystem.read(files, absolute, absolute)
+    if (input.type !== "media" || input.mime !== "application/pdf" || input.bytes.length !== size)
+      return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
+    if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
+      return yield* new ToolFailure({ message: "Password protected PDF." })
+    return yield* Effect.tryPromise((signal) => pdf(input, signal))
+  }
+  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+  const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 })
+  if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
+  const [rows, warnings] = yield* office(proc, ext, bytes, numbers)
+  return { rows, warnings, media: undefined }
+})
+
+// Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
+// file or a dropped share is read again on the next call. Concurrent requests for one version share one run.
+const snapshots = (proc: AppProcess.Interface, files: Environment.Files) =>
+  Cache.makeWith((version: Version) => snapshot(proc, files, version), {
+    capacity: 8,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? "10 minutes" : 0),
+  })
+const caches = new WeakMap<Environment.Files, Effect.Success<ReturnType<typeof snapshots>>>()
+
 // Only called after local scope and permissions have been checked. Both tools consume this same snapshot.
 export const extract = Effect.fn("Documents.extract")(
   function* (proc: AppProcess.Interface, files: Environment.Files, absolute: AbsolutePath, resource: string) {
     const ext = path.extname(absolute).toLowerCase()
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
     const info = yield* files.stat(absolute)
-    const { rows, warnings, media } = yield* Effect.gen(function* () {
-      if (ext === ".pdf") {
-        if (info.size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
-          return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
-        const input = yield* ReadToolFileSystem.read(files, absolute, resource)
-        if (input.type !== "media" || input.mime !== "application/pdf" || input.bytes.length !== info.size)
-          return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
-        if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
-          return yield* new ToolFailure({ message: "Password protected PDF." })
-        return yield* Effect.tryPromise((signal) => pdf(input, signal))
-      }
-      if (info.size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
-      const { bytes } = yield* files.read(absolute, { offset: 0, length: info.size + 1 })
-      if (bytes.length !== info.size) return yield* new ToolFailure({ message: "Incomplete read." })
-      const [rows, warnings] = yield* office(proc, ext, bytes)
-      return { rows, warnings, media: undefined }
-    })
+    // The cache keeps the context it was built in, so the caller's number mode travels in the key.
+    const numbers = ext === ".xlsx" ? yield* WorkbookNumbers : "display"
+    const day = Math.floor(yield* localSerial)
+    const existing = caches.get(files)
+    const cache = existing ?? (yield* snapshots(proc, files))
+    if (!existing) caches.set(files, cache)
+    const { rows, warnings, media } = yield* Cache.get(cache, [
+      absolute,
+      numbers,
+      day,
+      info.size,
+      info.mtimeMs,
+    ] as const)
     if (!rows.length && !media) return yield* new ToolFailure({ message: "No readable text." })
     const lines = rows.map(
       ([label, value]) => [label.replace(/[\r\n\0]+/g, " "), value.replace(/[\r\n\0]+/g, " ")] as const,

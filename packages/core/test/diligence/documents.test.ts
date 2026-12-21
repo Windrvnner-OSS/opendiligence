@@ -63,6 +63,74 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
   }),
 )
 
+// Counts byte reads, as a slow network share would feel them, and can drop the next one.
+function countedFiles() {
+  const files = Environment.makeFiles(Environment.makeMemoryDriver())
+  const state = { reads: 0, drop: false }
+  const counted: Environment.Files = {
+    ...files,
+    read: (file, range) => {
+      state.reads++
+      if (!state.drop) return files.read(file, range)
+      state.drop = false
+      return Effect.fail(new Environment.Failed({ path: file, cause: new Error("share disconnected") }))
+    },
+  }
+  return { files: counted, state }
+}
+
+it.live("extracts a document once and again only after it changes", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    const first = yield* Documents.read(proc, files, file, "long.pdf", {})
+    if (first.output.type !== "text" || first.output.next === undefined) throw new Error("Expected a paged PDF read")
+    const reads = state.reads
+    yield* Documents.read(proc, files, file, "long.pdf", { offset: first.output.next })
+    yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(state.reads).toBe(reads)
+
+    yield* files.write(file, new Uint8Array([...longPdf(), 10]))
+    yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(state.reads).toBeGreaterThan(reads)
+  }),
+)
+
+it.live("shares one extraction between concurrent readers of a file", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    const docs = yield* Effect.all(
+      [1, 2, 3].map(() => Documents.extract(proc, files, file, "long.pdf")),
+      { concurrency: "unbounded" },
+    )
+    expect(docs.map((doc) => doc.lines.at(-1)?.[1].endsWith("FINAL MARKER"))).toEqual([true, true, true])
+    // One extraction: the PDF reader's first chunk and the whole file.
+    expect(state.reads).toBe(2)
+  }),
+)
+
+it.live("reads again after a dropped connection instead of keeping the failure", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    state.drop = true
+    const failed = yield* Documents.extract(proc, files, file, "long.pdf").pipe(Effect.flip)
+    expect(failed.message).toStartWith("Unreviewed long.pdf:")
+    const doc = yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(doc.lines.at(-1)?.[1]).toEndWith("FINAL MARKER")
+  }),
+)
+
 it.live("checks physical text and Slack lines on every click and skips the reader's past-EOF tail", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
