@@ -231,6 +231,34 @@ function workbook(root: string, file = "Working.xlsx") {
   return { scope, dest, original, save }
 }
 
+// On a Mac's SMB share, a file still open for writing reports times the client made up. Opened again after
+// it was closed, it reports the server's.
+test("a save and its Restore go through when a file's times settle only after it is closed", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, original, save } = workbook(temp.path)
+  const open = fs.promises.open
+  const guessing = spyOn(fs.promises, "open").mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode)
+    if (flags !== "wx+") return handle
+    const stat = handle.stat.bind(handle) as (options: { bigint: true }) => Promise<fs.BigIntStats>
+    const guess = async () => {
+      const actual = await stat({ bigint: true })
+      actual.mtimeNs += 1_600_000n
+      actual.ctimeNs += 1_600_000n
+      return actual
+    }
+    return Object.assign(handle, { stat: guess })
+  })
+  try {
+    const saved = await save("approved")
+    expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+    expect(fs.readFileSync(dest)).toEqual(original)
+  } finally {
+    guessing.mockRestore()
+  }
+})
+
 test("another fiber keeps running while a large workbook saves", async () => {
   await using temp = await tmpdir()
   const { scope, dest } = workbook(temp.path)

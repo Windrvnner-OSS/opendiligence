@@ -15,6 +15,7 @@ import type { Diligence } from "../scope.js"
 // only compares each file's current stat with its pin and renames, to cover the short gap since.
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino].join("/")
+const sameIdentity = (stamp: string, stat: fs.BigIntStats) => stamp.split("/", 2).join("/") === identity(stat)
 const stampOf = (stat: fs.BigIntStats, hash: string) =>
   [identity(stat), stat.mtimeNs, stat.ctimeNs, stat.size, hash, stat.birthtimeNs].join("/")
 // Everything but the content hash, for the stat checks inside the final transaction.
@@ -170,22 +171,18 @@ export async function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
   return original
 }
 
+// Writes a new file and returns its stamp.
 async function exclusive(file: string, bytes: Buffer, original?: string) {
   const handle = await fs.promises.open(file, "wx+", 0o600)
   try {
-    const staged = await write(handle, file, bytes, original).finally(() => handle.close())
-    if (!original || process.platform !== "win32") return staged
-    // Apply Windows security after closing the data handle, then confirm the staged file still owns the bytes.
-    await preserveAccess(original, file)
-    const secured = await fs.promises.lstat(file, { bigint: true })
-    if (
-      identity(secured) !== identity(staged) ||
-      secured.size !== staged.size ||
-      secured.mtimeNs !== staged.mtimeNs ||
-      !(await readFile(file)).bytes.equals(bytes)
-    )
-      throw new Error(changed)
-    return secured
+    const written = await write(handle, file, bytes, original).finally(() => handle.close())
+    // Apply Windows security after closing the data handle.
+    if (original && process.platform === "win32") await preserveAccess(original, file)
+    // While a file is open for writing, a share's client may report times it made up. Take the stamp
+    // that later checks compare from the closed file, and confirm it still is the one written here.
+    const current = await readFile(file)
+    if (!sameIdentity(current.stamp, written) || !current.bytes.equals(bytes)) throw new Error(changed)
+    return current.stamp
   } catch (error) {
     await fs.promises.unlink(file).catch((cleanup) => {
       throw new AggregateError([error, cleanup], "Could not stage the workbook or remove its temporary file.")
@@ -296,8 +293,7 @@ async function lockTarget(target: Pin) {
           options,
         )
       : await run("/usr/bin/flock", ["-n", "-E", "75", "3"], options)
-  if (status === 0 && identity(await handle.stat({ bigint: true })) === target.stamp.split("/", 2).join("/"))
-    return handle
+  if (status === 0 && sameIdentity(target.stamp, await handle.stat({ bigint: true }))) return handle
   await handle.close()
   if (status === 0) throw new Error(changed)
   if (status === 75) throw new Locked(closeFirst)
@@ -358,7 +354,7 @@ export async function archive(
     // encodeInto stops at a complete code point and reports how many UTF-16 units fit.
     const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(maxNameBytes - Buffer.byteLength(suffix)))
     const file = path.join(dir, stem.slice(0, read) + suffix)
-    return { file, stamp: stampOf(await exclusive(file, original, target.absolute), digest(original)) }
+    return { file, stamp: await exclusive(file, original, target.absolute) }
   } catch (cause) {
     throw new Error("Could not create and verify the Archive copy. The Q&A log is unchanged.", { cause })
   }
@@ -426,13 +422,13 @@ export async function prepare(scope: Diligence.Scope, pins: readonly Pin[], byte
   await verify(scope, pins)
   const target = pins[0]!
   const backup = randomUUID() + ".xlsx"
-  const stat = await exclusive(temporary(target.absolute, backup), bytes, target.create ? undefined : target.absolute)
+  const stamp = await exclusive(temporary(target.absolute, backup), bytes, target.create ? undefined : target.absolute)
   return {
     backup,
     hash: target.create ? digest(Buffer.alloc(0)) : target.stamp.split("/")[5]!,
     parent: target.parent,
     before: target.stamp,
-    stamp: stampOf(stat, digest(bytes)),
+    stamp,
   }
 }
 
@@ -441,7 +437,7 @@ export async function unstage(absolute: string, saved: Saved) {
   const temp = temporary(absolute, saved.backup)
   if (!(await canonical(dir)) || identity(await fs.promises.lstat(dir, { bigint: true })) !== saved.parent) return
   const stat = await lstat(temp)
-  if (stat?.isFile() && identity(stat) === saved.stamp.split("/", 2).join("/")) await fs.promises.unlink(temp)
+  if (stat?.isFile() && sameIdentity(saved.stamp, stat)) await fs.promises.unlink(temp)
 }
 
 // The last slow step, right before the final transaction and outside it: every pin and the staged
