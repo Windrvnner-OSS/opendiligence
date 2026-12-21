@@ -114,7 +114,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 
 ### 6. Helper changes
 
-- Dates: the app sends a date. If the cell already displays dates, through its own format or its column's, the helper writes a real Excel date. Otherwise it writes the text `YYYY-MM-DD`, as today. The helper never changes a cell's formatting. The template's date columns are formatted, so logs made from it always get real dates.
+- Dates: the app sends a date. If the cell already displays full dates (day and year), through its own format or its column's, the helper writes a real Excel date. Otherwise it writes the text `YYYY-MM-DD`, as today. The helper never changes a cell's formatting. The template's date columns are formatted, so logs made from it always get real dates.
 - Formula cells are read as their calculated value, so a Number column filled by a formula is recognized. New rows get plain numbers, shown in the prompt. Writing into formula cells stays refused.
 - A merged heading is read at its first cell, so merged headings are found. Writing into merged cells stays refused.
 - Hidden sheets are listed by name and visibility, without cells (part 1).

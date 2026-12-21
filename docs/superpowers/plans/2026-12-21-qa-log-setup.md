@@ -39,14 +39,14 @@
 **Produces:**
 - `fn catalog(book: &Workbook) -> Result<Value>`, printed by `inspect`. Each sheet entry gains `"visibility": "visible" | "hidden" | "veryHidden"`. Hidden and very hidden sheets are listed with `editable: false` and `cells: {}`.
 - A formula cell reads as its saved value, or null if it has none. A merged area reads its text at the first cell and stays null elsewhere.
-- `Change.value` accepts `{"date": "YYYY-MM-DD"}`. If the target cell's effective format is a date format, the helper writes the Excel serial. Otherwise it writes the text. Turn each date into a plain value once, before the rest of `edit` runs, so the existing checks and `verify` need no change.
+- `Change.value` accepts `{"days": n}`, days since 1970-01-01, the same form the read side already returns for dates. If the target cell's effective format is a date format, the helper writes the Excel serial. Otherwise it writes the text `YYYY-MM-DD`. Turn each date into a plain value once, before the rest of `edit` runs, so the existing checks and `verify` need no change.
 
-Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `xlsx-model`. Use the same date test as the read side (`main.rs:76-77`), so what is written as a date reads back as one. The serial is unix days + 25569 (1900 system) or + 24107 (1904). Check it with `date_system.serial_to_unix_days`.
+Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `xlsx-model`. Use the same date test as the read side (`main.rs:76-77`), so what is written as a date reads back as one. The serial is `n` + 25569 (1900 system) or + 24107 (1904). Refuse it unless `date_system.serial_to_unix_days` gives `n` back. `numfmt::format_value(serial, "yyyy-mm-dd", system)` gives the text.
 
 - [ ] **Step 1: Write failing tests.** `log.xlsx` is made with openpyxl and has: headings on row 5; F formatted `dd mmm yyyy`; L formatted with built-in date 14; G unformatted; K wrapped, top-aligned, Arial 10; a merged heading; a formula without a saved value; a hidden and a very hidden sheet; rows 1–5 frozen; no pre-formatted blank cells.
   - `lists_hidden_sheets_without_cells`: both visibilities, `cells` is `{}`.
   - `reads_formula_values_and_merged_headings`: a saved formula value (build it with `source()`), the formula without one is null, and the merged text is at the first cell only.
-  - `writes_real_dates_only_where_the_cell_shows_dates`: `{"date":"2026-12-21"}` appended to F, L and G gives 46377, 46377 and the text `2026-12-21`. F and L read back as the same date. K keeps its wrap, alignment and font. The pane stays frozen. An impossible date such as `2026-02-31` is refused.
+  - `writes_real_dates_only_where_the_cell_shows_dates`: `{"days":20808}` (2026-12-21) appended to F, L and G gives 46377, 46377 and the text `2026-12-21`. F and L read back as the same date. K keeps its wrap, alignment and font. The pane stays frozen. A day Excel can't show, such as one before 1900, is refused.
 - [ ] **Step 2:** `cd packages/core/workbook && cargo test` fails for those reasons.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `cargo test`, `cargo clippy --all-targets` and `cargo fmt --check` are clean. `openpyxl.load_workbook` opens the output.
@@ -102,7 +102,7 @@ Reasons, exactly:
 - `Template` module: `bytes()`, `sheet = "Q&A"` and `columns` (the ten headings). Import the asset `with { type: "file" }`, as `packages/core/src/image/photon-wasm.bun.ts` does.
 - `Workbook.blank()` returns the template's log: headings on E5:N5 and `Project []` in E3. `prepare` takes `project` (required when `create`) and writes only `E3: "Project []" → "Project <name>"` plus the appended rows.
 - For a create, the helper gets `Template.bytes()` instead of an empty workbook. Delete the helper's empty-workbook path (`main.rs`, the `raw.is_empty()` branch) and its tests.
-- `Change.value` in TypeScript is `string | number | { date: string }`. `raised` and `date` values are sent as `{ date }` and shown in the prompt as `YYYY-MM-DD`.
+- `Change.value` in TypeScript is `string | number | { date: string }`. `raised` and `date` values are kept as `{ date }`, shown in the prompt as `YYYY-MM-DD`, and turned into `{ days }` where `engine.ts` sends the batch, next to the code that already turns `days` back into dates (`engine.ts:74-78`).
 
 - [ ] **Step 1: Write failing tests.**
   - Core, `a new log names the project and appends to the template`: a create with project `Alder` and one question raised `2026-12-21` changes exactly E3, E6 = 1, I6 = `Open`, K6 = the question and F6 = `{ date: "2026-12-21" }`. A create without a project is refused.
