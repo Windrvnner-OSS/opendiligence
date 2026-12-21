@@ -1,0 +1,326 @@
+export * as SameDeal from "./same-deal.js"
+
+import type { BigIntStats } from "node:fs"
+import fs from "node:fs/promises"
+import path from "node:path"
+import { Global } from "@opencode/util/global"
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm"
+import { Context, Effect, Option, Schema, Semaphore } from "effect"
+import { Bus } from "../bus.js"
+import { Database } from "../database/database.js"
+import { KV } from "../kv.js"
+import { KVTable } from "../kv/sql.js"
+import { Project } from "../project.js"
+import type { ProjectSchema } from "../project/schema.js"
+import { ProjectTable, upsertProject, visibleProject } from "../project/sql.js"
+import type { AbsolutePath } from "../schema.js"
+import { SessionEvent } from "../session/event.js"
+import { SessionTable } from "../session/sql.js"
+import { isScratchFile } from "./archive.js"
+import { DealChanges } from "./changes.js"
+import { WorkbookFiles } from "./qa/files.js"
+import { WorkbookRestore } from "./qa/restore.js"
+import { Diligence } from "./scope.js"
+
+// A deal is kept under its folder's address: the project ID is a hash of it, and the chats, file
+// selection, change inventory and last Q&A save are stored under that ID and address. One folder
+// can have several addresses (Z:\deals and \\nas\deals, or /Volumes/Deals-1 after a remount), and
+// every one of them must open the same deal.
+
+/** How long a deal's own address may take to answer before it counts as gone. */
+const ADDRESS_TIMEOUT = "2 seconds"
+const SAMPLE = 32
+const BATCHES = 8
+const ENOUGH = 3
+
+/** Reads a deal's own address. Only tests set it, to stand in for a share that stopped answering. */
+export const Stat = Context.Reference<(directory: string) => Promise<BigIntStats>>("@opencode/SameDeal/Stat", {
+  defaultValue: () => (directory) => fs.stat(directory, { bigint: true }),
+})
+
+type Row = typeof ProjectTable.$inferSelect
+type Deal = Pick<Row, "id" | "worktree">
+type Inventory = NonNullable<Effect.Success<ReturnType<typeof DealChanges.inventory>>>
+/** What a matching deal's own address has now: this folder, nothing, or another folder. */
+type State = "same" | "gone" | "different"
+
+const current = (deal: Deal) => ({ id: deal.id, directory: deal.worktree, canonical: deal.worktree })
+const keys = {
+  selection: (deal: Deal) => Diligence.selectionKey(deal.id, deal.worktree),
+  inventory: (deal: Deal) => DealChanges.key(current(deal)),
+  save: (deal: Deal) => WorkbookFiles.backupKey({ projectId: deal.id, root: deal.worktree }),
+  // The folder's file number when it was last opened, to know it by once its address is gone.
+  folder: (deal: Deal) => JSON.stringify(["deal_folder", deal.id, deal.worktree]),
+  // Deals the user said are not this one.
+  separate: (deal: Deal) => JSON.stringify(["deal_separate", deal.id, deal.worktree]),
+}
+const decodeSeparate = Schema.decodeUnknownSync(Schema.Array(Project.ID))
+const decodeSave = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+
+// Names, sizes and dates prove nothing: deal rooms are full of copies of the same templates. The
+// inventory also has each file's number and change time, which a copy never shares. A file with
+// several hard links does share them, and some backup and dedupe tools link identical files into
+// many folders, so it proves nothing either. Most of the files left must be the very same ones.
+async function sameFiles(inventory: Inventory, log: string | undefined, read: (file: string) => Promise<BigIntStats>) {
+  const present = inventory.entries.filter((entry) => entry.stamp !== null)
+  // A share that dropped while the app ran left every file unavailable, with what was last seen.
+  const files = (present.length ? present : inventory.entries).flatMap((entry) => {
+    const stamp = entry.change === "unavailable" ? entry.last?.stamp : entry.stamp
+    // Some file systems have no file numbers and report 0.
+    return stamp && !stamp.endsWith(":0") ? [{ path: entry.path, stamp }] : []
+  })
+  const step = Math.ceil(files.length / SAMPLE)
+  const judge = async (file: (typeof files)[number]) => {
+    const stat = await read(file.path).catch(() => undefined)
+    if (stat && stat.nlink > 1n) return []
+    const same = !!stat && DealChanges.stampOf(stat) === file.stamp
+    // The app saves the Q&A log itself, and a Mac first reports its own guess at the times of a
+    // file it just wrote to a share.
+    return !same && file.path === log ? [] : [same]
+  }
+  // Look further only while linked files leave too little to judge.
+  const judged: boolean[] = []
+  for (let batch = 0; batch < Math.min(step, BATCHES) && judged.length < SAMPLE; batch++)
+    judged.push(...(await Promise.all(files.filter((_, index) => index % step === batch).map(judge))).flat())
+  return judged.length >= Math.min(ENOUGH, files.length) && judged.filter(Boolean).length * 2 > judged.length
+}
+
+export const make = Effect.gen(function* () {
+  const { db } = yield* Database.Service
+  const kv = yield* KV.Service
+  const bus = yield* Bus.Service
+  const global = yield* Global.Service
+  const projects = yield* Project.Service
+  const stat = yield* Stat
+  const lock = yield* Semaphore.make(1)
+
+  const at = (deal: Deal) =>
+    and(
+      eq(SessionTable.project_id, deal.id),
+      eq(SessionTable.directory, deal.worktree),
+      isNull(SessionTable.workspace_id),
+    )
+
+  // Has chats or file access.
+  const inUse = Effect.fnUntraced(function* (deal: Deal) {
+    const scope = yield* Diligence.current(db, deal.id, deal.worktree)
+    if (scope.files.length || scope.folders.length) return true
+    return !!(yield* db
+      .select({ id: SessionTable.id })
+      .from(SessionTable)
+      .where(at(deal))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie))
+  })
+
+  const visit = async (deal: Deal, folder: string, inventory: Inventory, log?: string): Promise<State> => {
+    const info = await stat(deal.worktree).catch(() => undefined)
+    if (!info?.isDirectory()) return "gone"
+    const read = (file: string) => fs.lstat(path.join(deal.worktree, file), { bigint: true })
+    if (String(info.ino) === folder && (await sameFiles(inventory, log, read))) return "same"
+    // macOS can leave an empty folder where a share was mounted.
+    const names = await fs.readdir(deal.worktree).catch(() => [])
+    return names.every(isScratchFile) ? "gone" : "different"
+  }
+  // An address that never answers holds one thread, however often its deal is looked for.
+  const visits = new Map<string, Promise<State>>()
+
+  // Whether `deal` is the one in the folder `here`, whose file number is `folder`. Only the files
+  // of `here` are read until they match. Then the deal's own address is, as opening it would do.
+  const compare = Effect.fnUntraced(function* (deal: Row, here: Deal, folder: string) {
+    const inventory = yield* DealChanges.inventory(kv, current(deal))
+    if (!inventory) return
+    const scope = yield* Diligence.current(db, deal.id, deal.worktree)
+    // resolveRead refuses links, so a folder of shortcuts into a deal is not the deal.
+    const read = (file: string) =>
+      Diligence.resolveRead({ ...scope, root: here.worktree }, file, "file").then((absolute) =>
+        fs.lstat(absolute, { bigint: true }),
+      )
+    if (!(yield* Effect.promise(() => sameFiles(inventory, scope.qa?.file, read)))) return
+    const key = folder + ":" + deal.worktree
+    const visiting = visits.get(key) ?? visit(deal, folder, inventory, scope.qa?.file).finally(() => visits.delete(key))
+    visits.set(key, visiting)
+    const state = yield* Effect.promise(() => visiting).pipe(
+      Effect.timeoutOption(ADDRESS_TIMEOUT),
+      Effect.map(Option.getOrElse((): State => "gone")),
+    )
+    // Files moved into another folder are not that folder.
+    const known = state === "gone" ? yield* kv.get(keys.folder(deal)) : undefined
+    return { deal, state: known !== undefined && known !== folder ? ("different" as const) : state }
+  })
+
+  // Moves everything `from` has to `to`, or nothing while a chat runs in either.
+  const absorb = Effect.fnUntraced(function* (from: Row, to: Deal) {
+    const result = yield* db
+      .transaction(
+        () =>
+          Effect.gen(function* () {
+            // A run holds this claim until it ends. A later one loads its chat from the new address.
+            const running = yield* db
+              .select({ id: SessionTable.id })
+              .from(SessionTable)
+              .where(and(or(at(from), at(to)), isNotNull(SessionTable.time_suspended)))
+              .limit(1)
+              .get()
+              .pipe(Effect.orDie)
+            if (running) return
+            yield* upsertProject(db, { id: to.id, canonical: to.worktree }).pipe(Effect.orDie)
+            const both = [from, to].flatMap((deal) => [keys.selection(deal), keys.inventory(deal), keys.save(deal)])
+            const rows = yield* db.select().from(KVTable).where(inArray(KVTable.key, both)).all().pipe(Effect.orDie)
+            const row = (key: string) => rows.find((row) => row.key === key)
+            // Keep the selection the user changed last, with its Q&A setup. Joining the two could
+            // share a file the user had since withdrawn.
+            const changed = (deal: Deal) => row(keys.selection(deal))?.time_updated ?? -1
+            const [kept, other] = changed(from) > changed(to) ? [from, to] : [to, from]
+            const scope = yield* Diligence.current(db, kept.id, kept.worktree)
+            const replaced = yield* Diligence.current(db, other.id, other.worktree)
+            yield* Diligence.pause(db, current(other), replaced.revision, scope.revision)
+            // Restore can undo one save. If both deals saved the kept log, only the later can still match it.
+            const [own, theirs] = [row(keys.save(kept)), row(keys.save(other))]
+            const log = scope.qa
+            const sameLog = !!log && log.file === replaced.qa?.file && log.sheet === replaced.qa.sheet
+            const later = !!own && !!theirs && sameLog && theirs.time_updated > own.time_updated
+            const save = later ? theirs : (own ?? theirs)
+            const rebound = save && save === theirs && sameLog
+            yield* db.delete(KVTable).where(inArray(KVTable.key, both)).run().pipe(Effect.orDie)
+            const values = [
+              { key: keys.selection(to), source: row(keys.selection(kept)) },
+              { key: keys.inventory(to), source: row(keys.inventory(kept)) ?? row(keys.inventory(other)) },
+              {
+                key: keys.save(to),
+                source: rebound ? { ...save, value: { ...decodeSave(save.value), binding: log.revision } } : save,
+              },
+            ].flatMap(({ key, source }) => (source ? [{ ...source, key }] : []))
+            if (values.length) yield* db.insert(KVTable).values(values).run().pipe(Effect.orDie)
+            const chats = yield* db
+              .select({ id: SessionTable.id, updated: SessionTable.time_updated })
+              .from(SessionTable)
+              .where(at(from))
+              .all()
+              .pipe(Effect.orDie)
+            yield* db
+              .update(SessionTable)
+              .set({ project_id: to.id, directory: to.worktree, time_updated: sql`${SessionTable.time_updated}` })
+              .where(at(from))
+              .run()
+              .pipe(Effect.orDie)
+            yield* db
+              .update(ProjectTable)
+              .set({
+                name: sql`coalesce(${ProjectTable.name}, ${from.name})`,
+                icon_url_override: sql`coalesce(${ProjectTable.icon_url_override}, ${from.icon_url_override})`,
+                icon_color: sql`coalesce(${ProjectTable.icon_color}, ${from.icon_color})`,
+                time_archived: null,
+              })
+              .where(eq(ProjectTable.id, to.id))
+              .run()
+              .pipe(Effect.orDie)
+            yield* db
+              .update(ProjectTable)
+              .set({ time_archived: Date.now() })
+              .where(eq(ProjectTable.id, from.id))
+              .run()
+              .pipe(Effect.orDie)
+            return { chats, retired: save === own ? theirs : own }
+          }),
+        { behavior: "immediate" },
+      )
+      .pipe(Effect.catchTag("SqlError", Effect.die))
+    if (!result) return false
+    // Everything has moved. The events tell open windows and the model where each chat works now.
+    for (const chat of result.chats)
+      yield* bus
+        .publish(
+          SessionEvent.Moved,
+          { sessionID: chat.id, location: { directory: to.worktree }, projectID: to.id },
+          {
+            // Moving is not activity, so the chats keep their order.
+            commit: () =>
+              db
+                .update(SessionTable)
+                .set({ time_updated: chat.updated })
+                .where(eq(SessionTable.id, chat.id))
+                .run()
+                .pipe(Effect.orDie, Effect.asVoid),
+          },
+        )
+        .pipe(Effect.ignoreCause({ log: "Warn", message: "Could not announce a moved chat" }))
+    for (const deal of [from, to]) yield* Project.publishSelection(db, kv, bus, deal.id)
+    yield* WorkbookRestore.retire(global.data, result.retired?.value)
+    return true
+  })
+
+  /** Finds the deal kept in this folder, whichever address it was opened by, and makes sure there is one. */
+  const open = Effect.fn("SameDeal.open")(function* (
+    input: AbsolutePath,
+    answer?: { readonly previousID: Project.ID; readonly same: boolean },
+  ) {
+    const resolved = yield* projects.resolve(input, { persist: false })
+    const here: Deal = { id: resolved.id, worktree: resolved.canonical }
+    const opened = (directory: AbsolutePath, status: ProjectSchema.Opened["status"], previous: Row[] = []) => ({
+      directory,
+      status,
+      previous: previous.map((row) => ({
+        projectID: row.id,
+        canonical: row.worktree,
+        name: row.name ?? undefined,
+      })),
+    })
+    const folder = yield* Effect.promise(() =>
+      fs.stat(here.worktree, { bigint: true }).then(
+        (info) => String(info.ino),
+        () => "0",
+      ),
+    )
+    if (folder === "0") return opened(here.worktree, "unchanged")
+    const separate = [...decodeSeparate((yield* kv.get(keys.separate(here))) ?? [])]
+    if (answer && !answer.same && !separate.includes(answer.previousID)) {
+      separate.push(answer.previousID)
+      yield* kv.set(keys.separate(here), separate)
+    }
+    const deals = yield* db
+      .select()
+      .from(ProjectTable)
+      .where(and(visibleProject(), ne(ProjectTable.id, here.id)))
+      .orderBy(desc(ProjectTable.time_active))
+      .all()
+      .pipe(Effect.orDie)
+    const matches = yield* Effect.forEach(
+      deals.filter((deal) => !separate.includes(deal.id)),
+      (deal) => compare(deal, here, folder),
+      { concurrency: 8 },
+    )
+    return yield* lock.withPermit(
+      Effect.gen(function* () {
+        // Another window can have joined two of them meanwhile.
+        const found = yield* Effect.filter(
+          matches.filter((match) => match !== undefined),
+          (match) => inUse(match.deal),
+        )
+        const used = yield* inUse(here)
+        // Open the deal where it is kept when that address works. A folder that already has chats
+        // of its own takes in the others instead.
+        const home = used ? undefined : found.find((match) => match.state === "same")?.deal
+        const target = home ?? here
+        const [joined, waiting, unsure]: [Row[], Row[], Row[]] = [[], [], []]
+        for (const { deal, state } of found) {
+          if (deal === home) continue
+          if (state === "different" && !(answer?.same && answer.previousID === deal.id)) unsure.push(deal)
+          else if (yield* absorb(deal, target)) joined.push(deal)
+          else waiting.push(deal)
+        }
+        if ((yield* kv.get(keys.folder(target))) !== folder) yield* kv.set(keys.folder(target), folder)
+        if (joined.length)
+          return opened(target.worktree, used || home || joined.length > 1 ? "combined" : "moved", joined)
+        // Until the running chat ends, the deal stays where it is, and this address must not start another.
+        const stay = used || home ? undefined : waiting.find((deal) => deal.id !== answer?.previousID)
+        if (waiting.length) return opened((stay ?? target).worktree, "waiting", waiting)
+        if (unsure.length && !home) return opened(target.worktree, "ask", unsure.slice(0, 1))
+        return opened(target.worktree, "unchanged")
+      }),
+    )
+  })
+
+  return { open }
+})

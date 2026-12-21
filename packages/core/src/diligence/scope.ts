@@ -21,7 +21,7 @@ export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
 type StoredSelection = typeof Project.StoredSelection.Type
 export type Scope = StoredSelection & { projectId: string; root: string }
-const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
+export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
 const sessionPrefix = "selection.session."
 const sessionKey = (id: string) => sessionPrefix + id
 const paused = (revision: string) => "paused:" + revision
@@ -92,26 +92,8 @@ export const update = Effect.fn("Scope.update")(function* (
   yield* kv.set(key, value)
   // A withdrawn grant invalidates every old execution immediately, including
   // orphaned restart claims. Only the banker's next prompt can reopen a lead.
-  if (desktop && liveAccessExpansion && removed && old) {
-    const prior = installedRevision(old.revision)
-    const leads = db
-      .select({ key: sql<string>`${sessionPrefix} || ${SessionTable.id}` })
-      .from(SessionTable)
-      .where(
-        and(
-          eq(SessionTable.project_id, project.id),
-          eq(SessionTable.directory, project.canonical),
-          isNull(SessionTable.workspace_id),
-          isNull(SessionTable.parent_id),
-        ),
-      )
-    yield* db
-      .update(KVTable)
-      .set({ value: paused(installedRevision(revision)) })
-      .where(and(inArray(KVTable.key, leads), or(eq(KVTable.value, prior), eq(KVTable.value, paused(prior)))))
-      .run()
-      .pipe(Effect.orDie)
-  }
+  if (desktop && liveAccessExpansion && removed && old)
+    yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
   const next = selected(project, value)
   // Keep Restore across unrelated source changes. Only removing or
   // rebinding the log retires its private copy after commit.
@@ -123,6 +105,32 @@ export const update = Effect.fn("Scope.update")(function* (
   }
   return { project: next }
 })
+
+/** Lets a project's leads bound to one selection continue with another, from the banker's next prompt. */
+export const pause = (
+  db: DB,
+  project: { readonly id: Project.ID; readonly canonical: string },
+  prior: string,
+  next: string,
+) => {
+  const leads = db
+    .select({ key: sql<string>`${sessionPrefix} || ${SessionTable.id}` })
+    .from(SessionTable)
+    .where(
+      and(
+        eq(SessionTable.project_id, project.id),
+        eq(SessionTable.directory, project.canonical),
+        isNull(SessionTable.workspace_id),
+        isNull(SessionTable.parent_id),
+      ),
+    )
+  return db
+    .update(KVTable)
+    .set({ value: paused(next) })
+    .where(and(inArray(KVTable.key, leads), or(eq(KVTable.value, prior), eq(KVTable.value, paused(prior)))))
+    .run()
+    .pipe(Effect.orDie)
+}
 
 type Selection = NonNullable<Project.UpdateInput["selection"]>
 

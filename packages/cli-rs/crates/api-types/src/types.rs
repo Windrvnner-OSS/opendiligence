@@ -8492,6 +8492,49 @@ pub struct ExperimentalProjectWorkbookSheetsOutput {
     pub sheets: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItem>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectOpenInputAnswer {
+    #[serde(rename = "previousID")]
+    pub previous_id: ProjectID,
+    pub same: bool,
+}
+
+/// Input of `Client::experimental_project_open`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalProjectOpenInput {
+    pub directory: AbsolutePath,
+    pub answer: Option<ExperimentalProjectOpenInputAnswer>,
+}
+
+literal_enum! {
+ProjectOpenedStatus {
+    Unchanged => "unchanged",
+    Moved => "moved",
+    Combined => "combined",
+    Waiting => "waiting",
+    Ask => "ask",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectPrevious {
+    #[serde(rename = "projectID")]
+    pub project_id: ProjectID,
+    pub canonical: AbsolutePath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectOpened {
+    pub directory: AbsolutePath,
+    pub status: ProjectOpenedStatus,
+    pub previous: Vec<ProjectPrevious>,
+}
+
+/// Output of `Client::experimental_project_open`.
+pub type ExperimentalProjectOpenOutput = ProjectOpened;
+
 /// Input of `Client::form_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FormListInput {
@@ -15087,6 +15130,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub deal_changes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_drives: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_deal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_readers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -207,6 +207,8 @@ import type {
   ProjectUpdateOutput,
   ExperimentalProjectWorkbookSheetsInput,
   ExperimentalProjectWorkbookSheetsOutput,
+  ExperimentalProjectOpenInput,
+  ExperimentalProjectOpenOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1549,8 +1551,16 @@ const EndpointExperimentalProjectWorkbookSheets =
       ),
     )
 
+const EndpointExperimentalProjectOpen = (raw: RawClient["server.project"]) => (input: ExperimentalProjectOpenInput) =>
+  preserveEffect<ExperimentalProjectOpenOutput>()(
+    raw["project.open"]({ payload: { directory: input["directory"], answer: input["answer"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
+  )
+
 const adaptGroupExperimentalProject = (raw: RawClient["server.project"]) => ({
   workbookSheets: EndpointExperimentalProjectWorkbookSheets(raw),
+  open: EndpointExperimentalProjectOpen(raw),
 })
 
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>

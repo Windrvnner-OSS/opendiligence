@@ -10189,6 +10189,90 @@
         "summary": "List workbook sheets"
       }
     },
+    "/api/experimental/project/open": {
+      "post": {
+        "tags": ["project"],
+        "operationId": "experimental.project.open",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Project.Opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project.Opened"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Find the deal kept in a folder and return the address to open. The same folder reached by another address opens the deal where it is kept. When that address is gone, or both have chats, the deal's chats, file selection, tracked changes and Q&A setup are joined here first. Call it before resolving the directory as a location. Experimental: may change without compatibility guarantees.",
+        "summary": "Open a deal by any of its folder's addresses",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "directory": {
+                    "$ref": "#/components/schemas/AbsolutePath"
+                  },
+                  "answer": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "previousID": {
+                            "$ref": "#/components/schemas/Project.ID"
+                          },
+                          "same": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": ["previousID", "same"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "The user's answer to an earlier ask for this directory. A no is remembered."
+                      }
+                    ]
+                  }
+                },
+                "required": ["directory"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/form": {
       "get": {
         "tags": ["form"],
@@ -20629,6 +20713,10 @@
       "AbsolutePath": {
         "type": "string"
       },
+      "AbsolutePath_1": {
+        "type": "string",
+        "description": "The address to open. The deal can already be kept at another one."
+      },
       "Agent.Color": {
         "type": "string"
       },
@@ -22502,6 +22590,9 @@
                 "type": "boolean"
               },
               "network_drives": {
+                "type": "boolean"
+              },
+              "same_deal": {
                 "type": "boolean"
               },
               "document_readers": {
@@ -28666,6 +28757,43 @@
             "type": "string"
           }
         },
+        "additionalProperties": false
+      },
+      "Project.Opened": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "$ref": "#/components/schemas/AbsolutePath_1"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["unchanged", "moved", "combined", "waiting", "ask"],
+            "description": "moved and combined: the deals in previous are now in directory. waiting: they will be when a running chat ends and the folder is opened again. ask: this folder has the files of the deal in previous, whose address now has a different folder."
+          },
+          "previous": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Project.Previous"
+            }
+          }
+        },
+        "required": ["directory", "status", "previous"],
+        "additionalProperties": false
+      },
+      "Project.Previous": {
+        "type": "object",
+        "properties": {
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "canonical": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": ["projectID", "canonical"],
         "additionalProperties": false
       },
       "Project.SavedSelection": {

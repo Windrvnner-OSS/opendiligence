@@ -2128,8 +2128,18 @@ export type ExperimentalProjectWorkbookSheetsOperation<E = never> = (
   input: ExperimentalProjectWorkbookSheetsInput,
 ) => Effect.Effect<ExperimentalProjectWorkbookSheetsOutput, E>
 
+export type ExperimentalProjectOpenInput = {
+  readonly directory: AbsolutePath
+  readonly answer?: { readonly previousID: Project.ID; readonly same: boolean } | undefined
+}
+export type ExperimentalProjectOpenOutput = Project.Opened
+export type ExperimentalProjectOpenOperation<E = never> = (
+  input: ExperimentalProjectOpenInput,
+) => Effect.Effect<ExperimentalProjectOpenOutput, E>
+
 export interface ExperimentalProjectApi<E = never> {
   readonly workbookSheets: ExperimentalProjectWorkbookSheetsOperation<E>
+  readonly open: ExperimentalProjectOpenOperation<E>
 }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
