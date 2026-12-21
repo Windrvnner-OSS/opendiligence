@@ -7,6 +7,13 @@ use sha2::{Digest, Sha256};
 
 pub(super) const ERR_CLI_NOT_FOUND: &str =
     "The matching OpenDiligence service is missing or damaged. Repair the installation.";
+/// The service exits with this status when the OS credential store refuses access
+/// (`CREDENTIAL_STORE_EXIT` in packages/cli/src/backend.ts).
+const CREDENTIAL_STORE_EXIT: i32 = 3;
+const ERR_CREDENTIAL_STORE: &str = "OpenDiligence cannot use the system credential store (Keychain on macOS). \
+    Unlock it, allow OpenDiligence access, then open OpenDiligence again.";
+const ERR_INSTALLATION: &str = "OpenDiligence cannot open its installation data. Close other OpenDiligence \
+    windows and try again, or restore the .opendiligence folder in your home folder from a backup.";
 
 pub(super) fn version() -> Option<&'static str> {
     option_env!("OPENCODE_CLI_VERSION").filter(|v| !v.is_empty())
@@ -55,7 +62,8 @@ fn run(file: &Path, args: &[&str]) -> Result<String, String> {
     let output = cmd.env_clear().envs(super::shell_env::service_env()).args(args).output()
         .map_err(|_| ERR_CLI_NOT_FOUND)?;
     if !output.status.success() {
-        return Err("Cannot verify OpenDiligence. Unlock the system credential store or restore the installation.".into());
+        let store = output.status.code() == Some(CREDENTIAL_STORE_EXIT);
+        return Err((if store { ERR_CREDENTIAL_STORE } else { ERR_INSTALLATION }).into());
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
@@ -108,7 +116,15 @@ pub(crate) fn prepare(reinstall: bool) -> Result<bool, String> {
     use opencode_feature_updater::dialog::confirm;
     let file = resolve()?;
     let mut raw = run(&file, &["--installation"])?;
-    if raw == "new" {
+    if raw == "orphaned" {
+        // The credential store still holds a receipt for a data folder that no longer exists, for
+        // example after the folder was deleted by hand. Only a confirmed reset removes it.
+        if !confirm("Reset OpenDiligence", "This computer has an OpenDiligence sign-in record, but its data folder is missing. Reset it and set up a new installation? You will choose a connection in Connect.", "Reset", "Cancel") {
+            return Ok(false);
+        }
+        run(&file, &["--reset"])?;
+        raw = run(&file, &["--install"])?;
+    } else if raw == "new" {
         if reinstall || !confirm("Set up OpenDiligence", "Create a new installation for this account? You will choose a connection in Connect.", "Set up", "Cancel") {
             return Ok(false);
         }

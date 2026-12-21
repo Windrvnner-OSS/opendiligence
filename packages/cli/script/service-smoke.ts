@@ -172,6 +172,18 @@ try {
     await fs.rename(marker, marker + ".saved")
     await runBackend(["--installation"], 1)
     await runBackend(["serve", "--service"], 1)
+    // A damaged installation keeps its data directory, so it can never be reset away.
+    await runBackend(["--reset"], 1)
+
+    stage = "orphaned-installation"
+    await fs.rename(path.join(home, ".opendiligence"), path.join(root, "orphaned"))
+    if ((await runBackend(["--installation"])).stdout !== "orphaned")
+      throw new Error("Backend did not report a receipt without its data directory")
+    await runBackend(["serve", "--service"], 1)
+    if ((await runBackend(["--reset"])).stdout !== "new") throw new Error("Backend did not reset an orphaned receipt")
+    if ((await runBackend(["--installation"])).stdout !== "new")
+      throw new Error("Reset did not leave a fresh installation state")
+    await runBackend(["--reset"], 1)
   }
 } catch (cause) {
   failure = cause
