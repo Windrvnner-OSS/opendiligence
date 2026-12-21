@@ -428,6 +428,11 @@ test.each([
     "Q&A!F5 is outside the log's table or filter. Add this heading in Excel, inside the table or filter, then check the columns in Project Settings",
   ],
   ["Q&A!E7 is a formula", "Q&A!E7 is a formula"],
+  [
+    "Q&A!J3 holds an array formula that this save would change",
+    "Q&A!J3 holds an array formula that this save would change",
+  ],
+  ["Q&A!J3 would become #REF!", "Q&A!J3 would become #REF!"],
   ["Unexpected change in Q&A!B1", "Unexpected change in Q&A!B1"],
   ["Changed target", undefined],
 ])("passes on why the helper refused (%s)", (error, reason) => {

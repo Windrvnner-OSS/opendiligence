@@ -385,20 +385,19 @@ fn a_batch_without_the_time_is_refused() {
 
 #[test]
 fn refuses_formulas_it_cannot_calculate() {
-    for formula in [
-        "UNKNOWN(A1)",
-        "TODAY()-UNKNOWN(A1)",
-        "\"21/12/2026\"+A1",
-        "\"21 Dec\"+A1",
+    let incomplete = "Incomplete calculation";
+    for (formula, refusal) in [
+        ("UNKNOWN(A1)", incomplete),
+        ("TODAY()-UNKNOWN(A1)", incomplete),
+        ("\"21/12/2026\"+A1", incomplete),
+        ("\"21 Dec\"+A1", incomplete),
+        ("SUM(A1:CHOOSE(1,A1))", "Log!B1 would become #REF!"),
     ] {
         let mut model = source().model().clone();
         let cell = model.sheets[0].cell_mut(CellRef::new(0, 1)).unwrap();
         cell.formula = Some(formula.into());
         let error = edit(&package(model), &mut batch(), false).unwrap_err();
-        assert!(
-            error.to_string().starts_with("Incomplete calculation"),
-            "{formula}: {error}"
-        );
+        assert!(error.to_string().starts_with(refusal), "{formula}: {error}");
     }
 }
 

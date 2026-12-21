@@ -4,7 +4,11 @@ use crate::Batch;
 use anyhow::{Context, Result, anyhow, ensure};
 use betteroffice_xlsx::{CellRange, CellRef, Workbook, WorkbookModel};
 use ooxml_opc::{rezip_parts_preserving, unzip_parts_with_limits};
-use quick_xml::{Reader, events::Event};
+use quick_xml::{
+    Reader,
+    escape::unescape,
+    events::{BytesStart, Event},
+};
 use std::collections::BTreeMap;
 
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
@@ -243,6 +247,39 @@ fn metadata(data: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Ok(result)
+}
+
+// The cell, `cm` mark, range and text of each array formula in a worksheet. Without the mark, Excel no longer resizes a
+// formula that spills by itself.
+pub fn array_formulas(file: &[u8], part: &str) -> Result<Vec<[String; 4]>> {
+    let parts = unpack(file)?;
+    let (_, data) = parts
+        .iter()
+        .find(|(key, _)| key == part)
+        .context("Missing worksheet")?;
+    let attribute = |node: &BytesStart, name: &str| -> Result<String> {
+        let found = node.try_get_attribute(name)?;
+        Ok(found.map_or(String::new(), |a| String::from_utf8_lossy(&a.value).into()))
+    };
+    let mut reader = Reader::from_reader(data.as_slice());
+    let mut formulas = Vec::new();
+    let mut cell = Default::default();
+    loop {
+        match reader.read_event()? {
+            Event::Eof => return Ok(formulas),
+            Event::Start(node) if node.local_name().as_ref() == b"c" => {
+                cell = (attribute(&node, "r")?, attribute(&node, "cm")?);
+            }
+            Event::Start(node)
+                if node.local_name().as_ref() == b"f" && attribute(&node, "t")? == "array" =>
+            {
+                let (at, mark) = std::mem::take(&mut cell);
+                let text = reader.read_text(node.name())?.decode()?.into_owned();
+                formulas.push([at, mark, attribute(&node, "ref")?, unescape(&text)?.into()]);
+            }
+            _ => {}
+        }
+    }
 }
 
 pub struct TextPatch {

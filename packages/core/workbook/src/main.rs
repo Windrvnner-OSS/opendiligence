@@ -4,8 +4,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
     CalculationRequest, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep,
-    RangeAddress, RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
-    XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
+    ErrorValue, RangeAddress, RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor,
+    XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -301,6 +301,17 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             && !applied.calculation.truncated,
         "Incomplete calculation after edit"
     );
+    // The library can't follow every range or keep every array formula in one cell, and Excel may not correct that.
+    for changed in &calculation.changed {
+        let sheet = book.sheet(changed.sheet)?;
+        if let Some(CellValue::Error {
+            value: value @ (ErrorValue::Ref | ErrorValue::Spill),
+        }) = sheet.cell(changed.cell).map(|c| &c.value)
+        {
+            let at = changed.cell.to_a1();
+            bail!("{}!{at} would become {}", sheet.name, value.as_str());
+        }
+    }
     let staged = if text_only
         // Even unchanged cached values can accompany an array resize.
         && original.sheets.iter().zip(&book.model().sheets)
@@ -343,30 +354,8 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         }
         let mut patches = BTreeMap::new();
         for (sheet, changes) in sheets {
-            let view = book
-                .export_structured(&XlsxExportOptions {
-                    scope: Some(vec![XlsxExportScope {
-                        sheet,
-                        range: Some(changes[0].address.to_a1()),
-                    }]),
-                    include_hidden_sheets: Some(true),
-                    include_hidden_rows: Some(true),
-                    include_hidden_columns: Some(true),
-                    include_defined_names: Some(false),
-                    ..Default::default()
-                })?
-                .ok()
-                .context("Missing sheet source")?;
-            let part = view
-                .content
-                .sheets
-                .first()
-                .and_then(|sheet| sheet.source.as_ref())
-                .context("Missing sheet source")?;
             ensure!(
-                patches
-                    .insert(part.part.trim_start_matches('/').to_owned(), changes)
-                    .is_none(),
+                patches.insert(part(&book, sheet)?, changes).is_none(),
                 "Duplicate worksheet part"
             );
         }
@@ -374,8 +363,48 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     } else {
         package::preserve(bytes, book.save()?)?
     };
+    // The library rewrites an array formula that gets a new result, and can change its range or drop its mark.
+    for (sheet, id) in original.sheets.iter().zip(0..) {
+        if sheet.array_formulas().next().is_none() {
+            continue;
+        }
+        let part = part(&book, id)?;
+        let after = package::array_formulas(&staged, &part)?;
+        for formula in package::array_formulas(bytes, &part)? {
+            ensure!(
+                after.contains(&formula),
+                "{}!{} holds an array formula that this save would change",
+                sheet.name,
+                formula[0]
+            );
+        }
+    }
     verify(original, batch, &book, &staged, now, seed)?;
     Ok(staged)
+}
+
+fn part(book: &Workbook, sheet: u32) -> Result<String> {
+    let view = book
+        .export_structured(&XlsxExportOptions {
+            scope: Some(vec![XlsxExportScope {
+                sheet,
+                range: Some("A1".into()),
+            }]),
+            include_hidden_sheets: Some(true),
+            include_hidden_rows: Some(true),
+            include_hidden_columns: Some(true),
+            include_defined_names: Some(false),
+            ..Default::default()
+        })?
+        .ok()
+        .context("Missing sheet source")?;
+    let source = view
+        .content
+        .sheets
+        .first()
+        .and_then(|sheet| sheet.source.as_ref())
+        .context("Missing sheet source")?;
+    Ok(source.part.trim_start_matches('/').to_owned())
 }
 
 // Start with the source, including only the range extensions checked by grow.

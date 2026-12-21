@@ -162,27 +162,47 @@ fn dynamic_formulas_are_brought_up_to_date() {
 }
 
 #[test]
-fn only_resize_array_ranges_that_are_recalculated() {
-    // The range changes even though both cached numbers remain zero. Excel only recalculates the last one if B1 changes.
-    for (cell, value, range) in [
-        (r#"INDIRECT(&quot;A1&quot;)"#, "Revised", "C1:C2"),
-        (r#"INDIRECT(&quot;B1&quot;)"#, "Original", "C1:C2"),
-        ("B1", "Original", "C1:C3"),
+fn array_formulas_are_never_changed() {
+    let resizes = |cell: &str, text: &str| {
+        format!("IF({cell}=&quot;{text}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))")
+    };
+    let edited = resizes("INDIRECT(&quot;A1&quot;)", "Revised");
+    let stale = resizes("INDIRECT(&quot;B1&quot;)", "Original");
+    let changed = Err("Example!C1 holds an array formula that this save would change");
+    let spill = Err("Example!C1 would become #SPILL!");
+    let (mark, bad) = (r#" cm="1""#, r#" t="e""#);
+    for (attributes, range, formula, saved, result) in [
+        // The first two shrink. Excel only recalculates the third if B1 changes.
+        ("", "C1:C3", &*edited, "0", changed),
+        ("", "C1:C3", &stale, "0", changed),
+        ("", "C1:C3", &resizes("B1", "Original"), "0", Ok("0")),
+        // Grows into D1, or is blocked by C2.
+        ("", "C1", "TODAY()-A2:B2", "46366", changed),
+        ("", "C1", "TODAY()-A2:A3", "46366", spill),
+        ("", "C1", "MAX(TODAY()-A2:A3)", "46366", Ok("46377")),
+        // A new result loses the mark of a formula that spills by itself.
+        (mark, "C1", "TODAY()", "46366", changed),
+        (mark, "C1", "LEN(A1)", "8", changed),
+        (mark, "C1", "TODAY()", "46377", Ok("46377")),
+        (bad, "C1", "INDIRECT(&quot;D&quot;)", "#REF!", Ok("#REF!")),
     ] {
-        let cells = format!(
-            r#"<c r="C1"><f t="array" ref="C1:C3">IF({cell}=&quot;{value}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))</f><v>0</v></c></row><row r="2"><c r="C2"><v>0</v></c></row><row r="3"><c r="C3"/>"#
-        );
-        let output = edit(&fixture(&cells, "", ""), "A1", "Original", "Revised");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
-        assert!(
-            std::str::from_utf8(&parts[SHEET])
-                .unwrap()
-                .contains(&format!(r#"ref="{range}""#))
-        );
+        let cell = |result| {
+            format!(
+                r#"<c r="C1"{attributes}><f t="array" ref="{range}">{formula}</f><v>{result}</v></c>"#
+            )
+        };
+        let rest = r#"</row><row r="2"><c r="C2"><v>0</v></c></row><row r="3"><c r="C3"/>"#;
+        let source = fixture(&(cell(saved) + rest), "", "");
+        let output = edit(&source, "A1", "Original", "Revised");
+        let error = String::from_utf8_lossy(&output.stderr);
+        match result {
+            Ok(result) => {
+                assert!(output.status.success(), "{formula}: {error}");
+                let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
+                let sheet = std::str::from_utf8(&parts[SHEET]).unwrap();
+                assert!(sheet.contains(&cell(result)), "{sheet}");
+            }
+            Err(refusal) => assert_eq!(error.trim(), format!("Error: {refusal}"), "{formula}"),
+        }
     }
 }
