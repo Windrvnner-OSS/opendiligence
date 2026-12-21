@@ -183,7 +183,7 @@ thread_local! {
 }
 
 /// Settings › Preferences › Timeline width (`timelineWidth`), as `--container-session` less its
-/// 24 px sides: Focused 488, Comfortable 744 (Desktop's default) and Wide 1000.
+/// 24 px sides: Focused 488, Comfortable 744 and Wide 1000.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Width {
     Focused,
