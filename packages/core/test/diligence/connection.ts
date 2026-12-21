@@ -97,6 +97,8 @@ let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const gateway = "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
+const cohere = "https://company.example/tenant/v2"
+const command = "command-a-plus-05-2026"
 const zenmux = "https://zenmux.ai/api/v1"
 const mini = "minimax/minimax-m3.1-flash"
 const glm = "z-ai/glm-5.1"
@@ -220,6 +222,17 @@ const it = testEffect(
           if (req.url === copilot + "/models")
             return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
           if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
+          if (req.url === cohere + "/models")
+            return Response.json({ models: [{ name: "embed", endpoints: ["embed"] }], next_page_token: "more+1" })
+          if (req.url === cohere + "/models?page_token=more%2B1")
+            return Response.json({ models: [{ name: command, endpoints: ["chat"] }] })
+          if (req.url === cohere + "/chat")
+            return stream([
+              { type: "message-start" },
+              { type: "content-delta", index: 0, delta: { message: { content: { text: "OK" } } } },
+              { type: "content-end", index: 0 },
+              { type: "message-end", delta: { finish_reason: "COMPLETE" } },
+            ])
           if (req.url === google + "/models") return Response.json({ models: [{ name: "models/" + gemini }] })
           if (req.url.startsWith(google + "/models/")) {
             const part = (text: string, end: object = {}) =>
@@ -1442,6 +1455,30 @@ it.live("sidecar connection: " + scenario, () =>
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
+    if (scenario === "cohere") {
+      yield* connect("cohere", "fixture-key", { baseURL: cohere })
+      const available = yield* eventually(models.available(), (rows) => rows.some((row) => row.id === command))
+      const resolved = yield* resolver.resolveModel(available.find((row) => row.id === command)!)
+      const reply = yield* ai
+        .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Reply OK" })
+        .pipe(Effect.provide(AI.layer))
+      expect(Message.text(reply.message)).toBe("OK")
+      yield* integrations.connection.addModel({
+        integrationID: Integration.ID.make("cohere"),
+        model: "command-a-03-2025",
+      })
+      expect(sent.every((entry) => entry.url.startsWith(cohere + "/"))).toBeTrue()
+      expect(sent.filter((entry) => entry.method === "POST").map((entry) => entry.url)).toEqual([
+        cohere + "/chat",
+        cohere + "/chat",
+      ])
+      expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer fixture-key")
+      expect(DiligenceSend.destinations({ providerID: "cohere", baseURL: gateway }, resolved.model)).toEqual([])
+      expect(
+        DiligenceSend.validBody(resolved.model, JSON.stringify({ model: command, connectors: [{ id: "web-search" }] })),
+      ).toBeFalse()
+      return
+    }
     if (scenario === "google") {
       yield* connect("google", "fixture-key", { baseURL: google })
       const available = yield* eventually(models.available(), (rows) => rows.some((row) => row.id === gemini))
