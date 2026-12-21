@@ -242,7 +242,17 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             cx.time_scale(crate::knobs::time_scale(s));
             crate::stories::page(s, p, st)
         }
-        None if crate::connect::installation::required(s) => crate::connect::installation::view(s, p),
+        None if crate::connect::installation::required(s) => {
+            // Setup replaces the shell, including its draggable titlebar.
+            let (left, right) = chrome().physical_chrome_insets();
+            crate::connect::installation::view(s, p).child(
+                el().key("installation-titlebar")
+                    .pin(Some(left), Some(0.0), Some(right), None)
+                    .h(titlebar_height(zoom) / zoom)
+                    .window_drag()
+                    .unmirrored(),
+            )
+        }
         None if s.window.is_settings() => settings_window::shell(s, cx),
         None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
         None => shell(s, cx, zoom),
