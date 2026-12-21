@@ -3,6 +3,7 @@ import { Integration } from "@opencode/schema/integration"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Stream } from "effect"
 import { Bus } from "../bus.js"
+import { Installation } from "../diligence/installation.js"
 import { Flag } from "../flag.js"
 import { Model } from "../model.js"
 import { ModelsDev } from "../models-dev.js"
@@ -74,7 +75,9 @@ export const ModelsDevPlugin = define({
         integrations.update(integrationID, (integration) => (integration.name = provider.info.name))
         integrations.method.update({
           integrationID,
-          method: { type: "key" },
+          method: Installation.desktop
+            ? Installation.keyMethod(integrationID, provider.info.settings?.baseURL)
+            : { type: "key" },
         })
         integrations.method.update({
           integrationID,

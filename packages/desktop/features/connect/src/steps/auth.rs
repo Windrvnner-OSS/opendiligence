@@ -195,7 +195,8 @@ fn entry_form<H: ConnectHost + 'static>(
     let field = if secure { field.secure() } else { field };
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let field = field.build(&kit(p)).key("connect-entry");
-    let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
+    let action = key_action(current(s)).unwrap_or_else(|| opencode_i18n::t!("common.continue"));
+    let mut cont = ui::button(action, ButtonVariant::Submit)
         .disabled(submitting)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
@@ -232,6 +233,19 @@ fn north_deployment(sel: &conn::Sel) -> Option<&str> {
     }
 }
 
+fn key_action(c: &Conn) -> Option<&'static str> {
+    let sel = conn::sel(c)?;
+    let integration = sel.catalog.integration.as_ref()?;
+    if integration.id == "cohere-north" || conn::method(c)?.kind != opencode_kit::integration::MethodKind::Key {
+        return None;
+    }
+    Some(match integration.installation.as_ref()?.state {
+        InstallationState::Locked { .. } => "Replace API key",
+        InstallationState::Unavailable { .. } => opencode_i18n::t!("session.error.signedOut.signIn"),
+        InstallationState::Setup { .. } => opencode_i18n::t!("common.connect"),
+    })
+}
+
 pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
@@ -257,11 +271,25 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         return key_step_frame(p, description, form);
     }
     let name = crate::provider_name(s, &id);
+    let mut label = opencode_i18n::t!("provider.connect.apiKey.label", provider = name);
+    let mut description = opencode_i18n::t!("provider.connect.apiKey.description", provider = name);
+    if let Some(url) = destination(c)
+        && let Some(installation) = conn::catalog(c).and_then(|cat| cat.integration.as_ref()).and_then(|i| i.installation.as_ref())
+    {
+        description = match installation.state {
+            InstallationState::Locked { .. } => {
+                label = "New API key".to_owned();
+                format!("Replace your key for {name} at {url}. You’ll stay signed in. Your current key works until the new one is verified.")
+            }
+            InstallationState::Unavailable { .. } => format!("Sign in to {name} at {url} with the API key you used before signing out."),
+            InstallationState::Setup { .. } => format!("Your API key will be sent to {url}. Connecting locks this installation to {name} and this endpoint."),
+        };
+    }
     let form = entry_form(
-        s, p, opencode_i18n::t!("provider.connect.apiKey.label", provider = name),
-        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
+        s, p, label, opencode_i18n::t!("provider.connect.apiKey.placeholder"),
+        entry_error(c, false), conn::submitting(c), true, false, None,
     );
-    key_step_frame(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name), form)
+    key_step_frame(p, description, form)
 }
 
 /// Where a connection sends requests: North's API under the typed deployment, else the base the server reports.
@@ -272,7 +300,9 @@ fn destination(c: &Conn) -> Option<String> {
         return Some(format!("{}/api", instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/')));
     }
     match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
-        InstallationState::Setup { base_url } => base_url.clone(),
+        InstallationState::Setup { base_url } => sel.answer.as_ref()
+            .and_then(|answer| answer.get("baseURL")?.as_str())
+            .map(str::to_owned).or_else(|| base_url.clone()),
         InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } => Some(base_url.clone()),
     }
 }
@@ -308,7 +338,7 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut());
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let summary = format!("{name} · {}", destination(c).unwrap_or_default());
-    let action = ui::button(opencode_i18n::t!("common.connect"), ButtonVariant::Submit)
+    let action = ui::button(key_action(c).unwrap_or_else(|| opencode_i18n::t!("common.connect")), ButtonVariant::Submit)
         .disabled(submitting)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))

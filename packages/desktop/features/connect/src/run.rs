@@ -410,6 +410,10 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
             host.reveal_models(&keys);
         }
         Effect::Connected(_) => {}
+        Effect::KeyReplaced(provider) => {
+            let name = crate::provider_name(host, &provider);
+            host.toast_succeed("API key replaced".into(), format!("You’re still signed in to {name}. Your endpoint and chats are unchanged."));
+        }
         Effect::Toast(provider) => {
             let name = crate::provider_name(host, &provider);
             let description = if crate::connection_models(host, &provider).is_empty() {

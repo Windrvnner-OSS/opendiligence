@@ -1,6 +1,7 @@
 export * as Integration from "./integration.js"
 
-import { Installation, keyBases } from "./diligence/installation.js"
+import { App } from "./app.js"
+import { Installation } from "./diligence/installation.js"
 import { HttpClient } from "effect/http"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { EffectFlock } from "@opencode/util/effect-flock"
@@ -357,6 +358,7 @@ type AttemptRef<Pending> = SynchronizedRef.SynchronizedRef<Map<AttemptID, Pendin
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const app = yield* App.Service
     const http = yield* HttpClient.HttpClient
     const cache = yield* SharedCache.Service
     const kv = yield* KV.Service
@@ -457,13 +459,27 @@ const layer = Layer.effect(
           }),
         )
         const id = connection.credentialID
+        // Sign out removes the credential but keeps the receipt. Only a signed-in
+        // account can rotate a key. Restoring a missing login requires the pinned key.
+        if (
+          input.value.type === "key" &&
+          input.integrationID !== "cohere-north" &&
+          Installation.current()?.connection &&
+          !Installation.matches(input.integrationID, id, input.value)
+        ) {
+          const previous = yield* credentials.get(id)
+          if (!previous || !Installation.matches(input.integrationID, id, previous.value))
+            return yield* new AuthorizationError({
+              cause: new Error("Sign in with the API key used before you signed out."),
+            })
+        }
         const publish = yield* verify(input.integrationID, input.value, connection, model)
         const value =
           input.value.type === "key"
             ? Credential.Key.make({
                 type: "key",
                 key: input.value.key,
-                ...(input.integrationID === "cohere-north" ? { metadata: { baseURL: connection.baseURL } } : {}),
+                metadata: { baseURL: connection.baseURL },
               })
             : input.value
         // Keep the installation pin and its credential together. A later login or sign-out
@@ -542,7 +558,6 @@ const layer = Layer.effect(
       const current = Installation.current()?.connection
       const replacing =
         value.type === "key" && current && !Installation.matches(integrationID, current.credentialID, value)
-      const candidate = replacing ? saved : undefined
       let ids: ReadonlySet<string> | undefined
       if (value.type === "key") {
         const north = integrationID === "cohere-north"
@@ -565,7 +580,7 @@ const layer = Layer.effect(
             ).pipe(Effect.result)
           : yield* read(
               accountModelsKey(integrationID, saved.credentialID, value.key),
-              accountModels(integrationID, value.key, candidate),
+              accountModels(integrationID, value.key, saved, app),
             ).pipe(Effect.result)
         if (login.aborted) return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
         const answer = result._tag === "Success" ? result.success : result.failure
@@ -591,7 +606,7 @@ const layer = Layer.effect(
       // A provider-listed saved ID can be the only available model outside the bundled
       // catalog. Never probe a saved ID automatically during replacement.
       const listed = replacing && ids && !model ? (yield* ManualModels.list(kv)).find((id) => ids.has(id)) : undefined
-      yield* authorize(checkSetup(integrationID, value, ids, model ?? listed, candidate))
+      yield* authorize(checkSetup(integrationID, value, ids, model ?? listed, saved))
       yield* test
       return publish
     })
@@ -1077,12 +1092,15 @@ const layer = Layer.effect(
             ?.methods.find((method) => method.type === "key")
           if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
           const north = Installation.desktop && input.integrationID === "cohere-north"
-          const entered =
-            Installation.desktop && !!state.get().checkSetup && (north || Object.hasOwn(keyBases, input.integrationID))
+          const entered = Installation.desktop && !!state.get().checkSetup
           const model = input.model === undefined ? undefined : ManualModels.normalize(input.model)
           if (input.model !== undefined && (!entered || model === undefined))
             return yield* new AuthorizationError({ cause: new Error(manualOnly(entered)) })
-          const answer: Form.Answer = north ? { authentication: "token", ...input.answer } : (input.answer ?? {})
+          const defaultURL =
+            Installation.desktop && !Installation.current()?.connection && Installation.defaultEndpoint(method)
+          const answer: Form.Answer = north
+            ? { authentication: "token", ...input.answer }
+            : { ...(defaultURL && { baseURL: defaultURL }), ...input.answer }
           const form = Installation.methods(input.integrationID, [method])[0]
           if (form?.type !== "key") return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
           const invalid = answerError(form.form, answer, "Key")
@@ -1296,6 +1314,7 @@ export const node = makeLocationNode({
   service: Service,
   layer,
   deps: [
+    App.node,
     Credential.node,
     Database.node,
     Bus.node,

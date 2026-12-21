@@ -35,6 +35,7 @@ const fields = {
   allowFreeModels: Schema.optional(Schema.Boolean),
 }
 const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))
+const providerID = /^[\w-][\w.-]*$/
 const Connection = Schema.Union([
   Schema.Struct({
     ...fields,
@@ -45,7 +46,11 @@ const Connection = Schema.Union([
   }),
   Schema.Struct({
     ...fields,
-    providerID: Schema.Literals(["openai", "anthropic", "opencode"]),
+    providerID: Schema.String.check(
+      Schema.isPattern(providerID),
+      Schema.makeFilter((id) => id !== "cohere-north"),
+    ),
+    northAccount: Schema.optionalKey(Schema.Never),
     method: Schema.Literals(["key", "oauth"]),
     // Preserve the original login namespace for saved IDs. A replacement changes only
     // the active key pin, never the installation grant or credential row.
@@ -72,7 +77,38 @@ export const keyBases = {
 
 function base(provider: string, input?: unknown) {
   if (provider === "cohere-north") return normalizeNorthURL(input)
-  if (provider === "openai" || provider === "anthropic" || provider === "opencode") return keyBases[provider]
+  if (input === undefined && Object.hasOwn(keyBases, provider)) return keyBases[provider as keyof typeof keyBases]
+  if (typeof input !== "string") return
+  const value = input.trim()
+  if (!/^https?:\/\/[^/@]+(?:\/|$)/i.test(value) || /[\\?#\s{}\p{Cc}]/u.test(value)) return
+  if (/\/(?:\.|%2e){1,2}(?:\/|$)|%2f|%5c|%(?![a-f\d]{2})/i.test(value)) return
+  const url = URL.parse(value)
+  if (!url || (url.protocol === "http:" && !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) return
+  return url.origin + url.pathname.replace(/\/+$/, "")
+}
+
+// Start with the catalog's own API root. A user may supply an override only before the receipt is issued.
+export function keyMethod(provider: string, endpoint?: unknown): Integration.KeyMethod {
+  const defaultURL = base(provider, provider === "opencode" ? undefined : endpoint)
+  return {
+    type: "key",
+    form: [
+      {
+        type: "string",
+        key: "baseURL",
+        title: "API base URL",
+        description: "Use HTTPS or a local loopback address. This endpoint is fixed after you connect.",
+        format: "uri",
+        required: !defaultURL,
+        ...(defaultURL && { default: defaultURL }),
+      },
+    ],
+  }
+}
+
+export function defaultEndpoint(method: Integration.KeyMethod) {
+  const field = method.form?.find((item) => item.key === "baseURL")
+  return field?.type === "string" ? field.default : undefined
 }
 
 // Only the installer can issue a fresh setup UUID. Repair and restart retain the consumed marker.
@@ -134,12 +170,12 @@ export async function verified() {
 }
 
 function pin(saved: Connection) {
-  return saved.providerID === "cohere-north" ? saved.identity : (saved.keyDigest ?? saved.identity)
+  return "keyDigest" in saved ? (saved.keyDigest ?? saved.identity) : saved.identity
 }
 
 function renewed(saved: Connection, identity: string): Connection {
   if (saved.method !== "key") throw new Error(restore)
-  if (saved.providerID === "cohere-north") return { ...saved, identity }
+  if (saved.northAccount !== undefined) return { ...saved, identity }
   return { ...saved, keyDigest: identity === saved.identity ? undefined : identity }
 }
 
@@ -160,6 +196,7 @@ export const authorize = (
       !installation ||
       !permits("integration.connect", provider) ||
       base(provider, baseURL) !== baseURL ||
+      (method === "oauth" && (provider !== "openai" || baseURL !== keyBases.openai)) ||
       (saved && (saved.method !== method || saved.baseURL !== baseURL))
     )
       return yield* Effect.fail(new Error(restore))
@@ -184,8 +221,7 @@ export function permits(action: ConfigPolicy.Action, resource: string) {
   if (!desktop) return true
   if (!marker) return false
   const saved = marker?.connection
-  if (action === "integration.connect")
-    return saved ? saved.providerID === resource : !!marker && (resource === "cohere-north" || !!base(resource))
+  if (action === "integration.connect") return saved ? saved.providerID === resource : providerID.test(resource)
   if (action === "provider.use") return saved?.providerID === resource
   if (action === "integration.use") return !!saved && resource.split("#")[0] === saved.providerID
   return true
@@ -214,7 +250,8 @@ export function matches(provider: string, credentialID: string, value: Credentia
     saved.credentialID === credentialID &&
     saved.method === value.type &&
     pin(saved) === identity(value) &&
-    (provider !== "cohere-north" || value.metadata?.baseURL === saved.baseURL)
+    ((value.metadata?.baseURL === undefined && provider !== "cohere-north") ||
+      value.metadata?.baseURL === saved.baseURL)
   )
 }
 
@@ -240,10 +277,13 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
     !permits("integration.connect", provider) ||
     !identityKey ||
     value.type === "external" ||
-    (value.type === "oauth" && provider !== "openai")
+    (value.type === "oauth" && (provider !== "openai" || baseURL !== keyBases.openai))
   )
     throw new Error(restore)
-  if (!baseURL) throw new Error("Enter an HTTPS deployment base without a version, route or query.")
+  if (!baseURL)
+    throw new Error(
+      "Enter an HTTPS API base URL or a local loopback address without credentials, a query or a fragment.",
+    )
   // North returns an opaque token. Bind the account returned by /users/me, and pin
   // the actual token separately so a stale or replaced store entry still fails.
   const northAccount = northUserID && Hash.sha256(northUserID)
@@ -307,14 +347,16 @@ export function project(info: Integration.Info, manualModels = false): Integrati
   if (!desktop) return info
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
+  const key = info.methods.find((method) => method.type === "key")
   const installation = {
     id: marker?.id,
     ...(manualModels && { manualModels }),
     state,
-    // Before setup locks, the fixed destination a key or sign-in would be pinned to.
-    baseURL: saved?.baseURL ?? base(info.id),
+    baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
-    ...(state === "unavailable" ? { message: credentialRecovery(saved) } : {}),
+    ...(state === "unavailable"
+      ? { message: "Sign in again with the original login. Your provider and endpoint stay locked." }
+      : {}),
   }
   return { ...info, metadata: { installation }, methods: methods(info.id, info.methods) }
 }
@@ -322,7 +364,9 @@ export function project(info: Integration.Info, manualModels = false): Integrati
 export function methods(id: string, available: Integration.Info["methods"]): Integration.Info["methods"] {
   if (!desktop) return available
   const saved = marker?.connection
-  const methods = available.filter((method) => method.type !== "env" && (!saved || method.type === saved.method))
+  const methods = available.filter(
+    (method) => (method.type === "key" || method.type === "oauth") && (!saved || method.type === saved.method),
+  )
   return methods.map((method) => {
     if (method.type !== "key") return method
     // A North login can be renewed for the same account. The deployment stays pinned.
@@ -349,6 +393,7 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
           description: "Free models require manual selection. Changing this choice requires a reinstall.",
           default: false,
         },
+        ...(method.form ?? []),
       ],
     }
   })

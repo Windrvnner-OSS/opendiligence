@@ -49,10 +49,17 @@ pub(super) fn connect_transition(d: &Dialog, p: &Provider, step: &Step, (next, e
     let installed = conn::catalog(&next)
         .and_then(|c| c.integration.as_ref())
         .and_then(|i| i.installation.as_ref())
-        .is_some_and(|i| matches!(i.state, InstallationState::Locked { .. } | InstallationState::Unavailable { .. }));
-    if installed {
+        .map(|i| &i.state);
+    if let Some(state @ (InstallationState::Locked { .. } | InstallationState::Unavailable { .. })) = installed {
+        let notice = if matches!(state, InstallationState::Locked { .. }) && p.id != "cohere-north"
+            && complete.as_ref().is_some_and(|method| method.kind == MethodKind::Key)
+        {
+            Effect::KeyReplaced(p.id.clone())
+        } else {
+            Effect::Toast(p.id.clone())
+        };
         let done = Dialog { provider: Some(Provider { closed: true, ..p.clone() }), ..moved };
-        return (done, [notify, vec![Effect::Close]].concat());
+        return (done, [notify, vec![notice, Effect::Close]].concat());
     }
     // The model list shows only each family's newest by default: show what the connection unlocked.
     let reveal = [notify, vec![Effect::Reveal(p.id.clone())]].concat();

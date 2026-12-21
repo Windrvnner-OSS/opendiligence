@@ -53,12 +53,17 @@ const layer = Layer.effect(
 
 export const node = makeLocationNode({ service: Service, layer, deps: [] })
 
+// Installed Connect has one provider, selected after activation. Resolve its ID on
+// demand so setup does not allocate one subscription and polling loop per catalog row.
+type Selection = string | (() => string | undefined)
+const selected = (id: Selection) => (typeof id === "string" ? id : id())
+
 /** Runs `effect` each time the active credential of `integrationID` switches, until the scope closes. */
-export const onSwitch = <E, R>(integrationID: string, effect: Effect.Effect<unknown, E, R>) =>
+export const onSwitch = <E, R>(integrationID: Selection, effect: Effect.Effect<unknown, E, R>) =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     yield* bus.subscribe(Credential.Event.Switched).pipe(
-      Stream.filter((event) => event.data.integrationID === integrationID),
+      Stream.filter((event) => event.data.integrationID === selected(integrationID)),
       Stream.runForEach(() => effect),
       Effect.forkScoped({ startImmediately: true }),
     )
@@ -96,7 +101,7 @@ export const switched = <A>(load: (options: Options) => Effect.Effect<A>, apply:
  * longer active is dropped.
  */
 export const start = Effect.fnUntraced(function* <A>(input: {
-  readonly integrationID: string
+  readonly integrationID: Selection
   readonly initial: A
   readonly interval?: Duration.Input
   readonly active: Effect.Effect<Connection>
@@ -153,7 +158,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, onChange))
   const initial = yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
   // An installed session can resume on its saved model as soon as plugin activation finishes.
-  if (Installation.desktop && Installation.current()?.connection?.providerID === input.integrationID)
+  if (Installation.desktop && Installation.current()?.connection?.providerID === selected(input.integrationID))
     yield* Fiber.join(initial).pipe(Effect.flatMap(Fiber.await))
   return {
     get current() {
