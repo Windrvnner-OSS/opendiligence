@@ -10,6 +10,7 @@ import { accountModels, accountModelsKey } from "./plugin/provider/account-model
 import { authenticate } from "./plugin/provider/cohere-north-auth.js"
 import { discover, northModelsKey, probe } from "./plugin/provider/cohere-north-discovery.js"
 import { ManualModels } from "./diligence/manual-models.js"
+import { Renewal } from "./diligence/renewal.js"
 import { KV } from "./kv.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
@@ -226,6 +227,15 @@ export interface Interface extends State.Transformable<Editor> {
   readonly get: (id: ID) => Effect.Effect<Info | undefined>
   /** Returns all integrations with their methods and current connections. */
   readonly list: () => Effect.Effect<Info[]>
+  /**
+   * Waits for the desktop to replace a North token the deployment rejected, and returns the token to use now.
+   * `background` only asks for the renewal. Returns nothing when this login can't renew itself or the sign-in failed.
+   */
+  readonly renew: (input: {
+    readonly credentialID: Credential.ID
+    readonly rejected: string
+    readonly background?: boolean
+  }) => Effect.Effect<string | undefined>
   readonly connection: {
     /** Returns the active connection for one integration. */
     readonly active: (id: ID) => Effect.Effect<IntegrationConnection.Info | undefined>
@@ -467,7 +477,10 @@ const layer = Layer.effect(
             ? Credential.Key.make({
                 type: "key",
                 key: input.value.key,
-                metadata: { baseURL: connection.baseURL },
+                metadata: {
+                  baseURL: connection.baseURL,
+                  ...(input.value.metadata?.authentication === "browser" && { authentication: "browser" }),
+                },
               })
             : input.value
         // Keep the installation pin and its credential together. A later login or sign-out
@@ -500,11 +513,13 @@ const layer = Layer.effect(
                 // On storage failure restore only the previous locked identity. Never reopen setup.
                 Effect.onError(() => (prior ? Effect.promise(() => Installation.lock(prior)) : Effect.void)),
               )
-            Installation.resetLogin(
-              connection.method === "key" && connection.providerID !== "cohere-north"
-                ? new Error("The API key was replaced while this request was running. Retry in this chat.")
-                : undefined,
-            )
+            // `prepare` accepts only the same North account, so a browser renewal lets running requests finish.
+            if (!Installation.renewable(previous.value) || !Installation.renewable(value))
+              Installation.resetLogin(
+                connection.method === "key" && connection.providerID !== "cohere-north"
+                  ? new Error("The API key was replaced while this request was running. Retry in this chat.")
+                  : undefined,
+              )
             yield* publish
             if (active?.id !== id) yield* credentials.activate(id)
             else
@@ -513,6 +528,7 @@ const layer = Layer.effect(
                 { integrationID: input.integrationID, credentialID: id },
                 { global: true },
               )
+            Renewal.settle(true)
             return new Credential.Info({ ...previous, value })
           }).pipe(
             Effect.uninterruptible,
@@ -1049,6 +1065,20 @@ const layer = Layer.effect(
             ),
           )
       }),
+      renew: Effect.fn("Integration.renew")(function* (input) {
+        const read = Effect.gen(function* () {
+          const saved = yield* credentials.get(input.credentialID)
+          if (saved?.value.type !== "key" || !Installation.renewable(saved.value)) return
+          if (Installation.matches(saved.integrationID, saved.id, saved.value)) return saved.value.key
+        })
+        const key = yield* read
+        // Another request already renewed the token this one was sent with.
+        if (!key || key !== input.rejected) return key
+        const renewal = Renewal.begin(key, input.background === true)
+        if (renewal.started) yield* bus.publish(Integration.Event.Updated, {}, { global: true })
+        if (input.background || !(yield* Effect.promise(() => renewal.done))) return
+        return yield* read
+      }),
       connection: {
         active: Effect.fn("Integration.connection.active")(function* (id) {
           const entry = state.get().integrations.get(id)
@@ -1108,7 +1138,11 @@ const layer = Layer.effect(
             yield* createCredential(
               {
                 integrationID: input.integrationID,
-                value: Credential.Key.make({ type: "key", key: token, metadata: { baseURL } }),
+                value: Credential.Key.make({
+                  type: "key",
+                  key: token,
+                  metadata: { baseURL, authentication: answer.authentication },
+                }),
               },
               userID,
               model,
@@ -1188,6 +1222,7 @@ const layer = Layer.effect(
               if (!Installation.matches(credential.integrationID, credentialID, credential.value)) return
               yield* credentials.remove(credentialID)
               Installation.resetLogin()
+              Renewal.settle(false)
             }).pipe(Effect.uninterruptible, flock.withLock("diligence-installation"), Effect.orDie)
           }
           const revoke =
@@ -1254,8 +1289,10 @@ const layer = Layer.effect(
           yield* settle(input.attemptID, exit)
           if (Exit.isFailure(exit)) return yield* exit
         }),
-        cancel: Effect.fn("Integration.oauth.cancel")((input) =>
-          cancel(
+        cancel: Effect.fn("Integration.oauth.cancel")((input) => {
+          // Core starts North's renewal itself, and the desktop closes it like any other sign-in.
+          if (input.integrationID === "cohere-north" && Renewal.cancel(input.attemptID)) return Effect.void
+          return cancel(
             attempts,
             input,
             Effect.logInfo("integration oauth attempt closed", {
@@ -1263,8 +1300,8 @@ const layer = Layer.effect(
               attemptID: input.attemptID,
               reason: "cancelled",
             }),
-          ),
-        ),
+          )
+        }),
       },
       command: {
         connect: connectCommand,

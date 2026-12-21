@@ -9,6 +9,7 @@ import { Hash } from "@opencode/util/hash"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
+import { Renewal } from "./renewal.js"
 
 // Set once, before importing the service graph. The shared library also runs
 // in upstream SDKs and tests. No client, flag or environment selects policy.
@@ -255,6 +256,13 @@ export function matches(provider: string, credentialID: string, value: Credentia
   )
 }
 
+/** A North token from the desktop's browser sign-in. The desktop can sign in again and replace it on its own. */
+export const renewable = (value: Credential.Value | undefined) =>
+  desktop &&
+  marker?.connection?.providerID === "cohere-north" &&
+  value?.type === "key" &&
+  value.metadata?.authentication === "browser"
+
 // Validate deployment authorization before sending *either* sign-in secret.
 export function northBase(input: unknown) {
   const installation = active()
@@ -347,6 +355,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
   if (!desktop) return info
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
+  const renewal = Renewal.current()
   const key = info.methods.find((method) => method.type === "key")
   const installation = {
     id: marker?.id,
@@ -354,6 +363,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
     state,
     baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
+    ...(renewal && { renewal }),
     ...(state === "unavailable"
       ? {
           message:

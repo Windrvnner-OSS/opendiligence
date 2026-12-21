@@ -67,6 +67,8 @@ let loseReceipt = false
 // North's model list in the manual ID scenario, and whether its next test reply is blank.
 let northList: "empty" | "expired" | "outage" | "recovered" | "listed" | "refused" = "outage"
 let blankReply = false
+// Tokens North accepts in the renewal scenarios. Everything else has expired.
+const accepted = scenario.startsWith("north-renewal") ? new Set<string>() : undefined
 let echo = false
 let truncated = false
 // A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
@@ -214,6 +216,7 @@ const it = testEffect(
             return new Response(null, { status: 403 })
           }
           if (req.url === base + "/v1/chat" && stateful) return chat(req)
+          if (accepted && !accepted.has(req.headers.get("authorization") ?? "")) return new Response(null, { status: 401 })
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
@@ -1444,7 +1447,7 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* ManualModels.list(kv)).toEqual(["claude-entered", "claude-second"])
       return
     }
-    if (scenario !== "repair") {
+    if (scenario !== "repair" && scenario !== "north-renewal-restart") {
       expect((yield* models.available()).length).toBe(0)
       expect(yield* resolver.resolve()).toBeUndefined()
       expect(yield* credentials.all()).toHaveLength(0)
@@ -2001,6 +2004,127 @@ it.live("sidecar connection: " + scenario, () =>
           max_output_tokens: 1024,
         })
       }
+      return
+    }
+    if (accepted) {
+      const north = Integration.ID.make("cohere-north")
+      const browser = (key: string) => connect(north, key, { baseURL: base, authentication: "browser" })
+      const expire = (next?: string) => {
+        accepted.clear()
+        if (next) accepted.add("Bearer " + next)
+      }
+      const decodeRenewal = Schema.decodeUnknownSync(
+        Schema.Struct({ installation: Schema.Struct({ renewal: Schema.optional(Schema.String) }) }),
+      )
+      const renewal = integrations
+        .get(north)
+        .pipe(Effect.map((info) => decodeRenewal(info?.metadata).installation.renewal))
+      const asked = eventually(renewal, (id) => id !== undefined)
+      const chats = () =>
+        sent.filter((r) => r.url === base + "/v1/chat").map((r) => r.headers.get("authorization")?.slice(7))
+      const ask = Effect.gen(function* () {
+        const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
+        const resolved = yield* resolver.resolveModel(choice)
+        return yield* ai
+          .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "synthetic" })
+          .pipe(
+            Effect.provide(AI.layer),
+            Effect.map((response) => Message.text(response.message)),
+          )
+      })
+
+      if (scenario === "north-renewal-restart") {
+        // The token expired while the app was closed. The saved chat keeps its model, and a message waits.
+        expect(yield* models.available()).toHaveLength(2)
+        const held = yield* asked
+        const waiting = yield* ask.pipe(Effect.forkChild({ startImmediately: true }))
+        yield* eventually(Effect.sync(chats), (xs) => xs.length === 1)
+        expect(yield* renewal).toBe(held)
+        expire("after-restart")
+        yield* browser("after-restart")
+        expect(yield* Fiber.join(waiting)).toBe("done")
+        expect(chats()).toEqual(["last", "after-restart"])
+        return
+      }
+
+      expire("first")
+      yield* browser("first")
+      expect(yield* credentials.all()).toMatchObject([
+        { value: { key: "first", metadata: { baseURL: base, authentication: "browser" } } },
+      ])
+      expect(yield* ask).toBe("done")
+      expect(yield* renewal).toBeUndefined()
+
+      // Two messages meet the same expired token. They share one sign-in and are each sent once more.
+      const login = Installation.loginSignal()
+      expire("second")
+      const waiting = yield* Effect.all([ask, ask], { concurrency: 2 }).pipe(Effect.forkChild({ startImmediately: true }))
+      const id = yield* asked
+      yield* eventually(Effect.sync(chats), (xs) => xs.length === 3)
+      expect(yield* models.available()).toHaveLength(2)
+      // Another person's North account can't take over, and doesn't end the wait.
+      accepted.add("Bearer other-token")
+      expect((yield* browser("other-token").pipe(Effect.result))._tag).toBe("Failure")
+      expect(yield* renewal).toBe(id)
+      yield* browser("second")
+      expect(yield* Fiber.join(waiting)).toEqual(["done", "done"])
+      expect(chats()).toEqual(["first", "first", "first", "second", "second"])
+      expect(yield* renewal).toBeUndefined()
+
+      // A reply that is still on its way when the token changes arrives as usual.
+      const arrived = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      onReply = () => {
+        arrived.resolve()
+        return release.promise
+      }
+      const running = yield* ask.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.promise(() => arrived.promise)
+      onReply = undefined
+      expire("third")
+      yield* browser("third")
+      expect(yield* models.available()).toHaveLength(2)
+      release.resolve()
+      expect(yield* Fiber.join(running)).toBe("done")
+      expect(login.aborted).toBeFalse()
+
+      // A message prepared with the old token is sent with the new one.
+      const [choice] = yield* models.available()
+      const prepared = yield* resolver.resolveModel(choice)
+      expire("fourth")
+      yield* browser("fourth")
+      yield* ai
+        .generate({ model: prepared.model, http: { fetch: prepared.fetch }, prompt: "synthetic" })
+        .pipe(Effect.provide(AI.layer))
+      expect(chats().at(-1)).toBe("fourth")
+
+      // Closing the sign-in fails the message at once. Only another message asks again, not a background refresh.
+      expire()
+      const closed = yield* ask.pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
+      const attemptID = Integration.AttemptID.make((yield* asked)!)
+      yield* integrations.oauth.cancel({ integrationID: north, attemptID })
+      expect((yield* Fiber.join(closed))._tag).toBe("Failure")
+      const credentialID = Installation.current()!.connection!.credentialID
+      yield* integrations.renew({ credentialID, rejected: "fourth", background: true })
+      expect(yield* renewal).toBeUndefined()
+      const again = yield* ask.pipe(Effect.forkChild({ startImmediately: true }))
+      expect(yield* asked).not.toBe(attemptID)
+      expire("last")
+      yield* browser("last")
+      expect(yield* Fiber.join(again)).toBe("done")
+
+      // A pasted token has no browser sign-in to repeat, so it fails as before.
+      expire("pasted")
+      yield* connect(north, "pasted", { authentication: "token" })
+      expect(yield* ask).toBe("done")
+      expire()
+      expect((yield* ask.pipe(Effect.result))._tag).toBe("Failure")
+      expect(yield* renewal).toBeUndefined()
+
+      expire("last")
+      yield* browser("last")
+      expect(yield* ask).toBe("done")
+      expire()
       return
     }
     if (scenario === "north") {
