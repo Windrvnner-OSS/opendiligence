@@ -146,27 +146,47 @@ fn reads_formula_values_and_merged_headings() {
         cells(&Workbook::open(&package(model)).unwrap(), 0),
         json!({"A1": 1.0, "B1": null})
     );
-    let mut model = Workbook::open(LOG).unwrap().model().clone();
-    let at = CellRef::parse_a1("F6").unwrap();
-    let zero = Cell {
-        formula: Some("Notes!B1".into()),
-        value: literal(&json!(0)).unwrap(),
-        style: model.sheets[1].effective_style(at),
-    };
-    model.sheets[1].set_cell(at, zero);
-    // A date formula over a blank cell saves 0, which is no date.
-    assert_eq!(
-        cells(&Workbook::open(&package(model)).unwrap(), 1)["F6"],
-        0.0
-    );
+    // A date formula over a blank cell saves 0. Neither that nor a day past 9999 is a date.
+    for value in [0., 2_026_122_101.] {
+        let mut model = Workbook::open(LOG).unwrap().model().clone();
+        let sheet = &mut model.sheets[1];
+        let at = CellRef::parse_a1("F6").unwrap();
+        let cell = Cell {
+            formula: Some("Notes!B1".into()),
+            value: CellValue::Number { value },
+            style: sheet.effective_style(at),
+        };
+        sheet.set_cell(at, cell);
+        sheet.set_calculated_value(
+            CellRef::parse_a1("G7").unwrap(),
+            literal(&json!(" ")).unwrap(),
+        );
+        sheet.merges.push(CellRange::parse_a1("G7:H7").unwrap());
+        let log = cells(&Workbook::open(&package(model)).unwrap(), 1);
+        assert_eq!(log["F6"], value);
+        assert_eq!(log.get("H7"), None);
+    }
     let log = cells(&Workbook::open(LOG).unwrap(), 1);
     assert_eq!(log.get("E7"), Some(&Value::Null));
     assert_eq!(log["N5"], "VDR Reference");
-    assert!(log["O5"].is_null());
+    assert_eq!(log.get("O5"), Some(&Value::Null));
 }
 
 #[test]
 fn writes_real_dates_only_where_the_cell_shows_dates() {
+    for (format, date) in [
+        ("dd mmm yyyy", true),
+        (builtin_format_code(14).unwrap(), true),
+        ("[$-409]d-mmm-yy", true),
+        ("0 \"days\"", false),
+        ("[$KYD] #,##0", false),
+        ("[Red]mmm\\-yy", false),
+        ("\"Due by \"dd mmm", false),
+        ("0.00%", false),
+        ("General", false),
+    ] {
+        assert_eq!(is_date(format), date, "{format}");
+    }
     let append = |days: i64| Batch {
         sheet: "Q&A".into(),
         header: 5,

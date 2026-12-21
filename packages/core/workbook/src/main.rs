@@ -48,10 +48,19 @@ fn literal(value: &Value) -> Result<CellValue> {
     }
 }
 
-// Reading and writing share this test, so a date written here reads back as one.
+// Reading and writing share both tests, so a date written here reads back as one.
+// Try the format on 2026-12-21. A full date shows the day and the year.
 fn is_date(format: &str) -> bool {
-    let format = format.to_ascii_lowercase();
-    format.contains('y') && format.contains('d')
+    let value = CellValue::Number { value: 46_377.0 };
+    let shown = format_value(&value, format, DateSystem::V1900).text;
+    shown.contains("21") && shown.contains("26")
+}
+
+// Days since 1970-01-01, for a serial that Excel shows as a date (up to 9999-12-31).
+fn unix_days(system: DateSystem, serial: f64) -> Option<i64> {
+    system
+        .serial_to_unix_days(serial)
+        .filter(|&days| serial >= 0.0 && days <= 2_932_896)
 }
 
 // Only a cell that already shows dates gets a real one. Others get the text.
@@ -68,11 +77,8 @@ fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
             DateSystem::V1904 => 24_107,
         };
         let value = (days + offset) as f64;
-        // Excel can't show a negative serial or a day after 9999-12-31.
         ensure!(
-            value >= 0.0
-                && days <= 2_932_896
-                && book.date_system.serial_to_unix_days(value) == Some(days),
+            unix_days(book.date_system, value) == Some(days),
             "Invalid date"
         );
         let at = CellRef::parse_a1(&change.cell)
@@ -130,7 +136,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 XlsxExportValue::Number { value } => {
                     if is_date(&cell.number_format)
                         && value.fract() == 0.0
-                        && let Some(days) = book.model().date_system.serial_to_unix_days(value)
+                        && let Some(days) = unix_days(book.model().date_system, value)
                     {
                         json!({"days":days})
                     } else {
@@ -140,6 +146,15 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 _ => Value::Null,
             };
             cells.insert(a1, value);
+        }
+        // Mark the rest of a merged heading, so it doesn't look like free cells.
+        for merge in &book.model().sheets[id.index as usize].merges {
+            let text = cells.get(&merge.start.to_a1()).and_then(Value::as_str);
+            if text.is_some_and(|text| !text.trim().is_empty()) {
+                for col in merge.start.col + 1..=merge.end.col {
+                    cells.insert(CellRef::new(merge.start.row, col).to_a1(), Value::Null);
+                }
+            }
         }
         let internal = !sheet.hidden_columns.is_empty()
             || !sheet.hidden_rows.is_empty()
