@@ -179,6 +179,16 @@ try {
     if (replacement.id === installation.id || replacement.profile !== path.join(home, ".opendiligence", replacement.id))
       throw new Error("Idle reinstall did not create a fresh installation profile")
 
+    if (process.platform === "linux") {
+      stage = "other-home"
+      const alternate = await fs.mkdtemp(path.join(root, "other-home-"))
+      const other = { ...env, HOME: alternate, USERPROFILE: alternate }
+      await runBackend(["--installation"], 1, other)
+      await runBackend(["--reset"], 1, other)
+      if ((await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))).id !== replacement.id)
+        throw new Error("Changing homes lost the original installation")
+    }
+
     stage = "damaged-installation"
     const marker = path.join(home, ".opendiligence", "installation.json")
     await fs.rename(marker, marker + ".saved")
@@ -188,7 +198,14 @@ try {
     await runBackend(["--reset"], 1)
 
     stage = "orphaned-installation"
-    await fs.rename(path.join(home, ".opendiligence"), path.join(root, "orphaned"))
+    const directory = path.join(home, ".opendiligence")
+    await fs.rename(directory, path.join(root, "orphaned"))
+    if (process.platform === "linux") {
+      await fs.symlink(path.join(root, "missing"), directory, "dir")
+      await runBackend(["--installation"], 1)
+      await runBackend(["--reset"], 1)
+      await fs.unlink(directory)
+    }
     if ((await runBackend(["--installation"])).stdout !== "orphaned")
       throw new Error("Backend did not report a receipt without its data directory")
     await runBackend(["serve", "--service"], 1)
@@ -261,8 +278,8 @@ async function ageLease(profile: string) {
   await fs.utimes(path.join(profile, leases[0], "heartbeat"), stale, stale)
 }
 
-async function runBackend(args: string[], expectedStatus = 0) {
-  const process = Bun.spawn([binary, ...args], { env, stdout: "pipe", stderr: "pipe", timeout: 15_000 })
+async function runBackend(args: string[], expectedStatus = 0, environment = env) {
+  const process = Bun.spawn([binary, ...args], { env: environment, stdout: "pipe", stderr: "pipe", timeout: 15_000 })
   const [stdout, stderr, status] = await Promise.all([
     new Response(process.stdout).text(),
     new Response(process.stderr).text(),
