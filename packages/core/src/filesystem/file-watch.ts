@@ -12,6 +12,7 @@ import {
   Effect,
   Exit,
   Layer,
+  Option,
   Schedule,
   Schema,
   Scope,
@@ -24,6 +25,9 @@ import { Watcher } from "./watcher.js"
 export const TTL = Duration.hours(24)
 export const SWEEP_INTERVAL = Duration.minutes(5)
 export const MAX_PER_LOCATION = 256
+// Alerts alone miss a colleague's edit on a network share, which may send none.
+// Each watch also compares the file's size and modification time this often.
+export const POLL_INTERVAL = Duration.seconds(10)
 
 export class DisabledError extends Schema.TaggedError<DisabledError>()("FileWatch.DisabledError", {}) {
   override get message() {
@@ -84,20 +88,35 @@ export const layer = (options?: Options) =>
           return Scope.close(entry.scope, Exit.void)
         })
 
+      const stamp = (file: string) =>
+        fs.stat(file).pipe(
+          Effect.map((info) => `${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}`),
+          Effect.orElseSucceed(() => "missing"),
+        )
+
       const start = Effect.fnUntraced(function* (key: string, input: Input) {
         const child = yield* Scope.fork(scope)
+        const publish = Effect.gen(function* () {
+          const exists = yield* fs.existsSafe(input.file)
+          yield* bus.publish(
+            FileSystem.Event.Changed,
+            { file: input.file, event: exists ? "change" : "unlink" },
+            { location: input.location },
+          )
+        })
+        // Polling lives in the watch's scope, so it stops when the watch ends, fails or is removed.
+        yield* Stream.concat(
+          Stream.make(yield* stamp(input.file)),
+          Stream.fromEffectSchedule(stamp(input.file), Schedule.spaced(POLL_INTERVAL)),
+        ).pipe(
+          Stream.changes,
+          Stream.drop(1),
+          Stream.runForEach(() => publish),
+          Effect.forkIn(child),
+        )
         yield* Effect.gen(function* () {
           const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
-          yield* Stream.runForEach(updates, () =>
-            Effect.gen(function* () {
-              const exists = yield* fs.existsSafe(input.file)
-              yield* bus.publish(
-                FileSystem.Event.Changed,
-                { file: input.file, event: exists ? "change" : "unlink" },
-                { location: input.location },
-              )
-            }),
-          )
+          yield* Stream.runForEach(updates, () => publish)
         }).pipe(
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterrupts(cause),

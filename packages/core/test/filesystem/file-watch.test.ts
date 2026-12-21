@@ -110,6 +110,25 @@ describe("FileWatch", () => {
       ])
     }),
   )
+
+  // A network share may send no alert for a colleague's edit, so size and time are compared on a timer.
+  it.effect("publishes a change seen only in the file's size and time", () =>
+    Effect.gen(function* () {
+      const fileWatch = yield* FileWatch.Service
+      const bus = yield* Bus.Service
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "a.ts")
+      yield* Effect.promise(() => fs.writeFile(target, "a"))
+      const events = yield* bus
+        .subscribe(FileSystem.Event.Changed)
+        .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
+      yield* fileWatch.watch({ location: { directory: AbsolutePath.make(tmp.path) }, file: target })
+      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
+      yield* Effect.promise(() => fs.writeFile(target, "edited by a colleague"))
+      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
+      expect((yield* Fiber.join(events)).map((event) => event.data)).toEqual([{ file: target, event: "change" }])
+    }),
+  )
 })
 
 describe("FileWatch dead watches", () => {
