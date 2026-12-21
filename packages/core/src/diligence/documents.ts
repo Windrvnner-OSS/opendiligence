@@ -3,7 +3,7 @@ export * as Documents from "./documents.js"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Schema } from "effect"
+import { Context, Effect, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Pdf } from "../pdf.js"
@@ -16,6 +16,11 @@ export function supports(file: string) {
   const ext = path.extname(file).toLowerCase()
   return formats.has(ext) || unsupported.has(ext)
 }
+
+// Only the financial tool's nested read requests underlying numbers. Ordinary reads and searches use display text.
+export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/Documents/WorkbookNumbers", {
+  defaultValue: () => "display",
+})
 
 const Row = Schema.Tuple([Schema.String, Schema.String])
 const decode = Schema.decodeUnknownEffect(
@@ -65,8 +70,10 @@ const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interfa
   // Same local 1900-system serial as Rune's office registry. No filenames or shell commands.
   const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
   const serial = (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569
+  // An older engine rejects the new command instead of silently supplying rounded figures.
+  const mode = ext === ".xlsx" && (yield* WorkbookNumbers) === "full" ? "--extract-values" : "--extract"
   const result = yield* proc
-    .run(ChildProcess.make(bin, ["--extract", ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
+    .run(ChildProcess.make(bin, [mode, ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
       timeout: "20 seconds",
       maxOutputBytes: 16 * 1024 * 1024,
