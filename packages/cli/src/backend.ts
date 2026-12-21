@@ -1,7 +1,7 @@
 // The native package has one entry, distinct from the upstream OpenCode CLI.
 // Do not import the application graph before verifying the installation.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { realpath, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
@@ -107,13 +107,18 @@ async function main(args: string[]) {
   // Only an explicit first install can create a marker. A lost receipt or
   // directory alone is damage, never evidence of a fresh installation.
   if (command === "--install") {
-    if (existsSync(root) || (await store.read()) !== undefined) throw new Error(Installation.restore)
-    const text = JSON.stringify({ id: randomUUID(), state: "setup" })
-    // Seal before writing, so a refused credential prompt leaves nothing on disk and setup can
-    // start again. A failed write after the seal leaves an orphaned receipt, which can be reset.
-    await store.save(Hash.sha256(text))
+    if ((await store.read()) !== undefined) throw new Error(Installation.restore)
+    // The exclusive directory is the setup lock: desktop setup runs before its single-instance
+    // check, and a concurrent installer must fail here before it can replace the receipt.
     mkdirSync(root, { mode: 0o700 })
+    const text = JSON.stringify({ id: randomUUID(), state: "setup" })
     writeFileSync(file, text, { mode: 0o600, flag: "wx" })
+    // A refused credential prompt must not leave a directory without a receipt, which no launch
+    // could open or reset. Remove what this installer created so setup can start again.
+    await store.save(Hash.sha256(text)).catch((cause: unknown) => {
+      rmSync(root, { recursive: true, force: true })
+      throw cause
+    })
   }
   const marker = await Installation.protect(file, store)
   if (!marker) {
