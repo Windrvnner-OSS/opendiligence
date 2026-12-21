@@ -62,12 +62,12 @@ Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `x
 - Schema: `Project.Columns`, a struct with the ten keys `number, raised, party, category, status, priority, question, date, answer, reference`, each `Schema.NullOr(Schema.NonEmptyString)`. Null means "Not in this sheet". `Log` gains `columns: optional(Columns)`; `SavedLog` inherits it.
 - `Workbook.Sheet` gains `visibility`. `headers` and `fields` move to that key order (Response Date before Answer).
 - `Workbook.log(book, name?, columns?)`: with `columns`, it finds the one row that contains every chosen heading (compared with `normalize`). Without, today's detection, unchanged. Errors:
-  - `The "Seller Response" heading is missing. Check the Q&A log columns in Project Settings.`
+  - `The "Seller Response" heading is missing. Restore it, or check the Q&A log columns in Project Settings.`
   - `The "Status" heading appears twice. Rename one in Excel.`
   - `Rows 3 and 9 both contain the Q&A log headings. Remove one.`
   - `The "Status" heading is chosen for two columns. Choose a different heading for each.`
-- `locate` is strict: the heading row is the one with the most chosen headings, ties going to the row with more text cells. Any other row with at least half of the chosen headings is an error naming both rows, even if one of them is incomplete.
-- Returned and sent copies (`books` in `qa.ts`) of a log with `columns` are read with the same strict rule, using only the saved `number`, `question`, `date`, `answer` and `reference`. The other five are ignored. There is no fallback to recognized names. Without a sheet name, the copy must have exactly one visible sheet: `This copy has more than one sheet. Name the one with the replies.` Errors from a copy start with its file name.
+- `locate` is strict: the heading row is the one with the most chosen headings, ties going to the row with more text cells. Any other row with at least half of the chosen headings, each in the same column as in the heading row, is an error naming both rows, even if one of them is incomplete.
+- Returned and sent copies (`books` in `qa.ts`) of a log with `columns` are read with the same strict rule, using only the saved `number`, `question`, `date`, `answer` and `reference`. The other five are ignored. There is no fallback to recognized names. Without a sheet name, the copy must have exactly one visible sheet: `This copy has more than one sheet. Name the one with the replies.` Errors from a copy start with its file name. If the saved map has no Answer column, reading a returned copy is refused: `This log has no Answer column, so it can't take replies.`
 - `Workbook.describe(sheet)` replaces `eligible`: `{ name, usable, reason?, header?, rows: { row, cells: { column, text }[] }[], columns: Partial<Columns> }`.
   - `usable` is false only for hidden or protected sheets. `reason` can also accompany a usable sheet.
   - `rows` is the first 20 rows with text, plus the heading row if it is lower. Cells are in sheet order (Z before AA).
@@ -88,7 +88,7 @@ Reasons, exactly:
   - `finds columns by heading text after they move`
   - `names the heading or rows that stop a log from being read`: one table with the four errors above.
   - `reads a returned copy with the log's own headings`: a copy without Status gives its reply and date to the right row. One table of refusals: Date Replied renamed, Seller Response renamed while another column is called "Response", and two visible sheets without a name.
-  - `refuses a repeated heading row even if one copy of it was edited`: Status renamed in the upper row, and Status missing from the lower row. Both name rows 3 and 40.
+  - `refuses a repeated heading row even if one copy of it was edited`: Status renamed in the upper row, and Status missing from the lower row. Both name rows 3 and 40. A question whose Type is "Request" under the headings `Request, Response, Type` is not a heading row.
   - `describes each sheet with one plain reason`: one table with the five reasons.
   - `recognizes known headings and leaves the rest to the banker`: `columns` is `{ status: "Status", date: "Date Replied" }` and `header` is 3.
 - [ ] **Step 2:** `cd packages/core && bun test test/diligence/qa-columns.test.ts` fails.
