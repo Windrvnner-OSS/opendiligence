@@ -1,262 +1,371 @@
-//! North sign-in inside Connect, using the integrated browser's persistent profile.
+//! Signing in to North in a browser of its own. It keeps the company's login for next time and
+//! never shares it with a session, the workspace browser or its RPC host.
 
-use browser_pane::{ContextKind, EngineStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use browser_pane::cookies::ProfileEvent;
+use browser_pane::{BrowserHost, ContextKind, EngineStatus};
 use opencode_kernel::Slot;
 use opencode_kit::integration::InstallationState;
 use opencode_ui::palette::Pal;
 use opencode_ui::widgets::BODY;
-use rune::{El, Tx, col, text};
+use rune::{El, Tracked, Tx, col, text};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{installation, north_browser_target};
+use super::installation;
 use crate::App;
+use signin::{Effect, Event, Place, Press, Read, Seen, State};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SsoState { Waiting, Evaluating(u64), Done }
+pub(super) mod renewal;
+mod signin;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PageState { #[default] CheckingProfile, SigningIn { tab_id: u64, sso: SsoState } }
+pub(super) const PROVIDER: &str = "cohere-north";
+const TOKEN_COOKIE: &str = "authToken";
+/// Names North's engine and profile (`BrowserHost::dedicated`).
+const BROWSER: &str = "north";
+const UNAVAILABLE: &str = "The integrated browser is unavailable. Paste a North API token instead.";
+const NO_COOKIES: &str = "The integrated browser cannot read North sign-in cookies. Paste a North API token instead.";
+const NOT_LOADED: &str = "The sign-in page could not be loaded. Check your network or VPN, then try again.";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum PopupState { #[default] None, Blocked }
+/// One sign-in at a time in the whole app: a second engine can't open the same profile.
+static CLAIMED: AtomicBool = AtomicBool::new(false);
+/// Whether a window has seen North signed in since the saved login was last forgotten.
+static SIGNED_IN: AtomicBool = AtomicBool::new(false);
+
+struct Claim;
+
+impl Claim {
+    fn take() -> Option<Self> {
+        (!CLAIMED.swap(true, Ordering::AcqRel)).then_some(Self)
+    }
+}
+
+/// Whether a window is signing in to North now.
+fn claimed() -> bool {
+    CLAIMED.load(Ordering::Acquire)
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        CLAIMED.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Clear,
+    Press,
+    Read,
+}
+
+struct Attempt {
+    target: Target,
+    tab: u64,
+    state: State,
+    /// The latest unanswered request of each kind.
+    asked: Vec<(Ask, u64)>,
+    _claim: Claim,
+}
 
 #[derive(Default)]
-pub(super) struct Attempt {
-    login: String,
-    page: PageState,
-    popup: PopupState,
-    previous_focused_tab: Option<u64>,
+pub(super) struct North {
+    browser: BrowserHost,
+    attempt: Option<Attempt>,
 }
 
-pub(super) static BROWSER: Slot<Attempt> = Slot::new_untracked_mut();
+pub(super) static NORTH: Slot<North> = Slot::new_untracked_mut();
 
-const NORTH_SSO_CONTROL_POINT: &str = r#"new Promise((resolve) => {
-  const names = [/sign in with sso/i, /single sign[- ]?on/i, /identity provider/i, /(^|[^a-z])sso([^a-z]|$)/i]
-  const find = () => {
-    const controls = [...document.querySelectorAll("button,a,[role=button]")].filter(el => {
-      const r = el.getBoundingClientRect(), s = getComputedStyle(el)
-      return !el.disabled && el.getAttribute("aria-disabled") !== "true" && r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"
-    })
-    for (const name of names) {
-      const el = controls.find(el => name.test((el.innerText || el.textContent || el.getAttribute("aria-label") || "").trim()))
-      if (el) { el.scrollIntoView({ block: "center", inline: "center" }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }
-    }
-    return null
-  }
-  const end = Date.now() + 15000
-  const check = () => { const point = find(); if (point || Date.now() >= end) resolve(point); else setTimeout(check, 500) }
-  check()
-})()"#;
-
-fn allowed(s: &App, login: &str) -> bool {
-    let Some((i, state)) = installation::connection(s) else { return false };
-    match state {
-        InstallationState::Setup { .. } => true,
-        InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } =>
-            i.id == "cohere-north" && north_browser_target(base_url).is_ok_and(|target| target.login == login),
-    }
+pub(super) struct Target {
+    login: Url,
+    host: String,
+    /// The path the deployment's pages are under, without a trailing slash.
+    prefix: String,
 }
 
-pub(super) fn is_open(s: &App, login: &str) -> bool {
-    allowed(s, login) && s.kernel.slots.try_get(&BROWSER).is_some_and(|attempt| attempt.login == login)
-}
-
-pub(super) fn visible_tab_id(s: &App) -> Option<u64> {
-    s.kernel.slots.try_get(&BROWSER).and_then(|attempt| match attempt.page {
-        PageState::CheckingProfile => None,
-        PageState::SigningIn { tab_id, .. } if s.workspace_panes.browser.host.tab(tab_id).is_some() => Some(tab_id),
-        PageState::SigningIn { .. } => None,
-    })
-}
-
-pub(super) fn open(s: &mut App, login: &str) -> Result<(), String> {
-    if !allowed(s, login) {
-        return Err("Check the North deployment for this installation.".into());
-    }
-    let status = s.workspace_panes.browser.host.status();
-    if matches!(status, EngineStatus::Unsupported | EngineStatus::Failed(_)) {
-        return Err("The integrated browser is unavailable. Paste a North API token instead.".into());
-    }
-    if status != EngineStatus::Ready {
-        s.start_browser_install();
-    }
-    let previous_focused_tab = s.workspace_panes.browser.host.focused_tab_id();
-    s.kernel.slots.insert(&BROWSER, Attempt { login: login.to_owned(), previous_focused_tab, ..Attempt::default() });
-    Ok(())
-}
-
-pub(super) fn open_login_tab(s: &mut App, login: &str) -> Result<(), String> {
-    if !allowed(s, login) {
-        return Err("Check the North deployment for this installation.".into());
-    }
-    let Some((attempt_login, page)) = s.kernel.slots.try_get(&BROWSER).map(|a| (a.login.clone(), a.page)) else {
-        return Err("Retry automatic North sign-in or paste a token instead.".into());
-    };
-    if attempt_login != login {
-        return Err("The North deployment changed during sign-in. Retry or paste a token instead.".into());
-    }
-    match page {
-        PageState::CheckingProfile => {}
-        PageState::SigningIn { tab_id, .. } if s.workspace_panes.browser.host.tab(tab_id).is_some() => return Ok(()),
-        PageState::SigningIn { .. } => {
-            if let Some(attempt) = s.kernel.slots.try_get_mut(&BROWSER) {
-                attempt.page = PageState::CheckingProfile;
-                attempt.popup = PopupState::None;
-            }
-        }
-    }
-    if s.workspace_panes.browser.host.status() != EngineStatus::Ready {
-        return Err("The integrated browser is still starting. Retry automatic sign-in or paste a token instead.".into());
-    }
-    let id = s.workspace_panes.browser.host.open_tab_with_context(login, Vec::new(), ContextKind::Default, false, false);
-    if id == 0 { return Err("The integrated browser could not open North. Paste a North API token instead.".into()); }
-    let Some(attempt) = s.kernel.slots.try_get_mut(&BROWSER) else {
-        s.workspace_panes.browser.host.close_tab(id);
-        return Err("Retry automatic North sign-in or paste a token instead.".into());
-    };
-    attempt.page = PageState::SigningIn { tab_id: id, sso: SsoState::Waiting };
-    attempt.popup = PopupState::None;
-    s.workspace_panes.browser.host.focus_tab(id);
-    s.sync_visible_browser_tabs();
-    Ok(())
-}
-
-pub(super) fn poll(s: &mut App, _: f64, _: &mut Tx) -> bool {
-    let Some((login, page)) = s.kernel.slots.try_get(&BROWSER).map(|attempt| (attempt.login.clone(), attempt.page)) else {
-        return false;
-    };
-    let PageState::SigningIn { tab_id, sso } = page else { return false };
-
-    if let SsoState::Evaluating(request_id) = sso {
-        let response = s.workspace_panes.browser.host.take_cdp_response(request_id);
-        let Some(response) = response else { return false };
-        let tab = s.workspace_panes.browser.host.tab(tab_id).map(|tab| (tab.url.clone(), tab.loading));
-        let point = response.as_ref().ok().and_then(north_sso_control_point);
-        if let Some(attempt) = s.kernel.slots.try_get_mut(&BROWSER) { attempt.page = PageState::SigningIn { tab_id, sso: SsoState::Done }; }
-        if let Some((url, loading)) = tab
-            && !loading
-            && north_browser_login_page(&url, &login)
-            && let Some((x, y)) = point
+impl Target {
+    fn new(base_url: &str) -> Result<Self, String> {
+        let mut login = Url::parse(base_url.trim()).map_err(|_| "Enter a valid North HTTPS deployment URL.".to_owned())?;
+        if login.scheme() != "https"
+            || !login.username().is_empty()
+            || login.password().is_some()
+            || login.query().is_some()
+            || login.fragment().is_some()
         {
-            let _ = dispatch_sso_click(&mut s.workspace_panes.browser.host, tab_id, x, y);
+            return Err("North browser sign-in requires an HTTPS deployment URL without credentials or query parameters.".to_owned());
         }
-        s.kernel.slots.touch(&BROWSER);
-        return true;
+        let host = login.host_str().ok_or("Enter a valid North HTTPS deployment URL.")?.to_owned();
+        let path = login.path().trim_end_matches('/');
+        let root = path.len().saturating_sub("/api".len());
+        let prefix = if path.get(root..).is_some_and(|end| end.eq_ignore_ascii_case("/api")) { &path[..root] } else { path };
+        let prefix = prefix.trim_end_matches('/').to_owned();
+        login.set_path(&format!("{prefix}/login"));
+        Ok(Self { login, host, prefix })
     }
-    if sso != SsoState::Waiting || s.workspace_panes.browser.host.status() != EngineStatus::Ready {
-        return false;
+
+    /// Every North request is below this path, including the account check.
+    fn api_path(&self) -> String {
+        format!("{}/api/", self.prefix)
     }
-    let Some((url, loading)) = s.workspace_panes.browser.host.tab(tab_id).map(|tab| (tab.url.clone(), tab.loading)) else { return false };
-    if loading || !north_browser_login_page(&url, &login) {
-        return false;
+
+    fn place(&self, url: &str) -> Place {
+        let Ok(url) = Url::parse(url) else { return Place::Elsewhere };
+        if url.origin() != self.login.origin() {
+            return Place::Elsewhere;
+        }
+        if url.path().trim_end_matches('/') == self.login.path() {
+            return Place::Login;
+        }
+        let inside = url.path().strip_prefix(&self.prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'));
+        if inside { Place::North } else { Place::Elsewhere }
     }
-    let result = s.workspace_panes.browser.host.send_cdp(tab_id, "Runtime.evaluate", json!({
-        "expression": NORTH_SSO_CONTROL_POINT, "returnByValue": true, "awaitPromise": true
-    }), None);
-    if let Some(attempt) = s.kernel.slots.try_get_mut(&BROWSER) {
-        attempt.page = PageState::SigningIn { tab_id, sso: result.map_or(SsoState::Done, SsoState::Evaluating) };
+}
+
+fn allowed(s: &App, target: &Target) -> bool {
+    match installation::connection(s) {
+        Some((_, InstallationState::Setup { .. })) => true,
+        Some((i, InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. })) => {
+            i.id == PROVIDER && Target::new(base_url).is_ok_and(|installed| installed.login == target.login)
+        }
+        None => false,
     }
-    s.kernel.slots.touch(&BROWSER);
-    true
+}
+
+/// Starts a sign-in with a fresh engine, so an earlier one that crashed can't fail it too.
+pub(super) fn open(s: &mut App, base_url: &str) -> Result<(), String> {
+    let target = Target::new(base_url)?;
+    if !allowed(s, &target) {
+        return Err("Check the North deployment for this installation.".into());
+    }
+    close(s);
+    let claim = Claim::take().ok_or("OpenDiligence is already signing in to North. Try again in a moment.")?;
+    let mut browser = BrowserHost::dedicated(BROWSER)?;
+    if let Some(waker) = Tracked::untracked(&s.waker) {
+        browser.set_waker(waker.clone());
+    }
+    browser.set_render_tier(s.render_tier());
+    // A tab is what installs and starts the engine. North opens in it once the old token is gone.
+    let tab = browser.open_tab_with_context("about:blank", Vec::new(), ContextKind::Default, false, false);
+    // Keeps the page running at full speed while nothing shows it.
+    browser.set_visible_tabs(&[tab]);
+    let attempt = Attempt { target, tab, state: State::default(), asked: Vec::new(), _claim: claim };
+    s.kernel.slots.insert(&NORTH, North { browser, attempt: Some(attempt) });
+    Ok(())
+}
+
+/// The new token, or why there is none. `None` while the sign-in runs.
+pub(super) fn result(s: &App) -> Option<Result<String, String>> {
+    let Some(attempt) = s.kernel.slots.try_get(&NORTH).and_then(|north| north.attempt.as_ref()) else {
+        return Some(Err(UNAVAILABLE.into()));
+    };
+    let State::Done(result) = &attempt.state else { return None };
+    Some(result.clone())
+}
+
+/// Whether the page waits for something only the user can do.
+fn needs_user(s: &App, now: f64) -> bool {
+    s.kernel.slots.try_untracked(&NORTH)
+        .and_then(|north| north.attempt.as_ref())
+        .is_some_and(|attempt| signin::needs_user(&attempt.state, now))
 }
 
 pub(super) fn close(s: &mut App) {
-    let Some(attempt) = s.kernel.slots.try_get_mut(&BROWSER).map(std::mem::take) else { return };
-    if let PageState::SigningIn { tab_id, sso } = attempt.page {
-        if let SsoState::Evaluating(request_id) = sso { s.workspace_panes.browser.host.cancel_cdp(request_id); }
-        s.workspace_panes.browser.host.close_tab(tab_id);
+    let Some(north) = s.kernel.slots.try_get_mut(&NORTH) else { return };
+    // Unmount and focus callbacks still need a valid, empty host after the old engine exits.
+    *north = North::default();
+}
+
+pub(super) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    forget_after_sign_out(s);
+    let changed = advance(s, now, tx);
+    renewal::poll(s, now, tx) || changed
+}
+
+/// Signing out of North also ends the company login its browser kept.
+fn forget_after_sign_out(s: &App) {
+    let Some((i, InstallationState::Locked { .. } | InstallationState::Unavailable { .. })) = installation::connection(s) else { return };
+    let signed_in = i.id == PROVIDER && i.connections.iter().any(|c| c.credential);
+    if signed_in {
+        SIGNED_IN.store(true, Ordering::Release);
+    } else if SIGNED_IN.swap(false, Ordering::AcqRel) {
+        BrowserHost::forget_dedicated(BROWSER);
     }
-    if let Some(tab_id) = attempt.previous_focused_tab && s.workspace_panes.browser.host.tab(tab_id).is_some() {
-        s.workspace_panes.browser.host.focus_tab(tab_id);
+}
+
+/// Deletes the saved company login and waits for it, before a reinstall restarts the app.
+pub(super) fn forget() {
+    if let Some(done) = BrowserHost::forget_dedicated(BROWSER) {
+        done.join().ok();
     }
-    s.sync_visible_browser_tabs();
 }
 
-pub(super) fn popup_blocked(s: &mut App, opener_tab_id: u64) -> bool {
-    let Some(attempt) = s.kernel.slots.try_get_mut(&BROWSER) else { return false };
-    if !matches!(attempt.page, PageState::SigningIn { tab_id, .. } if tab_id == opener_tab_id) { return false; }
-    attempt.popup = PopupState::Blocked;
-    s.kernel.slots.touch(&BROWSER);
-    true
-}
-
-pub(super) fn view(s: &App, p: &Pal, base_url: &str) -> Option<El> {
-    let login = north_browser_target(base_url).ok()?.login;
-    let attempt = s.kernel.slots.try_get(&BROWSER)?;
-    if attempt.login != login || !allowed(s, &login) { return None; }
-    let tab_id = match attempt.page {
-        PageState::CheckingProfile => return Some(col().grow(1.0).center().child(text("Checking the saved North browser session…").font(BODY).color(p.muted))),
-        PageState::SigningIn { tab_id, .. } => tab_id,
-    };
-    let browser = &s.workspace_panes.browser.host;
-    let tab = browser.tab(tab_id)?;
-    let status = browser.status();
-    if matches!(status, EngineStatus::Unsupported | EngineStatus::Failed(_) | EngineStatus::NotInstalled)
-        || tab.load_error.is_some() || tab.refusal.is_some()
-    {
-        return Some(col().grow(1.0).center().child(
-            text("North sign-in could not be opened. Choose Paste a token instead.").font(BODY).color(p.danger).wrap(),
-        ));
+fn advance(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let Some(north) = s.kernel.slots.try_get_mut_untracked(&NORTH) else { return false };
+    let North { browser, attempt: Some(attempt) } = north else { return false };
+    let painted = !browser.quiet() && browser.poll();
+    let shown = std::mem::discriminant(&attempt.state);
+    attempt.advance(browser, now);
+    if !matches!(attempt.state, State::Done(_)) {
+        // Deadlines and the next read. The engine's own news wakes the app by itself.
+        tx.wake_after(Duration::from_millis(500));
     }
-    let origin = Url::parse(&tab.url).ok()?.origin().ascii_serialization();
-    let header = text(format!("North sign-in · {origin}")).font(BODY).color(p.text).wrap().px(16.0).py(12.0);
-    let notice = (attempt.popup == PopupState::Blocked || browser.has_popup_opens() || tab.prompts.popup.blocked().is_some()).then(|| {
-        text("North opened a separate SSO window that Connect can't preserve. Choose Paste a token instead.").font(BODY).color(p.text).wrap().px(16.0).pb(12.0).role("alert")
-    });
-    let page = if tab.prompts.has_blocking_modal() {
-        col().grow(1.0).center().child(text("This sign-in needs a browser dialog that Connect can’t display. Choose Paste a token instead.")
-            .font(BODY).color(p.text).wrap().px(16.0).role("alert"))
-    } else if status == EngineStatus::Ready {
-        browser.surface_el_with_read(
-            "north-sign-in-page",
-            tab.id,
-            tab.id,
-            opencode_ui::scroller::device_scale(),
-            s.effective_zoom(),
-            |app: &App| &app.workspace_panes.browser.host,
-            |app: &mut App| &mut app.workspace_panes.browser.host,
-            |app: &mut App, id| {
-                app.workspace_panes.browser.host.focus_tab(id);
-            },
-        )
-    } else { col().grow(1.0).center().child(text("Opening North…").font(BODY).color(p.muted)) };
-    Some(col().key("connect-focus-host").w_full().grow(1.0).min_h(0.0).focusable(true).tab_index(-1).child(header).children(notice).child(page))
+    let changed = painted || shown != std::mem::discriminant(&attempt.state);
+    if changed {
+        s.kernel.slots.touch(&NORTH);
+    }
+    changed
 }
 
-fn north_browser_login_page(tab_url: &str, login_url: &str) -> bool {
-    let (Ok(tab), Ok(login)) = (Url::parse(tab_url), Url::parse(login_url)) else { return false };
-    tab.username().is_empty() && tab.password().is_none() && tab.origin() == login.origin()
-        && tab.path().trim_end_matches('/') == login.path().trim_end_matches('/')
-}
-
-fn north_sso_control_point(response: &Value) -> Option<(f64, f64)> {
-    let value = response.pointer("/result/value")?;
-    let x = value.get("x")?.as_f64()?;
-    let y = value.get("y")?.as_f64()?;
-    (x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0).then_some((x, y))
-}
-
-fn dispatch_sso_click(host: &mut browser_pane::BrowserHost, tab_id: u64, x: f64, y: f64) -> Result<(), String> {
-    let events = [
-        json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none" }),
-        json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1 }),
-        json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1 }),
-    ];
-    let mut requests = Vec::with_capacity(events.len());
-    for params in events {
-        match host.send_cdp(tab_id, "Input.dispatchMouseEvent", params, None) {
-            Ok(request_id) => requests.push(request_id),
-            Err(error) => {
-                for request_id in requests {
-                    host.cancel_cdp(request_id);
-                }
-                return Err(error);
+impl Attempt {
+    fn advance(&mut self, browser: &mut BrowserHost, now: f64) {
+        let mut events = self.answers(browser);
+        events.push(Event::Seen(self.seen(browser)));
+        for event in events {
+            let (state, effects) = signin::step(std::mem::take(&mut self.state), now, event);
+            self.state = state;
+            for effect in effects {
+                self.run(browser, effect);
             }
         }
     }
-    for request_id in requests {
-        host.cancel_cdp(request_id);
+
+    fn seen(&self, browser: &BrowserHost) -> Seen {
+        match browser.status() {
+            EngineStatus::Ready => {}
+            EngineStatus::Unsupported | EngineStatus::Failed(_) => return Seen::Failed(UNAVAILABLE),
+            _ => return Seen::Starting,
+        }
+        if !browser.engine_cookies() {
+            return Seen::Failed(NO_COOKIES);
+        }
+        match browser.tab(self.tab) {
+            None => Seen::Failed(UNAVAILABLE),
+            Some(tab) if tab.load_error.is_some() => Seen::Failed(NOT_LOADED),
+            Some(tab) => Seen::Page { place: self.target.place(&tab.url), loading: tab.loading },
+        }
     }
-    Ok(())
+
+    fn run(&mut self, browser: &mut BrowserHost, effect: Effect) {
+        let (ask, id) = match effect {
+            Effect::OpenLogin => return browser.navigate_with_policy(self.tab, self.target.login.as_str(), false),
+            Effect::Clear => {
+                let Ok(url) = self.target.login.join(&self.target.api_path()) else { return };
+                (Ask::Clear, browser.delete_profile_cookie(url.into(), TOKEN_COOKIE.to_owned()))
+            }
+            Effect::ReadToken => (Ask::Read, browser.request_profile_cookies_for_host(self.target.host.clone(), self.target.api_path())),
+            Effect::PressSso => {
+                let script = json!({ "expression": signin::PRESS_SSO, "returnByValue": true, "awaitPromise": true });
+                (Ask::Press, browser.send_cdp(self.tab, "Runtime.evaluate", script, None).ok())
+            }
+        };
+        if let Some(earlier) = self.answered(ask)
+            && ask == Ask::Press
+        {
+            browser.cancel_cdp(earlier);
+        }
+        // Without an ID nothing answers, and the machine's deadline asks again.
+        self.asked.extend(id.map(|id| (ask, id)));
+    }
+
+    fn answered(&mut self, ask: Ask) -> Option<u64> {
+        let at = self.asked.iter().position(|(kind, _)| *kind == ask)?;
+        Some(self.asked.swap_remove(at).1)
+    }
+
+    fn waits(&self, ask: Ask, id: u64) -> bool {
+        self.asked.contains(&(ask, id))
+    }
+
+    /// What the engine answered since the last poll. This browser has no other caller to answer.
+    fn answers(&mut self, browser: &mut BrowserHost) -> Vec<Event> {
+        let mut events = Vec::new();
+        for event in browser.take_profile_events_matching(|_| true) {
+            match event {
+                ProfileEvent::ActionDone { request_id, ok } if self.waits(Ask::Clear, request_id) => {
+                    self.answered(Ask::Clear);
+                    events.push(Event::Cleared(ok));
+                }
+                ProfileEvent::CookiesListed { request_id, cookies, error, .. } if self.waits(Ask::Read, request_id) => {
+                    self.answered(Ask::Read);
+                    events.push(Event::Read(match (error, self.token(cookies)) {
+                        (Some(_), _) => Read::Lost,
+                        (None, Some(token)) => Read::Token(token),
+                        (None, None) => Read::Nothing,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        let press = self.asked.iter().find(|(ask, _)| *ask == Ask::Press).copied();
+        if let Some((_, id)) = press
+            && let Some(answer) = browser.take_cdp_response(id)
+        {
+            self.answered(Ask::Press);
+            let pressed = answer.ok().and_then(|answer| answer.pointer("/result/value").and_then(Value::as_bool));
+            events.push(Event::Pressed(match pressed {
+                Some(true) => Press::Pressed,
+                Some(false) => Press::Left,
+                None => Press::Lost,
+            }));
+        }
+        events
+    }
+
+    /// The token North's own pages would send to its API. North decides what it looks like.
+    fn token(&self, cookies: Vec<browser_pane::protocol::WireCookie>) -> Option<String> {
+        let now = crate::wall_ms() as f64 / 1000.0;
+        cookies
+            .into_iter()
+            .filter(|cookie| {
+                cookie.name == TOKEN_COOKIE
+                    && cookie.secure
+                    && !cookie.value.is_empty()
+                    && cookie.expires.is_none_or(|expires| expires > now)
+                    && browser_policy::cookie_applies(&self.target.host, &self.target.api_path(), &cookie.host, &cookie.path)
+            })
+            .max_by_key(|cookie| cookie.path.len())
+            .map(|cookie| cookie.value)
+    }
+}
+
+/// The sign-in page, or `None` when there is nothing to sign in with.
+pub(super) fn view(s: &App, p: &Pal) -> Option<El> {
+    let North { browser, attempt: Some(attempt) } = s.kernel.slots.try_get(&NORTH)? else { return None };
+    let tab = browser.tab(attempt.tab)?;
+    let waiting = |label: &'static str| col().grow(1.0).center().child(text(label).font(BODY).color(p.muted));
+    let (origin, notice, page) = match (&attempt.state, browser.status()) {
+        (State::Done(Err(_)), _) => return None,
+        (State::Starting, EngineStatus::Downloading { .. } | EngineStatus::Verifying) => (None, None, waiting("Downloading the integrated browser…")),
+        (State::Starting | State::Clearing { .. }, _) => (None, None, waiting("Opening North…")),
+        (State::Saving { .. } | State::Done(_), _) => (None, None, waiting("Signed in to North.")),
+        // Workspace prompt controls cannot reply to this separate sign-in host.
+        // Keep the manual option available instead of showing an inert page.
+        (State::SigningIn(_), _) if tab.prompts.has_blocking_modal() => (None, None, col().grow(1.0).center().child(
+            text("This sign-in needs a browser dialog that OpenDiligence can’t display. Choose Paste a token instead.")
+                .font(BODY).color(p.text).wrap().px(16.0).role("alert"),
+        )),
+        (State::SigningIn(_), EngineStatus::Ready) => {
+            // CEF cancels native popups and sends only a destination. Opening it as a tab
+            // loses the opener relationship some sign-ins need and may leave the deployment.
+            let popup = browser.has_popup_opens() || tab.prompts.popup.blocked().is_some();
+            let origin = Url::parse(&tab.url).ok().filter(|url| url.has_host()).map(|url| url.origin().ascii_serialization());
+            (origin, popup.then_some("This sign-in tried to open a pop-up. Continue in this window or choose Paste a token instead."), browser.surface_el_with_read(
+                "north-sign-in-page",
+                tab.id,
+                tab.id,
+                opencode_ui::scroller::device_scale(),
+                s.effective_zoom(),
+                |app: &App| &app.kernel.slots.untracked(&NORTH).browser,
+                |app: &mut App| &mut app.kernel.slots.get_mut(&NORTH).browser,
+                |app, id| { app.kernel.slots.get_mut(&NORTH).browser.focus_tab(id); },
+            ))
+        }
+        (State::SigningIn(_), _) => (None, None, waiting("Opening North…")),
+    };
+    let title = origin.map_or_else(|| "North sign-in".to_owned(), |origin| format!("North sign-in · {origin}"));
+    let header = text(title).font(BODY).color(p.text).wrap().px(16.0).py(12.0);
+    let notice = notice.map(|notice| text(notice).font(BODY).color(p.text).wrap().px(16.0).pb(12.0).role("alert"));
+    Some(col().key("connect-focus-host").w_full().grow(1.0).min_h(0.0)
+        .focusable(true).tab_index(-1).child(header).children(notice).child(page))
 }

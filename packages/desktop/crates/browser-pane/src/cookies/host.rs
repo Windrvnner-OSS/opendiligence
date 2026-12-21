@@ -57,6 +57,12 @@ impl BrowserHost {
         })
     }
 
+    /// Deletes the default profile's cookies called `name` that `url` would be sent, answered by
+    /// `ProfileEvent::ActionDone`.
+    pub fn delete_profile_cookie(&mut self, url: String, name: String) -> Option<u64> {
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookieDelete { request_id, partition: None, url, name })
+    }
+
     /// Drops a queued profile-cookie result, or discards the engine's late reply if it has not arrived yet.
     pub fn cancel_profile_cookie_request(&mut self, request_id: u64) {
         let found = !self

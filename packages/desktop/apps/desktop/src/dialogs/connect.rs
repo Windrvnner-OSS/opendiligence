@@ -9,9 +9,6 @@ use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration,
 use opencode_kit::integration::{InstallationState, Integration};
 use rune::Tx;
 use serde_json::Value;
-use url::Url;
-#[cfg(not(target_arch = "wasm32"))]
-use base64::Engine as _;
 
 use crate::App;
 use crate::jobs::Apply;
@@ -112,80 +109,19 @@ impl ConnectHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_north_browser(&mut self, base_url: &str, _tx: &mut Tx) -> Result<(), String> {
-        north::open(self, &north_browser_target(base_url)?.login)
+    fn open_north_browser(&mut self, base_url: &str, tx: &mut Tx) -> Result<(), String> {
+        north::renewal::hand_over(self, tx);
+        north::open(self, base_url)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn north_browser_view(&self, base_url: &str, p: &crate::palette::Pal) -> Option<rune::El> {
-        north::view(self, p, base_url)
+    fn north_browser_view(&self, p: &crate::palette::Pal) -> Option<rune::El> {
+        north::view(self, p)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn request_north_browser_cookie(&mut self, base_url: &str) -> Result<Option<u64>, String> {
-        let target = north_browser_target(base_url)?;
-        if !north::is_open(self, &target.login) {
-            return Err("Retry automatic North sign-in or paste a token instead.".to_owned());
-        }
-        let status = self.workspace_panes.browser.host.status();
-        if matches!(status, browser_pane::EngineStatus::Unsupported | browser_pane::EngineStatus::Failed(_)) {
-            return Err("The integrated browser is unavailable. Paste a North API token instead.".to_owned());
-        }
-        if status != browser_pane::EngineStatus::Ready {
-            self.start_browser_install();
-            return Ok(None);
-        }
-        let browser = &mut self.workspace_panes.browser.host;
-        if !browser.engine_cookies() {
-            return Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned());
-        }
-        browser.request_profile_cookies_for_host(target.host, target.api_path)
-            .map(Some)
-            .ok_or_else(|| "The integrated browser could not read the North sign-in. Paste a North API token instead.".to_owned())
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn north_browser_cookie(&mut self, base_url: &str, request_id: u64) -> Result<std::task::Poll<Option<String>>, String> {
-        const NORTH_AUTH_COOKIE: &str = "authToken";
-        let target = north_browser_target(base_url)?;
-        if !north::is_open(self, &target.login) {
-            return Err("Retry automatic North sign-in or paste a token instead.".to_owned());
-        }
-        let result = self.workspace_panes.browser.host
-            .take_profile_events_matching(|event| {
-                matches!(event, browser_pane::cookies::ProfileEvent::CookiesListed { request_id: id, .. } if *id == request_id)
-            })
-            .into_iter()
-            .next();
-        let Some(browser_pane::cookies::ProfileEvent::CookiesListed { cookies, error, .. }) =
-            result
-        else {
-            return Ok(std::task::Poll::Pending);
-        };
-        if error.is_some() {
-            return Err("Could not read the North sign-in from the integrated browser. Paste a North API token instead.".to_owned());
-        }
-        let now = crate::wall_ms() as f64 / 1000.0;
-        let token = cookies
-            .into_iter()
-            .filter(|cookie| {
-                cookie.name == NORTH_AUTH_COOKIE
-                    && cookie.secure
-                    && cookie.expires.is_none_or(|expires| expires > now)
-                    && current_north_jwt(&cookie.value, now)
-                    && browser_policy::cookie_applies(&target.host, &target.api_path, &cookie.host, &cookie.path)
-            })
-            .max_by_key(|cookie| cookie.path.len())
-            .map(|cookie| cookie.value);
-        if token.is_none() {
-            north::open_login_tab(self, &target.login)?;
-        }
-        Ok(std::task::Poll::Ready(token))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn cancel_north_browser_request(&mut self, request_id: u64) {
-        self.workspace_panes.browser.host.cancel_profile_cookie_request(request_id);
+    fn north_browser_token(&self) -> Option<Result<String, String>> {
+        north::result(self)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -388,64 +324,10 @@ impl ConnectHost for App {
     }
 }
 
-struct NorthTarget {
-    login: String,
-    host: String,
-    api_path: String,
-}
-
-fn north_browser_target(base_url: &str) -> Result<NorthTarget, String> {
-    let mut url = Url::parse(base_url.trim())
-        .map_err(|_| "Enter a valid North HTTPS deployment URL.".to_owned())?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("North browser sign-in requires an HTTPS deployment URL without credentials or query parameters.".to_owned());
-    }
-    let host = url.host_str().expect("validated North URL host").to_owned();
-    let path = url.path().trim_end_matches('/');
-    let prefix = if path.to_ascii_lowercase().ends_with("/api") {
-        &path[..path.len() - "/api".len()]
-    } else {
-        path
-    };
-    let prefix = prefix.trim_end_matches('/');
-    // All North API requests are below this directory, including the account check.
-    let api_path = format!("{prefix}/api/");
-    url.set_path(&format!("{prefix}/login"));
-    Ok(NorthTarget { login: url.to_string(), host, api_path })
-}
-
+/// Deletes the company login North's browser saved, before a reinstall restarts the app.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn north_browser_tab_id(s: &App) -> Option<u64> {
-    north::visible_tab_id(s)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn north_browser_popup_blocked(s: &mut App, opener_tab_id: u64) -> bool {
-    north::popup_blocked(s, opener_tab_id)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn current_north_jwt(token: &str, now: f64) -> bool {
-    let mut parts = token.split('.');
-    let (Some(header), Some(payload), Some(signature), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    if header.is_empty() || payload.is_empty() || signature.is_empty() {
-        return false;
-    }
-    let Ok(payload) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) else {
-        return false;
-    };
-    let Ok(payload) = serde_json::from_slice::<Value>(&payload) else {
-        return false;
-    };
-    payload.get("exp").and_then(Value::as_f64).is_some_and(|expires| expires > now)
+pub(crate) fn forget_north_login() {
+    north::forget();
 }
 
 impl App {
@@ -538,7 +420,10 @@ impl Feature<App> for ConnectFeature {
         }
         builder.register_slot(&CONNECT).register_slot(&CATALOGS);
         #[cfg(not(target_arch = "wasm32"))]
-        builder.schedule(crate::tick::stage::REACT_PANELS, "connect.north", north::poll);
+        {
+            builder.schedule(crate::tick::stage::REACT_PANELS, "connect.north", north::poll);
+            north::renewal::register(builder);
+        }
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "provider.connect",

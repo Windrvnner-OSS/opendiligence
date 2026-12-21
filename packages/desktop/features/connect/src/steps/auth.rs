@@ -371,7 +371,7 @@ fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> 
         .child(step_text(
             p,
             format!(
-                "Sign in to {instance} in the integrated browser. OpenDiligence selects North SSO automatically and saves the resulting session token for API access. Complete any additional sign-in steps in the browser."
+                "Sign in to {instance} in the integrated browser. OpenDiligence saves North’s token for API access and signs in again by itself when the token expires. It asks you only when North or your company needs you."
             ),
         ))
         .children(error.map(|message| text(message).key("north-browser-error").role("alert").font(BODY).color(p.danger).wrap()))

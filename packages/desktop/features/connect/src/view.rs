@@ -267,9 +267,8 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     let authorizing = open.dialog.provider.as_ref().and_then(|p| p.step.connect()).is_some_and(crate::machine::authorizing);
     let label = title(s);
     let surface = ui_dialog::compact_list_surface(p, "connect-dialog", label.clone());
-    if let crate::machine::State::NorthBrowser(selected, _, phase) = crate::steps::current(s) {
-        let page = selected.north_deployment().and_then(|url| s.north_browser_view(url, p));
-        let page = page.unwrap_or_else(||
+    if let crate::machine::State::NorthBrowser(..) = crate::steps::current(s) {
+        let page = s.north_browser_view(p).unwrap_or_else(||
             col().grow(1.0).center().child(text("North sign-in is unavailable. Try again or paste a token instead.").font(BODY).color(p.danger).wrap()),
         );
         let cancel = ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::Ghost)
@@ -278,15 +277,10 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
         let manual = ui::button("Paste a token instead", ButtonVariant::Neutral)
             .on_press(|s: &mut H, tx: &mut Tx| crate::steps::input(s, crate::machine::Event::NorthBrowserCancel, tx))
             .build(&kit(p)).key("north-browser-manual");
-        let status = match phase {
-            crate::machine::NorthPhase::Opening => "Starting the integrated browser…",
-            crate::machine::NorthPhase::SigningIn(_) => "Checking the saved North session…",
-            crate::machine::NorthPhase::Requesting(_) | crate::machine::NorthPhase::Reading { .. } => "Checking for North authorization…",
-        };
-        let status = ui::button(status, ButtonVariant::Loading)
+        let status = ui::button("Waiting for North…", ButtonVariant::Loading)
             .disabled(true)
             .build(&kit(p)).key("north-browser-status").role("status").busy(true);
-        let instructions = text("North SSO is selected automatically when it appears. Complete any additional sign-in steps in this browser.")
+        let instructions = text("Single sign-on is chosen for you when North offers it. Finish any other steps here. If North opens and nothing happens, paste a token instead.")
             .font(BODY).color(p.muted).wrap().px(16.0).pb(8.0);
         let surface = surface
             .child(instructions)

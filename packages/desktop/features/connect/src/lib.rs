@@ -355,23 +355,19 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
         false
     }
 
-    /// Opens North's login page in a temporary browser dedicated to this attempt.
+    /// Starts a North sign-in in the browser kept for it.
     fn open_north_browser(&mut self, _base_url: &str, _tx: &mut Tx) -> Result<(), String> {
         Err("The integrated browser is unavailable. Paste a North API token instead.".to_owned())
     }
-    /// Renders the North sign-in page inside Connect while the browser flow is active.
-    fn north_browser_view(&self, _base_url: &str, _p: &opencode_ui::palette::Pal) -> Option<rune::El> {
+    /// The North page to sign in on, while there is one.
+    fn north_browser_view(&self, _p: &opencode_ui::palette::Pal) -> Option<rune::El> {
         None
     }
-    /// Starts a profile cookie read, or returns `None` while the integrated browser starts.
-    fn request_north_browser_cookie(&mut self, _base_url: &str) -> Result<Option<u64>, String> {
-        Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
+    /// The token the North sign-in ended with, or why it failed. `None` while it runs.
+    fn north_browser_token(&self) -> Option<Result<String, String>> {
+        None
     }
-    fn north_browser_cookie(&mut self, _base_url: &str, _request_id: u64) -> Result<std::task::Poll<Option<String>>, String> {
-        Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
-    }
-    fn cancel_north_browser_request(&mut self, _request_id: u64) {}
-    /// Releases the temporary browser.
+    /// Closes North's browser. It keeps the company's login for next time.
     fn close_north_browser(&mut self) {}
 
     /// Whether this window may mutate server state (defaults to [`opencode_kernel::AppEnv::is_live`]).
