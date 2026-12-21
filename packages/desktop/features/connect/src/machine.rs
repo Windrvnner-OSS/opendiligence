@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use opencode_kit::integration::{Authorization, Integration, Method, MethodKind};
+use opencode_kit::integration::{Authorization, InstallationState, Integration, Method, MethodKind};
 
 use crate::form::{self, Answer};
 
@@ -108,9 +108,22 @@ impl Sel {
                 == Some("browser")
     }
 
+    pub(crate) fn north_deployment(&self) -> Option<&str> {
+        match self.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
+            Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
+            Some(InstallationState::Setup { .. }) | None => self.answer.as_ref()?.get("baseURL")?.as_str(),
+        }
+    }
+
     fn at(&self, attempt: u32) -> Sel {
         Sel { attempt, ..self.clone() }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NorthPhase {
+    SigningIn(u16),
+    Confirming(u16),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +133,7 @@ pub enum State {
     Form(Sel, form::Form),
     Starting(Sel),
     Entering(Sel, Signin, Option<EntryError>),
-    NorthBrowser(Sel, Signin, u16),
+    NorthBrowser(Sel, Signin, NorthPhase),
     Submitting(Sel, Signin),
     Waiting(Sel, Signin),
     Refreshing(Sel, Signin),
@@ -152,6 +165,7 @@ pub enum Event {
     /// Opens the model ID entry a refusal offered.
     ManualEntry,
     NorthBrowserStart,
+    NorthBrowserConfirm,
     NorthBrowserStarted {
         attempt: u32,
         result: Result<(), String>,
@@ -327,12 +341,7 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
             Event::NorthBrowserStart if s.north_browser() => {
-                let Some(base_url) = s
-                    .answer
-                    .as_ref()
-                    .and_then(|answer| answer.get("baseURL"))
-                    .and_then(|url| url.as_str())
-                else {
+                let Some(base_url) = s.north_deployment() else {
                     return (
                         State::Entering(
                             s.clone(),
@@ -344,7 +353,7 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
                 };
                 let attempt = s.attempt + 1;
                 (
-                    State::NorthBrowser(s.at(attempt), signin.clone(), 0),
+                    State::NorthBrowser(s.at(attempt), signin.clone(), NorthPhase::SigningIn(0)),
                     vec![Effect::NorthBrowserOpen {
                         attempt,
                         base_url: base_url.to_owned(),
@@ -372,10 +381,14 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
             }
             _ => same(state, vec![]),
         },
-        State::NorthBrowser(s, signin, polls) => match event {
+        State::NorthBrowser(s, signin, phase) => match event {
             Event::NorthBrowserStarted { result: Ok(()), .. } => (
-                State::NorthBrowser(s.clone(), signin.clone(), *polls),
+                state.clone(),
                 vec![Effect::NorthBrowserPoll { attempt: s.attempt }],
+            ),
+            Event::NorthBrowserConfirm if matches!(phase, NorthPhase::SigningIn(_)) => (
+                State::NorthBrowser(s.clone(), signin.clone(), NorthPhase::Confirming(0)),
+                vec![],
             ),
             Event::NorthBrowserStarted {
                 result: Err(error), ..
@@ -389,11 +402,11 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
             Event::NorthBrowserPoll {
                 result: Ok(Some(token)),
                 ..
-            } => {
+            } if matches!(phase, NorthPhase::Confirming(_)) => {
                 let attempt = s.attempt + 1;
                 (
                     State::Submitting(s.at(attempt), signin.clone()),
-                    vec![Effect::Submit {
+                    vec![Effect::NorthBrowserStop, Effect::Submit {
                         attempt,
                         signin: signin.clone(),
                         value: token,
@@ -404,7 +417,7 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
             }
             Event::NorthBrowserPoll {
                 result: Ok(None), ..
-            } if *polls >= 179 => (
+            } if matches!(phase, NorthPhase::SigningIn(179..) | NorthPhase::Confirming(9..)) => (
                 State::Entering(
                     s.clone(),
                     signin.clone(),
@@ -416,10 +429,13 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
             ),
             Event::NorthBrowserPoll {
                 result: Ok(None), ..
-            } => (
-                State::NorthBrowser(s.clone(), signin.clone(), polls + 1),
-                vec![Effect::NorthBrowserPoll { attempt: s.attempt }],
-            ),
+            } => {
+                let next = match phase {
+                    NorthPhase::SigningIn(n) => NorthPhase::SigningIn(n + 1),
+                    NorthPhase::Confirming(n) => NorthPhase::Confirming(n + 1),
+                };
+                (State::NorthBrowser(s.clone(), signin.clone(), next), vec![Effect::NorthBrowserPoll { attempt: s.attempt }])
+            }
             Event::NorthBrowserCancel => (
                 State::Entering(use_north_token(s), signin.clone(), None),
                 vec![Effect::NorthBrowserStop],
@@ -556,7 +572,8 @@ pub fn north_browser_waiting(state: &State) -> bool {
 
 /// A browser sign-in the user may be finishing: a stray backdrop press mustn't drop it.
 pub fn authorizing(state: &State) -> bool {
-    authorization(state).is_some() && matches!(state, State::Waiting(..) | State::Entering(..) | State::Submitting(..) | State::Refreshing(..))
+    north_browser_waiting(state)
+        || authorization(state).is_some() && matches!(state, State::Waiting(..) | State::Entering(..) | State::Submitting(..) | State::Refreshing(..))
 }
 
 fn select(catalog: Rc<Catalog>, index: usize, attempt: u32, answer: Option<Answer>) -> Transition {

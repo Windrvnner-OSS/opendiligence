@@ -294,8 +294,8 @@ pub struct BrowserHost {
     pub(crate) message_waker: Option<Waker>,
     shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
     pub(crate) socket_override: Option<PathBuf>,
-    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-    pub(crate) profile_dir: Option<PathBuf>,
+    #[cfg(feature = "engine")]
+    pub(crate) profile_dir: Option<Arc<crate::profile::Temporary>>,
     /// Capabilities advertised by the running (or last run) engine's `Ready`.
     pub(crate) caps: EngineCaps,
     next_tab_id: u64,
@@ -417,6 +417,7 @@ impl BrowserHost {
             message_waker: None,
             shell_shortcut: None,
             socket_override: None,
+            #[cfg(feature = "engine")]
             profile_dir: None,
             caps: EngineCaps::Unknown,
             next_tab_id: 1,

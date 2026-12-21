@@ -2,6 +2,8 @@
 
 pub use opencode_feature_connect::*;
 pub(crate) mod installation;
+#[cfg(not(target_arch = "wasm32"))]
+mod north;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::{InstallationState, Integration};
@@ -110,47 +112,27 @@ impl ConnectHost for App {
     #[cfg(not(target_arch = "wasm32"))]
     fn open_north_browser(&mut self, base_url: &str, _tx: &mut Tx) -> Result<(), String> {
         let (login_url, _) = north_browser_target(base_url)?;
-        let status = self.workspace_panes.browser.host.status();
-        if matches!(
-            status,
-            browser_pane::EngineStatus::Unsupported | browser_pane::EngineStatus::Failed(_)
-        ) {
-            return Err(
-                "The integrated browser is unavailable. Paste a North API token instead."
-                    .to_owned(),
-            );
-        }
-        let tab_id = self.open_new_browser_tab_with_context(
-            None,
-            &login_url,
-            None,
-            true,
-            false,
-            browser_pane::ContextKind::Default,
-            None,
-        );
-        if tab_id == 0 {
-            return Err(
-                "The integrated browser could not open North. Paste a North API token instead."
-                    .to_owned(),
-            );
-        }
-        Ok(())
+        north::open(self, &login_url)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn north_browser_view(&self, base_url: &str, p: &crate::palette::Pal) -> Option<(rune::El, bool)> {
+        north::view(self, p, base_url)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn north_browser_cookie(&mut self, base_url: &str) -> Result<Option<String>, String> {
         const NORTH_AUTH_COOKIE: &str = "authToken";
-        let (_, host) = north_browser_target(base_url)?;
+        let (login_url, host) = north_browser_target(base_url)?;
+        if !north::can_confirm(self, &login_url) {
+            return Err("Finish signing in at the selected North deployment before connecting.".to_owned());
+        }
         let request_id = self
             .connect()
             .dialog()
             .and_then(|open| open.north_browser_cookie_request);
         if let Some(request_id) = request_id {
-            let result = self
-                .workspace_panes
-                .browser
-                .host
+            let result = self.kernel.slots.get_mut(&north::BROWSER)
                 .take_profile_events_matching(|event| {
                     matches!(event, browser_pane::cookies::ProfileEvent::CookiesListed { request_id: id, .. } if *id == request_id)
                 })
@@ -186,27 +168,11 @@ impl ConnectHost for App {
             return Ok(token);
         }
 
-        let status = self.workspace_panes.browser.host.status();
-        if matches!(
-            status,
-            browser_pane::EngineStatus::Unsupported | browser_pane::EngineStatus::Failed(_)
-        ) {
-            return Err(
-                "The integrated browser is unavailable. Paste a North API token instead."
-                    .to_owned(),
-            );
-        }
-        if status != browser_pane::EngineStatus::Ready {
-            return Ok(None);
-        }
-        if !self.workspace_panes.browser.host.engine_cookies() {
+        let browser = self.kernel.slots.get_mut(&north::BROWSER);
+        if !browser.engine_cookies() {
             return Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned());
         }
-        let Some(request_id) = self
-            .workspace_panes
-            .browser
-            .host
-            .request_profile_cookies_for_host(host)
+        let Some(request_id) = browser.request_profile_cookies_for_host(host)
         else {
             return Err("The integrated browser could not read the North sign-in. Paste a North API token instead.".to_owned());
         };
@@ -217,19 +183,9 @@ impl ConnectHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn stop_north_browser_cookie_read(&mut self) {
-        let request_id = self
-            .connect()
-            .dialog()
-            .and_then(|open| open.north_browser_cookie_request);
-        let Some(request_id) = request_id else { return };
-        self.workspace_panes
-            .browser
-            .host
-            .cancel_profile_cookie_request(request_id);
-        if let Some(open) = self.connect_mut().dialog_mut() {
-            open.north_browser_cookie_request = None;
-        }
+    fn close_north_browser(&mut self) {
+        let request = self.connect_mut().dialog_mut().and_then(|open| open.north_browser_cookie_request.take());
+        north::close(self, request);
     }
 
     fn server_key(&self) -> opencode_kit::servers::ServerKey { crate::servers::runtime::active(self).clone() }
@@ -544,6 +500,8 @@ impl Feature<App> for ConnectFeature {
             };
         }
         builder.register_slot(&CONNECT).register_slot(&CATALOGS);
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.schedule(crate::tick::stage::REACT_PANELS, "connect.north", north::poll);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "provider.connect",
