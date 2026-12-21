@@ -370,6 +370,26 @@ it.live("runs at most four Office extractions at once", () =>
   ),
 )
 
+it.live("says that a file is locked or its share is unavailable, not that it is unreadable", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+    const failing = (code: string) => () =>
+      Effect.fail(new Environment.Failed({ path: file, cause: Object.assign(new Error(code), { code }) }))
+    const message = (broken: Partial<Environment.Files>) =>
+      Documents.extract(proc, { ...files, ...broken }, file, "long.pdf").pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      )
+    const unavailable = `Unreviewed long.pdf: ${Environment.unavailableMessage}`
+    expect(yield* message({ read: failing("EBUSY") })).toBe(unavailable)
+    expect(yield* message({ stat: failing("ETIMEDOUT") })).toBe(unavailable)
+    expect(yield* message({ read: failing("EINVAL") })).toBe("Unreviewed long.pdf: Unreadable or unsupported document.")
+  }),
+)
+
 it.live("reads again after a dropped connection instead of keeping the failure", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service

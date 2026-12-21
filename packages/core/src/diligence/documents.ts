@@ -419,15 +419,14 @@ export const extract = Effect.fn("Documents.extract")(
     return { lines, notice, media }
   },
   (effect, _proc, _files, _absolute, resource) =>
-    effect.pipe(
-      Effect.mapError(
-        (error) =>
-          new ToolFailure({
-            message: `Unreviewed ${resource}: ${error instanceof ToolFailure ? error.message : "Unreadable or unsupported document."}`,
-          }),
-      ),
-    ),
+    effect.pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` }))),
 )
+
+function reason(error: unknown) {
+  if (error instanceof ToolFailure) return error.message
+  if (Environment.isUnavailable(error)) return Environment.unavailableMessage
+  return "Unreadable or unsupported document."
+}
 
 export const read = Effect.fn("Documents.read")(function* (
   proc: AppProcess.Interface,
