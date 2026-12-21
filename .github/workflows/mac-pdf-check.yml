@@ -1,0 +1,26 @@
+name: Check installed Apple silicon PDF preview
+on:
+  push:
+    branches: [mac-pdf-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: OpenDiligence-macos-arm64-cc4f8f272213e8fb017f3f41456bf5b989715d29
+          path: ${{ runner.temp }}/packages
+          github-token: ${{ github.token }}
+          run-id: 50647705025
+      - name: Launch the packaged private PDF renderer with a loopback document
+        env:
+          OD_BUILD_SHA: cc4f8f272213e8fb017f3f41456bf5b989715d29
+          OD_OUTPUT: ${{ runner.temp }}/packages
+        run: python3 -Bu script/owner-test/pdf_preview.py
