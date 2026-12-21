@@ -129,7 +129,7 @@ Reasons, exactly:
 
 **Produces:**
 - The batch carries `now`: the banker's local date and time as days since 1970-01-01, with a fraction. `engine.ts` adds it.
-- The helper gives the library that clock for the edit (`CalculationRequest.now_serial`) and for the independent recalculation in `verify`, so both must agree on every cell. This replaces the check for skipped volatile cells, and the block in `verify` that refuses a volatile result refreshed without a proposed input. A result may change only to what the independent recalculation gives. Any formula or value that differs from it still refuses the edit.
+- The helper gives the library that clock for the edit (`CalculationRequest.now_serial`) and for the independent recalculation in `verify`, so both must agree on every cell. A volatile cell the library still can't work out, such as one that reads a date typed as text, keeps its saved result. This replaces the block in `verify` that refuses a volatile result refreshed without a proposed input. A result may change only to what the independent recalculation gives. Any formula or value that differs from it still refuses the edit.
 - The text-only path is taken only when every changed formula result was text before and after.
 
 - [ ] **Step 1: Write failing tests**, one table with results saved on an earlier day: `=TODAY()-B4`, `=IF(C4="Open",TODAY()-B4,"")`, `=IFERROR(TODAY()-B4,"")`, `=IF(F4="","",TODAY())`, a cell that adds 1 to a `TODAY()` cell, a `TODAY()` formula without a saved result, and a workbook set to manual calculation. For an answer, a status change from Open to Closed, and an append: every formula is unchanged and every result is right as of `now`. An unknown function is still refused.
