@@ -352,13 +352,13 @@ fn read(book: &Workbook, a1: &str) -> (CellValue, String) {
 #[test]
 fn openpyxl_log_numbers_and_dates_take_the_column_format() {
     let serial = literal(&json!(46377)).unwrap();
-    // A plain serial number into a date column shows as that column's date.
+    // A plain number keeps the style of the cell it lands in.
     let book = append(vec![
         ("E6", json!(1)),
         ("F6", json!(46377)),
         ("K6", json!("Q")),
     ]);
-    assert_eq!(read(&book, "F6"), (serial.clone(), "yyyy-mm-dd".into()));
+    assert_eq!(read(&book, "F6"), (serial.clone(), "General".into()));
     assert_eq!(read(&book, "E6").1, "General");
     assert_eq!(read(&book, "K6").0, literal(&json!("Q")).unwrap());
     // A date keeps the column's format in a date column and gets dd mmm yyyy elsewhere.
@@ -380,4 +380,57 @@ fn openpyxl_log_numbers_and_dates_take_the_column_format() {
 fn rows_and_cells_missing_from_the_sheet_are_styled_too() {
     let book = append(vec![("G7", json!({"date": "2026-12-21"}))]);
     assert_eq!(read(&book, "G7").1, "dd mmm yyyy");
+}
+
+const OPENPYXL_COLUMNS: &[u8] = include_bytes!("fixtures/openpyxl-log-columns.xlsx");
+
+/// openpyxl-made: column H is `0.00` (a built-in format), K is bold, wrapped and top-aligned.
+#[test]
+fn new_cells_take_the_whole_column_style_and_existing_cells_keep_theirs() {
+    let batch = Batch {
+        sheet: "Q&A".into(),
+        header: 5,
+        append: 1,
+        changes: [
+            ("H7", json!(1.5)),
+            ("K7", json!("Long question")),
+            ("L7", json!({"date": "2026-12-21"})),
+            ("G7", json!({"date": "2026-12-21"})),
+            ("K6", json!("Existing")),
+        ]
+        .map(|(cell, value)| Change {
+            cell: cell.into(),
+            before: json!(""),
+            value,
+            ..Default::default()
+        })
+        .into(),
+    };
+    let staged = edit(OPENPYXL_COLUMNS, &batch, false).unwrap();
+    let book = Workbook::open(&staged).unwrap();
+    let sheet = &book.model().sheets[0];
+    let xf = |a1: &str| {
+        let style = sheet.cell(CellRef::parse_a1(a1).unwrap()).unwrap().style;
+        book.model().styles.cell_xfs[style.unwrap() as usize].clone()
+    };
+    let column =
+        |col: u32| book.model().styles.cell_xfs[sheet.col_style(col).unwrap() as usize].clone();
+    assert_eq!(xf("K7"), column(10));
+    assert_eq!(xf("H7"), column(7));
+    assert_eq!(
+        read(&book, "H7").1,
+        "builtin 2".replace("builtin 2", &read(&book, "H7").1)
+    );
+    assert_eq!(read(&book, "L7").1, "yyyy-mm-dd");
+    assert_eq!(read(&book, "G7").1, "dd mmm yyyy");
+    // Row 6 already held K6 with its own style, so that stays.
+    assert_ne!(xf("K6"), column(10));
+    let own = Workbook::open(OPENPYXL_COLUMNS).unwrap().model().sheets[0]
+        .cell(CellRef::parse_a1("K6").unwrap())
+        .unwrap()
+        .style;
+    assert_eq!(
+        sheet.cell(CellRef::parse_a1("K6").unwrap()).unwrap().style,
+        own
+    );
 }

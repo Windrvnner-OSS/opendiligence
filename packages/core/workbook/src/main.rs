@@ -193,27 +193,24 @@ fn inspect(book: &Workbook) -> Result<()> {
     Ok(())
 }
 
-/// The number format a cell must be given, if any. A date goes in as a date format: its
-/// column's, else `dd mmm yyyy`. A number into a General cell takes its column's format,
-/// because a cell the file already holds keeps its own style over the column's.
+/// The number format a date cell must be given, if any: its column's date format, else
+/// the cell's own date format, else `dd mmm yyyy`. Other values keep the cell's style,
+/// which is the column's when the cell is new.
 fn wanted_pattern(model: &WorkbookModel, sheet: &Sheet, change: &Change) -> Result<Option<String>> {
+    if !change.date {
+        return Ok(None);
+    }
     let at = CellRef::parse_a1(&change.cell)
         .ok()
         .context("Invalid address")?;
     let own = format_of(model, sheet.effective_style(at));
     let column = format_of(model, sheet.col_style(at.col));
-    let custom = |f: &Value| f["pattern"].as_str().map(str::to_owned);
-    Ok(if change.date {
-        (!is_date(&own)).then(|| {
-            custom(&column)
-                .filter(|_| is_date(&column))
-                .unwrap_or_else(|| "dd mmm yyyy".into())
-        })
-    } else if change.value.is_number() && own["id"] == json!(0) {
-        custom(&column)
-    } else {
-        None
-    })
+    let pattern = match column["pattern"].as_str() {
+        Some(pattern) if is_date(&column) => pattern,
+        _ if is_date(&own) => return Ok(None),
+        _ => "dd mmm yyyy",
+    };
+    Ok((own["pattern"] != json!(pattern)).then(|| pattern.to_owned()))
 }
 
 fn format_of(model: &WorkbookModel, style: Option<u32>) -> Value {
