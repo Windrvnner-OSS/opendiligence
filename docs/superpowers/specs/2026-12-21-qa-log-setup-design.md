@@ -109,6 +109,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 
 - `qa_propose` accepts headings to add, by field. The app places each in the next empty, visible, unmerged cell to the right of the last heading, using the field's standard name. If that cell isn't usable, the proposal is refused with a reason.
 - Headings and the rows that use them can go in one proposal and one prompt. Headings are applied first. Approval also updates the saved column map for that field. The banker can move the column in Excel afterwards.
+- New questions get today's date in Date of Question when the log has that column, unless the banker gives another date. Today is the date on the banker's computer. It shows in the prompt like every other cell.
 - When every existing question's Number cell is blank, the same proposal numbers them 1, 2, 3… in row order, and new questions continue from there. Every number appears in the prompt. This needs a narrow exception to the rule that the model can't edit the Number column (`log.ts:256`), for blank Number cells only.
 - When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is refused, and the chat names the rows to fix.
 
