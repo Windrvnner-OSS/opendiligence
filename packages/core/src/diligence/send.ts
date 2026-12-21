@@ -25,6 +25,7 @@ const decode = Schema.decodeUnknownOption(
       tools: Schema.optional(Schema.Array(tool)),
       web_search_options: absent,
       mcp_servers: absent,
+      connectors: absent,
       computer_use: absent,
     }),
   ),
@@ -89,6 +90,7 @@ export function destinations(connection: { providerID: string; baseURL: string }
   const url = model.api.baseURL
   const api = model.api.name
   if (connection.providerID === "cohere-north") return url === base && api === "cohere-north" ? [base + "/v1/chat"] : []
+  if (api === "cohere-chat") return connection.providerID === "cohere" && url === base ? [base + "/chat"] : []
   if (
     api === "generate-content" &&
     connection.providerID === "google" &&

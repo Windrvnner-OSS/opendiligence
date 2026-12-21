@@ -12,6 +12,17 @@ const GooglePage = Schema.Struct({
   nextPageToken: Schema.optional(Schema.String),
 })
 
+const CoherePage = Schema.Struct({
+  models: Schema.Array(
+    Schema.Struct({
+      name: Schema.NonEmptyString,
+      endpoints: Schema.optional(Schema.Array(Schema.String)),
+      is_deprecated: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  next_page_token: Schema.optional(Schema.NullOr(Schema.String)),
+})
+
 const Page = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
   has_more: Schema.optional(Schema.Boolean),
@@ -29,7 +40,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
           ? keyBases[providerID as keyof typeof keyBases]
           : undefined
     if (!base || !key.trim()) return yield* Effect.fail(new Error("Select a supported provider and enter an API key."))
-    if (!Object.hasOwn(keyBases, providerID) && providerID !== "google") {
+    if (!Object.hasOwn(keyBases, providerID) && providerID !== "google" && providerID !== "cohere") {
       // Use the same pagination and catalog decoders as a configured OpenCode gateway.
       // Load after service activation to avoid a cycle through Integration.
       const { fetchModels, Rejected } = yield* Effect.promise(() => import("./discovery.js"))
@@ -69,13 +80,13 @@ export const accountModels = Effect.fn("AccountModels.list")(
               HttpClientRequest.bearerToken(key),
             )
     const ids = new Set<string>()
+    const parameter = providerID === "google" ? "pageToken" : providerID === "cohere" ? "page_token" : "after_id"
+    const pages = new Set<string>()
     let cursor: string | undefined
     do {
       yield* Installation.authorize(providerID, "key", base, key, candidate)
       const response = yield* HttpClient.execute(
-        cursor
-          ? HttpClientRequest.setUrlParam(request, providerID === "google" ? "pageToken" : "after_id", cursor)
-          : request,
+        cursor ? HttpClientRequest.setUrlParam(request, parameter, cursor) : request,
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.mapError(() => new Error("Could not reach this provider. Check the connection and try again.")),
@@ -87,6 +98,18 @@ export const accountModels = Effect.fn("AccountModels.list")(
             { status: response.status },
           ),
         )
+      if (providerID === "cohere") {
+        const page = yield* HttpClientResponse.schemaBodyJson(CoherePage)(response).pipe(
+          Effect.mapError(() => new Error("Invalid model list.")),
+        )
+        for (const model of page.models)
+          if (!model.is_deprecated && (!model.endpoints || model.endpoints.includes("chat"))) ids.add(model.name)
+        // A page of embedding models can precede the first chat model.
+        cursor = page.next_page_token ?? undefined
+        if (cursor && pages.has(cursor)) return yield* Effect.fail(new Error("Incomplete model list."))
+        if (cursor) pages.add(cursor)
+        continue
+      }
       if (providerID === "google") {
         const page = yield* HttpClientResponse.schemaBodyJson(GooglePage)(response).pipe(
           Effect.mapError(() => new Error("Invalid model list.")),
