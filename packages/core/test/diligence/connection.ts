@@ -95,6 +95,7 @@ const anthropicReply = (text: string) =>
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const gateway = "https://company.example/tenant/v1"
+const copilot = "https://company.example/tenant/copilot"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
@@ -210,6 +211,8 @@ const it = testEffect(
             return new Response(null, { status: 401 })
           if (req.url === gateway + "/models")
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
+          if (req.url === copilot + "/models")
+            return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
           if (req.url === base + "/v1/signin") {
             const { email, password } = JSON.parse(await req.text())
             if (password !== " synthetic password ") return Response.json({ message: password }, { status: 401 })
@@ -1431,6 +1434,23 @@ it.live("sidecar connection: " + scenario, () =>
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
+    if (scenario === "copilot") {
+      yield* connect("github-copilot", "fixture-key", { baseURL: copilot })
+      const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
+      yield* record(available.find((model) => model.id === "claude-sonnet-4.6")!)
+      yield* record(available.find((model) => model.id === "gpt-6-luna")!)
+      // An unlisted catalog model takes the same native route for its one setup probe.
+      yield* integrations.connection
+        .addModel({ integrationID: Integration.ID.make("github-copilot"), model: "claude-haiku-4.5" })
+        .pipe(Effect.flip)
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual([
+        copilot + "/v1/messages",
+        copilot + "/responses",
+        copilot + "/v1/messages",
+      ])
+      expect(sent.every((request) => request.url.startsWith(copilot + "/"))).toBeTrue()
+      return
+    }
     if (scenario === "chatgpt" || scenario === "chatgpt-manual") {
       const methodID = Integration.MethodID.make("chatgpt-token-sharing")
       const clientID = "oaiapp_issued"
