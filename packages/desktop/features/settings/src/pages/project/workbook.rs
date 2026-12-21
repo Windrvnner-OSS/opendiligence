@@ -377,9 +377,9 @@ pub(super) fn view<H: SettingsHost + PopupHost + 'static>(
                 )
                 .children((!folders).then(|| {
                     let hint = if can_choose {
-                        "Allow access to a folder below to create a new log."
+                        "In Agent file access, select a folder to create a new log."
                     } else {
-                        "Allow access to an Excel file or folder below to choose a log."
+                        "In Agent file access, select an Excel file or folder to choose a log."
                     };
                     text(hint).font(COPY).color(p.muted).wrap()
                 }));
