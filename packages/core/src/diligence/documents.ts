@@ -460,5 +460,11 @@ export const read = Effect.fn("Documents.read")(function* (
   const file = AbsolutePath.make("/document")
   yield* memory.write(file, encoder.encode(lines.join("\n")))
   const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
-  return { output, notice: doc.notice, attachment: excerpt ? undefined : doc.media }
+  // A large model would cost the agent hundreds of pages. Point it at search instead of the next offset.
+  const more =
+    output.type === "text" && output.next !== undefined && workbooks.has(path.extname(absolute).toLowerCase())
+      ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
+      : undefined
+  const notice = [doc.notice, more].filter(Boolean).join("\n") || undefined
+  return { output, notice, attachment: excerpt ? undefined : doc.media }
 })

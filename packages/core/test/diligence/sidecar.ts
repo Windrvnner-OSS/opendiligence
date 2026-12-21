@@ -964,7 +964,10 @@ if (modeling)
           await Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes(),
         ),
       )
-      expect(JSON.stringify((yield* invoke("read", { path: large })).content)).toContain("Continue reading with offset")
+      // Paging it steers the agent to search instead.
+      const paged = JSON.stringify((yield* invoke("read", { path: large })).content)
+      expect(paged).toContain("Continue reading with offset")
+      expect(paged).toContain("grep for their labels instead of reading every page")
       expect(
         yield* calculate(
           large,
