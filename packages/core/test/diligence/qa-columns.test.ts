@@ -80,11 +80,15 @@ test.each([
   expect(() => Workbook.log([{ ...sheet, ...change }], sheet.name, columns)).toThrow(message)
 })
 
-test.each([
-  ["E3", "State"],
-  ["E40", ""],
-])("refuses a repeated heading row even if one copy of it was edited (%s)", (cell, value) => {
-  const cells = { ...sheet.cells, ...lower, [cell]: value }
+const shifted = Object.entries(lower).flatMap(([cell, value]) =>
+  cell.endsWith("40") ? [[String.fromCharCode(cell.charCodeAt(0) + 1) + "40", value]] : [],
+)
+test.each<[string, Record<string, string | number>]>([
+  ["edited in the first", { ...lower, E3: "State" }],
+  ["incomplete in the second", { ...lower, E40: "" }],
+  ["complete, one column to the right", Object.fromEntries(shifted)],
+])("refuses a repeated heading row (%s)", (_, change) => {
+  const cells = { ...sheet.cells, ...change }
   expect(() => Workbook.log([{ ...sheet, cells }], sheet.name, columns)).toThrow("Rows 3 and 40 both contain")
 })
 

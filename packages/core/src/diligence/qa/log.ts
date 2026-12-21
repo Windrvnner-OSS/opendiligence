@@ -121,10 +121,11 @@ function locate(rows: Row[], chosen: Project.Columns) {
   const count = (row: Row) => needed.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
   const pairs = best?.pairs ?? []
-  // Only headings in the same columns count. Other cells can hold the same text.
+  // Unless a row has every heading, only those in the same columns count. Other cells can hold the same text.
   const repeated = (row: Row) =>
     row.pairs.filter((cell) => pairs.some((pair) => pair.key === cell.key && pair.column === cell.column)).length
-  const [upper, lower] = rows.filter((row) => row === best || repeated(row) * 2 >= needed.length)
+  const complete = (row: Row) => needed.length > 1 && count(row) === needed.length
+  const [upper, lower] = rows.filter((row) => row === best || complete(row) || repeated(row) * 2 >= needed.length)
   if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain the Q&A log headings. Remove one.`)
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
