@@ -181,6 +181,7 @@ fn names_the_cell_it_cannot_write() {
     // O5 is merged into N5 and has no entry in the file.
     for (cell, append, reason) in [
         ("O5", 0, "hidden, merged or linked"),
+        ("E7", 0, "a formula"),
         ("F8", 1, "outside the log's table or filter"),
     ] {
         let mut batch = batch();

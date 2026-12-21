@@ -252,9 +252,12 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     for (range, change) in read.ranges.iter().zip(&batch.changes) {
         let cell = &range.cells[0][0];
         ensure!(
-            cell.formula.is_none() && cell.value == literal(&change.before)?,
-            "Changed or formula target"
+            cell.formula.is_none(),
+            "{}!{} is a formula",
+            batch.sheet,
+            change.cell
         );
+        ensure!(cell.value == literal(&change.before)?, "Changed target");
     }
     let edits = EditRequest {
         expect_version: read.version,

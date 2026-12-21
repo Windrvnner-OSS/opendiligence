@@ -302,7 +302,7 @@ export function prepare(
     const before = w.sheet.cells[cell] ?? ""
     if (!cell || String(value).trim() === "" || w.sheet.cells[cell] === null || targets.has(cell))
       throw new Error(
-        `${w.sheet.name}!${cell || "(missing cell)"} is blank, repeated or unsupported. Confirm one writable cell for each change.`,
+        `${w.sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
       )
     targets.add(cell)
     if (before === value) return
@@ -331,9 +331,8 @@ export function prepare(
     add(edit.cell, edit.value)
     if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)
-    const old = w.sheet.cells[date]
-    // An empty formula result ("") or an unsupported cell (null) can't be written to.
-    const blank = !w.get("date", row) && old !== "" && old !== null
+    // An empty formula result ("") fills itself in.
+    const blank = !w.get("date", row) && w.sheet.cells[date] !== ""
     if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
   const destinations = new Set<number>()

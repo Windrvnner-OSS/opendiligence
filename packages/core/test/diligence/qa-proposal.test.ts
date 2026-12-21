@@ -76,7 +76,6 @@ test.each([
   ["filled", { F3: "2026-12-18" }, [answer], [answer]],
   ["filled with the date supplied", { F3: "2026-12-18" }, [{ cell: "F3", value: "2026-12-18" }], []],
   ["a formula without a result", { F3: "" }, [answer], [answer]],
-  ["unsupported", { F3: null }, [answer], [answer]],
   ["only spaces", { F3: "  " }, [answer], [answer, { ...dated(today), before: "  " }]],
   ["not in the log", { F2: "" }, [answer], [answer]],
   ["blank, and the answer is there", { C3: "Included." }, [answer], []],
@@ -85,6 +84,13 @@ test.each([
   expect(prepare({ working }, { edits }).changes).toMatchObject(changes)
   const supplied = changes.filter((change) => edits.some((edit) => edit.cell === change.cell))
   expect(prepare({ working }, { edits, undated: true }).changes).toMatchObject(supplied)
+})
+
+test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {
+  // The helper reads a merged cell without a value as null.
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null } }])
+  expect(() => prepare({ working }, { edits: [answer] })).toThrow("Requests!F3 can't be written. It may be merged")
+  expect(prepare({ working }, { edits: [answer], undated: true }).changes).toMatchObject([answer])
 })
 
 test.each([
@@ -341,8 +347,9 @@ test("binding without chosen columns needs an editable sheet with one supported 
 test.each([
   ["Q&A!L6 is hidden, merged or linked", "Q&A!L6 is hidden, merged or linked"],
   ["Q&A!F8 is outside the log's table or filter", "Q&A!F8 is outside the log's table or filter"],
+  ["Q&A!E7 is a formula", "Q&A!E7 is a formula"],
   ["Unexpected change in Q&A!B1", "Unexpected change in Q&A!B1"],
-  ["Changed or formula target", undefined],
+  ["Changed target", undefined],
 ])("passes on why the helper refused (%s)", (error, reason) => {
   expect(WorkbookEngine.reason(`Error: ${error}\n`)).toBe(reason)
 })

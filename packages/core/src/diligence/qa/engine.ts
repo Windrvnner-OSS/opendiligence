@@ -68,7 +68,7 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
 })
 // The refusals that name what is wrong in the workbook.
 export const reason = (stderr: string) =>
-  /^Error: (Unexpected change in .+|.+ is (?:hidden, merged or linked|outside the log's table or filter))$/u.exec(
+  /^Error: (Unexpected change in .+|.+ is (?:hidden, merged or linked|outside the log's table or filter|a formula))$/u.exec(
     stderr.trim(),
   )?.[1]
 // The helper takes and gives dates as days since 1970-01-01.

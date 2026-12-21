@@ -76,17 +76,12 @@ fn only_requested_text_and_dependent_text_cache_change() {
 fn protected_unsupported_and_stale_targets_produce_no_workbook() {
     let formula = r#"<c r="C1" t="str"><f>A1</f><v>Original</v></c>"#;
     for (source, cell, before, refusal) in [
-        (
-            fixture("", "", ""),
-            "A1",
-            "Wrong",
-            "Changed or formula target",
-        ),
+        (fixture("", "", ""), "A1", "Wrong", "Changed target"),
         (
             fixture(formula, "", ""),
             "C1",
             "Original",
-            "Changed or formula target",
+            "Example!C1 is a formula",
         ),
         (
             fixture("", r#" hidden="1""#, ""),
