@@ -8,6 +8,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
 import { Deferred, Effect, Fiber } from "effect"
 import { withEnv } from "../fixture/env"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
@@ -353,7 +354,7 @@ it.live("runs at most four Office extractions at once", () =>
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
     Effect.gen(function* () {
       const engine = yield* slowEngine
-      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const { files, state } = countedFiles()
       const names = [1, 2, 3, 4, 5, 6].map((number) => `${number}.xlsx`)
       yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
       const reads = yield* Effect.forEach(names, (name) =>
@@ -364,10 +365,33 @@ it.live("runs at most four Office extractions at once", () =>
       while (engine.state.runs < 4) yield* Effect.sleep("1 millis")
       yield* Effect.sleep("20 millis")
       expect(engine.state.runs).toBe(4)
+      // Waiting files are not loaded yet: each can be hundreds of megabytes.
+      expect(state.reads).toBe(4)
       yield* engine.release
       expect((yield* Fiber.joinAll(reads)).map((doc) => doc.lines.length)).toEqual([1, 1, 1, 1, 1, 1])
     }),
   ),
+)
+
+it.effect("a share that stops answering gives its place to the next file", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const memory = Environment.makeFiles(Environment.makeMemoryDriver())
+    const files: Environment.Files = { ...memory, read: () => Effect.never }
+    const names = [1, 2, 3, 4, 5].map((number) => `${number}.docx`)
+    yield* Effect.forEach(names, (name) => memory.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
+    const reads = yield* Effect.forEach(names, (name) =>
+      Documents.extract(proc, files, AbsolutePath.make(`/${name}`), name).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      ),
+    )
+    yield* TestClock.adjust("5 minutes")
+    yield* TestClock.adjust("5 minutes")
+    expect((yield* Fiber.joinAll(reads)).map((error) => error.message)).toEqual(
+      names.map((name) => `Unreviewed ${name}: ${Environment.unavailableMessage}`),
+    )
+  }),
 )
 
 it.live("says that a file is locked or its share is unavailable, not that it is unreadable", () =>
