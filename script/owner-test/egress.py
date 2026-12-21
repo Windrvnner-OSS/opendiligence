@@ -307,8 +307,8 @@ def check(d):
         ("OpenDiligence looked up a name", app_dns),
         ("bun.report was contacted", bun_report)) for row in rows(counter)]
     for p in phases:
-        if p["name"] == "verify" and not local_by_phase["verify"]:
-            failures.append("the capture saw no OpenDiligence loopback traffic during verify, so it cannot vouch for it")
+        if p["name"] != "crash" and not local_by_phase[p["name"]]:
+            failures.append(f"the capture saw no OpenDiligence loopback traffic during {p['name']}, so it cannot vouch for it")
         if p["name"] == "crash" and not p.get("crashed"):
             failures.append("the backend did not crash, so the crash-upload check proved nothing")
         if p["name"].startswith("doh-") and not p.get("page_loaded"):
@@ -425,7 +425,8 @@ def windows_events(began):
 
 def linux_events(d):
     """Parse strace -f -ttt -xx output: parents from clone/fork, programs from execve, traffic from connect and sends."""
-    line_re = re.compile(r"^(\d+) (\d+\.\d+) (?:<\.\.\. (\w+) resumed>|(\w+)\()(.*)$")
+    # strace pads the process ID to five columns.
+    line_re = re.compile(r"^(\d+) +(\d+\.\d+) (?:<\.\.\. (\w+) resumed>|(\w+)\()(.*)$")
     inet = re.compile(r'sa_family=AF_INET6?, sin6?_port=htons\((\d+)\), .*?(?:inet_addr\("|inet_pton\(AF_INET6, ")([^"]*)"')
     flows, dns, local = [], [], []
     for capture in sorted(d.glob("strace-*.txt")):

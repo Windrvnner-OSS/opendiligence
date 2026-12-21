@@ -1,7 +1,7 @@
 name: OpenDiligence egress proof (temporary)
 
 # Proves the installed-app egress check catches both leaks in the shipped 0.1.1 beta (issue #51).
-# Removed once it has run.
+# Removed once it has passed.
 on:
   push:
     branches: [claude/zealous-brahmagupta-50c0r1]
