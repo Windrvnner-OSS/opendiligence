@@ -1,6 +1,7 @@
 //! Deal citations are followed only on an explicit click. Even an already-visible
 //! document must pass the current selection and location check before jumping.
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use opencode_kernel::Slot;
 use opencode_kit::path;
@@ -115,6 +116,7 @@ pub(super) enum Jump {
     Pdf {
         source: Source,
         page: u32,
+        version: Option<Box<str>>,
     },
     #[cfg(feature = "office")]
     Workbook {
@@ -132,6 +134,7 @@ enum Event<'a> {
         source: &'a Source,
         root: &'a str,
         destination: Option<&'a Destination>,
+        version: Option<&'a str>,
     },
     PdfLoaded(&'a str, &'a str),
     #[cfg(feature = "office")]
@@ -141,7 +144,7 @@ enum Event<'a> {
 enum Follow {
     Ignore,
     Apply,
-    Page(u32),
+    Page(u32, Option<Box<str>>),
     #[cfg(feature = "office")]
     Cell(Option<(String, [u32; 2])>),
 }
@@ -155,6 +158,7 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
             source,
             root,
             destination,
+            version,
         } => {
             if !matches!(state, Jump::Checking(n) if *n == ticket) {
                 return Follow::Ignore;
@@ -165,6 +169,7 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
                 Some(Destination::Page(page)) => Jump::Pdf {
                     source: source.clone(),
                     page: *page,
+                    version: version.map(Box::from),
                 },
                 #[cfg(feature = "office")]
                 Some(dest)
@@ -189,13 +194,17 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
             return Follow::Apply;
         }
         Event::PdfLoaded(sid, file) => {
-            if let Jump::Pdf { source, page } = state
+            if let Jump::Pdf {
+                source,
+                page,
+                version,
+            } = state
                 && source.session == sid
                 && source.file == file
             {
-                let page = *page;
+                let follow = Follow::Page(*page, version.take());
                 *state = Jump::Idle;
-                return Follow::Page(page);
+                return follow;
             }
         }
         #[cfg(feature = "office")]
@@ -313,7 +322,8 @@ fn check(app: &mut App, source: Source, destination: Destination) {
         route.push_str(&crate::switcher::encode(&label));
     }
     app.job(move |server| {
-        let checked = server.get(&route).ok();
+        // Checking a page or cell reads the document, which can take a while on a network share.
+        let checked = server.get_within(&route, Duration::from_secs(120)).ok();
         Box::new(move |app: &mut App, tx: &mut Tx| {
             let active = app.active_session_id() == Some(&source.session)
                 && app.session_directory(&source.session) == Some(&root);
@@ -326,6 +336,7 @@ fn check(app: &mut App, source: Source, destination: Destination) {
             // Never select a hidden sheet or scroll to a neighboring visible cell.
             // Opening just the workbook requires its own click and access check.
             let visibility = checked.and_then(|c| c["visibility"].as_str());
+            let version = checked.and_then(|c| c["version"].as_str());
             let valid = active
                 && status == Some("available")
                 && visibility.is_none()
@@ -335,12 +346,13 @@ fn check(app: &mut App, source: Source, destination: Destination) {
                 source: &source,
                 root: &root,
                 destination: valid.then_some(&destination),
+                version,
             };
             if !matches!(step(app.kernel.slots.get_mut(&JUMP), event), Follow::Apply) || !active {
                 return;
             }
             match status {
-                Some("available") if valid => open(app, source, destination, tx),
+                Some("available") if valid => open(app, source, destination, version, tx),
                 Some("stale" | "available") => {
                     let reason = match destination {
                         Destination::Lines(..) => "Cited lines missing",
@@ -375,8 +387,15 @@ fn unavailable(app: &mut App) {
     );
 }
 
-fn open(app: &mut App, source: Source, dest: Destination, tx: &mut Tx) {
+fn open(app: &mut App, source: Source, dest: Destination, version: Option<&str>, tx: &mut Tx) {
     let (sid, file) = (&source.session, &source.file);
+    // A PDF still open from a citation into the same, unchanged file only moves to the cited page.
+    if matches!(dest, Destination::Page(_))
+        && let Some(bytes) = version.and_then(|v| super::pdf::unchanged(app, sid, file, v))
+    {
+        app.open_workspace_file_viewer(sid, file, false, None, false, tx);
+        return super::pdf::sync_preview(app, sid, file, bytes);
+    }
     // The last successful preview can predate the file on disk. Supersede old
     // reads and let Files seed the new read's highlight/scroll at the requested line.
     let files = app.files_mut();
@@ -396,9 +415,10 @@ fn open(app: &mut App, source: Source, dest: Destination, tx: &mut Tx) {
     app.open_workspace_file_viewer(sid, file, false, None, false, tx);
 }
 
-pub(super) fn take_page(app: &mut App, sid: &str, file: &str) -> Option<u32> {
+/// The cited page to show once `file`'s PDF loads, and the file version its citation check saw.
+pub(super) fn take_page(app: &mut App, sid: &str, file: &str) -> Option<(u32, Option<Box<str>>)> {
     match step(app.kernel.slots.get_mut(&JUMP), Event::PdfLoaded(sid, file)) {
-        Follow::Page(page) => Some(page),
+        Follow::Page(page, version) => Some((page, version)),
         _ => None,
     }
 }
