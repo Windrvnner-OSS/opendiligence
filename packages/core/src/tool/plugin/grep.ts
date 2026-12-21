@@ -1,7 +1,7 @@
 import { AppProcess } from "@opencode/util/process"
 import { Flag } from "../../flag.js"
 import { Documents } from "../../diligence/documents.js"
-import { inArchive } from "../../diligence/archive.js"
+import { ignored } from "../../diligence/archive.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -116,7 +116,7 @@ export const Plugin = {
         environment: options.environment,
         cwd: options.cwd,
         targets: options.targets,
-        exclude: inArchive,
+        exclude: ignored,
         hidden: true,
         pattern: options.include ?? "**/*",
         limit: cap + 1,
@@ -129,15 +129,11 @@ export const Plugin = {
           try: () => Promise.all(paths.map((file) => Diligence.resolveRead(scope, file, "file"))),
           catch: () => new ToolFailure({ message: "Selected files changed during search. Search again." }),
         })
-      const hits: FileSystem.Match[] = []
-      const text: string[] = []
-      const documents: { file: string; source: FileAccess.Target }[] = []
-      for (const entry of entries.slice(0, cap)) {
-        const file = entry.path
+      const check = Effect.fnUntraced(function* (file: string) {
         const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
-        if (!absolute) continue
+        if (!absolute) return
         const source = yield* access.resolve({ path: absolute })
-        if (source.environment.id !== Environment.localID || source.absolute !== absolute) continue
+        if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
         const allowed = yield* permission.allows({
           action: "read",
           resources: [source.resource],
@@ -145,67 +141,86 @@ export const Plugin = {
         })
         if (!allowed) {
           notices.push("Partial search: read permission unavailable for one or more files.")
-          continue
+          return
         }
-        if (extract && Documents.supports(file)) documents.push({ file, source })
-        else text.push("./" + file)
-      }
-      // Preserve ordinary text hits even when the selection contains slow documents.
-      for (let i = 0; i < text.length && hits.length < options.limit; i += 64) {
-        yield* scoped(context.sessionID)
-        const targets = text.slice(i, i + 64)
-        yield* validate(targets)
-        const batch = yield* ripgrep.grep({
-          ...options,
-          include: undefined,
-          targets,
-          limit: options.limit - hits.length,
-        })
-        yield* validate(targets)
-        for (const hit of batch) hits.push(hit)
-      }
-      if (!documents.length || hits.length >= options.limit) return hits
-
-      // Leave time for cleanup and the final scope check before ToolSearch's hard deadline.
+        return { file, source }
+      })
+      const files = entries.slice(0, cap)
+      const hits: FileSystem.Match[] = []
+      const documents: { file: string; source: FileAccess.Target }[] = []
+      let searched = 0
+      // Leave time for cleanup and the final scope check before ToolSearch's hard deadline. Whatever
+      // was found by then is returned, so a slow share gives partial results instead of none.
       const remaining = FileSystem.DEFAULT_SEARCH_TIMEOUT_MS - 5000 - ((yield* Clock.currentTimeMillis) - start)
-      let completed = 0
       const done = yield* Effect.gen(function* () {
-        for (; completed < documents.length && hits.length < options.limit; completed++) {
-          const { file, source } = documents[completed]!
+        // Check a batch of files at once, since on a share each check waits on the server, and
+        // search its text files before checking the next. Text hits come before slow documents.
+        for (let i = 0; i < files.length && hits.length < options.limit; i += 64) {
           yield* scoped(context.sessionID)
-          yield* validate([file])
-          const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(
-            Effect.result,
-          )
-          yield* validate([file])
-          if (doc._tag === "Failure") {
-            notices.push(doc.failure.message)
-            continue
-          }
-          if (doc.success.notice) notices.push(doc.success.notice)
-          const lines = doc.success.lines
-          if (!lines.length) continue
-          const stdin = new TextEncoder().encode(lines.map((line) => line[1]).join("\n") + "\n")
-          const matches = yield* ripgrep.grep({
-            ...options,
-            targets: undefined,
-            include: undefined,
-            file,
-            stdin,
-            limit: options.limit - hits.length,
+          const batch = yield* Effect.forEach(files.slice(i, i + 64), (entry) => check(entry.path), {
+            concurrency: 16,
           })
-          for (const match of matches) {
-            const label = lines[match.line - 1]![0]
-            hits.push({
-              ...match,
-              text: label + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+          const allowed = batch.filter((entry) => entry !== undefined)
+          const targets = allowed
+            .filter((entry) => !extract || !Documents.supports(entry.file))
+            .map((e) => "./" + e.file)
+          documents.push(...allowed.filter((entry) => extract && Documents.supports(entry.file)))
+          if (targets.length) {
+            yield* validate(targets)
+            const found = yield* ripgrep.grep({
+              ...options,
+              include: undefined,
+              targets,
+              limit: options.limit - hits.length,
             })
+            yield* validate(targets)
+            hits.push(...found)
           }
+          searched += targets.length
         }
+        if (!documents.length || hits.length >= options.limit) return
+        // Read several documents at once and keep their matches in selection order.
+        const found: FileSystem.Match[][] = []
+        yield* Effect.forEach(
+          documents,
+          ({ file, source }, index) =>
+            Effect.gen(function* () {
+              if (hits.length + found.flat().length >= options.limit) return
+              yield* scoped(context.sessionID)
+              yield* validate([file])
+              const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(
+                Effect.result,
+              )
+              yield* validate([file])
+              searched++
+              if (doc._tag === "Failure") {
+                notices.push(doc.failure.message)
+                return
+              }
+              if (doc.success.notice) notices.push(doc.success.notice)
+              const lines = doc.success.lines
+              if (!lines.length) return
+              const stdin = new TextEncoder().encode(lines.map((line) => line[1]).join("\n") + "\n")
+              const matches = yield* ripgrep.grep({
+                ...options,
+                targets: undefined,
+                include: undefined,
+                file,
+                stdin,
+                limit: options.limit - hits.length,
+              })
+              found[index] = matches.map((match) => ({
+                ...match,
+                text:
+                  lines[match.line - 1]![0] + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+              }))
+            }),
+          { concurrency: 4, discard: true },
+        ).pipe(Effect.ensuring(Effect.sync(() => hits.push(...found.flat()))))
       }).pipe(Effect.timeoutOption(Math.max(0, remaining)))
       if (Option.isNone(done))
         limits.push(
-          `Partial search: time limit reached after processing ${completed} of ${documents.length} documents. Narrow path or include.`,
+          `Partial search: time limit reached after searching ${searched} of ${files.length} files. Narrow path or include.`,
         )
       return hits
     })

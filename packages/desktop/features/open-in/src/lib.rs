@@ -27,7 +27,8 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) use pin::pin_key;
 pub use pin::{
-    cached_pinned_local_root_status, pinned_local_root, pinned_local_root_status, pinned_open_in_root,
+    cached_pinned_local_root_status, pinned_browser_root, pinned_local_root, pinned_local_root_status,
+    pinned_open_in_root,
 };
 
 use rune::{DragItem, Image, Latest, Tx, Waker};

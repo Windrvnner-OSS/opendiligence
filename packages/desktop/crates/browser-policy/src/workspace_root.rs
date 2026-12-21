@@ -116,10 +116,21 @@ pub enum LocalWorkspaceRoot {
 /// Lexical classification of whether `root` is narrow enough to confine previews and `file://`
 /// URLs (matching `#63002` `disk/preview-scope.ts:25-31`). Touches neither disk nor network.
 pub fn classify_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootSafety {
+    classify(root, home, false)
+}
+
+/// [`classify_workspace_root`] for a root on this machine: while network shares are enabled
+/// ([`crate::shares`]), the top of a share it is connected to (`\\nas\deals`, `Z:\`) is a project
+/// folder like any other. A deal folder is often a share of its own.
+pub fn classify_local_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootSafety {
+    classify(root, home, true)
+}
+
+fn classify(root: &str, home: Option<&str>, local: bool) -> WorkspaceRootSafety {
     let Some(lex) = normalize_root_lex(root) else {
         return WorkspaceRootSafety::Invalid;
     };
-    if is_broad_root_lex(&lex) {
+    if is_broad_root_lex(&lex) && !(local && crate::shares::is_connected_share_root(&lex)) {
         return WorkspaceRootSafety::Broad;
     }
     if let Some(home_lex) = home.and_then(normalize_root_lex) {
@@ -143,6 +154,10 @@ pub fn classify_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootS
 /// (`Desktop`, `Documents`, `Downloads`, `AppData`, `AppData/Local`, `AppData/Roaming`, `Library`).
 pub fn is_safe_workspace_root(root: &str, home: Option<&str>) -> bool {
     classify_workspace_root(root, home) == WorkspaceRootSafety::Safe
+}
+
+fn is_safe_local_root_lex(root: &str, home: Option<&str>) -> bool {
+    classify_local_workspace_root(root, home) == WorkspaceRootSafety::Safe
 }
 
 /// Purely lexical containment check used ONLY for refusal copy (never for granting file access):
@@ -210,7 +225,10 @@ fn refusal_from_safety(safety: WorkspaceRootSafety) -> Option<LocalWorkspaceRoot
 /// Resolves a known-local workspace root directory and preserves whether a refusal was caused by
 /// `$HOME` or another broad directory (filesystem/system/top-level home root).
 pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> LocalWorkspaceRoot {
-    if let Some(refused) = refusal_from_safety(classify_workspace_root(root, home)) {
+    // A project folder the user opened on a server makes that server a connected one.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::shares::register_project_root(root);
+    if let Some(refused) = refusal_from_safety(classify_local_workspace_root(root, home)) {
         return refused;
     }
     #[cfg(target_arch = "wasm32")]
@@ -224,13 +242,13 @@ pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> Lo
         }
         match local_fs::resolve_local_root(root) {
             Ok(verified) => {
-                if let Some(refused) = refusal_from_safety(classify_workspace_root(&verified.path, home)) {
+                if let Some(refused) = refusal_from_safety(classify_local_workspace_root(&verified.path, home)) {
                     return refused;
                 }
                 if let Some(h_raw) = home
                     && let Some(canon_home) = resolve_local_home(h_raw)
                     && let Some(refused) =
-                        refusal_from_safety(classify_workspace_root(&verified.path, Some(&canon_home)))
+                        refusal_from_safety(classify_local_workspace_root(&verified.path, Some(&canon_home)))
                 {
                     return refused;
                 }
@@ -246,7 +264,7 @@ pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> Lo
 /// protection BEFORE `openat` while enforcing the same broad/`$HOME` confinement as
 /// [`resolve_local_workspace_root_status`].
 pub fn resolve_local_media_workspace_root(root: &str, home: Option<&str>) -> Option<String> {
-    if !is_safe_workspace_root(root, home) {
+    if !is_safe_local_root_lex(root, home) {
         return None;
     }
     #[cfg(target_arch = "wasm32")]
@@ -259,12 +277,12 @@ pub fn resolve_local_media_workspace_root(root: &str, home: Option<&str>) -> Opt
             return None;
         }
         let verified = local_fs::resolve_local_media_root(root).ok()?;
-        if !is_safe_workspace_root(&verified.path, home) {
+        if !is_safe_local_root_lex(&verified.path, home) {
             return None;
         }
         if let Some(h_raw) = home
             && let Ok(canon_home) = local_fs::resolve_local_media_root(h_raw)
-            && !is_safe_workspace_root(&verified.path, Some(&canon_home.path))
+            && !is_safe_local_root_lex(&verified.path, Some(&canon_home.path))
         {
             return None;
         }
@@ -275,7 +293,7 @@ pub fn resolve_local_media_workspace_root(root: &str, home: Option<&str>) -> Opt
 /// Local-machine workspace root check for callers validating an already-physical root (fail-closed
 /// on symlinks/junctions so `path_within_root` and the browser engine never re-resolve aliases).
 pub fn is_safe_local_workspace_root(root: &str, home: Option<&str>) -> bool {
-    if !is_safe_workspace_root(root, home) {
+    if !is_safe_local_root_lex(root, home) {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -285,12 +303,12 @@ pub fn is_safe_local_workspace_root(root: &str, home: Option<&str>) -> bool {
         }
         match local_fs::verify_local_path(root) {
             Ok(verified) => {
-                if !is_safe_workspace_root(&verified.path, home) {
+                if !is_safe_local_root_lex(&verified.path, home) {
                     return false;
                 }
                 if let Some(h_raw) = home
                     && let Some(canon_home) = resolve_local_home(h_raw)
-                    && !is_safe_workspace_root(&verified.path, Some(&canon_home))
+                    && !is_safe_local_root_lex(&verified.path, Some(&canon_home))
                 {
                     return false;
                 }
@@ -316,7 +334,14 @@ fn is_broad_root_lex(lex: &str) -> bool {
     }
     if let Some(rest) = lower.strip_prefix("//") {
         // UNC server (`//server`) or share root (`//server/share`).
-        return rest.split('/').filter(|s| !s.is_empty()).count() <= 2;
+        let mut parts = rest.splitn(3, '/').skip(1);
+        return match (parts.next(), parts.next()) {
+            // `//server/c$/windows` is the server's own `C:\Windows`.
+            (Some(share), Some(path)) => {
+                crate::shares::admin_share_drive(share).is_some_and(|drive| is_broad_root_lex(&format!("{drive}:/{path}")))
+            }
+            _ => true,
+        };
     }
     // Exact broad container roots (users parent dirs, `/var/home` on ostree/Silverblue, `/var`, `/private/var`).
     if matches!(lower.as_str(), "/users" | "/home" | "/var/home" | "/var" | "/private/var") {

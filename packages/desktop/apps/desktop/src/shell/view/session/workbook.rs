@@ -301,12 +301,7 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
     // must still be able to settle the window-owned pending entry.
     let deliver = app.deliverer();
     if rune::task::spawn("workbook-restore", move || {
-        let path = format!("/api/experimental/session/{request_session}/workbook/restore");
-        let response = server.write(
-            "POST",
-            &path,
-            Some(serde_json::json!({ "saveID": request_save })),
-        );
+        let response = server.restore_workbook(&request_session, &request_save);
         let result = match response.as_ref().ok().and_then(|v| v["status"].as_str()) {
             Some("restored") => Ok(Settled::Restored),
             Some("changed") => Ok(Settled::Changed),
@@ -356,7 +351,7 @@ fn notify(app: &mut App, failure: Failure) {
         Failure::Busy => "Wait for a workbook restore to finish and try again.",
         Failure::Spawn => "Could not start the workbook restore. Try again.",
         Failure::Locked => {
-            "Nothing was restored. Close the workbook in Excel or LibreOffice and try again."
+            "Nothing was restored. Close the workbook in Excel or LibreOffice and try again. If nobody has it open, delete its lock file (~$ or .~lock) in the same folder."
         }
         Failure::Unavailable => {
             "Nothing was restored. The workbook or its private backup could not be verified."

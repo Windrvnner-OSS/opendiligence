@@ -524,6 +524,8 @@ impl Feature<App> for FilesFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&FILES);
         builder.register_slot(&citation::JUMP);
+        #[cfg(feature = "office")]
+        builder.register_slot(&citation::WORKBOOKS);
         builder.register_slot(&pdf::PDF_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")

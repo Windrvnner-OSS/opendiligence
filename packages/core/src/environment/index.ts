@@ -20,11 +20,13 @@ import {
   type Files,
   type FilesImpl,
   type FileType,
+  isUnavailable,
   NotFound,
   paginate,
   readAhead,
   stream,
   typeFollowing,
+  unavailableMessage,
   WrongKind,
 } from "./files.js"
 import { EnvironmentHost } from "./host.js"
@@ -45,6 +47,7 @@ export {
   type FilesImpl,
   type FileType,
   ID,
+  isUnavailable,
   localFiles,
   localID,
   makeFiles,
@@ -58,6 +61,7 @@ export {
   type SpawnedFileExit,
   stream,
   typeFollowing,
+  unavailableMessage,
   WrongKind,
 }
 

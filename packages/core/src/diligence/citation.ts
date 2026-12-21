@@ -54,7 +54,9 @@ export const make = Effect.gen(function* () {
       )
         return unavailable
       yield* Effect.tryPromise(() => Diligence.resolveRead(current, input.file, "file"))
-      return { ...result, directory: current.root }
+      // The viewer keeps an open copy while this is unchanged, so a citation on a share is not downloaded again.
+      const info = yield* target.environment.files.stat(target.absolute)
+      return { ...result, directory: current.root, version: `${info.size}:${info.mtimeMs}` }
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => unavailable)),
   )

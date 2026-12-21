@@ -3193,6 +3193,7 @@ export type ConfigEntry =
           financial_modeling?: boolean
           workbook_editing?: boolean
           deal_changes?: boolean
+          network_drives?: boolean
           document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -4687,6 +4688,7 @@ export type ExperimentalSessionCitationOutput = {
   status: "available" | "stale" | "unavailable"
   directory?: string
   visibility?: "hidden" | "unknown"
+  version?: string
 }
 
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }

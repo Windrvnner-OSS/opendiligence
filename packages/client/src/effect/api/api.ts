@@ -600,6 +600,7 @@ export type ExperimentalSessionCitationOutput = {
   readonly status: "available" | "stale" | "unavailable"
   readonly directory?: string
   readonly visibility?: "hidden" | "unknown"
+  readonly version?: string
 }
 export type ExperimentalSessionCitationOperation<E = never> = (
   input: ExperimentalSessionCitationInput,
