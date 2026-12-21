@@ -75,8 +75,9 @@ fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str,
             if let Some(x) = s.projects().iter().find(|p| p.directory == dir).cloned() { s.clear_project_notifications(&x, tx); }
         }
         Some("close") => {
-            s.hide_project(id, tx);
-            if cfg!(not(target_arch = "wasm32")) && matches!(s.settings_pages().page, Page::Project(..)) {
+            if s.hide_project(id, tx) && s.settings_open() && cfg!(not(target_arch = "wasm32"))
+                && matches!(s.settings_pages().page, Page::Project(..))
+            {
                 open_page(s, Page::Projects, tx);
             }
         }
