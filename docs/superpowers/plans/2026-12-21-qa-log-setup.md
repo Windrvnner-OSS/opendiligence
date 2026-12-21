@@ -167,6 +167,7 @@ Reasons, exactly:
   - It reads the file through the existing `inspect`, then checks `describe(sheet).usable` and `Workbook.log`.
   - It asks with action `qa_write` and resources: the file, `<root> · <sheet> · Use as the Q&A log`, and one line per field, such as `Number → Q #` or `Priority → Not in this sheet`.
   - After approval it checks the file hasn't changed, then calls `saveLog` and `Project.publishSelection`.
+  - `qa_select`, and `qa_write` for a create, pass `metadata: { required: true }`, so Auto-accept can't answer for the banker.
 - `qa_inspect` accepts `create`, a new `.xlsx` path, only when no log is set. The rest of the flow treats it like a log saved with `create: true`. `qa_propose` accepts `project`.
 - `Diligence.tools`: `qa_select` only without a log. `qa_propose` and `qa_write` no longer need one, but refuse anything except a create without it.
 - `WorkbookRestore.begin`, `finish` and `reconcile` read `scope.qa` today. They must also work for a create with no saved log, including after a crash.
