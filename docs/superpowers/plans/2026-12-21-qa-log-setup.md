@@ -65,10 +65,12 @@ Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `x
   - `The "Seller Response" heading is missing. Check the Q&A log columns in Project Settings.`
   - `The "Status" heading appears twice. Rename one in Excel.`
   - `Rows 3 and 9 both contain the Q&A log headings. Remove one.`
+  - `The "Status" heading is chosen for two columns. Choose a different heading for each.`
+- Returned and sent copies (`books` in `qa.ts`) are read with the log's saved headings. A copy may lack any of them except Question and Answer. Without a sheet name, sheets without those headings are skipped. If no sheet has them, today's detection is tried.
 - `Workbook.describe(sheet)` replaces `eligible`: `{ name, usable, reason?, header?, rows: { row, cells: { column, text }[] }[], columns: Partial<Columns> }`.
   - `usable` is false only for hidden or protected sheets. `reason` can also accompany a usable sheet.
-  - `rows` is the first 20 rows with text.
-  - `header` is the row today's names recognize, else the first row with at least three text cells.
+  - `rows` is the first 20 rows with text, plus the heading row if it is lower. Cells are in sheet order (Z before AA).
+  - `header` is the row today's names recognize, else a row with a recognized Question heading, else the first row with at least three text cells.
   - `columns` holds the recognized headings of that row. A field that two columns match is left out.
 
 Reasons, exactly:
@@ -83,7 +85,8 @@ Reasons, exactly:
 
 - [ ] **Step 1: Write failing tests**, using a banker sheet with headings `Q #, Questions, Seller Response, Date Replied, Status, VDR Ref` on row 3:
   - `finds columns by heading text after they move`
-  - `names the heading or rows that stop a log from being read`: one table with the three errors above.
+  - `names the heading or rows that stop a log from being read`: one table with the four errors above.
+  - `reads a returned copy with the log's own headings`: a copy without Status and Date Replied, in a workbook with another sheet, gives its reply to the right row; a copy with standard headings still works.
   - `describes each sheet with one plain reason`: one table with the five reasons.
   - `recognizes known headings and leaves the rest to the banker`: `columns` is `{ status: "Status", date: "Date Replied" }` and `header` is 3.
 - [ ] **Step 2:** `cd packages/core && bun test test/diligence/qa-columns.test.ts` fails.
