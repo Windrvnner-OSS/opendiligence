@@ -1,7 +1,7 @@
 // The native package has one entry, distinct from the upstream OpenCode CLI.
 // Do not import the application graph before verifying the installation.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { realpath, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
@@ -94,15 +94,20 @@ async function main(args: string[]) {
     return console.error("Only the OpenDiligence local service is available.")
   }
 
-  // A receipt whose data directory is gone can never open again. The desktop offers a confirmed
-  // reset for exactly this state; nothing else removes a receipt.
-  const orphaned = !existsSync(root) && (await secret(Bun.secrets.get(key))) !== null
-  if (command === "--reset") {
-    if (!orphaned) throw new Error(Installation.restore)
-    await secret(Bun.secrets.delete(key))
-    return console.log("new")
+  // A different home, an unreadable directory or a dangling link is never
+  // evidence of lost data. The receipt must name this exact installation root.
+  if (command === "--installation" || command === "--reset") {
+    if (!lstatSync(root, { throwIfNoEntry: false })) {
+      const receipt = await store.read()
+      if (command === "--installation" && receipt === undefined) return console.log("new")
+      if (!receipt || !/^[0-9a-f]{64}$/.test(receipt)) throw new Error(Installation.restore)
+      if (command === "--installation") return console.log("orphaned")
+      if (lstatSync(root, { throwIfNoEntry: false })) throw new Error(Installation.restore)
+      await secret(Bun.secrets.delete(key))
+      return console.log("new")
+    }
+    if (command === "--reset") throw new Error(Installation.restore)
   }
-  if (command === "--installation" && orphaned) return console.log("orphaned")
 
   // Only an explicit first install can create a marker. A lost receipt or
   // directory alone is damage, never evidence of a fresh installation.
@@ -121,11 +126,7 @@ async function main(args: string[]) {
     })
   }
   const marker = await Installation.protect(file, store)
-  if (!marker) {
-    if (command === "--installation" && !existsSync(root) && (await store.read()) === undefined)
-      return console.log("new")
-    throw new Error(Installation.restore)
-  }
+  if (!marker) throw new Error(Installation.restore)
   if (realpathSync(root) !== root || realpathSync(file) !== file) throw new Error(Installation.restore)
   const profile = path.join(root, marker.id)
   mkdirSync(profile, { recursive: true, mode: 0o700 })
