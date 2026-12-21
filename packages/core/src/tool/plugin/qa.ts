@@ -147,11 +147,9 @@ export const Plugin = {
     // Only live, location-local choices survive between adjacent chat requests. No durable approval tokens.
     const current = new Map<string, State>()
     const started = Date.now() - process.uptime() * 1000
-    const active = Effect.fnUntraced(function* (
-      call: Tool.Context,
-      expected?: Diligence.Scope,
-      expectedBanker?: Tool.Context["messageID"],
-    ) {
+    const onlyLead = () => failure("Only an active lead responding to a fresh banker request can change the log.")
+    // What a save needs until the workbook is replaced: this selection, installation and running lead.
+    const permitted = Effect.fnUntraced(function* (call: Tool.Context, expected?: Diligence.Scope) {
       const scope = yield* Diligence.check(db, call.sessionID)
       if (
         call.agent !== Agent.defaultID ||
@@ -166,6 +164,26 @@ export const Plugin = {
         .where(eq(SessionTable.id, call.sessionID))
         .get()
         .pipe(Effect.orDie)
+      if (
+        !session ||
+        session.parent_id ||
+        (session.agent ?? Agent.defaultID) !== Agent.defaultID ||
+        session.time_archived ||
+        !session.time_busy ||
+        session.time_busy < started ||
+        session.resume_attempts ||
+        Installation.active()?.state !== "locked"
+      )
+        return yield* onlyLead()
+      return scope
+    })
+    // Also that nothing was said since the banker's request, so the answer cannot be about something else.
+    const active = Effect.fnUntraced(function* (
+      call: Tool.Context,
+      expected?: Diligence.Scope,
+      expectedBanker?: Tool.Context["messageID"],
+    ) {
+      const scope = yield* permitted(call, expected)
       const latest = yield* db
         .select({ id: SessionMessageTable.id })
         .from(SessionMessageTable)
@@ -196,21 +214,13 @@ export const Plugin = {
         .get()
         .pipe(Effect.orDie)
       if (
-        !session ||
-        session.parent_id ||
-        (session.agent ?? Agent.defaultID) !== Agent.defaultID ||
-        session.time_archived ||
-        !session.time_busy ||
-        session.time_busy < started ||
-        session.resume_attempts ||
         latest?.id !== call.messageID ||
         user?.type !== "user" ||
         user.created < started ||
         (expectedBanker !== undefined && user.id !== expectedBanker) ||
-        pending ||
-        Installation.active()?.state !== "locked"
+        pending
       )
-        return yield* failure("Only an active lead responding to a fresh banker request can change the log.")
+        return yield* onlyLead()
       return { scope, banker: user.id }
     })
     const authorize = Effect.fnUntraced(function* (
@@ -430,10 +440,11 @@ export const Plugin = {
                     ...changes,
                   ],
                 })
-                const check = Effect.gen(function* () {
-                  yield* active(call, scope, banker)
-                  if (current.has(call.sessionID)) return yield* failure(stale)
-                })
+                const latest = Effect.suspend(() => (current.has(call.sessionID) ? failure(stale) : Effect.void))
+                const check = active(call, scope, banker).pipe(Effect.andThen(latest))
+                // Recording the save settles the banker's approval. On a slow share they may well write
+                // the next message before the workbook is replaced, so from then on only the rest counts.
+                const recorded = permitted(call, scope).pipe(Effect.andThen(latest))
                 const transaction = { behavior: "immediate" } as const
                 // Reuse the proposed bytes only while the matching helper is still installed.
                 yield* WorkbookEngine.checkAvailable()
@@ -453,9 +464,9 @@ export const Plugin = {
                   const result = yield* Effect.gen(function* () {
                     if (!target.create) {
                       const original = yield* attempt(() => WorkbookFiles.verify(scope, pins))
-                      yield* check
+                      yield* recorded
                       yield* attempt(() => WorkbookFiles.backup(global.data, prepared, original))
-                      yield* check
+                      yield* recorded
                       archived = yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
                     }
                     return yield* Effect.acquireUseRelease(
@@ -464,7 +475,7 @@ export const Plugin = {
                         db.transaction(
                           () =>
                             Effect.gen(function* () {
-                              yield* check
+                              yield* recorded
                               yield* attempt(() => WorkbookFiles.confirm(scope, pins, prepared))
                               started = true
                               yield* attempt(() => WorkbookFiles.replace(target, prepared))

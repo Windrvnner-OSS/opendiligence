@@ -301,3 +301,17 @@ it.live("a colleague's edit while the original is copied stops the save and stay
     })
   }),
 )
+
+for (const step of ["reading the original", "writing the Archive copy"] as const)
+  it.live(`a new message while ${step} does not refuse the approved save`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const { second } = yield* interfere(room, step, room.message)
+      if (Exit.isFailure(second)) return yield* second
+      const id = second.value.restore!.id
+      const left = { folder: ["Archive", "Log.xlsx"], archived: 2, backups: 1, answers: ["First", "Second"] }
+      expect(yield* room.left).toEqual({ ...left, record: id })
+      expect(yield* room.restore(id)).toBe("restored")
+      expect(yield* room.left).toEqual({ ...left, backups: 0, answers: ["First", undefined], record: undefined })
+    }),
+  )
