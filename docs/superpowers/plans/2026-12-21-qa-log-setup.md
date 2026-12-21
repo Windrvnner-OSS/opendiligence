@@ -40,7 +40,7 @@
 - Test: `packages/core/workbook/src/tests.rs`
 
 **Interfaces:**
-- Produces: `fn catalog(book: &Workbook) -> Result<Value>` (what `inspect` prints). Each sheet entry: `{"name", "editable", "internal", "hidden": bool, "locked": [a1...], "cells": {...}}`. Hidden and very hidden sheets appear with `hidden: true`, `editable: false`, `locked: []`, `cells: {}`.
+- Produces: `fn catalog(book: &Workbook) -> Result<Value>` (what `inspect` prints). Each sheet entry: `{"name", "editable", "internal", "visibility": "visible" | "hidden" | "veryHidden", "locked": [a1...], "cells": {...}}`. Hidden and very hidden sheets appear with their visibility, `editable: false`, `locked: []`, `cells: {}`.
 - Produces: `Change.value` also accepts `{"date": "YYYY-MM-DD"}`.
 - Cell reads: a formula cell reads as its cached value (null if none) and is listed in `locked`. A merged area's top-left cell reads as its text; the other merged cells read as null; every merged cell is in `locked`.
 
@@ -51,7 +51,7 @@
 fn lists_hidden_sheets_without_cells() {
     let sheets = catalog(&source()).unwrap();
     let hidden = sheets.as_array().unwrap().iter().find(|s| s["name"] == "Hidden").unwrap();
-    assert_eq!(hidden["hidden"], json!(true));
+    assert_eq!(hidden["visibility"], json!("hidden")); // and "veryHidden" for the "Internal" sheet
     assert_eq!(hidden["editable"], json!(false));
     assert_eq!(hidden["cells"], json!({}));
 }
@@ -113,7 +113,7 @@ Expected: PASS, including the existing tests.
 **Interfaces:**
 - Produces (schema): `Project.LogField = Schema.Literals(["number","raised","party","category","status","priority","question","date","answer","reference"])` (template order). `Project.Columns` = a struct with all ten keys, each `Schema.NullOr(Schema.NonEmptyString)` (null = "Not in this sheet"). `Log` and `SavedLog` gain `columns: optional(Columns)`.
 - Produces (core `Workbook`):
-  - `Sheet` gains `hidden: Schema.Boolean` and `locked: Schema.Array(Schema.String)`.
+  - `Sheet` gains `visibility: Schema.Literals(["visible", "hidden", "veryHidden"])` and `locked: Schema.Array(Schema.String)`.
   - `fields` and `headers` exported in template order.
   - `log(book, name?, columns?: Project.Columns)`: with `columns`, finds the one row containing every non-null heading text (`normalize` equality) and locates each column by text. Without, today's detection, unchanged.
   - `suggest(sheet) => { header?: number; rows: { row: number; cells: { column: string; text: string }[] }[]; columns: Partial<Record<Field, string | null>> }`. `rows` is the first 20 rows with text. The header is the one row with an exact template `Question / Request` heading; otherwise the first row with at least three text cells. `columns` holds exact template-name matches in that row; a name matched twice is left out.
@@ -126,7 +126,7 @@ Expected: PASS, including the existing tests.
 ```ts
 const columns = { number: "Q #", raised: null, party: null, category: null, status: "Status", priority: null,
   question: "Questions", date: "Date Replied", answer: "Seller Response", reference: "VDR Ref" }
-const banker = { name: "Requests", editable: true, internal: false, hidden: false, locked: [], cells: {
+const banker = { name: "Requests", editable: true, internal: false, visibility: "visible" as const, locked: [], cells: {
   A1: "Project Alder", A3: "Q #", B3: "Questions", C3: "Seller Response", D3: "Date Replied", E3: "Status", F3: "VDR Ref",
   A4: 1, B4: "Please provide the schedule.", E4: "Open" } }
 
@@ -149,7 +149,10 @@ test("two rows with every mapped heading are both named", () => {
 })
 
 test("status gives one plain reason per unusable sheet", () => {
-  expect(Workbook.status({ ...banker, hidden: true }).reason).toBe("This sheet is hidden. Unhide it in Excel.")
+  expect(Workbook.status({ ...banker, visibility: "hidden" }).reason).toBe("This sheet is hidden. Unhide it in Excel.")
+  // Excel's Unhide menu does not list a very hidden sheet, so that advice would be wrong.
+  expect(Workbook.status({ ...banker, visibility: "veryHidden" }).reason).toBe(
+    "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.")
   expect(Workbook.status({ ...banker, editable: false }).reason).toBe(
     "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.")
   expect(Workbook.status({ ...banker, cells: { A1: "Notes" } }).reason).toBe(
@@ -184,7 +187,7 @@ test("locked cells are never write targets", () => {
 Run: `cd packages/core && bun test test/diligence/qa-columns.test.ts`
 Expected: FAIL (`status`/`suggest` not functions; `log` ignores `columns`).
 
-- [ ] **Step 3: Implement** the interfaces above. One unnumbered row reads "Row 4 isn't numbered."; several read "Rows 8 and 12 aren't numbered.". Mixed numbering means some questions have a whole Number and some have a blank or non-integer one. Add `hidden: false, locked: []` to existing test fixtures in `packages/core/test/diligence/`.
+- [ ] **Step 3: Implement** the interfaces above. One unnumbered row reads "Row 4 isn't numbered."; several read "Rows 8 and 12 aren't numbered.". Mixed numbering means some questions have a whole Number and some have a blank or non-integer one. Add `visibility: "visible", locked: []` to existing test fixtures in `packages/core/test/diligence/`.
 
 - [ ] **Step 4: Run to verify they pass**
 
@@ -411,7 +414,7 @@ test("formula numbers count as numbers and new rows get plain numbers", () => {
 })
 ```
 
-The fixture `sheet` is the one at the top of `qa-proposal.test.ts`, with `hidden: false, locked: []` added in Task 2. Add `const drop = (cells: Record<string, string | number | null>, ...keys: string[]) => Object.fromEntries(Object.entries(cells).filter(([k]) => !keys.includes(k)))`.
+The fixture `sheet` is the one at the top of `qa-proposal.test.ts`, with `visibility: "visible", locked: []` added in Task 2. Add `const drop = (cells: Record<string, string | number | null>, ...keys: string[]) => Object.fromEntries(Object.entries(cells).filter(([k]) => !keys.includes(k)))`.
 
 - [ ] **Step 2: Run to verify they fail.** Run: `cd packages/core && bun test test/diligence/qa-proposal.test.ts`
 - [ ] **Step 3: Implement** the interfaces above.
