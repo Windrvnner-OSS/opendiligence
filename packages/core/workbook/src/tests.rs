@@ -11,6 +11,7 @@ fn batch() -> Batch {
         sheet: "Log".into(),
         header: 1,
         append: 0,
+        own: Vec::new(),
         now: 20_808.75,
         changes: vec![Change {
             cell: "A1".into(),
@@ -160,9 +161,27 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"lastHidden":0,"cells":{}})
         );
     }
+}
+
+#[test]
+fn marks_the_last_hidden_row_with_content() {
+    let hidden = |row: Option<u32>, col: Option<u32>| {
+        let mut model = Workbook::open(LOG).unwrap().model().clone();
+        let sheet = &mut model.sheets[1];
+        sheet.row_heights.extend(row.map(|row| (row - 1, 0.0)));
+        sheet.col_widths.extend(col.map(|col| (col, 0.0)));
+        let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+        sheets[1]["lastHidden"].clone()
+    };
+    // Row 7 has a formula and a question. Rows and columns without content don't count.
+    assert_eq!(hidden(None, None), 0);
+    assert_eq!(hidden(Some(9), Some(20)), 0);
+    assert_eq!(hidden(Some(6), None), 6);
+    assert_eq!(hidden(None, Some(4)), 7);
+    assert_eq!(hidden(Some(6), Some(5)), 6);
 }
 
 #[test]
@@ -199,33 +218,23 @@ fn reads_formula_values_and_merged_headings() {
 
 #[test]
 fn names_the_cell_it_cannot_write() {
-    let mut parts = unzip_parts(LOG).unwrap();
-    let (_, xml) = parts
-        .iter_mut()
-        .find(|(p, _)| p == "xl/worksheets/sheet2.xml")
-        .unwrap();
-    *xml = std::str::from_utf8(xml)
-        .unwrap()
-        .replace("</sheetData>", "</sheetData><autoFilter ref=\"E5:E7\"/>")
-        .into_bytes();
-    let filtered = rezip_parts(&parts).unwrap();
-    let heading = "outside the log's table or filter. Add this heading in Excel, \
-        inside the table or filter, then check the columns in Project Settings";
-    // O5 is merged into N5 and has no entry in the file.
-    for (cell, append, reason) in [
-        ("O5", 0, "hidden, merged or linked"),
-        ("E7", 0, "a formula"),
-        (
-            "F8",
-            1,
-            "outside the log's table or filter. Extend it in Excel first",
-        ),
-        ("P5", 0, heading),
-        // With a question in the same batch.
-        ("P5", 1, heading),
-    ] {
+    let write = |filter: &str, cell: &str, append: u32| {
+        let mut parts = unzip_parts(LOG).unwrap();
+        let (_, xml) = parts
+            .iter_mut()
+            .find(|(p, _)| p == "xl/worksheets/sheet2.xml")
+            .unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replace(
+                "</sheetData>",
+                &format!("</sheetData><autoFilter ref=\"{filter}\"/>"),
+            )
+            .replace("</mergeCells>", "<mergeCell ref=\"Q7:R7\"/></mergeCells>")
+            .into_bytes();
         let mut batch = batch();
         (batch.sheet, batch.header, batch.append) = ("Q&A".into(), 5, append);
+        batch.own = vec!["E5".into(), "K5".into()];
         (batch.changes[0].cell, batch.changes[0].before) = (cell.into(), json!(""));
         if append > 0 {
             batch.changes.push(Change {
@@ -234,9 +243,29 @@ fn names_the_cell_it_cannot_write() {
                 value: json!(3),
             });
         }
-        let error = edit(&filtered, &mut batch, false).unwrap_err();
-        assert_eq!(error.to_string(), format!("Q&A!{cell} is {reason}"));
+        edit(&rezip_parts(&parts).unwrap(), &mut batch, false)
+    };
+    let heading = "P5 is outside the log's table or filter. Add this heading in Excel, \
+        inside the table or filter, then check the columns in Project Settings";
+    let row = "F8 is outside the log's table or filter. Extend it in Excel first";
+    // O5 is merged into N5 and has no entry in the file.
+    for (filter, cell, append, reason) in [
+        ("E5:E7", "O5", 0, "O5 is hidden, merged or linked"),
+        ("E5:E7", "E7", 0, "E7 is a formula"),
+        ("E5:E7", "F8", 1, row),
+        ("E5:E7", "P5", 0, heading),
+        // With a question in the same batch.
+        ("E5:E7", "P5", 1, heading),
+        // The filter starts above the headings.
+        ("E4:N7", "P5", 0, heading),
+        // A merged area below the new heading.
+        ("E5:R7", "Q5", 0, "Q7:R7 is hidden, merged or linked"),
+    ] {
+        let error = write(filter, cell, append).unwrap_err();
+        assert_eq!(error.to_string(), format!("Q&A!{reason}"));
     }
+    // This filter is beside the log.
+    write("S5:T7", "P5", 0).unwrap();
 }
 
 #[test]
@@ -258,6 +287,7 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
+        own: Vec::new(),
         now: 20_808.75,
         changes: [
             ("F8", json!({"days":days})),
@@ -309,7 +339,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"lastHidden":0,"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"
@@ -319,6 +349,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
+        own: Vec::new(),
         now: 20_808.75,
         changes: [
             ("E3", "Project []", json!("Project Alder")),
@@ -378,7 +409,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
 
 #[test]
 fn a_batch_without_the_time_is_refused() {
-    let batch = json!({"sheet":"Log","header":1,"append":0,"changes":[]});
+    let batch = json!({"sheet":"Log","header":1,"append":0,"own":[],"changes":[]});
     let error = serde_json::from_value::<Batch>(batch).err().unwrap();
     assert_eq!(error.to_string(), "missing field `now`");
 }
@@ -478,7 +509,7 @@ fn keeps_today_formulas_up_to_date() {
             let log = rezip_parts(&parts).unwrap();
             for (i, (append, changes)) in edits.iter().enumerate() {
                 let mut batch = serde_json::from_value(
-                    json!({"sheet":"Log","header":3,"append":append,"now":20808.75,"changes":changes}),
+                    json!({"sheet":"Log","header":3,"append":append,"own":[],"now":20808.75,"changes":changes}),
                 )
                 .unwrap();
                 let bytes = edit(&log, &mut batch, i == 1).unwrap();

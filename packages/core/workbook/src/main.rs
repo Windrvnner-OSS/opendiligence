@@ -3,9 +3,9 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
-    CalculationRequest, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep,
-    ErrorValue, RangeAddress, RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor,
-    XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
+    CalculationRequest, CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest,
+    EditStep, ErrorValue, RangeAddress, RangeTarget, ReadRequest, Workbook, WorkbookModel,
+    XlsxAnchor, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +28,8 @@ struct Batch {
     sheet: String,
     header: u32,
     append: u32,
+    // The cells of the log's own headings.
+    own: Vec<String>,
     // The banker's local date and time, in days since 1970-01-01.
     now: f64,
     changes: Vec<Change>,
@@ -157,12 +159,21 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .any(|s| s.visibility != XlsxSheetVisibility::Visible);
         let entry = &read.sheets[id.index as usize];
         let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"cells":cells}));
+        // The app can't see hidden cells, so it needs to know how far down they have content.
+        let model = &book.model().sheets[id.index as usize];
+        let last_hidden = model
+            .iter_cells()
+            .filter(|(at, _)| model.row_hidden(at.row) || model.col_hidden(at.col))
+            .filter(|(_, cell)| cell.formula.is_some() || cell.value != CellValue::Empty)
+            .map(|(at, _)| at.row + 1)
+            .max()
+            .unwrap_or(0);
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"lastHidden":last_hidden,"cells":cells}));
     }
     // The export leaves out hidden sheets. Put them back in workbook order.
     for (i, sheet) in read.sheets.iter().enumerate() {
         if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"cells":{}}));
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"lastHidden":0,"cells":{}}));
         }
     }
     Ok(sheets.into())
@@ -208,6 +219,10 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         .sheet_by_name(&batch.sheet)
         .context("Confirm the sheet name")?;
     ensure!(sheet.name == batch.sheet, "Confirm the sheet name");
+    let own = (batch.own.iter().map(|cell| CellRef::parse_a1(cell)))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .context("Invalid address")?;
     let mut steps = Vec::new();
     let mut ranges = Vec::new();
     for change in &batch.changes {
@@ -223,16 +238,25 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             batch.sheet,
             change.cell
         );
-        // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
-        let heading = at.row + 1 == batch.header && change.before == "";
-        let mut tables = (book.model().tables.iter())
-            .filter(|t| t.sheet == id)
-            .map(|t| t.range)
-            .chain(sheet.auto_filter.iter().map(|f| f.range));
-        ensure!(
-            !heading || !tables.any(|r| r.start.row == at.row && !r.contains(at)),
-            package::outside(batch, at)
-        );
+        if at.row + 1 == batch.header && change.before == "" {
+            let column = CellRange::new(at, CellRef::new(u32::MAX, at.col));
+            if let Some(merge) = sheet.merges.iter().find(|r| r.overlaps(&column)) {
+                bail!(
+                    "{}!{} is hidden, merged or linked",
+                    batch.sheet,
+                    merge.to_a1()
+                );
+            }
+            // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
+            let mut tables = (book.model().tables.iter())
+                .filter(|t| t.sheet == id)
+                .map(|t| t.range)
+                .chain(sheet.auto_filter.iter().map(|f| f.range));
+            ensure!(
+                !tables.any(|r| own.iter().any(|&cell| r.contains(cell)) && !r.contains(at)),
+                package::outside(batch, at)
+            );
+        }
         let target = RangeTarget {
             sheet_id: format!("sheet:{}", id.0),
             range: RangeAddress::A1 {

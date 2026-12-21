@@ -13,6 +13,7 @@ const sheet = {
   visibility: "visible" as const,
   editable: true,
   internal: false,
+  lastHidden: 0,
   cells: {
     A1: "Project Alder",
     A2: "Number",
@@ -57,7 +58,9 @@ test("a new log names the project and appends to the template", () => {
     { cell: "F6", before: "", value: { date } },
   ]
   const first = (raised?: string) => prepare(create, { project: "Alder", append: [{ question, raised }] })
-  expect(first("2026-12-21")).toEqual({ header: 5, append: 1, changes: changes("2026-12-21") })
+  const own = [..."EFGHIJKLMN"].map((col) => col + "5")
+  expect(first("2026-12-21")).toMatchObject({ header: 5, append: 1, changes: changes("2026-12-21") })
+  expect(first().own.toSorted()).toEqual(own)
   expect(first().changes).toEqual(changes(today))
   const undated = { project: "PROJECT  Alder", undated: true, append: [{ question }] }
   expect(prepare(create, undated).changes).toEqual(changes(today).slice(0, -1))
@@ -69,9 +72,9 @@ test("a new log names the project and appends to the template", () => {
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
-const added = (cells: Record<string, string | number | null>, input: Omit<Prepare[1], "append">) =>
+const added = (cells: Record<string, string | number | null>, input: Omit<Prepare[1], "append">, lastHidden = 0) =>
   prepare(
-    { working: Workbook.log([{ ...sheet, cells: { ...sheet.cells, ...cells } }]) },
+    { working: Workbook.log([{ ...sheet, lastHidden, cells: { ...sheet.cells, ...cells } }]) },
     { ...input, append: [{ question }] },
   ).changes.map((change) => [change.cell, change.value])
 
@@ -102,11 +105,33 @@ test("a missing Status heading is added first and used by the same batch", () =>
     [{ H4: "Call first" }, "G2"],
   ] as const)
     expect(added({ D2: "", ...cells }, status)[0]).toEqual([cell, "Status"])
+  expect(() => added({ D2: "", XFD4: "Notes", XFC2: "Notes" }, status)).toThrow("There is no free column to the right.")
+  expect(() => added({ D2: "" }, {})).toThrow(
+    "Adding questions needs Number and Status columns. If the sheet has them under other names, the banker can choose them in Project Settings. Otherwise propose the missing ones in headings.",
+  )
+})
+
+test("headings and numbers are refused only beside hidden content the app can't see", () => {
+  const status = { headings: ["status" as const] }
+  const unhide = "This sheet has hidden rows or columns with content. Unhide them in Excel first."
+  expect(() => added({ D2: "" }, status, 2)).toThrow(unhide)
+  expect(() => added({ A3: "", A4: "" }, {}, 4)).toThrow(unhide)
+  // A hidden Number column looks missing.
+  expect(() => added({ A2: "" }, {}, 2)).toThrow(unhide)
+  expect(added({ D2: "" }, status, 1)[0]).toEqual(["G2", "Status"])
+  expect(added({}, {}, 4)[0]).toEqual(["A5", 8])
+  // A log without questions has no numbers to fill in.
+  const cells = { A2: "Number", B2: "Question", D2: "Status" }
+  const working = Workbook.log([{ ...sheet, lastHidden: 2, cells }])
+  expect(prepare({ working }, { append: [{ question }] }).changes).toMatchObject([{ cell: "A3", value: 1 }, {}, {}])
 })
 
 test("a heading the log already has is refused, even if the banker marked it not in this sheet", () => {
   expect(() => added({}, { headings: ["answer"] })).toThrow("Requests!C2 is already the Answer heading.")
   expect(() => added({ D2: "" }, { headings: ["status", "status"] })).toThrow("Requests!G2 is already the Status")
+  expect(() => prepare({ working: Workbook.log([sheet]) }, { append: [{ question, category: "Tax" }] })).toThrow(
+    "Append row 5 has no category heading. Propose it in headings if the sheet has none, or omit the optional field.",
+  )
   const none = { raised: null, party: null, category: null, status: null, priority: null, reference: null }
   const chosen = { ...none, number: "Number", question: "Question", answer: "Answer", date: null }
   const working = Workbook.log([sheet], sheet.name, chosen)
@@ -169,7 +194,7 @@ test.each([
   ["9999-12-31", 2932896],
 ])("the helper gets %s as days and it reads back the same", (date, days) => {
   const change = (value: string | { date: string }) => ({ cell: "F6", before: "", value })
-  const batch = { sheet: "Q&A", header: 5, append: 1, changes: [change({ date }), change(date)] }
+  const batch = { sheet: "Q&A", header: 5, own: [], append: 1, changes: [change({ date }), change(date)] }
   // 21:00 on 21 December in New York.
   const now = DateTime.makeZonedUnsafe("2026-12-22T02:00:00Z", { timeZone: "America/New_York" })
   expect(WorkbookEngine.encode(now)).toBe("null")
@@ -206,6 +231,10 @@ test("confirmed roles produce exact source and destination cells without importi
     { cell: "F3", value: { date: "2025-05-30" } },
   ])
   expect(proposal.changes[0].source).toContain("Return!E2")
+  const undated = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F2: "" } }])
+  expect(() => prepare({ working: undated, returned }, { transfers: [{ from: 2, to: 3 }] })).toThrow(
+    "has no Response Date column. Inspect the log without the return, add the heading, save, then compare again.",
+  )
   expect(() => prepare({ working, returned }, { transfers: [{ from: 2, to: 4 }] })).toThrow()
   expect(() => prepare({ working, returned }, { edits: [{ cell: "C3", value: "Invented" }] })).toThrow()
 })
@@ -307,6 +336,9 @@ test("equivalent cover labels match, but identical rows alone cannot identify a 
   }
   const rows = { ...sheet, cells: { ...sheet.cells, A1: "Enquiries" } }
   const working = Workbook.log([rows, cover])
+  // Only labels in columns A to Y have their value beside them.
+  const wide = { ...cover, cells: { ...cover.cells, Z1: "Target", AA1: "Pine Ltd" } }
+  expect(Workbook.log([rows, wide]).cover).toEqual(working.cover)
   const returned = Workbook.log([replies, { ...cover, cells: { D3: "Target: ALDER LTD", D4: "Project — Alder" } }])
   const proposed = prepare({ working, returned }, { transfers: [{ from: 2, to: 3 }] })
   expect(proposed.changes.map((change) => change.cell)).toEqual(["C3", "F3"])

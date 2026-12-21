@@ -418,6 +418,15 @@ export function outcome(scope: Diligence.Scope, saved: Prepared, data: string) {
   return "uncertain"
 }
 
+// Whether the file is the version from before the save.
+export function undone(scope: Diligence.Scope, saved: Saved & { file: string }) {
+  try {
+    return read(scope, saved.file).pin.stamp.split("/")[5] === saved.hash
+  } catch {
+    return false
+  }
+}
+
 function sameSavedFile(current: string, saved: string) {
   const [dev, ino, mtime, ctime, size, hash, birth] = saved.split("/")
   const actual = current.split("/")

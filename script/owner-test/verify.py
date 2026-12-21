@@ -390,7 +390,7 @@ def extract_cells(office, data):
 
 def workbook_request(cell, before, value, data):
     return json.dumps({
-        "sheet": SHEET, "header": 1, "append": 0, "now": 20808,
+        "sheet": SHEET, "header": 1, "append": 0, "own": [], "now": 20808,
         "changes": [{"cell": cell, "before": before, "value": value}],
     }).encode("utf-8") + b"\n" + data
 

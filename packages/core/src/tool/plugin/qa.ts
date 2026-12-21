@@ -97,6 +97,7 @@ export function page(log: ReturnType<typeof Workbook.log>, file: string, start: 
     deal: log.cover,
     internal: log.sheet.internal,
     header: log.header,
+    headings: Object.fromEntries(log.headings.map((cell) => [cell.col, cell.value])),
     columns: log.columns,
     rows: rowNumbers
       .slice(0, 35)
@@ -427,7 +428,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Schema.Struct({ inspection: Schema.NonEmptyString, ...Workbook.Proposal.fields }),
           description:
-            "Prepare a private batch without saving. For confirmed returned replies and dates supply transfers only, with exact sheet row numbers from (returned), to (working) and sent (if applicable). For direct requests use edits at exact A1 cells or append questions. For an ambiguous append, ask the banker to confirm the exact append row and unused number before supplying row and number. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. A new log also needs project, the name for its title. New questions need Number and Status columns. If the log lacks a column the batch needs, name its field in headings (raised is Date of Question, date is Response Date). The app adds the standard heading right of the last one. If all existing questions lack a number, new questions also number them. Preserve all existing answers.",
+            "Prepare a private batch without saving. For confirmed returned replies and dates supply transfers only, with exact sheet row numbers from (returned), to (working) and sent (if applicable). For direct requests use edits at exact A1 cells or append questions. For an ambiguous append, ask the banker to confirm the exact append row and unused number before supplying row and number. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. A new log also needs project, the name for its title. New questions need Number and Status columns. If columns lacks one the batch needs, look in the sheet's headings. If it is there under another name, tell the banker to choose it in Project Settings. If not, name its field in headings (raised is Date of Question, date is Response Date). The app adds the standard heading right of the last one. If all existing questions lack a number, new questions also number them. Preserve all existing answers.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
@@ -557,7 +558,10 @@ export const Plugin = {
                     file: target.file,
                     changes,
                     recovery: !target.create
-                      ? "Restore previous version below this reply can undo only the latest save. Later workbook edits are protected."
+                      ? "Restore previous version below this reply can undo only the latest save. Later workbook edits are protected." +
+                        (finished || !state.headings?.length || !scope.qa?.columns
+                          ? ""
+                          : " The app won't use the new columns until it restarts. Tell the banker.")
                       : finished
                         ? "This is a new workbook with no previous version."
                         : "The file was created, but it isn't set as the Q&A log until the app restarts. Tell the banker.",

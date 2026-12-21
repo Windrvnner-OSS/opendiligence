@@ -69,8 +69,7 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   return pending
 })
 
-// The saved column map gains the headings a save adds. Restore marks them as not in the sheet again, unless the banker
-// has chosen another column since.
+// The saved column map gains the headings a save adds. Restore marks every field that names one as not in the sheet.
 const mapHeadings = Effect.fnUntraced(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,
@@ -79,10 +78,10 @@ const mapHeadings = Effect.fnUntraced(function* (
 ) {
   if (!scope.qa?.columns || !headings?.length) return
   const columns = { ...scope.qa.columns }
-  for (const key of headings) {
-    if (added) columns[key] = Template.columns[key]
-    if (!added && columns[key] === Template.columns[key]) columns[key] = null
-  }
+  const names = headings.map((key) => Template.columns[key])
+  for (const key of Workbook.fields)
+    if (added ? headings.includes(key) : names.includes(columns[key] ?? ""))
+      columns[key] = added ? Template.columns[key] : null
   yield* Diligence.saveLog(kv, scope, { ...scope.qa, columns })
   return scope.projectId
 })
@@ -125,7 +124,14 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
   const key = WorkbookFiles.backupKey(scope)
   const saved = Option.getOrUndefined(decode(yield* kv.get(key)))
   if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision) return
-  if (saved.before === undefined) return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
+  if (saved.before === undefined) {
+    if (!saved.headings?.length || !WorkbookFiles.undone(scope, saved))
+      return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
+    // Restore stopped after it put the file back.
+    yield* kv.remove(key)
+    const projectID = yield* mapHeadings(kv, scope, saved, false)
+    return { ...saved, status: "original" as const, previous: saved, projectID }
+  }
   const status = WorkbookFiles.outcome(scope, { ...saved, before: saved.before }, data)
   if (status === "saved" || status === "created") return yield* finish(kv, scope, saved)
   const { previous, ...attempt } = saved
@@ -225,7 +231,7 @@ export const recover = Effect.gen(function* () {
     const id = saved.session
     if (saved.before === undefined && !claimed.has(id)) {
       yield* retire(global.data, saved.previous)
-      continue
+      if (!saved.headings?.length) continue
     }
     const result = yield* db.transaction(() => settle(id), { behavior: "immediate" }).pipe(Effect.orDie)
     yield* committed(result)

@@ -165,7 +165,14 @@ if (Diligence.desktop) {
   )
   const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, KV.node]), [helper]))
   const headings = { A1: "Q #", B1: "Questions", C1: "Response", D1: "Status" }
-  const sheet = { name: "Requests", visibility: "visible" as const, editable: true, internal: false, cells: headings }
+  const sheet = {
+    name: "Requests",
+    visibility: "visible" as const,
+    editable: true,
+    internal: false,
+    lastHidden: 0,
+    cells: headings,
+  }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }
   const sheets = [
     sheet,
@@ -192,7 +199,8 @@ if (Diligence.desktop) {
     Effect.gen(function* () {
       const { projects, project, save } = yield* setup
       expect(yield* projects.workbookSheets(project.id, log.file)).toEqual({ sheets: sheets.map(Workbook.describe) })
-      const missing = 'The "Reply" heading is missing. Restore it, or check the Q&A log columns in Project Settings.'
+      const missing =
+        'The "Reply" heading is missing. Add or restore it in Excel, or check the Q&A log columns in Project Settings.'
       const refused = [
         [{ ...log, sheet: "Other", columns }, 'The workbook has no sheet named "Other". Choose the workbook again.'],
         [
@@ -465,33 +473,44 @@ if (Diligence.desktop) {
       yield* Effect.promise(() => fs.rename(moved + ".old", moved))
       yield* save(null, both)
 
-      // The file is created, but the database refuses the setting until the next start.
+      // The file is saved, but the database refuses the setting until the next start.
       const { db } = yield* Database.Service
-      waiting = db.run(
+      const refuse = db.run(
         sql`CREATE TRIGGER refuse BEFORE UPDATE ON kv WHEN NEW.key LIKE '["selection"%' BEGIN SELECT RAISE(ABORT, 'full'); END`,
       )
+      const restart = db.run(sql`DROP TRIGGER refuse`).pipe(Effect.andThen(WorkbookRestore.recover))
+      waiting = refuse
       const { recovery } = yield* setUp(yield* open, create.saved.file)
       expect(recovery).toBe(
         "The file was created, but it isn't set as the Q&A log until the app restarts. Tell the banker.",
       )
       expect((yield* selection)?.experimental).toBeUndefined()
-      yield* db.run(sql`DROP TRIGGER refuse`)
-      waiting = Effect.void
-      yield* WorkbookRestore.recover
+      yield* restart
       expect((yield* selection)?.experimental?.qa).toMatchObject(create.saved)
       expect(prompts.splice(0)).toEqual([create.prompt])
 
       // Auto-accept may still answer for a save to the log that is set.
       // An approved heading joins the saved columns, even if the banker had marked it "Not in this sheet".
-      yield* save(choose.saved, both)
-      const call = yield* open
-      const { inspection } = yield* call("qa_inspect", {})
-      const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
-      yield* call("qa_write", { proposal })
-      expect(prompts).toEqual([
-        ["qa_write", undefined, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
-      ])
-      expect((yield* selection)?.experimental?.qa?.columns).toEqual({ ...columns, raised: "Date of Question" })
+      const added = { ...columns, raised: "Date of Question" }
+      const undo =
+        "Restore previous version below this reply can undo only the latest save. Later workbook edits are protected."
+      for (const [approving, recovery, saved] of [
+        [Effect.void, undo, added],
+        [refuse, `${undo} The app won't use the new columns until it restarts. Tell the banker.`, columns],
+      ] as const) {
+        yield* save(choose.saved, both)
+        waiting = approving
+        const call = yield* open
+        const { inspection } = yield* call("qa_inspect", {})
+        const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
+        expect(yield* call("qa_write", { proposal })).toMatchObject({ recovery })
+        expect(prompts.splice(0)).toEqual([
+          ["qa_write", undefined, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
+        ])
+        expect((yield* selection)?.experimental?.qa?.columns).toEqual(saved)
+      }
+      yield* restart
+      expect((yield* selection)?.experimental?.qa?.columns).toEqual(added)
     }),
   )
 } else

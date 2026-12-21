@@ -6,6 +6,7 @@ const sheet = {
   visibility: "visible" as const,
   editable: true,
   internal: false,
+  lastHidden: 0,
   cells: {
     A1: "Project Alder",
     A3: "Q #",
@@ -59,7 +60,7 @@ test.each([
   [
     { cells: { ...sheet.cells, C3: "Answer" } },
     columns,
-    'The "Seller Response" heading is missing. Restore it, or check the Q&A log columns in Project Settings.',
+    'The "Seller Response" heading is missing. Add or restore it in Excel, or check the Q&A log columns in Project Settings.',
   ],
   [{ cells: { ...sheet.cells, G3: "status " } }, columns, 'The "Status" heading appears twice. Rename one in Excel.'],
   [

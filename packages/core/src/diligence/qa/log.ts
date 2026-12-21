@@ -34,6 +34,8 @@ export const Sheet = Schema.Struct({
   visibility: Schema.Literals(["visible", "hidden", "veryHidden"]),
   editable: Schema.Boolean,
   internal: Schema.Boolean,
+  // The last row with content in a hidden row or column, or 0. The app never sees that content.
+  lastHidden: Schema.Number,
   cells: Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
 })
 type Sheet = typeof Sheet.Type
@@ -60,7 +62,7 @@ for (const key of fields) aliases.set(normalize(Template.columns[key]), key)
 export function blank() {
   const headings = Object.values(Template.columns).map((v, i) => [String.fromCharCode(69 + i) + "5", v])
   const cells = { E3: "Project []", ...Object.fromEntries(headings) }
-  return log([{ name: Template.sheet, visibility: "visible", editable: true, internal: false, cells }])
+  return log([{ name: Template.sheet, visibility: "visible", editable: true, internal: false, lastHidden: 0, cells }])
 }
 
 const split = (cell: string) => {
@@ -136,7 +138,7 @@ export function log(
   book: readonly Sheet[],
   name?: string,
   chosen?: Project.Columns,
-  advice = "Restore it, or check the Q&A log columns in Project Settings.",
+  advice = "Add or restore it in Excel, or check the Q&A log columns in Project Settings.",
 ) {
   const found = book.flatMap((sheet) => {
     if (name && sheet.name !== name) return []
@@ -162,7 +164,9 @@ export function log(
                 /^(project)\s+(?!name\s*$)(.+)$/i.exec(value.trim())
               const field = normalize(label?.[1] ?? value).split(" ")[0]
               if (field !== "project" && field !== "target") return []
-              const adjacent = source.cells[nextColumn(location.col) + location.row]
+              const adjacent = /^[A-Y]$/.test(location.col)
+                ? source.cells[nextColumn(location.col) + location.row]
+                : undefined
               const identity =
                 label?.[2] ??
                 (/^(project(?: name)?|target(?: company)?)\s*:?$/i.test(value.trim()) ? adjacent : undefined)
@@ -301,7 +305,7 @@ function transfer(working: Log, returned: Log, sent: Log | undefined, from: numb
     if (!value || working.get(key, to) === value) return []
     if (!working.at(key, to))
       throw new Error(
-        `${location} has no destination ${key} heading. Confirm the correct worksheet in Project Settings.`,
+        `${location} has no ${Template.columns[key]} column. Inspect the log without the return, add the heading, save, then compare again.`,
       )
     const source = `${returned.sheet.name}!${returned.at(key, from)} Q${returned.get("number", from)} → local Q${working.get("number", to)} · ${working.get("question", to)} · ${working.get("reference", to)}`
     return [{ cell: working.at(key, to), value, source }]
@@ -313,12 +317,13 @@ export function prepare(
   input: typeof Proposal.Type,
   today: string,
 ) {
+  const blank = working.questions.length > 0 && working.questions.every((row) => !working.get("number", row))
+  if (working.sheet.lastHidden >= working.header && (input.headings?.length || (input.append?.length && blank)))
+    throw new Error("This sheet has hidden rows or columns with content. Unhide them in Excel first.")
   const changes: Change[] = []
   const columns = { ...working.columns }
-  const below = Object.keys(working.sheet.cells)
-    .map(split)
-    .filter((cell) => cell.row >= working.header)
-  const taken = new Set(below.map((cell) => cell.col))
+  const cells = Object.keys(working.sheet.cells).map(split)
+  const taken = new Set(cells.flatMap((cell) => (cell.row < working.header ? [] : [cell.col])))
   let end = working.headings.at(-1)!.col
   for (const key of input.headings ?? []) {
     const value = Template.columns[key]
@@ -330,6 +335,7 @@ export function prepare(
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)
     while (taken.has(end))
+    if (end === "XFE") throw new Error("There is no free column to the right.")
     columns[key] = end
     changes.push({ cell: end + working.header, value, before: "" })
   }
@@ -421,7 +427,9 @@ export function prepare(
   for (const [row, question] of revised) checkQuestion(question, row)
   if (input.append?.length) {
     if (!w.columns.number || !w.columns.status)
-      throw new Error(`Append row ${last + 1} needs Number and Status headings. Propose the missing ones in headings.`)
+      throw new Error(
+        "Adding questions needs Number and Status columns. If the sheet has them under other names, the banker can choose them in Project Settings. Otherwise propose the missing ones in headings.",
+      )
     const blocked = w.data.find((n) => !w.questions.includes(n))
     if (blocked !== undefined)
       throw new Error(
@@ -432,7 +440,6 @@ export function prepare(
       throw new Error(
         `Workbook row ${w.header + gap + 1} is a gap. Confirm the exact append rows after row ${last} and the unused request numbers.`,
       )
-    const blank = w.questions.every((row) => !w.get("number", row))
     const numbered = w.questions.map((row, i) => ({ row, number: blank ? i + 1 : Number(w.get("number", row)) }))
     const other = numbered.filter(({ number }) => !Number.isSafeInteger(number) || number <= 0)
     if (other.length) {
@@ -472,9 +479,12 @@ export function prepare(
       if (key === "row" || key === "number" || value === undefined) continue
       const cell = w.at(key as Field, row)
       if (!cell)
-        throw new Error(`Append row ${row} has no ${key} heading. Confirm the sheet or omit the optional field.`)
+        throw new Error(
+          `Append row ${row} has no ${key} heading. Propose it in headings if the sheet has none, or omit the optional field.`,
+        )
       add(cell, value)
     }
   }
-  return { changes, header: w.header, append: input.append?.length ?? 0 }
+  const own = Object.values(working.columns).map((col) => col + working.header)
+  return { changes, header: w.header, own, append: input.append?.length ?? 0 }
 }

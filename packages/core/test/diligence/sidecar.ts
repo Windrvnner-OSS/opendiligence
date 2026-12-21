@@ -503,6 +503,7 @@ it.live(
           visibility: "visible",
           editable: true,
           internal: false,
+          lastHidden: 0,
           cells: {
             A1: "Question",
             B1: "Answer",

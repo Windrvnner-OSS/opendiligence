@@ -221,13 +221,18 @@ await Effect.runPromise(
     assert(assistant?.content.some((part) => part.type === "text" && part.text.includes("workbook was saved")))
     assert.equal(yield* restore(session, previous), "stale")
     assert.deepEqual(yield* saved, Template.columns)
-    // Restore keeps a column the banker chose in Settings after the save.
-    const chosen = scenario === "after-commit" ? { ...columns, status: "State" } : columns
     const latest = yield* Diligence.scopeFor(db, session, "chat")
     assert(latest?.qa)
+    // The banker chose a column in Settings after the save, and the added heading for another field.
+    const chosen = { ...columns, status: "State", priority: "Status" }
     if (scenario === "after-commit") yield* Diligence.saveLog(kv, latest, { ...latest.qa, columns: chosen })
-    assert.equal(yield* restore(session, record.id), "restored")
-    assert.deepEqual(yield* saved, chosen)
+    if (scenario === "before-commit") {
+      // Restore stopped after it put the file back.
+      const backup = (yield* kv.get(key)) as WorkbookFiles.Prepared
+      assert.equal(WorkbookFiles.restore(latest, backup, data), "restored")
+      yield* WorkbookRestore.recover
+    } else assert.equal(yield* restore(session, record.id), "restored")
+    assert.deepEqual(yield* saved, scenario === "after-commit" ? { ...chosen, priority: null } : columns)
     assert.equal(yield* restore(session, record.id), "stale")
   }).pipe(Effect.scoped, Effect.provide(layer)),
 )
