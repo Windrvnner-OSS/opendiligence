@@ -30,11 +30,59 @@ const decode = Schema.decodeUnknownOption(
   ),
 )
 
+// GenerateContent puts the model in the URL. Accept the native function declaration
+// format, rejecting hosted tools even when mixed into a local declaration group.
+const gemini = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      contents: Schema.Array(Schema.Unknown),
+      systemInstruction: Schema.optionalKey(Schema.Unknown),
+      generationConfig: Schema.optionalKey(Schema.Unknown),
+      safetySettings: Schema.optionalKey(Schema.Unknown),
+      serviceTier: Schema.optionalKey(Schema.String),
+      toolConfig: Schema.optionalKey(
+        Schema.Struct({
+          functionCallingConfig: Schema.Struct({
+            mode: Schema.Literals(["AUTO", "NONE", "ANY"]),
+            allowedFunctionNames: Schema.optionalKey(Schema.Array(name)),
+          }),
+        }),
+      ),
+      tools: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            functionDeclarations: Schema.Array(
+              Schema.Struct({
+                name,
+                description: Schema.optionalKey(Schema.String),
+                parametersJsonSchema: Schema.optionalKey(Schema.Unknown),
+              }),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+  { onExcessProperty: "error" },
+)
+
+export function validBody(model: LanguageModel, body: string) {
+  if (model.api.name === "generate-content") return Option.isSome(gemini(body))
+  return Option.getOrUndefined(decode(body))?.model === model.id
+}
+
 export function destinations(connection: { providerID: string; baseURL: string }, model: LanguageModel) {
   const base = connection.baseURL
   const url = model.api.baseURL
   const api = model.api.name
   if (connection.providerID === "cohere-north") return url === base && api === "cohere-north" ? [base + "/v1/chat"] : []
+  if (
+    api === "generate-content" &&
+    connection.providerID === "google" &&
+    url === base &&
+    /^[\w-][\w.-]*$/.test(model.id)
+  )
+    return [url + "/models/" + model.id + ":streamGenerateContent?alt=sse"]
   const zen = connection.providerID === "opencode"
   if (url === (zen ? base + "/openai/v1" : base)) {
     if (api === "responses") return [url + "/responses", url + "/responses/compact"]
@@ -92,8 +140,7 @@ export function guarded(
       const body = encoding
         ? new TextDecoder().decode(await Zstd.decompress(await request.clone().bytes()))
         : await request.clone().text()
-      const data = Option.getOrUndefined(decode(body))
-      if (data?.model !== model.id) throw new Error("Choose a model available on the saved connection.")
+      if (!validBody(model, body)) throw new Error("Choose a model available on the saved connection.")
       login.throwIfAborted()
       const token = await Effect.runPromise(current, { signal: request.signal })
       const authorized = token && (await Installation.verified())

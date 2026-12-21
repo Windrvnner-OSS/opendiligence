@@ -80,7 +80,8 @@ export const AccountModelsPlugin = define({
               sent ||
               request.method !== "POST" ||
               !urls.includes(request.url) ||
-              JSON.parse(await request.clone().text()).model !== model
+              language.id !== model ||
+              !DiligenceSend.validBody(language, await request.clone().text())
             )
               throw new Error(Installation.restore)
             sent = true
