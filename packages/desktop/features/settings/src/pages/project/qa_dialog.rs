@@ -105,16 +105,17 @@ impl Choice {
     /// Starts on the saved sheet of the same file, else on the first the app can read as a log.
     fn new(file: String, attempt: u64, mut sheets: Vec<SheetCandidate>, saved: Option<&SelectedSheet>) -> Self {
         let saved = saved.filter(|log| log.file == file);
-        for sheet in &mut sheets {
-            sheet.header = sheet.header.or(sheet.rows.first().map(|row| row.row));
-        }
         let current = (0..sheets.len())
             .min_by_key(|&i| {
                 let sheet = &sheets[i];
                 let other = saved.is_none_or(|log| log.sheet != sheet.name);
-                (other, !sheet.usable, sheet.reason.is_some())
+                // Many logs start with a cover sheet, which has no likely heading row.
+                (other, !sheet.usable, sheet.reason.is_some(), sheet.header.is_none())
             })
             .unwrap_or_default();
+        for sheet in &mut sheets {
+            sheet.header = sheet.header.or(sheet.rows.first().map(|row| row.row));
+        }
         let sheet = &mut sheets[current];
         let columns = saved.filter(|log| log.sheet == sheet.name).and_then(|log| log.columns.as_ref());
         if let Some(columns) = columns && sheet.usable {
