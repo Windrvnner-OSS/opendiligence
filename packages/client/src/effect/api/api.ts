@@ -2134,19 +2134,19 @@ export type ExperimentalProjectWorkbookSheetsOutput = {
     readonly rows: ReadonlyArray<{
       readonly row: number
       readonly cells: ReadonlyArray<{ readonly column: string; readonly text: string }>
+      readonly columns: {
+        readonly number?: string | null
+        readonly raised?: string | null
+        readonly party?: string | null
+        readonly category?: string | null
+        readonly status?: string | null
+        readonly priority?: string | null
+        readonly question?: string | null
+        readonly date?: string | null
+        readonly answer?: string | null
+        readonly reference?: string | null
+      }
     }>
-    readonly columns: {
-      readonly number?: string | null
-      readonly raised?: string | null
-      readonly party?: string | null
-      readonly category?: string | null
-      readonly status?: string | null
-      readonly priority?: string | null
-      readonly question?: string | null
-      readonly date?: string | null
-      readonly answer?: string | null
-      readonly reference?: string | null
-    }
   }>
 }
 export type ExperimentalProjectWorkbookSheetsOperation<E = never> = (

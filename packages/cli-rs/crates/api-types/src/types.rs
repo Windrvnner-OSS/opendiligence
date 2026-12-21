@@ -8514,13 +8514,7 @@ pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemCellsItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItem {
-    pub row: i64,
-    pub cells: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemCellsItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemColumns {
+pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemColumns {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub number: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
@@ -8544,6 +8538,13 @@ pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemColumns {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItem {
+    pub row: i64,
+    pub cells: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemCellsItem>,
+    pub columns: ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemColumns,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItem {
     pub name: String,
     pub usable: bool,
@@ -8552,7 +8553,6 @@ pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<i64>,
     pub rows: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItem>,
-    pub columns: ExperimentalProjectWorkbookSheetsOutputSheetsItemColumns,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

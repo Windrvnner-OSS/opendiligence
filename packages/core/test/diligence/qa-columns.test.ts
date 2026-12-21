@@ -158,7 +158,12 @@ test.each([
     false,
     "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.",
   ],
-  [{ editable: false }, false, "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."],
+  [
+    { editable: false, cells: {} },
+    false,
+    "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.",
+  ],
+  [{ cells: { A1: 1 } }, false, "This sheet is empty. Choose another sheet."],
   [{}, true, "No Question column was found. Choose the heading row and columns."],
   [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Remove one, or choose the row."],
 ])("describes each sheet with one plain reason (%#)", (change, usable, reason) => {
@@ -168,17 +173,19 @@ test.each([
 test("recognizes known headings and leaves the rest to the banker", () => {
   const found = Workbook.describe(sheet)
   expect(found.header).toBe(3)
-  expect(found.columns).toEqual({ status: "Status", date: "Date Replied" })
-  expect(found.rows.map(({ row }) => row)).toEqual([1, 3, 4])
+  expect(found.rows.map(({ row, columns }) => [row, columns])).toEqual([
+    [1, {}],
+    [3, { status: "Status", date: "Date Replied" }],
+    [4, {}],
+  ])
   expect(found.rows[2]?.cells).toEqual([
     { column: "B", text: "Please provide the schedule." },
     { column: "C", text: "Uploaded." },
     { column: "E", text: "Closed" },
   ])
   // Neither of two matching columns is picked.
-  expect(Workbook.describe({ ...sheet, cells: { ...sheet.cells, G3: "Response Date" } }).columns).toEqual({
-    status: "Status",
-  })
+  const twice = Workbook.describe({ ...sheet, cells: { ...sheet.cells, G3: "Response Date" } })
+  expect(twice.rows[1]?.columns).toEqual({ status: "Status" })
   const long = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`A${i + 1}`, "Note"]))
   expect(Workbook.describe({ ...sheet, cells: long }).rows).toHaveLength(20)
   const title = { B1: "Private", C1: "Draft" }
@@ -189,5 +196,7 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   expect(low).toMatchObject({ reason: undefined, header: 30 })
   expect(low.rows).toHaveLength(21)
   expect(low.rows.at(-1)?.cells.map((cell) => cell.column)).toEqual(["A", "B", "AA"])
-  expect(Workbook.describe({ ...sheet, cells: { ...sheet.cells, A8: "ID", B8: "Question" } }).header).toBe(8)
+  const lower = Workbook.describe({ ...sheet, cells: { ...sheet.cells, A8: "ID", B8: "Question" } })
+  expect(lower.header).toBe(8)
+  expect(lower.rows.at(-1)?.columns).toEqual({ number: "ID", question: "Question" })
 })

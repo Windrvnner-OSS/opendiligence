@@ -59,9 +59,9 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
               Schema.Struct({
                 row: PositiveInt,
                 cells: Schema.Array(Schema.Struct({ column: Schema.String, text: Schema.String })),
+                columns: Project.Columns.mapFields(Struct.map(Schema.optionalKey)),
               }),
             ),
-            columns: Project.Columns.mapFields(Struct.map(Schema.optionalKey)),
           }),
         ),
       }),
@@ -71,7 +71,7 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
         identifier: "experimental.project.workbookSheets",
         summary: "List workbook sheets",
         description:
-          "List sheets in a selected project workbook, the headings recognized in each and what stops a sheet from being used as the Q&A log. Experimental: may change without compatibility guarantees.",
+          "List sheets in a selected project workbook, the headings recognized in each row and what stops a sheet from being used as the Q&A log. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )

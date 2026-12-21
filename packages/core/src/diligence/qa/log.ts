@@ -179,29 +179,31 @@ export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
   const [first, second] = rows.filter(recognized)
   const header = first ?? rows.find((row) => has(row, "question")) ?? rows.find((row) => row.texts.length >= 3)
-  const columns: Partial<Project.Columns> = Object.fromEntries(
-    fields.flatMap((key) => {
-      const [pair, other] = header?.pairs.filter((pair) => pair.key === key) ?? []
-      return pair && !other ? [[key, pair.text]] : []
-    }),
-  )
   const reason =
     hidden[sheet.visibility] ??
     (!sheet.editable
       ? "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
-      : second
-        ? `Rows ${first!.row} and ${second.row} both look like heading rows. Remove one, or choose the row.`
-        : !has(header, "question")
-          ? "No Question column was found. Choose the heading row and columns."
-          : undefined)
+      : !rows.length
+        ? "This sheet is empty. Choose another sheet."
+        : second
+          ? `Rows ${first!.row} and ${second.row} both look like heading rows. Remove one, or choose the row.`
+          : !has(header, "question")
+            ? "No Question column was found. Choose the heading row and columns."
+            : undefined)
   return {
     name: sheet.name,
     // The helper lists a hidden sheet as not editable.
-    usable: sheet.editable,
+    usable: sheet.editable && rows.length > 0,
     reason,
     header: header?.row,
-    rows: rows.filter((row, i) => i < 20 || row === header).map(({ row, texts }) => ({ row, cells: texts })),
-    columns,
+    rows: rows
+      .filter((row, i) => i < 20 || row === header)
+      .map(({ row, texts, pairs }) => {
+        // A field that two columns match is left to the banker.
+        const single = pairs.filter(({ key }) => pairs.filter((pair) => pair.key === key).length === 1)
+        const columns: Partial<Project.Columns> = Object.fromEntries(single.map(({ key, text }) => [key, text]))
+        return { row, cells: texts, columns }
+      }),
   }
 }
 
