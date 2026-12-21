@@ -157,6 +157,28 @@ it.live("office lock and temporary files never show up as changes", () =>
   }),
 )
 
+it.live("scratch files that an earlier version recorded are forgotten, not reported as deleted", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const kv = yield* KV.Service
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("VDR/.DS_Store")
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    // Earlier versions listed every file.
+    const [saved] = yield* KV.scanAll(kv, '["deal_changes",')
+    const inventory = yield* DealChanges.inventory(kv, atlas.project)
+    const scratch = [
+      { path: "VDR/.DS_Store", stamp: "1:1:1:1", at: 1, change: null },
+      { path: "VDR/~$Model.xlsx", stamp: null, at: 1, change: "unavailable" },
+    ]
+    yield* kv.set(saved!.key, { ...inventory!, entries: [...inventory!.entries, ...scratch] })
+    expect((yield* refresh).map((entry) => entry.path)).toEqual(["VDR/Model.xlsx"])
+    expect(yield* atlas.changes).toEqual([])
+  }),
+)
+
 // A network share may send no alert for a colleague's edit. File times are checked on a timer.
 it.effect("a colleague's edit shows up without a file-change alert", () =>
   Effect.gen(function* () {
