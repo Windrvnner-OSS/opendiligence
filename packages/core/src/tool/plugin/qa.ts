@@ -253,8 +253,8 @@ export const Plugin = {
         logs: {
           create: qa.create,
           working: qa.create ? Workbook.blank(qa.sheet) : Workbook.log(source.sheets, qa.sheet, qa.columns),
-          returned: returned && Workbook.log(returned.sheets, roles.returnedSheet),
-          sent: sent && Workbook.log(sent.sheets, roles.sentSheet),
+          returned: returned && Workbook.log(returned.sheets, roles.returnedSheet, qa.columns, true),
+          sent: sent && Workbook.log(sent.sheets, roles.sentSheet, qa.columns, true),
         },
       }))
     })

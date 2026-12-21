@@ -63,10 +63,37 @@ test.each([
   ],
   [{ cells: { ...sheet.cells, G3: "status " } }, columns, 'The "Status" heading appears twice. Rename one in Excel.'],
   [{ cells: { ...sheet.cells, ...repeated } }, columns, "Rows 3 and 9 both contain the Q&A log headings. Remove one."],
+  [
+    {},
+    { ...columns, priority: "Status" },
+    'The "Status" heading is chosen for two columns. Choose a different heading for each.',
+  ],
   [{ visibility: "hidden" as const, editable: false, cells: {} }, columns, "This sheet is hidden. Unhide it in Excel."],
   [{}, { ...columns, question: null }, "Confirm a unique Q&A sheet and headings in Project Settings."],
 ])("names the heading or rows that stop a log from being read (%#)", (change, columns, message) => {
   expect(() => Workbook.log([{ ...sheet, ...change }], sheet.name, columns)).toThrow(message)
+})
+
+test("reads a returned copy with the log's own headings", () => {
+  const question = "Confirm the lease date."
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A5: 2, B5: question } }], sheet.name, columns)
+  const reply = (cells: Record<string, string>) => {
+    const book = [
+      { ...sheet, name: "Cover", cells: { A1: "Project Alder" } },
+      { ...sheet, name: "Lists", visibility: "hidden" as const, editable: false, cells: {} },
+      { ...sheet, name: "Return", cells },
+    ]
+    const returned = Workbook.log(book, undefined, columns, true)
+    return Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 5 }] }).changes
+  }
+  // The banker removed Status and Date Replied before sending.
+  expect(reply({ A1: "Seller Response", B1: "Questions", C1: "Q #", A2: "4 March.", B2: question })).toMatchObject([
+    { cell: "C5", value: "4 March." },
+  ])
+  expect(reply({ A1: "Question", B1: "Answer", C1: "Response Date", A2: question, B2: "4 March." })).toMatchObject([
+    { cell: "C5", value: "4 March." },
+  ])
+  expect(() => reply({ A1: "Questions", B1: "Status", A2: question })).toThrow("Confirm a unique Q&A sheet")
 })
 
 const headings = { A2: "Number", B2: "Question", A14: "ID", B14: "Request" }
@@ -100,5 +127,13 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   })
   const long = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`A${i + 1}`, "Note"]))
   expect(Workbook.describe({ ...sheet, cells: long }).rows).toHaveLength(20)
+  const title = { B1: "Private", C1: "Draft" }
+  const low = Workbook.describe({
+    ...sheet,
+    cells: { ...long, ...title, A30: "Question", AA30: "Owner", B30: "Status" },
+  })
+  expect(low).toMatchObject({ reason: undefined, header: 30 })
+  expect(low.rows).toHaveLength(21)
+  expect(low.rows.at(-1)?.cells.map((cell) => cell.column)).toEqual(["A", "B", "AA"])
   expect(Workbook.describe({ ...sheet, cells: { ...sheet.cells, A8: "ID", B8: "Question" } }).header).toBe(8)
 })
