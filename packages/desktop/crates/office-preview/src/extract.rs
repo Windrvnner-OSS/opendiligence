@@ -3,7 +3,7 @@ use std::io::Write;
 
 use anyhow::Result;
 use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
-use betteroffice_xlsx::{XlsxAnchor, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxFormulaResult, XlsxSheetVisibility};
+use betteroffice_xlsx::{XlsxAnchor, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility};
 use docx_edit::structured::{Block, BlockKind, ExportOptions, Inline, InlineKind, RevisionView, StoryKind, StorySelection, export_docx_structured};
 
 use crate::{Kind, xlsx};
@@ -14,7 +14,13 @@ struct Text {
     warnings: std::collections::BTreeSet<String>,
 }
 
-pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, out: &mut dyn Write) -> Result<()> {
+#[derive(Clone, Copy)]
+pub enum Numbers {
+    Display,
+    FullPrecision,
+}
+
+pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: &mut dyn Write) -> Result<()> {
     let mut text = Text::default();
     let mut coverage = Vec::new();
     match kind {
@@ -80,7 +86,20 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, out: &mut dyn Write) ->
                 let hidden_columns: Vec<_> = sheet.hidden_columns.iter().filter_map(|span| span.split_once(':')).collect();
                 for cell in sheet.cells {
                     let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
-                    let mut value = cell.display_text;
+                    let mut value = match (numbers, cell.value) {
+                        (Numbers::FullPrecision, XlsxExportValue::Number { value }) => {
+                            // A date is also a number. Keep the formatted date, units or scale alongside it.
+                            let mut raw = value.to_string();
+                            if !cell.display_text.is_empty() && raw != cell.display_text {
+                                raw.push_str(" [display: ");
+                                raw.push_str(&cell.display_text);
+                                raw.push(']');
+                            }
+                            raw
+                        }
+                        (Numbers::FullPrecision, XlsxExportValue::Unavailable { .. }) => "[value unavailable]".into(),
+                        _ => cell.display_text,
+                    };
                     if let Some(formula) = cell.formula {
                         // The export reports cache provenance, not a guarantee of formula freshness.
                         if value.is_empty() || matches!(cell.formula_result, Some(XlsxFormulaResult::Cycle | XlsxFormulaResult::Limited | XlsxFormulaResult::Missing)) {

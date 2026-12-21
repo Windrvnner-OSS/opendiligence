@@ -813,6 +813,89 @@ it.live("selected documents carry source locations through read and grep for lea
 )
 
 if (modeling)
+  it.live("financial models use full-precision cells and label estimates and incomplete sources", () =>
+    Effect.gen(function* () {
+      const projects = yield* Project.Service
+      const sessions = yield* Session.Service
+      const context = yield* SessionContext.Service
+      const location = yield* Location.Service
+      yield* Plugin.awaitActivation
+      const project = yield* projects.resolve(location.directory)
+      const fixtures = path.join(import.meta.dir, "../fixtures")
+      const directory = path.join(location.directory, "Model")
+      const pdf = yield* Effect.promise(() => Bun.file(path.join(fixtures, "pdf/plain.pdf")).text())
+      yield* Effect.promise(() => Bun.write(path.join(directory, "terms.pdf"), pdf))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "partial.pdf"), sparseTextPdf(pdf)))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "teaser.txt"), "Sales 125"))
+      yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
+      const lead = yield* sessions.create({ location })
+      const selected = yield* context.select(lead.id)
+      const invoke = (name: string, input: unknown) =>
+        selected.tools.execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: name, name, input },
+        })
+      const calculate = (source: string, code: string) =>
+        invoke("financial_model", { source, code }).pipe(
+          Effect.map((result) => {
+            const item = result.content[0]
+            if (item?.type !== "text") throw new Error("Expected a financial result")
+            return JSON.parse(item.text)
+          }),
+        )
+      expect(yield* calculate("Model/terms.pdf", "return input.includes('PINEAPPLE')")).toMatchObject({
+        approximate: true,
+        partial: false,
+        result: true,
+      })
+      expect(yield* calculate("Model/partial.pdf", "return input.includes('Page 11')")).toMatchObject({
+        source: "Model/partial.pdf",
+        approximate: true,
+        partial: true,
+        notice: expect.stringContaining("No readable text on pages 1–10, 12"),
+        result: true,
+      })
+      expect(yield* calculate("Model/teaser.txt", "return Number(input.split(' ')[1]) * 2")).toMatchObject({
+        approximate: true,
+        partial: false,
+        result: 250,
+      })
+      if (!process.env.OPENDILIGENCE_OFFICE_ENGINE) return
+      const source = "Model/Forecast.xlsx"
+      const file = path.join(location.directory, source)
+      const bytes = yield* Effect.promise(() => Bun.file(path.join(fixtures, "xlsx/financial-model.xlsx")).bytes())
+      yield* Effect.promise(() => Bun.write(file, bytes))
+      const model = yield* calculate(
+        source,
+        `const rows = input.split("\\n")
+        const amount = parseFloat(rows[0].split(": ")[1])
+        const rate = parseFloat(rows[1].split(": ")[1])
+        return { amount, rate, interest: amount * rate, rows }`,
+      )
+      expect(model).toMatchObject({
+        partial: true,
+        notice: expect.stringContaining("Cached formula results are unverified"),
+        result: {
+          amount: 1234.6,
+          rate: 0.123456,
+          interest: 1234.6 * 0.123456,
+          rows: [
+            "Forecast!A1: 1234.6 [display: 1,235]",
+            "Forecast!A2: 0.123456 [display: 12%]",
+            "Forecast!A3: 45292 [display: 1/1/24]",
+            "Forecast!A4: 2469.2 [display: 2,469] [formula =A1*2; verify result]",
+            "[Hidden sheet] [Hidden row] [Hidden column] Supporting!C4: 74",
+          ],
+        },
+      })
+      expect(JSON.stringify((yield* invoke("read", { path: source })).content)).toContain("Forecast!A1: 1,235")
+      expect(JSON.stringify((yield* invoke("grep", { path: source, pattern: "12%" })).content)).toContain("12%")
+      expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
+    }),
+  )
+
+if (modeling)
   it.live("financial models receive only selected data and no host tools or bindings from earlier runs", () =>
     Effect.gen(function* () {
       const projects = yield* Project.Service
@@ -843,8 +926,12 @@ if (modeling)
           sessionID: lead.id,
           call: { type: "tool-call", id: "model", name: "financial_model", input: { code, source } },
         })
-      for (const code of ["const balance = 10", "return 1 / 0"])
-        expect((yield* run(code).pipe(Effect.result))._tag, code).toBe("Failure")
+      expect((yield* run("const balance = 10").pipe(Effect.result))._tag).toBe("Failure")
+      for (const code of ["return 1 / 0", "return { ratios: [3, 0 / 0] }", "return [{ loss: -1 / 0 }]"])
+        expect((yield* run(code).pipe(Effect.flip)).message, code).toContain("Non-finite calculation result")
+      expect((yield* run("return { ratios: [3, null] }")).content).toEqual([
+        { type: "text", text: '{"ratios":[3,null]}' },
+      ])
       const result = yield* run(
         `
         let debt = input.debt

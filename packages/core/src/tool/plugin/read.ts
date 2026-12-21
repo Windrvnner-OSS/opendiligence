@@ -262,6 +262,7 @@ export const Plugin = {
                           ] as const)
                         : body(content),
                   metadata: {
+                    ...(notice && { extractionNotice: notice }),
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
                   },
