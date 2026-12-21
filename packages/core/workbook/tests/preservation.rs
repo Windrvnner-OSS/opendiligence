@@ -39,7 +39,7 @@ fn edit(source: &[u8], cell: &str, before: &str, value: &str) -> Output {
         input,
         "{}",
         json!({
-            "sheet": "Example", "header": 0, "append": 0,
+            "sheet": "Example", "header": 0, "append": 0, "now": 20808.75,
             "changes": [{"cell": cell, "before": before, "value": value}]
         })
     )
@@ -135,10 +135,15 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
 }
 
 #[test]
-fn dynamic_formulas_must_follow_the_edit() {
-    for formula in [r#"INDIRECT(&quot;A1&quot;)"#, "OFFSET(B1,0,D1)"] {
+fn dynamic_formulas_are_brought_up_to_date() {
+    // Excel recalculates these each time, so the last one changes even though the edit doesn't touch B1.
+    for (formula, saved, result) in [
+        (r#"INDIRECT(&quot;A1&quot;)"#, "Original", "Revised"),
+        ("OFFSET(B1,0,D1)", "Original", "Revised"),
+        (r#"INDIRECT(&quot;B1&quot;)"#, "Stale", "Original"),
+    ] {
         let cells = format!(
-            r#"<c r="C1" t="str"><f>{formula}</f><v>Original</v></c><c r="D1"><v>-1</v></c>"#
+            r#"<c r="C1" t="str"><f>{formula}</f><v>{saved}</v></c><c r="D1"><v>-1</v></c>"#
         );
         let source = fixture(&cells, "", "");
         let output = edit(&source, "A1", "Original", "Revised");
@@ -151,40 +156,33 @@ fn dynamic_formulas_must_follow_the_edit() {
         assert!(
             std::str::from_utf8(&parts[SHEET])
                 .unwrap()
-                .contains(&format!("<f>{formula}</f><v>Revised</v>"))
+                .contains(&format!("<f>{formula}</f><v>{result}</v>"))
         );
     }
-    // This cache would refresh even without the edit. Never silently accept it.
-    let unrelated = r#"<c r="C1" t="str"><f>INDIRECT(&quot;B1&quot;)</f><v>Stale</v></c>"#;
-    let output = edit(&fixture(unrelated, "", ""), "A1", "Original", "Revised");
-    assert!(!output.status.success() && output.stdout.is_empty());
 }
 
 #[test]
-fn only_resize_array_ranges_that_depend_on_the_edit() {
-    // The range changes even though both cached numbers remain zero.
-    for (cell, value, dependent) in [("A1", "Revised", true), ("B1", "Original", false)] {
+fn only_resize_array_ranges_that_are_recalculated() {
+    // The range changes even though both cached numbers remain zero. Excel only recalculates the last one if B1 changes.
+    for (cell, value, range) in [
+        (r#"INDIRECT(&quot;A1&quot;)"#, "Revised", "C1:C2"),
+        (r#"INDIRECT(&quot;B1&quot;)"#, "Original", "C1:C2"),
+        ("B1", "Original", "C1:C3"),
+    ] {
         let cells = format!(
-            r#"<c r="C1"><f t="array" ref="C1:C3">IF(INDIRECT(&quot;{cell}&quot;)=&quot;{value}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))</f><v>0</v></c></row><row r="2"><c r="C2"><v>0</v></c></row><row r="3"><c r="C3"/>"#
+            r#"<c r="C1"><f t="array" ref="C1:C3">IF({cell}=&quot;{value}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))</f><v>0</v></c></row><row r="2"><c r="C2"><v>0</v></c></row><row r="3"><c r="C3"/>"#
         );
         let output = edit(&fixture(&cells, "", ""), "A1", "Original", "Revised");
-        if dependent {
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
-            assert!(
-                std::str::from_utf8(&parts[SHEET])
-                    .unwrap()
-                    .contains(r#"ref="C1:C2""#)
-            );
-        } else {
-            assert!(!output.status.success() && output.stdout.is_empty());
-            assert!(
-                String::from_utf8_lossy(&output.stderr).contains("Unexpected change in Example!C1")
-            );
-        }
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
+        assert!(
+            std::str::from_utf8(&parts[SHEET])
+                .unwrap()
+                .contains(&format!(r#"ref="{range}""#))
+        );
     }
 }

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { Template } from "@opencode/core/diligence/qa/template"
+import { DateTime } from "effect"
 
 type Prepare = Parameters<typeof Workbook.prepare>
 const today = "2026-12-22"
@@ -166,8 +167,11 @@ test.each([
 ])("the helper gets %s as days and it reads back the same", (date, days) => {
   const change = (value: string | { date: string }) => ({ cell: "F6", before: "", value })
   const batch = { sheet: "Q&A", header: 5, append: 1, changes: [change({ date }), change(date)] }
-  const sent = JSON.parse(WorkbookEngine.encode(batch))
-  expect(sent).toEqual({ ...batch, changes: [{ ...change(date), value: { days } }, change(date)] })
+  // 21:00 on 21 December in New York.
+  const now = DateTime.makeZonedUnsafe("2026-12-22T02:00:00Z", { timeZone: "America/New_York" })
+  expect(WorkbookEngine.encode(now)).toBe("null")
+  const sent = JSON.parse(WorkbookEngine.encode(now, batch))
+  expect(sent).toEqual({ ...batch, now: 20808.875, changes: [{ ...change(date), value: { days } }, change(date)] })
   const [read] = WorkbookEngine.sheets(
     Buffer.from(JSON.stringify([{ ...sheet, cells: { F6: sent.changes[0].value } }])),
   )

@@ -3,14 +3,14 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
-    CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
-    RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
+    CalculationRequest, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep,
+    RangeAddress, RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
     XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
 };
@@ -28,6 +28,8 @@ struct Batch {
     sheet: String,
     header: u32,
     append: u32,
+    // The banker's local date and time, in days since 1970-01-01.
+    now: f64,
     changes: Vec<Change>,
 }
 #[derive(Deserialize)]
@@ -259,12 +261,14 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         );
         ensure!(cell.value == literal(&change.before)?, "Changed target");
     }
+    // The library takes a 1900 serial, even for a 1904 workbook.
+    let now = Some(batch.now + 25_569.0);
     let edits = EditRequest {
         expect_version: read.version,
         steps,
         source: Default::default(),
         history: Default::default(),
-        calculation: Default::default(),
+        calculation: CalculationRequest { now_serial: now },
     };
     // Use one fresh random stream for this batch and its independent checks.
     let seed = Some(RandomState::new().hash_one(()) as u32);
@@ -273,14 +277,8 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
     let calculation = book.last_calculation();
-    // A skipped cell keeps its last result. That is fine for a volatile formula, such as one with TODAY(), because
-    // Excel recalculates it when it opens the file.
-    let volatile = HashSet::<_>::from_iter(DepGraph::build(book.model()).volatile_cells());
     ensure!(
-        calculation
-            .unevaluated_cells
-            .iter()
-            .all(|c| volatile.contains(&(c.address.sheet, c.address.cell)))
+        calculation.unevaluated_cells.is_empty()
             && calculation.cycle_cells.is_empty()
             && calculation.limited_cells.is_empty()
             && !calculation.budget_exhausted
@@ -292,10 +290,12 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         && original.sheets.iter().zip(&book.model().sheets)
             .all(|(before, after)| before.array_formulas().eq(after.array_formulas()))
         && calculation.changed.iter().all(|a| {
-            book.model()
-                .sheet(a.sheet)
-                .and_then(|s| s.cell(a.cell))
-                .is_some_and(|c| c.formula.is_some() && matches!(c.value, CellValue::Text { .. }))
+            [&original, book.model()].iter().all(|model| {
+                model
+                    .sheet(a.sheet)
+                    .and_then(|s| s.cell(a.cell))
+                    .is_some_and(|c| c.formula.is_some() && matches!(c.value, CellValue::Text { .. }))
+            })
         }) {
         let mut sheets = BTreeMap::<u32, Vec<package::TextPatch>>::new();
         for change in &batch.changes {
@@ -358,7 +358,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     } else {
         package::preserve(bytes, book.save()?)?
     };
-    verify(original, batch, &book, &staged, seed)?;
+    verify(original, batch, &book, &staged, now, seed)?;
     Ok(staged)
 }
 
@@ -369,6 +369,7 @@ fn verify(
     batch: &Batch,
     book: &Workbook,
     staged: &[u8],
+    now: Option<f64>,
     seed: Option<u32>,
 ) -> Result<()> {
     let reopened = Workbook::open_for_read(staged)?;
@@ -376,39 +377,7 @@ fn verify(
         reopened.model() == book.model(),
         "Edited workbook failed round-trip verification"
     );
-    // A static dependency walk misses INDIRECT and OFFSET. Establish which
-    // volatile caches would refresh even without the proposed inputs.
     let mut graph = DepGraph::build(&expected);
-    if graph.volatile_cells().next().is_some() {
-        let mut control = expected.clone();
-        let mut baseline = DepGraph::build(&control);
-        let refresh = recalc_after_with_seed(&mut control, &mut baseline, &[], None, seed);
-        for (id, at) in refresh.changed {
-            let sheet = control.sheet(id).context("Missing sheet")?;
-            ensure!(
-                sheet.cell(at) != reopened.sheet(id)?.cell(at),
-                "Unexpected change in {}!{}",
-                sheet.name,
-                at.to_a1()
-            );
-        }
-        for ((sheet, idle), saved) in expected
-            .sheets
-            .iter()
-            .zip(&control.sheets)
-            .zip(&reopened.model().sheets)
-        {
-            for (at, range) in sheet.array_formulas() {
-                let refreshed = idle.array_formula(at);
-                ensure!(
-                    refreshed == Some(range) || saved.array_formula(at) != refreshed,
-                    "Unexpected change in {}!{}",
-                    sheet.name,
-                    at.to_a1()
-                );
-            }
-        }
-    }
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -429,7 +398,7 @@ fn verify(
         seeds.push((id, at));
     }
     // Check affected formulas even if the writer reported no cache changes.
-    recalc_after_with_seed(&mut expected, &mut graph, &seeds, None, seed);
+    recalc_after_with_seed(&mut expected, &mut graph, &seeds, now, seed);
     if &expected != reopened.model() {
         for (before, after) in expected.sheets.iter().zip(&reopened.model().sheets) {
             if before == after {

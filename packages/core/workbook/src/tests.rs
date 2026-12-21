@@ -11,6 +11,7 @@ fn batch() -> Batch {
         sheet: "Log".into(),
         header: 1,
         append: 0,
+        now: 20_808.75,
         changes: vec![Change {
             cell: "A1".into(),
             before: json!(1),
@@ -66,7 +67,14 @@ fn rejects_extra_edits_even_when_the_writer_and_reopened_output_agree() {
         let bytes = package(model);
         // Simulate an unintended edit made in memory before the writer saved.
         let edited = Workbook::open(&bytes).unwrap();
-        verify(original.model().clone(), &batch(), &edited, &bytes, None)
+        verify(
+            original.model().clone(),
+            &batch(),
+            &edited,
+            &bytes,
+            None,
+            None,
+        )
     };
     // A writer that missed recalculation would also omit the cache from its
     // change report. The reopened file still agrees with that stale writer.
@@ -108,18 +116,35 @@ fn accepts_dependent_calculation_and_preserves_other_sheets() {
 }
 
 #[test]
-fn only_dependent_volatile_results_may_change() {
-    let mut model = source().model().clone();
+fn volatile_results_change_only_to_the_recalculated_ones() {
     let at = CellRef::new(0, 1);
-    model.sheets[0].cell_mut(at).unwrap().formula = Some("A1+RAND()".into());
-    let bytes = edit(&package(model.clone()), &mut batch(), false).unwrap();
-    let book = Workbook::open(&bytes).unwrap();
-    assert_eq!(
-        book.model().sheets[0].cell(at).unwrap().formula.as_deref(),
-        Some("A1+RAND()")
-    );
-    model.sheets[0].cell_mut(at).unwrap().formula = Some("RAND()".into());
-    assert!(edit(&package(model), &mut batch(), false).is_err());
+    for formula in ["TODAY()-A1", "RAND()", "A1+RAND()"] {
+        let mut original = source().model().clone();
+        original.sheets[0].cell_mut(at).unwrap().formula = Some(formula.into());
+        let bytes = edit(&package(original.clone()), &mut batch(), false).unwrap();
+        let saved = Workbook::open(&bytes).unwrap().model().clone();
+        let cell = saved.sheets[0].cell(at).unwrap();
+        assert_eq!(cell.formula.as_deref(), Some(formula));
+        let CellValue::Number { value } = cell.value else {
+            panic!("{formula} gave {:?}", cell.value)
+        };
+        // The old result, one from the day before, and the right one without its formula.
+        for (value, formula) in [
+            (2., Some(formula)),
+            (value - 1., Some(formula)),
+            (value, None),
+        ] {
+            let mut stray = saved.clone();
+            let cell = stray.sheets[0].cell_mut(at).unwrap();
+            cell.value = CellValue::Number { value };
+            cell.formula = formula.map(Into::into);
+            let bytes = package(stray);
+            let book = Workbook::open(&bytes).unwrap();
+            let now = Some(46_377.75);
+            let error = verify(original.clone(), &batch(), &book, &bytes, now, None).unwrap_err();
+            assert_eq!(error.to_string(), "Unexpected change in Log!B1");
+        }
+    }
 }
 
 #[test]
@@ -211,6 +236,7 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
+        now: 20_808.75,
         changes: [
             ("F8", json!({"days":days})),
             ("L8", json!({"days":days})),
@@ -271,6 +297,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
+        now: 20_808.75,
         changes: [
             ("E3", "Project []", json!("Project Alder")),
             ("E6", "", json!(1)),
@@ -328,51 +355,118 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
 }
 
 #[test]
-fn leaves_today_formulas_for_excel_to_update() {
-    let number = |value| CellValue::Number { value };
-    let blank = CellValue::Text { value: "".into() };
-    let mut model = source().model().clone();
-    let set = |model: &mut WorkbookModel, a1, formula: &str, value: &CellValue| {
-        let cell = Cell {
-            formula: Some(formula.into()),
-            value: value.clone(),
-            style: None,
-        };
-        model.sheets[0].set_cell(CellRef::parse_a1(a1).unwrap(), cell);
-    };
-    let formulas = [
-        ("C1", "TODAY()-A1", number(7.)),
-        ("D1", "IF(A1>0,TODAY()-A1,\"\")", number(7.)),
-        ("E1", "NETWORKDAYS(A1,TODAY())", number(5.)),
-        ("F1", "C1+1", number(8.)),
-        ("I1", "TODAY()-\"21/12/2026\"", number(0.)),
-        // The edit changes A1 to 2, so this one is due a date.
-        ("G1", "IF(A1=1,\"\",TODAY())", blank.clone()),
-    ];
-    for (a1, formula, value) in &formulas {
-        set(&mut model, a1, formula, value);
-    }
-    let mut append = batch();
-    append.append = 1;
-    (append.changes[0].cell, append.changes[0].before) = ("A2".into(), json!(""));
-    for mut batch in [batch(), append] {
-        let bytes = edit(&package(model.clone()), &mut batch, false).unwrap();
-        let book = Workbook::open(&bytes).unwrap();
-        for (a1, formula, value) in &formulas {
-            let at = CellRef::parse_a1(a1).unwrap();
-            let cell = book.model().sheets[0].cell(at).unwrap();
-            assert_eq!(cell.formula.as_deref(), Some(*formula));
-            assert_eq!(&cell.value, value);
-        }
-    }
-    // Excel doesn't recalculate these when it opens the file.
-    for formula in ["UNKNOWN(A1)", "\"21/12/2026\"+A1", "\"21 Dec\"+A1"] {
-        let mut model = model.clone();
-        set(&mut model, "H1", formula, &number(1.));
+fn a_batch_without_the_time_is_refused() {
+    let batch = json!({"sheet":"Log","header":1,"append":0,"changes":[]});
+    let error = serde_json::from_value::<Batch>(batch).err().unwrap();
+    assert_eq!(error.to_string(), "missing field `now`");
+}
+
+#[test]
+fn refuses_formulas_it_cannot_calculate() {
+    // What these dates mean depends on the banker's settings.
+    for formula in [
+        "UNKNOWN(A1)",
+        "TODAY()-UNKNOWN(A1)",
+        "TODAY()-\"04/12/2026\"",
+        "\"21/12/2026\"+A1",
+        "\"21 Dec\"+A1",
+    ] {
+        let mut model = source().model().clone();
+        let cell = model.sheets[0].cell_mut(CellRef::new(0, 1)).unwrap();
+        cell.formula = Some(formula.into());
         let error = edit(&package(model), &mut batch(), false).unwrap_err();
         assert!(
             error.to_string().starts_with("Incomplete calculation"),
             "{formula}: {error}"
         );
+    }
+}
+
+#[test]
+fn keeps_today_formulas_up_to_date() {
+    let result = |value: &Value| match value {
+        Value::Null => CellValue::Empty,
+        Value::String(value) => CellValue::Text {
+            value: value.clone(),
+        },
+        value => literal(value).unwrap(),
+    };
+    let edits = [
+        (0, json!([{"cell":"F4","before":"","value":"Included."}])),
+        (0, json!([{"cell":"C4","before":"Open","value":"Closed"}])),
+        (
+            1,
+            json!([{"cell":"A5","before":"","value":2},{"cell":"C5","before":"","value":"Open"}]),
+        ),
+    ];
+    for (date_system, today) in [(DateSystem::V1900, 46_377), (DateSystem::V1904, 44_915)] {
+        // The result saved 10 days ago, then the ones due after an answer, after closing the
+        // question and after adding one.
+        let formulas = [
+            ("G4", "TODAY()-B4", json!([7, 17, 17, 17])),
+            (
+                "H4",
+                "IF(C4=\"Open\",TODAY()-B4,\"\")",
+                json!([7, 17, "", 17]),
+            ),
+            (
+                "I4",
+                "IF(C4=\"Open\",\"\",TODAY())",
+                json!(["", "", today, ""]),
+            ),
+            ("J4", "IF(F4=\"\",\"\",TODAY())", json!(["", today, "", ""])),
+            ("K4", "IFERROR(TODAY()-B4,\"\")", json!([7, 17, 17, 17])),
+            ("L4", "G4+1", json!([8, 18, 18, 18])),
+            ("M4", "TODAY()-B4", json!([null, 17, 17, 17])),
+            ("N4", "NOW()-B4", json!([7.5, 17.75, 17.75, 17.75])),
+        ];
+        // H4 and I4 are also tried alone. A new number elsewhere hides that they switch between number and text.
+        for formulas in [&formulas[..], &formulas[1..2], &formulas[2..3]] {
+            let mut sheet = Sheet::new("Log");
+            let mut set = |a1: &str, formula: Option<&str>, value: &Value| {
+                let cell = Cell {
+                    formula: formula.map(Into::into),
+                    value: result(value),
+                    style: None,
+                };
+                sheet.set_cell(CellRef::parse_a1(a1).unwrap(), cell);
+            };
+            set("A4", None, &json!(1));
+            set("B4", None, &json!(today - 17));
+            set("C4", None, &json!("Open"));
+            for (a1, formula, results) in formulas {
+                set(a1, Some(formula), &results[0]);
+            }
+            let mut parts = unzip_parts(&package(WorkbookModel {
+                sheets: vec![sheet],
+                date_system,
+                ..Default::default()
+            }))
+            .unwrap();
+            let (_, xml) = parts
+                .iter_mut()
+                .find(|(p, _)| p == "xl/workbook.xml")
+                .unwrap();
+            // Excel won't update the results of this one when it opens.
+            *xml = std::str::from_utf8(xml)
+                .unwrap()
+                .replace("</sheets>", "</sheets><calcPr calcMode=\"manual\"/>")
+                .into_bytes();
+            let log = rezip_parts(&parts).unwrap();
+            for (i, (append, changes)) in edits.iter().enumerate() {
+                let mut batch = serde_json::from_value(
+                    json!({"sheet":"Log","header":3,"append":append,"now":20808.75,"changes":changes}),
+                )
+                .unwrap();
+                let bytes = edit(&log, &mut batch, i == 1).unwrap();
+                let book = Workbook::open(&bytes).unwrap();
+                for (a1, formula, results) in formulas {
+                    let at = CellRef::parse_a1(a1).unwrap();
+                    let cell = book.model().sheets[0].cell(at).unwrap();
+                    assert_eq!(cell.formula.as_deref(), Some(*formula));
+                    assert_eq!(cell.value, result(&results[i + 1]), "{formula}, edit {i}");
+                }
+            }
+        }
     }
 }
