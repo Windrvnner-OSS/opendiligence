@@ -493,12 +493,31 @@ export async function confirm(scope: Diligence.Scope, pins: readonly Pin[], save
 export async function replace(target: Pin, saved: Prepared) {
   const temp = temporary(target.absolute, saved.backup)
   if (target.create) {
-    await fs.promises.link(temp, target.absolute)
-    await fs.promises.unlink(temp)
-    return
+    // Linking fails when the name is taken, so it never replaces a colleague's file.
+    const linked = await fs.promises.link(temp, target.absolute).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOTSUP") return false
+        throw error
+      },
+    )
+    if (linked) return fs.promises.unlink(temp)
+    return claim(temp, target.absolute)
   }
   await fs.promises.rename(temp, target.absolute).catch((error: NodeJS.ErrnoException) => {
     if (process.platform === "win32" && error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
+    throw error
+  })
+}
+
+// A Mac's SMB client has no hard links. Creating an empty file fails when the name is taken too,
+// and the staged copy then replaces only that empty file.
+async function claim(temp: string, file: string) {
+  const handle = await fs.promises.open(file, "wx", 0o600)
+  const empty = identity(await handle.stat({ bigint: true }).finally(() => handle.close()))
+  await fs.promises.rename(temp, file).catch(async (error) => {
+    const left = await fs.promises.lstat(file, { bigint: true }).catch(() => undefined)
+    if (left?.size === 0n && identity(left) === empty) await fs.promises.unlink(file)
     throw error
   })
 }

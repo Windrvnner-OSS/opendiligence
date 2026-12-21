@@ -280,6 +280,39 @@ test("Save As is exclusive inside a selected folder", async () => {
   expect(fs.readFileSync(path.join(temp.path, "room", "New.xlsx"), "utf8")).toBe("new")
 })
 
+test("Save As works on a Mac's SMB share, which has no hard links, and still never replaces a file", async () => {
+  await using temp = await tmpdir()
+  const room = path.join(temp.path, "room")
+  const file = path.join(room, "New.xlsx")
+  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
+  fs.mkdirSync(room)
+  const { pin } = await WorkbookFiles.read(scope, "room/New.xlsx", true)
+  const create = () => WorkbookFiles.install(scope, [pin], Buffer.from("new"), temp.path)
+  const unsupported = () => Promise.reject(Object.assign(new Error("not supported"), { code: "ENOTSUP" }))
+  const linking = spyOn(fs.promises, "link").mockImplementation(unsupported)
+  const renaming = spyOn(fs.promises, "rename")
+  try {
+    // A colleague's file that appears after the last check is kept.
+    linking.mockImplementationOnce(() => {
+      fs.writeFileSync(file, "colleague")
+      return unsupported()
+    })
+    await expect(create()).rejects.toThrow()
+    expect(fs.readFileSync(file, "utf8")).toBe("colleague")
+    fs.unlinkSync(file)
+    // A failure on the way leaves nothing behind.
+    renaming.mockImplementationOnce(() => Promise.reject(new Error("share disconnected")))
+    await expect(create()).rejects.toThrow("share disconnected")
+    expect(fs.readdirSync(room)).toEqual([])
+    expect(await create()).toBeUndefined()
+    expect(fs.readFileSync(file, "utf8")).toBe("new")
+    expect(fs.readdirSync(room)).toEqual(["New.xlsx"])
+  } finally {
+    linking.mockRestore()
+    renaming.mockRestore()
+  }
+})
+
 // What an office app leaves while a workbook is open: its lock file and, on Windows, a handle
 // that refuses write sharing, locally and on a network share alike.
 async function openInExcel(file: string, lock = "~$" + path.basename(file)) {
