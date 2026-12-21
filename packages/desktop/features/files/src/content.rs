@@ -174,6 +174,8 @@ pub(crate) struct Landed {
 /// Every file's reads in this window.
 pub struct Reads {
     states: FxHashMap<(String, String), Read>,
+    /// The version each cited file had just before it was read, dropped with the file's text.
+    checked: FxHashMap<(String, String), Box<str>>,
     next: u64,
     sender: Sender<Landed>,
     landed: Receiver<Landed>,
@@ -183,7 +185,7 @@ pub struct Reads {
 impl Default for Reads {
     fn default() -> Self {
         let (sender, landed) = channel();
-        Self { states: FxHashMap::default(), next: 0, sender, landed, waker: None }
+        Self { states: FxHashMap::default(), checked: FxHashMap::default(), next: 0, sender, landed, waker: None }
     }
 }
 
@@ -241,6 +243,12 @@ impl Reads {
     /// or the file tab closes. Any late answer from a superseded worker lands as `ReadEffect::Drop`.
     pub fn clear(&mut self, sid: &str, path: &str) {
         self.step(sid, path, ReadEvent::Cleared);
+        self.checked.remove(&(sid.to_owned(), path.to_owned()));
+    }
+
+    /// A citation check saw `path` at `version`, and whatever shows for it is read after that.
+    pub fn checked(&mut self, sid: &str, path: &str, version: &str) {
+        self.checked.insert((sid.to_owned(), path.to_owned()), version.into());
     }
 
     /// `sid`'s files whose text is outdated.
@@ -289,6 +297,7 @@ impl Reads {
     /// A closed session's reads: their answers are dropped when they come back.
     pub fn forget_session(&mut self, sid: &str) {
         self.states.retain(|(s, _), _| s != sid);
+        self.checked.retain(|(s, _), _| s != sid);
     }
 
     pub(crate) fn take(&self) -> Option<Landed> {
@@ -338,6 +347,20 @@ impl Reads {
             opencode_kernel::diag_eprintln!("file read didn't start: {e}");
             self.states.remove(&key);
         }
+    }
+}
+
+impl crate::FilesPane {
+    /// Whether `path` shows, or is being read, as a citation check just saw it. Its last check saw
+    /// the same `version`, so every read since then found the same contents. Reading it again
+    /// would only download it again from a network share.
+    pub fn shows_version(&self, sid: &str, path: &str, version: &str) -> bool {
+        self.reads.checked.get(&(sid.to_owned(), path.to_owned())).is_some_and(|v| **v == *version)
+            && self
+                .sessions
+                .get(sid)
+                .and_then(|ws| ws.docs.get(path))
+                .is_some_and(|d| !d.content().is_failed() && !d.content().is_missing())
     }
 }
 
