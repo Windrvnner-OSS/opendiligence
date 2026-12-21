@@ -84,7 +84,7 @@ const office = Effect.fn("Documents.office")(function* (
   const result = yield* proc
     .run(ChildProcess.make(bin, [mode, ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
-      timeout: "20 seconds",
+      timeout: "80 seconds",
       maxOutputBytes: 16 * 1024 * 1024,
       maxErrorBytes: 0,
     })
