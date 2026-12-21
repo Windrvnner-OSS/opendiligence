@@ -5,6 +5,7 @@ import { Template } from "@opencode/core/diligence/qa/template"
 import { DateTime } from "effect"
 
 type Prepare = Parameters<typeof Workbook.prepare>
+type Sheet = Prepare[0]["working"]["sheet"]
 const today = "2026-12-22"
 const prepare = (logs: Prepare[0], input: Prepare[1]) => Workbook.prepare(logs, input, today)
 const question = "Please provide the audited accounts."
@@ -72,7 +73,7 @@ test("a new log names the project and appends to the template", () => {
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
-const added = (cells: Record<string, string | number | null>, input: Omit<Prepare[1], "append">, lastHidden = 0) =>
+const added = (cells: Sheet["cells"], input: Omit<Prepare[1], "append">, lastHidden = 0) =>
   prepare(
     { working: Workbook.log([{ ...sheet, lastHidden, cells: { ...sheet.cells, ...cells } }]) },
     { ...input, append: [{ question }] },
@@ -113,7 +114,7 @@ test("a missing Status heading is added first and used by the same batch", () =>
 
 test("headings and numbers are refused only beside hidden content the app can't see", () => {
   const status = { headings: ["status" as const] }
-  const unhide = "This sheet has hidden rows or columns with content. Unhide them in Excel first."
+  const unhide = "This sheet has hidden rows or columns with content. Unhide them, or clear the filter, in Excel first."
   expect(() => added({ D2: "" }, status, 2)).toThrow(unhide)
   expect(() => added({ A3: "", A4: "" }, {}, 4)).toThrow(unhide)
   // A hidden Number column looks missing.
@@ -132,6 +133,11 @@ test("a heading the log already has is refused, even if the banker marked it not
   expect(() => prepare({ working: Workbook.log([sheet]) }, { append: [{ question, category: "Tax" }] })).toThrow(
     "Append row 5 has no category heading. Propose it in headings if the sheet has none, or omit the optional field.",
   )
+  // The number column has no heading, or one merged down from the row above.
+  for (const cells of [{ A2: "" }, { A1: "Number", A2: null }, { A2: 2026, A3: "", A4: "101" }] as Sheet["cells"][])
+    expect(() => added(cells, { headings: ["number"] })).toThrow(
+      "Column A has numbers but no heading in row 2. Give it one in Excel, then choose it in Project Settings.",
+    )
   const none = { raised: null, party: null, category: null, status: null, priority: null, reference: null }
   const chosen = { ...none, number: "Number", question: "Question", answer: "Answer", date: null }
   const working = Workbook.log([sheet], sheet.name, chosen)

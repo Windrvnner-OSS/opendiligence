@@ -76,12 +76,14 @@ const nextColumn = (col: string): string => {
   if (col.endsWith("Z")) return nextColumn(col.slice(0, -1)) + "A"
   return col.slice(0, -1) + String.fromCharCode(col.charCodeAt(col.length - 1) + 1)
 }
+const byColumn = (a: string, b: string) => a.length - b.length || a.localeCompare(b)
+const whole = (value: number) => Number.isSafeInteger(value) && value > 0
 // Each row's text cells and the fields they head, by the banker's chosen headings or else the names above.
 function read(sheet: Sheet, chosen?: Project.Columns) {
   const names = chosen ? fields.map((key) => [normalize(chosen[key] ?? ""), key] as const) : [...aliases]
   const cells = Object.entries(sheet.cells)
     .map(([address, value]) => ({ ...split(address), value }))
-    .sort((a, b) => a.col.length - b.col.length || a.col.localeCompare(b.col))
+    .sort((a, b) => byColumn(a.col, b.col))
   return Object.entries(Object.groupBy(cells, (c) => c.row)).map(([row, items]) => {
     const texts = items!.flatMap(({ col, value }) =>
       typeof value === "string" && value.trim() ? [{ column: col, text: value }] : [],
@@ -145,9 +147,15 @@ export function log(
     if (chosen && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
     const rows = read(sheet, chosen)
     const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen, advice)] : []
-    return matches.map(({ row: header, pairs, items: headings }) => {
+    return matches.map(({ row: header, pairs }) => {
       const { columns, at, get } = access(sheet, Object.fromEntries(pairs.map((pair) => [pair.key, pair.column])))
       if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
+      // Every column with content from the heading row down. Without a heading, its value is null.
+      const used = new Set(rows.flatMap(({ row, items }) => (row < header ? [] : items.map((cell) => cell.col))))
+      const headings = [...used].sort(byColumn).map((col) => {
+        const value = sheet.cells[col + header] ?? ""
+        return { col, value: String(value).trim() ? value : null }
+      })
       const data = rows
         .filter(({ items }) => items.some((c) => c.value === null || String(c.value).trim()))
         .map(({ row }) => row)
@@ -319,12 +327,16 @@ export function prepare(
 ) {
   const blank = working.questions.length > 0 && working.questions.every((row) => !working.get("number", row))
   if (working.sheet.lastHidden >= working.header && (input.headings?.length || (input.append?.length && blank)))
-    throw new Error("This sheet has hidden rows or columns with content. Unhide them in Excel first.")
+    throw new Error(
+      "This sheet has hidden rows or columns with content. Unhide them, or clear the filter, in Excel first.",
+    )
   const changes: Change[] = []
   const columns = { ...working.columns }
-  const cells = Object.keys(working.sheet.cells).map(split)
-  const taken = new Set(cells.flatMap((cell) => (cell.row < working.header ? [] : [cell.col])))
-  let end = working.headings.at(-1)!.col
+  const untitled = working.headings.find(
+    ({ col, value }) =>
+      typeof value !== "string" && working.questions.some((row) => whole(Number(working.sheet.cells[col + row]))),
+  )
+  let end = working.headings.findLast((cell) => cell.value !== null)!.col
   for (const key of input.headings ?? []) {
     const value = Template.columns[key]
     const used = columns[key] ?? working.headings.find((cell) => normalize(`${cell.value}`) === normalize(value))?.col
@@ -332,9 +344,13 @@ export function prepare(
       throw new Error(
         `${working.sheet.name}!${used}${working.header} is already the ${value} heading. The banker can check the Q&A log columns in Project Settings.`,
       )
+    if (key === "number" && untitled)
+      throw new Error(
+        `Column ${untitled.col} has numbers but no heading in row ${working.header}. Give it one in Excel, then choose it in Project Settings.`,
+      )
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)
-    while (taken.has(end))
+    while (working.headings.some((cell) => cell.col === end))
     if (end === "XFE") throw new Error("There is no free column to the right.")
     columns[key] = end
     changes.push({ cell: end + working.header, value, before: "" })
@@ -441,7 +457,7 @@ export function prepare(
         `Workbook row ${w.header + gap + 1} is a gap. Confirm the exact append rows after row ${last} and the unused request numbers.`,
       )
     const numbered = w.questions.map((row, i) => ({ row, number: blank ? i + 1 : Number(w.get("number", row)) }))
-    const other = numbered.filter(({ number }) => !Number.isSafeInteger(number) || number <= 0)
+    const other = numbered.filter(({ number }) => !whole(number))
     if (other.length) {
       const rows = new Intl.ListFormat("en-GB").format(other.map(({ row }) => String(row)))
       throw new Error(
@@ -465,7 +481,7 @@ export function prepare(
         `Cannot append at row ${entry.row ?? row}. Confirm the first available row after the request list.`,
       )
     const number = entry.number ?? largest + 1
-    if (!Number.isSafeInteger(number) || number <= 0 || numbers.has(number))
+    if (!whole(number) || numbers.has(number))
       throw new Error(
         `Append row ${row} has an invalid or duplicate request number. Confirm an unused positive whole number.`,
       )

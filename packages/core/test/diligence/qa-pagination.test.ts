@@ -14,6 +14,7 @@ test("workbook pages keep different physical row offsets and stop independently"
         cells: Object.fromEntries([
           [`A${header}`, "Question"],
           [`B${header}`, "Answer"],
+          [`D${header + 1}`, "Call first"],
           ...Array.from({ length: count }, (_, i) => [`A${header + i + 1}`, `Request ${i + 1}`]),
         ]),
       },
@@ -27,7 +28,7 @@ test("workbook pages keep different physical row offsets and stop independently"
   const s1 = page(sent, "sent.xlsx", 1)!
   expect([w1.next, r1.next]).toEqual([41, 37])
   expect(s1.next).toBeUndefined()
-  expect(w1.headings).toEqual({ A: "Question", B: "Answer" })
+  expect(w1.headings).toEqual({ A: "Question", B: "Answer", D: null })
   const w2 = page(working, "working.xlsx", w1.next)!
   const r2 = page(returned, "returned.xlsx", r1.next)!
   expect(w2.rows.map(([row]) => row)).toEqual(Array.from({ length: 35 }, (_, i) => 41 + i))
