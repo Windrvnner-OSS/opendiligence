@@ -367,7 +367,13 @@ impl App {
     }
 
     pub fn other_projects(&self) -> Vec<&Project> {
-        other_projects(self)
+        let mut others = other_projects(self);
+        if crate::connect::installation::applies(self) {
+            // A removed deal should not reappear under Other projects. Choosing
+            // its folder again calls touch_project and clears the saved closed ID.
+            others.retain(|project| !self.is_project_closed(&project.id));
+        }
+        others
     }
 
     pub fn is_project_closed(&self, id: &str) -> bool {
@@ -406,6 +412,9 @@ impl App {
             self.close_tab(&uid, tx);
         }
         crate::servers::runtime::with_server(self, server, |s| s.hide_project(id, tx));
+        if crate::connect::installation::applies(self) {
+            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choose the folder again to reopen it.");
+        }
     }
 
     /// Opens Settings directly to project `id` on `server` (`opencode#69108`).

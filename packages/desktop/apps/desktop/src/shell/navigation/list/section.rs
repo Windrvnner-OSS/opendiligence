@@ -248,7 +248,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                     Menu::new(t!("common.moreOptions"))
                         .item(Item::new("edit", t!("dialog.project.edit.title")))
                         .separator()
-                        .item(Item::new("close", t!("common.close")))
+                        .item(crate::settings::pages::project::remove_item())
                 } else {
                     Menu::new(t!("common.moreOptions"))
                 };

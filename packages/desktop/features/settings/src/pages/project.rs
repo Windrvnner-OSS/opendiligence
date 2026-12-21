@@ -26,7 +26,7 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{input_lift, list, setting};
 
-pub use menu::{options, options_with};
+pub use menu::{options, options_with, remove_item};
 
 /// A project page's tab (`SettingsProjectTab`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
