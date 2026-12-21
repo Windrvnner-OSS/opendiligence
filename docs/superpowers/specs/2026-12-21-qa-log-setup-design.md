@@ -87,6 +87,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 | Default font | Arial 10 |
 | E3 | "Project []", bold Arial 14. Replaced with "Project <name>" when the log is created |
 | Rows 1, 2, 4 | Empty |
+| File properties | No author, company or creation date, because the other side can see them |
 | E5:N5 | Number, Date of Question, Asking Party / Firm, Category, Status, Priority, Question / Request, Response Date, Answer, VDR Reference Folder / referenced file |
 | Heading style | Bold Arial 10, white text, black fill, thin white vertical borders between headings |
 | Frozen | Rows 1–5 |
@@ -96,7 +97,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 | Rows below the headings | Arial 10, top-aligned; Number, Date of Question and Response Date left-aligned; Question, Answer and VDR Reference wrap |
 
 - "Project <name>" in E3 is also the deal identity the app reads from a log's cover (`log.ts:124`), which lets returned copies be checked against the right deal (`log.ts:187, 232`).
-- Save As and chat creation both start from the template instead of an empty workbook. The project name is required in the first save of a new log. The saved column map is set from the template's headings.
+- Save As and chat creation both start from the template instead of an empty workbook. The project name is required in the first save of a new log. "Project Alder" and "Alder" both give "Project Alder". The saved column map is set from the template's headings.
 - The formatting below the headings is set on the columns, with no pre-formatted blank cells in the rows, because a blank cell's own formatting wins over its column's.
 
 ### 4. Setting up the log from the chat
@@ -110,7 +111,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 
 - `qa_propose` accepts headings to add, by field. The app places each in the next empty, visible, unmerged cell to the right of the last heading, using the field's standard name. If that cell isn't usable, the proposal is refused with a reason.
 - Headings and the rows that use them can go in one proposal and one prompt. Headings are applied first. Approval also updates the saved column map for that field. The banker can move the column in Excel afterwards.
-- New questions get today's date in Date of Question, and answers entered from the chat get today's date in Response Date, when the log has that column and the banker gives no other date. A Response Date that is already filled in is kept. Replies from a returned copy keep that copy's date, and stay blank if it has none. Today is the date on the banker's computer. It shows in the prompt like every other cell.
+- New questions get today's date in Date of Question, and answers entered from the chat get today's date in Response Date, when the log has that column, unless the banker gives another date or asks to leave it blank. A Response Date that is already filled in is kept. Replies from a returned copy keep that copy's date, and stay blank if it has none. Today is the date on the banker's computer. It shows in the prompt like every other cell.
 - When every existing question's Number cell is blank, the same proposal numbers them 1, 2, 3… in row order, and new questions continue from there. Every number appears in the prompt. This needs a narrow exception to the rule that the model can't edit the Number column (`log.ts:256`), for blank Number cells only.
 - When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is refused, and the chat names the rows to fix.
 

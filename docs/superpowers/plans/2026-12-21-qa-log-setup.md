@@ -104,11 +104,11 @@ Reasons, exactly:
 **Files:** `packages/core/src/diligence/qa/template.xlsx` and `template.ts` (new), `log.ts`, `packages/core/src/tool/plugin/qa.ts`, `packages/core/workbook/src/main.rs`, tests beside each.
 
 **Produces:**
-- `template.xlsx`, exactly as the table in spec part 3. Set the formatting below the headings on the columns, with no pre-formatted blank cells. Don't commit the generator.
+- `template.xlsx`, exactly as the table in spec part 3. Set the formatting below the headings on the columns, with no pre-formatted blank cells. The file names no author, company or creation date. Don't commit the generator.
 - `Template` module: `bytes()`, `sheet = "Q&A"` and `columns` (the ten headings). Import the asset `with { type: "file" }`, as `packages/core/src/image/photon-wasm.bun.ts` does.
-- `Workbook.blank()` returns the template's log: headings on E5:N5 and `Project []` in E3. `prepare` takes `project` (required when `create`) and writes only `E3: "Project []" → "Project <name>"` plus the appended rows.
+- `Workbook.blank()` returns the template's log: headings on E5:N5 and `Project []` in E3. `prepare` takes `project` (required when `create`; a leading "Project " is dropped) and writes only `E3: "Project []" → "Project <name>"` plus the appended rows.
 - For a create, the helper gets `Template.bytes()` instead of an empty workbook. Delete the helper's empty-workbook path (`main.rs`, the `raw.is_empty()` branch) and its tests.
-- Today's date is the default, in any log that has the column, not only new ones: an appended question without `raised` gets it in Date of Question, and an `edits` entry that fills a blank Answer gets it in Response Date if that cell is blank and the batch doesn't set it. `transfers` never get it. `qa.ts` passes today into `prepare` as the computer's local `YYYY-MM-DD` (not UTC, which is already tomorrow on a US evening).
+- Today's date is the default, in any log that has the column, not only new ones: an appended question without `raised` gets it in Date of Question, and an `edits` entry that fills a blank Answer gets it in Response Date if that cell is blank and the batch doesn't set it. `transfers` never get it. `Proposal.undated: true` turns the default off, for a banker who wants the date left blank. `qa.ts` passes today into `prepare` as the computer's local `YYYY-MM-DD` (not UTC, which is already tomorrow on a US evening).
 - `Change.value` in TypeScript is `string | number | { date: string }`. `raised` and `date` values are kept as `{ date }`, shown in the prompt as `YYYY-MM-DD`, and turned into `{ days }` where `engine.ts` sends the batch, next to the code that already turns `days` back into dates (`engine.ts:74-78`).
 
 - [ ] **Step 1: Write failing tests.**
