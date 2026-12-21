@@ -138,7 +138,7 @@ fn build_grid(id: u64, labels: &Labels, focus: Color, key: &str) -> El {
         .fill(Color::WHITE)
         .cursor(Cursor::Cell)
         .scroll_xy()
-        .on_scroll_offset(move |at: ScrollPos| registry::scrolled(id, at.offset, at.viewport, header_w, frozen));
+        .on_scroll_offset(move |at: ScrollPos| registry::scrolled(id, snap.active_sheet, at.offset, at.viewport, header_w, frozen));
     if let Some(cell) = active_cell(&snap) {
         grid = grid.active_descendant(cell);
     }

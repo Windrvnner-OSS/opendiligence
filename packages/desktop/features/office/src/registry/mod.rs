@@ -16,6 +16,7 @@ mod bitmaps;
 mod events;
 mod gpu;
 mod grid;
+mod navigation;
 mod reopen;
 
 pub use bitmaps::*;
@@ -83,7 +84,7 @@ fn next_bitmap_seq() -> u64 {
 }
 
 pub(super) struct Doc {
-    pub(super) target: Option<(String, Cell)>,
+    navigation: navigation::State,
     kind: Kind,
     /// Original OOXML bytes retained so the document can reopen on engine restart/retry.
     pub(super) bytes: Arc<[u8]>,
@@ -101,7 +102,7 @@ pub(super) struct Doc {
 
 impl Doc {
     fn new(kind: Kind, bytes: Arc<[u8]>, state: State, opened_with_cjk: bool) -> Self {
-        Self { kind, bytes, state, target: None, version: 1, wants_cjk: false, opened_with_cjk, needs_engine_reopen: false, zoom: 1.0, width: 0.0 }
+        Self { kind, bytes, state, navigation: navigation::State::Idle, version: 1, wants_cjk: false, opened_with_cjk, needs_engine_reopen: false, zoom: 1.0, width: 0.0 }
     }
 }
 
@@ -109,7 +110,7 @@ impl Doc {
 pub fn target_on_open(id: u64, sheet: String, cell: Cell) {
     REGISTRY.with_borrow_mut(|r| {
         if let Some(doc) = r.docs.get_mut(&id) {
-            doc.target = Some((sheet, cell));
+            navigation::step(&mut doc.navigation, navigation::Event::Citation { sheet, cell });
         }
     });
 }
@@ -210,7 +211,6 @@ pub(super) struct Sheet {
     /// Highest frame ticket shown (or invalidated by sheet switch / reopen) for monotonic updates.
     pub(super) shown_ticket: u64,
     pub(super) grid: Grid,
-    pub(super) target: Option<Cell>,
 }
 
 /// What a view of a file draws.

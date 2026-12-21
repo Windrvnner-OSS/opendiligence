@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use office_protocol::{Kind, Request, Response};
+use office_protocol::{Kind, Response};
 
+use super::navigation::{self, Event};
 use super::{
     Bitmap, BitmapPixels, Doc, Open, OpenAnswer, OpenedDocument, REGISTRY, Registry, SheetFrame,
-    State, UI, bitmaps, gpu, next_bitmap_seq, reopen, send_asks, send_open,
+    State, UI, bitmaps, gpu, next_bitmap_seq, reopen, send_open,
 };
 use crate::engine::{self, EngineEvent, EngineStatus};
-use crate::sheet::select::Selection;
 use crate::sheet::state::UiEffect;
 
 /// Polls engine status changes and sidecar replies; returns true when any view should redraw.
@@ -128,21 +128,15 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
                 done(OpenAnswer { size, document: Some(record.clone()), error: None });
             }
             let mut open = Open::new(opened.pages, opened.sheets);
-            if doc.kind == Kind::Spreadsheet && !open.sheets.is_empty() {
-                if let Some((sheet, cell)) = doc.target.take() {
-                    if let Some(index) = open.sheets.iter().position(|s| *s == sheet) {
-                        open.sheet.index = index;
-                        open.sheet.target = Some(cell);
-                    } else {
-                        push_ui(Some(UiEffect::Toast("The cited sheet is no longer available.".to_owned())));
-                    }
-                }
-                engine::send(Request::Layout { doc_id: id, sheet: open.sheet.index }, None);
+            if doc.kind == Kind::Spreadsheet {
+                let effect = navigation::step(&mut doc.navigation, Event::Opened(&open.sheets));
+                navigation::apply(id, &mut open.sheet, effect);
             }
             doc.state = State::Open(Box::new(open));
             true
         }
         (State::Opening { waiters }, Response::Failed { error, .. }) => {
+            navigation::step(&mut doc.navigation, Event::Cancel);
             opencode_kernel::diag_eprintln!("office: {error}");
             if waiters.is_empty() {
                 doc.state = State::RenderFailed(error);
@@ -154,8 +148,14 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             }
             true
         }
-        (State::Open(open), Response::Opened { opened, .. }) => reopen::apply_reopened(id, doc.kind, &mut doc.wants_cjk, open, opened),
+        (State::Open(open), Response::Opened { opened, .. }) => {
+            if open.sheets.get(open.sheet.index) != opened.sheets.get(open.sheet.index) {
+                navigation::step(&mut doc.navigation, Event::Cancel);
+            }
+            reopen::apply_reopened(id, doc.kind, &mut doc.wants_cjk, open, opened)
+        }
         (State::Open(_), Response::Failed { error, .. }) => {
+            navigation::step(&mut doc.navigation, Event::Cancel);
             opencode_kernel::diag_eprintln!("office: document worker failed: {error}");
             doc.state = State::RenderFailed(error);
             true
@@ -186,11 +186,9 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
         }
         (State::Open(open), Response::Layout { sheet, layout, .. }) if sheet == open.sheet.index => {
             open.sheet.layout = layout.ok().map(Arc::new);
-            if open.sheet.target.is_none()
-                && let Some(ask) = open.sheet.grid.select(Selection::default())
-            {
-                send_asks(id, sheet, vec![ask]);
-            }
+            let event = if open.sheet.layout.is_some() { Event::LayoutReady } else { Event::Cancel };
+            let effect = navigation::step(&mut doc.navigation, event);
+            navigation::apply(id, &mut open.sheet, effect);
             true
         }
         (State::Open(open), Response::Cells { sheet, range, ticket, cells, .. }) if sheet == open.sheet.index => {
