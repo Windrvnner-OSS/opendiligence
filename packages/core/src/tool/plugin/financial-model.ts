@@ -36,7 +36,7 @@ const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, sou
       )
     : page.content
   const notice = typeof file.metadata?.extractionNotice === "string" ? file.metadata.extractionNotice : undefined
-  const approximate = !!notice || !/\.(json|csv|tsv|xlsx)$/i.test(source)
+  const approximate = !!notice || !(/\.(json|csv|tsv)$/i.test(source) || Documents.workbook(source))
   return {
     input,
     provenance: approximate ? { source, approximate, partial: !!notice, ...(notice && { notice }) } : undefined,
@@ -70,7 +70,7 @@ export const Plugin = {
           description: [
             "Run a read-only financial calculation in OpenCode Code Mode. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
             "Optional source is a selected relative file that fits one read page. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
-            "For .xlsx, numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
+            "For workbooks (.xlsx, .xlsm, .xltx, .xltm), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
             "For large files, use a smaller selected input or verified figures. Cite inputs and label assumptions.",
             "Each run starts fresh with no files, imports, tools, shell, credentials or network.",

@@ -11,6 +11,10 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(LayerNode.compile(AppProcess.node))
 const office = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.live : it.live.skip
 
+function fixture(name: string) {
+  return Effect.promise(() => Bun.file(new URL(`../fixtures/office/${name}`, import.meta.url)).bytes())
+}
+
 function longPdf() {
   const line = "A\\351".repeat(50)
   const text = `BT /F1 9 Tf 40 5700 Td 10 TL ${`(${line}) Tj T* `.repeat(560)}(FINAL MARKER) Tj ET 10 10 12 30 re f`
@@ -178,5 +182,47 @@ it.live("checks PDF page numbers against the current PDF, independent of extract
     expect(yield* Documents.locate(proc, files, file, "L1")).toEqual({ status: "stale" })
     yield* files.write(file, new TextEncoder().encode("Unreadable"))
     expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "stale" })
+  }),
+)
+
+it.live("recognizes Office files it cannot read and refuses them clearly", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    expect(Documents.supports("Model.xltx")).toBe(true)
+    for (const name of ["Model.xls", "Model.xlsb", "Memo.doc", "Deck.ppt"]) {
+      expect(Documents.supports(name)).toBe(true)
+      const file = AbsolutePath.make(`/${name}`)
+      yield* files.write(file, new TextEncoder().encode("untrusted fallback"))
+      const failure = yield* Documents.extract(proc, files, file, name).pipe(Effect.flip)
+      expect(failure.message).toBe(`Unreviewed ${name}: Unsupported Office format.`)
+    }
+  }),
+)
+
+office("reads macro-enabled packages and templates like their base formats", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const extract = (name: string) =>
+      Effect.gen(function* () {
+        const file = AbsolutePath.make(`/${name}`)
+        yield* files.write(file, yield* fixture(name))
+        return (yield* Documents.extract(proc, files, file, name)).lines
+      })
+    for (const [base, variants] of [
+      ["circular.xlsx", ["circular.xlsm", "circular.xltx", "circular.xltm"]],
+      ["memo.docx", ["memo.docm"]],
+      ["deck.pptx", ["deck.pptm"]],
+    ] as const) {
+      const expected = yield* extract(base)
+      expect(expected.length).toBeGreaterThan(0)
+      for (const variant of variants) expect(yield* extract(variant)).toEqual(expected)
+    }
+    const full = yield* extract("circular.xlsx").pipe(Effect.provideService(Documents.WorkbookNumbers, "full"))
+    expect(yield* extract("circular.xlsm").pipe(Effect.provideService(Documents.WorkbookNumbers, "full"))).toEqual(full)
+    expect(yield* Documents.locate(proc, files, AbsolutePath.make("/circular.xlsm"), "Debt!A1")).toEqual({
+      status: "available",
+    })
   }),
 )

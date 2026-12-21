@@ -10,11 +10,19 @@ import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 
-const formats = new Set([".xlsx", ".docx", ".pptx", ".pdf"])
-const unsupported = new Set([".xls", ".xlsb", ".xlsm", ".doc", ".docm", ".ppt", ".pptm"])
+// Macro-enabled packages and templates read like their base formats. Macros never run.
+const formats = new Set([".xlsx", ".xlsm", ".xltx", ".xltm", ".docx", ".docm", ".pptx", ".pptm", ".pdf"])
+// Recognized so that reads and searches refuse them clearly instead of reading raw bytes.
+const unsupported = new Set([".xls", ".xlsb", ".doc", ".ppt"])
+// The engine labels each cell of these Sheet!A1.
+const workbooks = new Set([".xlsx", ".xlsm", ".xltx", ".xltm"])
 export function supports(file: string) {
   const ext = path.extname(file).toLowerCase()
   return formats.has(ext) || unsupported.has(ext)
+}
+
+export function workbook(file: string) {
+  return workbooks.has(path.extname(file).toLowerCase())
 }
 
 // Only the financial tool's nested read requests underlying numbers. Ordinary reads and searches use display text.
@@ -154,7 +162,7 @@ export const locate = Effect.fn("Documents.locate")(
         }
       })
     }
-    if (ext === ".xlsx") {
+    if (workbooks.has(ext)) {
       const doc = yield* extract(proc, files, absolute, absolute)
       for (const [label] of doc.lines) {
         if (!label.endsWith(location)) continue
@@ -322,7 +330,7 @@ export const extract = Effect.fn("Documents.extract")(
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
     const info = yield* files.stat(absolute)
     // The cache keeps the context it was built in, so the caller's number mode travels in the key.
-    const numbers = ext === ".xlsx" ? yield* WorkbookNumbers : "display"
+    const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
     const day = Math.floor(yield* localSerial)
     const existing = caches.get(files)
     const cache = existing ?? (yield* snapshots(proc, files))

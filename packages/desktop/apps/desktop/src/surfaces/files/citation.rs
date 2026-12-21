@@ -53,10 +53,7 @@ impl Destination {
                 .filter(|n| *n > 0);
             return Some(page.map_or(Self::Invalid, Self::Page));
         }
-        if file
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xlsx"))
-        {
+        if workbook(file) {
             #[cfg(feature = "office")]
             {
                 let pair = fragment
@@ -102,6 +99,15 @@ impl Destination {
             Self::Invalid | Self::Source => None,
         }
     }
+}
+
+// Workbooks the Excel viewer opens. Binary .xls and .xlsb have no in-app preview.
+fn workbook(file: &str) -> bool {
+    file.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["xlsx", "xlsm", "xltx", "xltm"]
+            .iter()
+            .any(|x| ext.eq_ignore_ascii_case(x))
+    })
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -167,12 +173,7 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
                     page: *page,
                 },
                 #[cfg(feature = "office")]
-                Some(dest)
-                    if source
-                        .file
-                        .rsplit_once('.')
-                        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xlsx")) =>
-                {
+                Some(dest) if workbook(&source.file) => {
                     let target = match dest {
                         Destination::Cell { sheet, cell, .. } => Some((sheet.clone(), *cell)),
                         _ => None,
