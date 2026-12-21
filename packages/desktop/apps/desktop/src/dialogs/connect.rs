@@ -121,71 +121,69 @@ impl ConnectHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn north_browser_cookie(&mut self, base_url: &str) -> Result<Option<String>, String> {
+    fn request_north_browser_cookie(&mut self, base_url: &str) -> Result<u64, String> {
+        let (login_url, host) = north_browser_target(base_url)?;
+        if !north::can_confirm(self, &login_url) {
+            return Err("Finish signing in at the selected North deployment before connecting.".to_owned());
+        }
+        let browser = self.kernel.slots.get_mut(&north::BROWSER);
+        if !browser.engine_cookies() {
+            return Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned());
+        }
+        browser.request_profile_cookies_for_host(host)
+            .ok_or_else(|| "The integrated browser could not read the North sign-in. Paste a North API token instead.".to_owned())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn north_browser_cookie(&mut self, base_url: &str, request_id: u64) -> Result<std::task::Poll<Option<String>>, String> {
         const NORTH_AUTH_COOKIE: &str = "authToken";
         let (login_url, host) = north_browser_target(base_url)?;
         if !north::can_confirm(self, &login_url) {
             return Err("Finish signing in at the selected North deployment before connecting.".to_owned());
         }
-        let request_id = self
-            .connect()
-            .dialog()
-            .and_then(|open| open.north_browser_cookie_request);
-        if let Some(request_id) = request_id {
-            let result = self.kernel.slots.get_mut(&north::BROWSER)
-                .take_profile_events_matching(|event| {
-                    matches!(event, browser_pane::cookies::ProfileEvent::CookiesListed { request_id: id, .. } if *id == request_id)
-                })
-                .into_iter()
-                .next();
-            let Some(browser_pane::cookies::ProfileEvent::CookiesListed { cookies, error, .. }) =
-                result
-            else {
-                return Ok(None);
-            };
-            if let Some(open) = self.connect_mut().dialog_mut() {
-                open.north_browser_cookie_request = None;
-            }
-            if error.is_some() {
-                return Err("Could not read the North sign-in from the integrated browser. Paste a North API token instead.".to_owned());
-            }
-            let now = crate::wall_ms() as f64 / 1000.0;
-            let token = cookies
-                .into_iter()
-                .find(|cookie| {
-                    let domain = cookie
-                        .host
-                        .trim_start_matches('.')
-                        .trim_end_matches('.')
-                        .to_ascii_lowercase();
-                    let host = host.to_ascii_lowercase();
-                    (host == domain || host.ends_with(&format!(".{domain}")))
-                        && cookie.name == NORTH_AUTH_COOKIE
-                        && cookie.secure
-                        && cookie.expires.is_none_or(|expires| expires > now)
-                })
-                .map(|cookie| cookie.value);
-            return Ok(token);
-        }
-
-        let browser = self.kernel.slots.get_mut(&north::BROWSER);
-        if !browser.engine_cookies() {
-            return Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned());
-        }
-        let Some(request_id) = browser.request_profile_cookies_for_host(host)
+        let result = self.kernel.slots.get_mut(&north::BROWSER)
+            .take_profile_events_matching(|event| {
+                matches!(event, browser_pane::cookies::ProfileEvent::CookiesListed { request_id: id, .. } if *id == request_id)
+            })
+            .into_iter()
+            .next();
+        let Some(browser_pane::cookies::ProfileEvent::CookiesListed { cookies, error, .. }) =
+            result
         else {
-            return Err("The integrated browser could not read the North sign-in. Paste a North API token instead.".to_owned());
+            return Ok(std::task::Poll::Pending);
         };
-        if let Some(open) = self.connect_mut().dialog_mut() {
-            open.north_browser_cookie_request = Some(request_id);
+        if error.is_some() {
+            return Err("Could not read the North sign-in from the integrated browser. Paste a North API token instead.".to_owned());
         }
-        Ok(None)
+        let now = crate::wall_ms() as f64 / 1000.0;
+        let token = cookies
+            .into_iter()
+            .find(|cookie| {
+                let domain = cookie
+                    .host
+                    .trim_start_matches('.')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                let host = host.to_ascii_lowercase();
+                (host == domain || host.ends_with(&format!(".{domain}")))
+                    && cookie.name == NORTH_AUTH_COOKIE
+                    && cookie.secure
+                    && cookie.expires.is_none_or(|expires| expires > now)
+            })
+            .map(|cookie| cookie.value);
+        Ok(std::task::Poll::Ready(token))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cancel_north_browser_request(&mut self, request_id: u64) {
+        if let Some(browser) = self.kernel.slots.try_get_mut(&north::BROWSER) {
+            browser.cancel_profile_cookie_request(request_id);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn close_north_browser(&mut self) {
-        let request = self.connect_mut().dialog_mut().and_then(|open| open.north_browser_cookie_request.take());
-        north::close(self, request);
+        north::close(self);
     }
 
     fn server_key(&self) -> opencode_kit::servers::ServerKey { crate::servers::runtime::active(self).clone() }

@@ -48,11 +48,8 @@ pub(super) fn poll(s: &mut App, _: f64, _: &mut Tx) -> bool {
     true
 }
 
-pub(super) fn close(s: &mut App, request: Option<u64>) {
+pub(super) fn close(s: &mut App) {
     let Some(browser) = s.kernel.slots.try_get_mut(&BROWSER) else { return };
-    if let Some(id) = request {
-        browser.cancel_profile_cookie_request(id);
-    }
     // Unmount and focus callbacks still need a valid, empty host after the old engine exits.
     *browser = BrowserHost::default();
 }

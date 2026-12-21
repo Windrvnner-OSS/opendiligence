@@ -269,7 +269,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     let surface = ui_dialog::compact_list_surface(p, "connect-dialog", label.clone());
     if let crate::machine::State::NorthBrowser(selected, _, phase) = crate::steps::current(s) {
         let page = selected.north_deployment().and_then(|url| s.north_browser_view(url, p));
-        let checking = matches!(phase, crate::machine::NorthPhase::Confirming(_));
+        let checking = !matches!(phase, crate::machine::NorthPhase::SigningIn(_));
         let (page, ready) = page.unwrap_or_else(|| (
             col().grow(1.0).center().child(text("North sign-in is unavailable. Try again or paste a token.").font(BODY).color(p.danger).wrap()),
             false,
