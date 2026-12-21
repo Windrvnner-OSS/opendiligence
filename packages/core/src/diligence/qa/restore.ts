@@ -295,14 +295,9 @@ export const make = Effect.gen(function* () {
       return { scope, saved }
     })
     let restored = false
-    return yield* Effect.gen(function* () {
-      const target = yield* access.resolve({ path: file, kind: "file" })
-      if (target.absolute !== file || target.environment.id !== Environment.localID || target.externalDirectory)
-        return "unavailable" as const
-      // The banker just chose Restore. Respect current denials without
-      // prompting again or giving the model a reusable grant.
-      yield* permission.assertNotDenied({ ...request, action: "read", resources: [target.resource] })
-      yield* permission.assertNotDenied({ ...request, action: "qa_write", resources: [initial.qa!.file] })
+    // The app may give up on a slow share and close the request. What was started still finishes, so
+    // no staged copy stays behind and the record matches the workbook.
+    const replace = Effect.gen(function* () {
       const before = yield* current()
       if (!before) return "stale" as const
       // Read the backup and stage the copy before the transaction, so a slow
@@ -326,6 +321,16 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.ensuring(Effect.promise(() => WorkbookFiles.releaseRestore(staged))))
       yield* retire(global.data, outcome.previous)
       return outcome.status
+    }).pipe(Effect.uninterruptible)
+    return yield* Effect.gen(function* () {
+      const target = yield* access.resolve({ path: file, kind: "file" })
+      if (target.absolute !== file || target.environment.id !== Environment.localID || target.externalDirectory)
+        return "unavailable" as const
+      // The banker just chose Restore. Respect current denials without
+      // prompting again or giving the model a reusable grant.
+      yield* permission.assertNotDenied({ ...request, action: "read", resources: [target.resource] })
+      yield* permission.assertNotDenied({ ...request, action: "qa_write", resources: [initial.qa!.file] })
+      return yield* replace
     }).pipe(
       mutations.withLock([file]),
       Effect.catch(() =>

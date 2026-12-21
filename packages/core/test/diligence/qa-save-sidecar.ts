@@ -208,6 +208,29 @@ const holdAt = (matches: (file: string, flags: unknown) => boolean) =>
     (held) => Effect.sync(held.restore),
   )
 
+// The share has replaced the workbook, but its reply is still on the way.
+const holdRename = Effect.acquireRelease(
+  Effect.sync(() => {
+    const reached = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    const rename = fs.promises.rename
+    const spy = spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+      await rename(from, to)
+      reached.resolve()
+      await released.promise
+    })
+    return {
+      reached: Effect.promise(() => reached.promise),
+      release: Effect.sync(() => released.resolve()),
+      restore: () => {
+        released.resolve()
+        spy.mockRestore()
+      },
+    }
+  }),
+  (held) => Effect.sync(held.restore),
+)
+
 const staging = (file: string) => path.basename(file).startsWith(".qa-")
 // What the save does with the original once it is recorded: read it again, then write each copy.
 const steps = {
@@ -313,5 +336,27 @@ for (const step of ["reading the original", "writing the Archive copy"] as const
       expect(yield* room.left).toEqual({ ...left, record: id })
       expect(yield* room.restore(id)).toBe("restored")
       expect(yield* room.left).toEqual({ ...left, backups: 0, answers: ["First", undefined], record: undefined })
+    }),
+  )
+
+// The desktop app gives up on a slow Restore by closing the request, which interrupts it on the server.
+for (const held of ["staging", "replacing"] as const)
+  it.live(`a Restore request cut off while ${held} the earlier version still finishes`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const first = yield* room.save("C2", "First")
+      const slow = yield* held === "staging" ? holdAt((file, flags) => staging(file) && flags === "wx+") : holdRename
+      const restoring = yield* Effect.forkScoped(room.restore(first.restore!.id))
+      yield* slow.reached
+      const stopping = yield* Effect.forkScoped(Fiber.interrupt(restoring), { startImmediately: true })
+      yield* slow.release
+      yield* Fiber.join(stopping)
+      expect(yield* room.left).toEqual({
+        folder: ["Archive", "Log.xlsx"],
+        archived: 1,
+        backups: 0,
+        answers: [undefined, undefined],
+        record: undefined,
+      })
     }),
   )
