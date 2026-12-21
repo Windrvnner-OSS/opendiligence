@@ -316,6 +316,11 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
   const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 })
   if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
+  // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
+  if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
+    return yield* new ToolFailure({
+      message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+    })
   const [rows, warnings] = yield* office(proc, ext, bytes, numbers)
   return { rows, warnings, media: undefined }
 })

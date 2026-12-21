@@ -354,6 +354,20 @@ it.live("recognizes Office files it cannot read and refuses them clearly", () =>
   }),
 )
 
+it.live("says when a workbook's format is too old to read", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    // The first record of an Excel 4.0 file. Later versions keep the workbook inside an OLE file.
+    const file = AbsolutePath.make("/old.xls")
+    yield* files.write(file, new Uint8Array([0x09, 0x04, 0x06, 0x00, 0x00, 0x00, 0x10, 0x00]))
+    const failure = yield* Documents.extract(proc, files, file, "old.xls").pipe(Effect.flip)
+    expect(failure.message).toBe(
+      "Unreviewed old.xls: Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+    )
+  }),
+)
+
 office("reads macro-enabled packages and templates like their base formats", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
