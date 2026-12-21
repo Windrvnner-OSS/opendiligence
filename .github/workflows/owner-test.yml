@@ -157,6 +157,18 @@ jobs:
           } elseif ($IsMacOS) { python3 script/owner-test/verify.py }
           else { python script/owner-test/verify.py }
           exit $LASTEXITCODE
+      - name: Prepare pinned ripgrep for offline Q&A evidence tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            if (!helper) throw new Error("No pinned ripgrep for this runner")
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
       - name: Verify workbook file replacement, permission and restore on the native filesystem
         if: ${{ !cancelled() }}
         shell: bash
