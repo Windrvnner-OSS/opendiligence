@@ -276,7 +276,9 @@ def check(d):
     flows, dns, local = mac_events(d) if MAC else windows_events(began) if WIN else linux_events(d)
 
     def phase_of(stamp):
-        return next((p["name"] for p in phases if p["start"] - 1 <= stamp <= p["end"] + 1), "between-phases")
+        # Phases follow each other closely, so an exact match wins over one that allows for clock differences.
+        return next((p["name"] for slack in (0, 1) for p in phases if p["start"] - slack <= stamp <= p["end"] + slack),
+                    "between-phases")
 
     names = {}
     for item in dns:
