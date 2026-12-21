@@ -355,7 +355,12 @@ export function project(info: Integration.Info, manualModels = false): Integrati
     baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
     ...(state === "unavailable"
-      ? { message: "Sign in again with the original login. Your provider and endpoint stay locked." }
+      ? {
+          message:
+            saved?.method === "key" && saved.providerID !== "cohere-north"
+              ? "Sign in with a valid API key for this endpoint to reopen your projects and chats."
+              : "Sign in again with the original login. Your provider and endpoint stay locked.",
+        }
       : {}),
   }
   return { ...info, metadata: { installation }, methods: methods(info.id, info.methods) }

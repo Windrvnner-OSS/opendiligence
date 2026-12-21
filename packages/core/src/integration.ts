@@ -459,20 +459,8 @@ const layer = Layer.effect(
           }),
         )
         const id = connection.credentialID
-        // Sign out removes the credential but keeps the receipt. Only a signed-in
-        // account can rotate a key. Restoring a missing login requires the pinned key.
-        if (
-          input.value.type === "key" &&
-          input.integrationID !== "cohere-north" &&
-          Installation.current()?.connection &&
-          !Installation.matches(input.integrationID, id, input.value)
-        ) {
-          const previous = yield* credentials.get(id)
-          if (!previous || !Installation.matches(input.integrationID, id, previous.value))
-            return yield* new AuthorizationError({
-              cause: new Error("Sign in with the API key used before you signed out."),
-            })
-        }
+        // A signed-out installation still pins its provider, endpoint and credential ID.
+        // Verify a rotated key there before committing it, even if the old key is gone.
         const publish = yield* verify(input.integrationID, input.value, connection, model)
         const value =
           input.value.type === "key"

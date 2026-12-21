@@ -560,7 +560,9 @@ it.live("sidecar connection: " + scenario, () =>
         expect((yield* sessions.get(stopped))?.outcome).toBe("interrupted")
         expect(yield* sessions.inbox(stopped)).toHaveLength(1)
         expect((yield* sessions.get(id))?.outcome).toBe("interrupted")
-        expect(yield* sessions.context(id)).toContainEqual(expect.objectContaining({ type: "user", text: "Unanswered" }))
+        expect(yield* sessions.context(id)).toContainEqual(
+          expect.objectContaining({ type: "user", text: "Unanswered" }),
+        )
         expect(yield* sessions.inbox(id)).toHaveLength(1)
 
         const resume = "Resume the review in read-only mode"
@@ -1353,10 +1355,28 @@ it.live("sidecar connection: " + scenario, () =>
         state: "unavailable",
         baseURL: gateway,
       })
-      expect((yield* connect(provider, "different-login").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send("third").pipe(Effect.result))._tag).toBe("Failure")
+      const signedOut = yield* Effect.promise(Installation.verified)
+      expect((yield* connect(provider, "invalid").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* connect(provider, "rotated", { baseURL: "https://other.example" }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect(yield* Effect.promise(Installation.verified)).toEqual(signedOut)
+      expect(yield* credentials.all()).toHaveLength(0)
+      yield* connect(provider, "rotated")
+      const restored = yield* Effect.promise(Installation.verified)
+      expect(restored?.id).toBe(signedOut?.id)
+      expect(restored?.connection).toMatchObject({
+        credentialID: saved.credentialID,
+        identity: saved.identity,
+        baseURL: gateway,
+        providerID: provider,
+      })
+      expect((yield* integrations.get(provider))?.metadata?.installation).toMatchObject({ state: "locked" })
+      expect(yield* credentials.all()).toMatchObject([{ id: saved.credentialID, value: { key: "rotated" } }])
       expect((yield* send("third").pipe(Effect.result))._tag).toBe("Failure")
       yield* connect(provider, "third")
-      expect((yield* integrations.get(provider))?.metadata?.installation).toMatchObject({ state: "locked" })
       return
     }
     if (scenario === "anthropic-restart" || scenario === "anthropic-denied") {
