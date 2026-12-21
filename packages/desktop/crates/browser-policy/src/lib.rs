@@ -45,7 +45,7 @@ pub use local_path::{
     is_unc_or_device_path, is_unc_or_device_path_for, is_unix_autofs_path, safe_local_reveal_path,
 };
 pub use osc8_display::{Osc8Display, format_osc8_target, osc8_needs_confirm};
-pub use shares::{network_shares_enabled, register_project_root, set_network_shares};
+pub use shares::{NetworkShares, network_shares_enabled, register_project_root};
 pub use workspace_root::{
     LocalWorkspaceRoot, WorkspaceRootSafety, classify_workspace_root,
     is_safe_local_workspace_root, is_safe_workspace_root, path_within_root_lex,

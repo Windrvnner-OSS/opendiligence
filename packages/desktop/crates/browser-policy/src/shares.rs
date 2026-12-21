@@ -9,23 +9,43 @@
 //!   project folder the user opened lives on it. Any other `\\server\...` path stays refused, so a
 //!   crafted link can never make Windows sign in to an unknown server.
 //!
-//! Off by default: the desktop turns it on once the server reports the flag.
+//! Off by default: each desktop window turns it on once this machine's own server reports the flag
+//! there ([`NetworkShares`]).
 
+use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+/// How many windows know this machine's own server to report the flag.
+static ENABLED: AtomicUsize = AtomicUsize::new(0);
 static PROJECT_SERVERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 const MAX_PROJECT_SERVERS: usize = 64;
 
-/// Turns connected network locations on or off for every later path check in this process.
-pub fn set_network_shares(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
+/// What one window knows of the flag on this machine's own server. Connected network locations count
+/// as local while any window holds it on, so no window can turn them off for another. Dropping it (the
+/// window closed) turns it off.
+#[derive(Default)]
+pub struct NetworkShares(Cell<bool>);
+
+impl NetworkShares {
+    pub fn set(&self, on: bool) {
+        match (self.0.replace(on), on) {
+            (false, true) => ENABLED.fetch_add(1, Ordering::Relaxed),
+            (true, false) => ENABLED.fetch_sub(1, Ordering::Relaxed),
+            _ => return,
+        };
+    }
+}
+
+impl Drop for NetworkShares {
+    fn drop(&mut self) {
+        self.set(false);
+    }
 }
 
 /// Whether connected network locations currently count as local.
 pub fn network_shares_enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    ENABLED.load(Ordering::Relaxed) > 0
 }
 
 /// Records the server of a project folder the user opened (`\\server\share\...`), so files on that
