@@ -608,12 +608,30 @@ impl App {
         (tab, uid)
     }
 
+    /// Drafts and chats outside the loaded session list keep their folder on the tab.
+    pub(super) fn closed_tab_in_removed_project(&self, tab: &Tab) -> bool {
+        if self.project_state.closed.is_empty() || &tab.server != crate::servers::runtime::active(self)
+            || !crate::connect::installation::applies(self)
+        {
+            return false;
+        }
+        if let Some(session) = self.session_untracked(&tab.id).or_else(|| self.inbox_archived().iter().find(|s| s.id == tab.id)) {
+            return self.session_in_removed_project(session);
+        }
+        self.project_at(&tab.directory).is_some_and(|p| self.is_project_closed(&p.id))
+    }
+
     /// Reopens closed tab `target` (or the newest), at its old index or, with `append`, at the
     /// end as "Recently closed" does (`reopenClosedTab`).
     pub(crate) fn reopen_closed(&mut self, target: Option<&str>, append: bool, tx: &mut Tx) {
         let visible: std::collections::BTreeSet<_> = crate::servers::registry::visible(self).into_iter().map(|e| e.key()).collect();
         let hidden = crate::projects::home::hidden();
-        let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server)) else { return };
+        let mut closed = std::mem::take(&mut *self.gestures.closed);
+        let entry = closed.take_skip(&self.tabs, target, |e| {
+            (hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server)) || self.closed_tab_in_removed_project(&e.tab)
+        });
+        *self.gestures.closed = closed;
+        let Some(entry) = entry else { return };
         let (tab, uid) = self.insert_closed_entry(entry, append, true, true);
         if !append && self.animate_sidebar_tabs() { crate::tabs::strip_motion::mark_coming(self, &uid, tx); }
         // A draft comes back with what it held (its words and the rest stayed parked).

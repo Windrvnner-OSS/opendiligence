@@ -81,7 +81,7 @@ fn menu(s: &App, query: &str) -> Menu {
         .list(&s.tabs)
         .filter(|e| !crate::servers::registry::is_hidden(s, &e.tab.server))
         .filter(|e| e.prompted)
-        .filter(|e| s.session(&e.tab.id).is_none_or(|i| !s.session_in_removed_project(i)))
+        .filter(|e| !s.closed_tab_in_removed_project(&e.tab))
         .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| &*i.title)))
         .take(LIMIT)
         .collect();
