@@ -31,7 +31,6 @@ jobs:
       run:
         shell: pwsh
     env:
-      EGRESS: ${{ runner.temp }}/egress
       TOOL: egress-tools/script/owner-test/egress.py
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -51,7 +50,10 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ env.OD_SOURCE_RUN }}
       - uses: ./.github/actions/setup-bun
-      - run: ${{ matrix.py }} $env:TOOL start $env:EGRESS
+      - run: |
+          "EGRESS=${{ runner.temp }}/egress" >> $env:GITHUB_ENV
+          ${{ matrix.py }} $env:TOOL start "${{ runner.temp }}/egress"
+          exit $LASTEXITCODE
       - name: Installed 0.1.1 owner checks
         env:
           OD_TEST_RUNNER: ${{ runner.environment }}
