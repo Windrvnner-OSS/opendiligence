@@ -18,15 +18,23 @@ const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENC
 const root = path.join(realpathSync(homedir()), ".opendiligence")
 const file = path.join(root, "installation.json")
 const key = { service: "app.opendiligence.desktop", name: "installation" }
+// The desktop tells a locked or refused credential store apart from missing installation data by
+// this exit status (packages/desktop/apps/desktop/src/workspace/servers/sidecar/cli.rs).
+const CREDENTIAL_STORE_EXIT = 3
+class CredentialStoreError extends Error {}
+const secret = <T>(operation: Promise<T>) =>
+  operation.catch((cause: unknown) => {
+    throw new CredentialStoreError("Credential store unavailable", { cause })
+  })
 const store = {
   async read() {
-    const value = await Bun.secrets.get(key)
+    const value = await secret(Bun.secrets.get(key))
     if (value === null) return
     if (!value.startsWith(root + "\n")) throw new Error(Installation.restore)
     return value.slice(root.length + 1)
   },
   async save(digest: string) {
-    await Bun.secrets.set({ ...key, value: root + "\n" + digest })
+    await secret(Bun.secrets.set({ ...key, value: root + "\n" + digest }))
     if ((await this.read()) !== digest) throw new Error(Installation.restore)
   },
 }
@@ -80,20 +88,32 @@ async function main(args: string[]) {
   if (
     !reinstall &&
     !(args.length === 2 && args[0] === "serve" && args[1] === "--service") &&
-    !(args.length === 1 && ["--installation", "--install", "--registration"].includes(command))
+    !(args.length === 1 && ["--installation", "--install", "--registration", "--reset"].includes(command))
   ) {
     process.exitCode = 1
     return console.error("Only the OpenDiligence local service is available.")
   }
 
+  // A receipt whose data directory is gone can never open again. The desktop offers a confirmed
+  // reset for exactly this state; nothing else removes a receipt.
+  const orphaned = !existsSync(root) && (await secret(Bun.secrets.get(key))) !== null
+  if (command === "--reset") {
+    if (!orphaned) throw new Error(Installation.restore)
+    await secret(Bun.secrets.delete(key))
+    return console.log("new")
+  }
+  if (command === "--installation" && orphaned) return console.log("orphaned")
+
   // Only an explicit first install can create a marker. A lost receipt or
   // directory alone is damage, never evidence of a fresh installation.
   if (command === "--install") {
-    if ((await store.read()) !== undefined) throw new Error(Installation.restore)
-    mkdirSync(root, { mode: 0o700 })
+    if (existsSync(root) || (await store.read()) !== undefined) throw new Error(Installation.restore)
     const text = JSON.stringify({ id: randomUUID(), state: "setup" })
-    writeFileSync(file, text, { mode: 0o600, flag: "wx" })
+    // Seal before writing, so a refused credential prompt leaves nothing on disk and setup can
+    // start again. A failed write after the seal leaves an orphaned receipt, which can be reset.
     await store.save(Hash.sha256(text))
+    mkdirSync(root, { mode: 0o700 })
+    writeFileSync(file, text, { mode: 0o600, flag: "wx" })
   }
   const marker = await Installation.protect(file, store)
   if (!marker) {
@@ -120,7 +140,7 @@ async function main(args: string[]) {
     return console.log(JSON.stringify({ id: marker.id, profile }))
   const registration = { ...key, name: "service-" + marker.id }
   if (command === "--registration") {
-    const hash = await Bun.secrets.get(registration)
+    const hash = await secret(Bun.secrets.get(registration))
     if (!hash) throw new Error(Installation.restore)
     return console.log(hash)
   }
@@ -169,7 +189,12 @@ async function main(args: string[]) {
 
 // The native build has a single backend entry, even when Bun loads it through a split chunk.
 if (import.meta.main || (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND))
-  await main(process.argv.slice(2)).catch(() => {
-    console.error("OpenDiligence cannot start. Check the installation and unlock the system credential store.")
+  await main(process.argv.slice(2)).catch((cause: unknown) => {
+    if (cause instanceof CredentialStoreError) {
+      console.error("OpenDiligence cannot use the system credential store. Unlock it and try again.")
+      process.exitCode = CREDENTIAL_STORE_EXIT
+      return
+    }
+    console.error("OpenDiligence cannot open its installation data.")
     process.exitCode = 1
   })
