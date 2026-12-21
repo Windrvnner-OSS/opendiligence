@@ -42,6 +42,14 @@ export class MediaIngestLimitError extends Schema.TaggedError<MediaIngestLimitEr
   }
 }
 
+export class PdfExcerptError extends Schema.TaggedError<PdfExcerptError>()("ReadTool.PdfExcerptError", {
+  resource: Schema.String,
+}) {
+  override get message() {
+    return `Cannot read a PDF excerpt from ${this.resource} without text extraction. The file was not attached.`
+  }
+}
+
 export class PathKindError extends Schema.TaggedError<PathKindError>()("ReadTool.PathKindError", {
   resource: Schema.String,
   expected: Schema.Literals(["a file", "a file or directory"]),
@@ -64,6 +72,7 @@ export type ReadError =
   | Environment.Failed
   | BinaryFileError
   | MediaIngestLimitError
+  | PdfExcerptError
   | PathKindError
   | DirectoryOffsetError
 
@@ -72,6 +81,7 @@ export const PageInput = Schema.Struct({
   limit: Schema.optionalKey(NonNegativeInt),
 })
 export type PageInput = typeof PageInput.Type
+export const isExcerpt = (page: PageInput) => page.offset !== undefined || page.limit !== undefined
 
 export const TextContent = Schema.Struct({
   type: Schema.Literal("text"),
@@ -135,6 +145,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
 
   const media = Mime.detectMedia(first.bytes)
   if (media && (MEDIA_MIMES.has(media) || Mime.audioVideo.has(media))) {
+    if (media === "application/pdf" && isExcerpt(page)) return yield* new PdfExcerptError({ resource })
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     const whole = yield* readFile(files, input, resource)
@@ -147,7 +158,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
     }
   }
 
-  const paged = first.info.size > MAX_READ_BYTES || page.offset !== undefined || page.limit !== undefined
+  const paged = first.info.size > MAX_READ_BYTES || isExcerpt(page)
   if (!paged) {
     if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
     const content = new TextDecoder().decode(first.bytes)

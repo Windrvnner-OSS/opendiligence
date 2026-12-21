@@ -731,6 +731,8 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(scan).toContain("VDR/scan.pdf")
       if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) {
         expect(yield* call("read", { path: "VDR/plain.pdf" })).toContain("application/pdf")
+        const excerpt = yield* call("read", { path: "VDR/plain.pdf", limit: 1 }).pipe(Effect.flip)
+        expect(excerpt.message).toContain("PDF excerpt")
         continue
       }
       expect(scan).toContain("Partial review of VDR/scan.pdf")
@@ -742,6 +744,15 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(mixed).toContain("Page 1: Q1")
       expect(mixed).toContain("application/pdf")
       expect(mixed).toContain("Images on page 1")
+      for (const range of [{ offset: 1 }, { limit: 1 }]) {
+        const excerpt = yield* call("read", { path: "VDR/mixed.pdf", ...range })
+        expect(excerpt).toContain("Page 1: Q1")
+        expect(excerpt).toContain("Images on page 1")
+        expect(excerpt).not.toContain("application/pdf")
+        expect(excerpt).not.toContain("PDF attached")
+      }
+      const unreadable = yield* call("read", { path: "VDR/scan.pdf", offset: 1, limit: 1 }).pipe(Effect.flip)
+      expect(unreadable.message).toContain("No readable text")
       expect(yield* call("grep", { path: "VDR/mixed.pdf", pattern: "Q1" })).toContain("Images on page 1")
       expect(yield* call("read", { path: "VDR/plain.pdf" })).not.toContain("application/pdf")
       const firstHit = yield* call("grep", { pattern: "PINEAPPLE", include: "*.{pdf,txt}", limit: 1 })

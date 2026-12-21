@@ -12,7 +12,7 @@ const it = testEffect(LayerNode.compile(AppProcess.node))
 
 function longPdf() {
   const line = "A\\351".repeat(50)
-  const text = `BT /F1 9 Tf 40 5700 Td 10 TL ${`(${line}) Tj T* `.repeat(560)}(FINAL MARKER) Tj ET`
+  const text = `BT /F1 9 Tf 40 5700 Td 10 TL ${`(${line}) Tj T* `.repeat(560)}(FINAL MARKER) Tj ET 10 10 12 30 re f`
   const objects = [
     "<</Type/Catalog/Pages 2 0 R>>",
     "<</Type/Pages/Kids[3 0 R]/Count 1>>",
@@ -51,6 +51,8 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
 
     const rest = yield* Documents.read(proc, files, file, "long.pdf", { offset: result.output.next })
     if (rest.output.type !== "text") throw new Error("Expected continued PDF text")
+    expect(rest.notice).toContain("Vector drawings on page 1")
+    expect(rest.attachment).toBeUndefined()
     expect(rest.output.offset).toBe(result.output.next)
     expect(rest.output.next).toBeUndefined()
     const lines = [result.output.content, rest.output.content].flatMap((content) => content.split("\n"))
