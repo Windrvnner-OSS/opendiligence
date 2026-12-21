@@ -1,7 +1,7 @@
 import { AppProcess } from "@opencode/util/process"
 import { Flag } from "../../flag.js"
 import { Documents } from "../../diligence/documents.js"
-import { inArchive } from "../../diligence/archive.js"
+import { ignored } from "../../diligence/archive.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -116,7 +116,7 @@ export const Plugin = {
         environment: options.environment,
         cwd: options.cwd,
         targets: options.targets,
-        exclude: inArchive,
+        exclude: ignored,
         hidden: true,
         pattern: options.include ?? "**/*",
         limit: cap + 1,
