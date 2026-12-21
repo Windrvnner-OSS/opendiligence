@@ -122,6 +122,20 @@ Reasons, exactly:
 
 ---
 
+### Task 3b: Logs with TODAY() formulas
+
+**Files:** `packages/core/workbook/src/main.rs`, `packages/core/workbook/src/tests.rs`.
+
+**Produces:** an edit is no longer refused because the library skipped cells for lack of a clock. Those cells keep their formula and their saved result. Everything else in `edit` and `verify` stays as strict as now. A cell skipped for any other reason still refuses the edit, because Excel wouldn't recalculate it on opening.
+
+- [ ] **Step 1: Write a failing test**, one table: `=TODAY()-B2`, `=IF(D2="Open",TODAY()-B2,"")`, `=NETWORKDAYS(B2,TODAY())`, a cell that adds 1 to a `TODAY()` cell, and `=IF(G2="","",TODAY())` in a cell that depends on the edited one. Each edit and append saves, with formula and saved result unchanged. An unknown function next to a `TODAY()` cell is still refused.
+- [ ] **Step 2:** It fails with "Incomplete calculation after edit".
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** `cargo test`, clippy and fmt are clean.
+- [ ] **Step 5:** Commit `fix(core): save Q&A logs that use TODAY formulas`.
+
+---
+
 ### Task 4: Sheets endpoint and saving the map
 
 **Files:** `packages/protocol/src/groups/project.ts`, `packages/core/src/project.ts`, `packages/core/src/diligence/scope.ts`, `packages/core/test/diligence/qa.test.ts`, generated clients.

@@ -119,6 +119,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 
 - Dates: the app sends a date. If the cell already displays full dates (day and year), through its own format or its column's, the helper writes a real Excel date. Otherwise it writes the text `YYYY-MM-DD`, as today. The helper never changes a cell's formatting. The template's date columns are formatted, so logs made from it always get real dates.
 - Formula cells are read as their calculated value, so a Number column filled by a formula is recognized. New rows get plain numbers, shown in the prompt. Writing into formula cells stays refused.
+- Formulas that depend on `TODAY()` or `NOW()`, such as a "Days Open" column, don't stop a save. They are left exactly as they are, with their last saved result, and Excel updates them when the file opens. The app never replaces a formula with a value or writes a date as a formula. Today such a log can't be written at all ("Incomplete calculation after edit").
 - A merged heading is read at its first cell, so merged headings are found. Writing into merged cells stays refused.
 - Hidden sheets are listed by name and visibility, without cells (part 1).
 
