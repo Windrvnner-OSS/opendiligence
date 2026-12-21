@@ -36,7 +36,7 @@ pub enum Accounts {
 #[derive(Clone, Debug)]
 pub enum Removal {
     Provider { id: String, name: String, description: String },
-    SignOut { id: String, name: String },
+    SignOut { id: String, name: String, description: &'static str },
     Account { credential: String, provider: String, label: String, last: bool, identity: Option<String> },
 }
 
@@ -124,7 +124,7 @@ pub fn step_accounts(s: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     }
     for effect in effects {
         match effect {
-            Effect::Remove(Removal::Provider { id, name, .. } | Removal::SignOut { id, name }) => disconnect_provider(s, &id, &name),
+            Effect::Remove(Removal::Provider { id, name, .. } | Removal::SignOut { id, name, .. }) => disconnect_provider(s, &id, &name),
             Effect::Remove(Removal::Account { credential, provider, last, .. }) => remove_account(s, &credential, &provider, last, tx),
             Effect::Rename { credential, label } => rename_account(s, credential, label),
         }
@@ -169,9 +169,9 @@ fn rename_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[inline(never)]
 fn removal_copy(target: &Removal) -> (String, String, &'static str) {
     match target {
-        Removal::SignOut { name, .. } => (
+        Removal::SignOut { name, description, .. } => (
             format!("Sign out of {name}?"),
-            "Your saved credential will be removed. Your projects and chats will stay on this device. Sign in again with the same login to reopen them.".to_owned(),
+            (*description).to_owned(),
             t!("rune.web.signOut"),
         ),
         Removal::Provider { name, description, .. } => (t!("settings.providers.disconnect.title", provider = name), description.clone(), t!("common.disconnect")),
@@ -283,25 +283,31 @@ fn providers_page_frame(p: &Pal, switcher: Option<El>, connected_rows: Vec<El>, 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let integrations = s.integrations(None).unwrap_or_default();
     if let Some(i) = integrations.first()
-        && let Some(InstallationState::Unavailable { base_url, .. }) = i.installation.as_ref().map(|it| &it.state)
+        && let Some(InstallationState::Unavailable { base_url, message }) = i.installation.as_ref().map(|it| &it.state)
     {
         let id = i.id.clone();
         let button = button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral)
             .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&id), tx))
             .build(&kit(p));
-        let description = format!("You’re signed out of {} at {base_url}. Sign in with the same login to reopen your projects.", i.name);
+        let description = format!("You’re signed out of {} at {base_url}. {}", i.name, message.as_deref().unwrap_or("Sign in to reopen your projects and chats."));
         return page(p, "settings-providers-page", super::header(p, t!("settings.providers.title"), &description), button);
     }
     if let Some(i) = integrations.first()
         && let Some(InstallationState::Locked { base_url, .. }) = i.installation.as_ref().map(|it| &it.state)
     {
-        let description = format!("Connected to {base_url}. Changing your provider, endpoint or login requires reinstalling OpenDiligence.");
+        let account = i.connections.iter().find(|c| c.credential);
+        let replace_key = i.id != "cohere-north" && account.is_some_and(|c| c.method == "key");
+        let description = if replace_key {
+            format!("Connected to {base_url}. You can replace your API key without signing out. Changing the provider or endpoint requires reinstalling OpenDiligence.")
+        } else {
+            format!("Connected to {base_url}. Changing your provider, endpoint or login requires reinstalling OpenDiligence.")
+        };
         let header = super::header(p, t!("settings.providers.title"), &description);
         // Keep the installed row visible even when model discovery has no results.
         let pi = ProviderRow { id: i.id.clone(), name: i.name.clone(), integration: None };
-        let trailing = i.connections.iter().find(|c| c.credential).map(|account| {
+        let trailing = account.map(|_| {
             let id = i.id.clone();
-            let label = if account.method == "key" && i.id != "cohere-north" {
+            let label = if replace_key {
                 "Replace API key".to_owned()
             } else {
                 t!("session.error.signedOut.signIn").to_owned()
@@ -315,9 +321,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 })
                 .build(&kit(p));
             let (id, name) = (i.id.clone(), i.name.clone());
+            let description = if replace_key {
+                "Signing out removes the saved key. Your projects and chats stay on this device. To rotate keys without signing out, choose Replace API key."
+            } else {
+                "Your saved credential will be removed. Your projects and chats will stay on this device. Sign in again with the same login to reopen them."
+            };
             let sign_out = button(t!("rune.web.signOut"), ButtonVariant::GhostMuted)
                 .on_press(move |s: &mut H, tx: &mut Tx| {
-                    step_accounts(s, Event::Ask(Removal::SignOut { id: id.clone(), name: name.clone() }), tx);
+                    step_accounts(s, Event::Ask(Removal::SignOut { id: id.clone(), name: name.clone(), description }), tx);
                 })
                 .build(&kit(p));
             row().gap(8.0).center_y().child(again).child(sign_out)

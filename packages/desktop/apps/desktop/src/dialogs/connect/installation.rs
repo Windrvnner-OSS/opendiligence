@@ -39,7 +39,7 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
         ),
         Some((i, InstallationState::Unavailable { base_url, message })) => (
             "You’re signed out",
-            format!("{} · {base_url}\n{}", i.name, message.as_deref().unwrap_or("Sign in with the same login to reopen your projects.")),
+            format!("{} · {base_url}\n{}", i.name, message.as_deref().unwrap_or("Sign in to reopen your projects and chats.")),
             t!("session.error.signedOut.signIn"),
             Some(i.id.clone()),
         ),

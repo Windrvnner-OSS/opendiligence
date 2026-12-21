@@ -279,9 +279,9 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         description = match installation.state {
             InstallationState::Locked { .. } => {
                 label = "New API key".to_owned();
-                format!("Replace your key for {name} at {url}. You’ll stay signed in. Your current key works until the new one is verified.")
+                format!("Replace your key for {name} at {url} without signing out. Your current key stays saved until the new one is verified.")
             }
-            InstallationState::Unavailable { .. } => format!("Sign in to {name} at {url} with the API key you used before signing out."),
+            InstallationState::Unavailable { .. } => format!("Enter your original API key or a replacement for {name} at {url}. Once verified, it reopens your existing projects and chats."),
             InstallationState::Setup { .. } => format!("Your API key will be sent to {url}. Connecting locks this installation to {name} and this endpoint."),
         };
     }
