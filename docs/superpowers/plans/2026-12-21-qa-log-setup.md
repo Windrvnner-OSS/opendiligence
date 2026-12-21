@@ -108,7 +108,7 @@ Reasons, exactly:
 - `Template` module: `bytes()`, `sheet = "Q&A"` and `columns` (the ten headings). Import the asset `with { type: "file" }`, as `packages/core/src/image/photon-wasm.bun.ts` does.
 - `Workbook.blank()` returns the template's log: headings on E5:N5 and `Project []` in E3. `prepare` takes `project` (required when `create`; a leading "Project " is dropped) and writes only `E3: "Project []" → "Project <name>"` plus the appended rows.
 - For a create, the helper gets `Template.bytes()` instead of an empty workbook. Delete the helper's empty-workbook path (`main.rs`, the `raw.is_empty()` branch) and its tests.
-- Today's date is the default, in any log that has the column, not only new ones: an appended question without `raised` gets it in Date of Question, and an `edits` entry that fills a blank Answer gets it in Response Date if that cell is blank and the batch doesn't set it. `transfers` never get it. `Proposal.undated: true` turns the default off, for a banker who wants the date left blank. `qa.ts` passes today into `prepare` as the computer's local `YYYY-MM-DD` (not UTC, which is already tomorrow on a US evening).
+- Today's date is the default, in any log that has the column, not only new ones: an appended question without `raised` gets it in Date of Question, and an `edits` entry that fills a blank Answer gets it in Response Date if that cell is blank and the batch doesn't set it. `transfers` never get it. `Proposal.undated: true` turns the default off, for a banker who wants the date left blank. The model may use it only if the banker says so. When a target is hidden, merged, linked or outside the log's table or filter, the helper names the cell and the reason, and `engine.ts` passes that on. `qa.ts` passes today into `prepare` as the computer's local `YYYY-MM-DD` (not UTC, which is already tomorrow on a US evening).
 - `Change.value` in TypeScript is `string | number | { date: string }`. `raised` and `date` values are kept as `{ date }`, shown in the prompt as `YYYY-MM-DD`, and turned into `{ days }` where `engine.ts` sends the batch, next to the code that already turns `days` back into dates (`engine.ts:74-78`).
 
 - [ ] **Step 1: Write failing tests.**
@@ -170,7 +170,7 @@ Reasons, exactly:
 **Files:** `packages/core/src/diligence/qa/log.ts`, `packages/core/src/tool/plugin/qa.ts`, `packages/core/test/diligence/qa-proposal.test.ts`.
 
 **Produces:**
-- `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next empty cell right of the last heading, before any other change in the batch. A field that already has a column is refused. If that cell is hidden or part of a merged heading, the helper refuses it; check that the message names the cell and says to check it in Excel.
+- `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next empty cell right of the last heading, before any other change in the batch. A field that already has a column is refused. If that cell is hidden or part of a merged heading, the helper refuses it and names the cell (Task 3).
 - If the saved log has `columns`, `qa_write` updates the added fields in it through `saveLog`, in the same transaction as the save.
 - When every existing question's Number cell is blank, an append first numbers them 1..n in row order. If only some are numbered, or some numbers aren't whole, it is refused: `Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered.` (one row: `Row 4 isn't numbered.`).
 
