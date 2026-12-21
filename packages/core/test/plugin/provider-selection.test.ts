@@ -104,6 +104,13 @@ test("Connect keeps Copilot Messages and Responses under the chosen deployment",
   await launchCore(file, "copilot")
 })
 
+test("Google sends GenerateContent only for the chosen model and local tools", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "google")
+})
+
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")
   await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))

@@ -18,7 +18,7 @@ import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@opencode/schema/config"
-import { AI, ai, Message } from "@opencode/ai/effect"
+import { AI, ai, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
@@ -96,6 +96,8 @@ let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const gateway = "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
+const google = "https://company.example/tenant/v1beta"
+const gemini = "gemini-2.5-flash-lite"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
@@ -213,6 +215,15 @@ const it = testEffect(
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === copilot + "/models")
             return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
+          if (req.url === google + "/models") return Response.json({ models: [{ name: "models/" + gemini }] })
+          if (req.url.startsWith(google + "/models/")) {
+            const reply = {
+              candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
+            }
+            return new Response("data: " + JSON.stringify(reply) + "\n\n", {
+              headers: { "content-type": "text/event-stream" },
+            })
+          }
           if (req.url === base + "/v1/signin") {
             const { email, password } = JSON.parse(await req.text())
             if (password !== " synthetic password ") return Response.json({ message: password }, { status: 401 })
@@ -1434,6 +1445,43 @@ it.live("sidecar connection: " + scenario, () =>
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
+    if (scenario === "google") {
+      yield* connect("google", "fixture-key", { baseURL: google })
+      const available = yield* eventually(models.available(), (rows) => rows.some((row) => row.id === gemini))
+      const resolved = yield* resolver.resolveModel(available.find((row) => row.id === gemini)!)
+      const endpoint = google + "/models/" + gemini + ":streamGenerateContent?alt=sse"
+      const tools = [
+        ToolDefinition.make({ name: "read", description: "Read a selected file", inputSchema: { type: "object" } }),
+      ]
+      const reply = yield* ai
+        .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Reply OK", tools })
+        .pipe(Effect.provide(AI.layer))
+      expect(Message.text(reply.message)).toBe("OK")
+      const request = sent.at(-1)!
+      expect(request.url).toBe(endpoint)
+      expect(request.headers.get("x-goog-api-key")).toBe("fixture-key")
+      expect(yield* Effect.promise(() => request.json())).toMatchObject({
+        tools: [{ functionDeclarations: [{ name: "read" }] }],
+      })
+      const send = (url: string, tool: object) =>
+        Effect.tryPromise(() =>
+          resolved.fetch!(url, {
+            method: "POST",
+            headers: { "x-goog-api-key": "fixture-key" },
+            body: JSON.stringify({ contents: [], tools: [tool] }),
+          }),
+        )
+      const local = { functionDeclarations: [{ name: "read" }] }
+      const count = sent.length
+      expect((yield* send(endpoint, { ...local, googleSearch: {} }).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send(endpoint, { functionDeclarations: [{ name: "shell" }] }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect((yield* send(endpoint.replace(gemini, "other"), local).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send(endpoint.replace(google, gateway), local).pipe(Effect.result))._tag).toBe("Failure")
+      expect(sent).toHaveLength(count)
+      return
+    }
     if (scenario === "copilot") {
       yield* connect("github-copilot", "fixture-key", { baseURL: copilot })
       const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
