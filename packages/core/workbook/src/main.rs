@@ -223,6 +223,18 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             batch.sheet,
             change.cell
         );
+        // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
+        let heading = at.row + 1 == batch.header && change.before == "";
+        let mut tables = (book.model().tables.iter())
+            .filter(|t| t.sheet == id)
+            .map(|t| t.range)
+            .chain(sheet.auto_filter.iter().map(|f| f.range));
+        ensure!(
+            !heading || !tables.any(|r| r.start.row == at.row && !r.contains(at)),
+            "{}!{} is outside the log's table or filter. Extend it in Excel first",
+            batch.sheet,
+            change.cell
+        );
         let target = RangeTarget {
             sheet_id: format!("sheet:{}", id.0),
             range: RangeAddress::A1 {

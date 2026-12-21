@@ -97,6 +97,9 @@ test("a missing Status heading is added first and used by the same batch", () =>
     [{ G2: null }, "H2"],
     [{ Z2: "Notes" }, "AA2"],
     [{ AZ2: "Notes" }, "BA2"],
+    // Notes without a heading don't become statuses.
+    [{ G4: "Call first" }, "H2"],
+    [{ H4: "Call first" }, "G2"],
   ] as const)
     expect(added({ D2: "", ...cells }, status)[0]).toEqual([cell, "Status"])
 })
@@ -416,7 +419,10 @@ test("binding without chosen columns needs an editable sheet with one supported 
 
 test.each([
   ["Q&A!L6 is hidden, merged or linked", "Q&A!L6 is hidden, merged or linked"],
-  ["Q&A!F8 is outside the log's table or filter", "Q&A!F8 is outside the log's table or filter"],
+  [
+    "Q&A!F8 is outside the log's table or filter. Extend it in Excel first",
+    "Q&A!F8 is outside the log's table or filter. Extend it in Excel first",
+  ],
   ["Q&A!E7 is a formula", "Q&A!E7 is a formula"],
   ["Unexpected change in Q&A!B1", "Unexpected change in Q&A!B1"],
   ["Changed target", undefined],

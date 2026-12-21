@@ -54,7 +54,7 @@ pub fn grow(
                 .context("Invalid address")?;
             ensure!(
                 next.contains(at),
-                "{}!{} is outside the log's table or filter",
+                "{}!{} is outside the log's table or filter. Extend it in Excel first",
                 batch.sheet,
                 change.cell
             );

@@ -69,7 +69,8 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   return pending
 })
 
-// The saved column map gains the headings a save adds, and Restore marks them as not in the sheet again.
+// The saved column map gains the headings a save adds. Restore marks them as not in the sheet again, unless the banker
+// has chosen another column since.
 const mapHeadings = Effect.fnUntraced(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,
@@ -77,8 +78,12 @@ const mapHeadings = Effect.fnUntraced(function* (
   added: boolean,
 ) {
   if (!scope.qa?.columns || !headings?.length) return
-  const names = Object.fromEntries(headings.map((key) => [key, added ? Template.columns[key] : null]))
-  yield* Diligence.saveLog(kv, scope, { ...scope.qa, columns: { ...scope.qa.columns, ...names } })
+  const columns = { ...scope.qa.columns }
+  for (const key of headings) {
+    if (added) columns[key] = Template.columns[key]
+    if (!added && columns[key] === Template.columns[key]) columns[key] = null
+  }
+  yield* Diligence.saveLog(kv, scope, { ...scope.qa, columns })
   return scope.projectId
 })
 

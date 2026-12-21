@@ -296,6 +296,10 @@ export function prepare(
 ) {
   const changes: Change[] = []
   const columns = { ...working.columns }
+  const below = Object.keys(working.sheet.cells)
+    .map(split)
+    .filter((cell) => cell.row >= working.header)
+  const taken = new Set(below.map((cell) => cell.col))
   let end = working.headings.at(-1)!.col
   for (const key of input.headings ?? []) {
     const value = Template.columns[key]
@@ -304,7 +308,10 @@ export function prepare(
       throw new Error(
         `${working.sheet.name}!${used}${working.header} is already the ${value} heading. The banker can check the Q&A log columns in Project Settings.`,
       )
-    end = columns[key] = nextColumn(end)
+    // Notes without a heading must not become the new column's values.
+    do end = nextColumn(end)
+    while (taken.has(end))
+    columns[key] = end
     changes.push({ cell: end + working.header, value, before: "" })
   }
   // The rest of the batch can use the new columns.
