@@ -66,17 +66,18 @@ B. Let the model write any empty cell in the heading row. Rejected because it's 
 - The sheets endpoint returns, for each sheet: whether it can be used; if not, one plain reason; and if it can, which actions are unavailable and why. Examples:
   - "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
   - "This sheet is hidden. Unhide it in Excel."
-  - "No Question column was found. Choose the heading row and columns below."
+  - "No Question column was found. Choose the heading row and columns."
   - "Rows 2 and 14 both look like heading rows. Remove one, or choose the row below."
   - Unavailable action: "Adding questions needs Number and Status columns. The model can add them."
   - Unavailable action: "Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered."
-- Settings shows the reason next to each unusable sheet in the dropdown and under it when selected, replacing the generic message.
+- The dialog shows the reason next to each unusable sheet in the Worksheet dropdown and under it when selected, replacing the generic message.
 - The endpoint is experimental, so its response changes without an alias (AGENTS.md). Regenerate the clients with `bun run generate` in `packages/client`.
 
 ### 2. Saved column map
 
 - Detection is more forgiving. Matching ignores case, spacing, punctuation and a plural "s", and the list of known names grows (for example "Questions", "Q #", "Q No.", "Query", "Seller Response"). If two columns match the same field, the sheet is no longer rejected: the field is left unset and Settings asks which one.
-- After a sheet is chosen, Settings shows the heading row it found and one dropdown per field (Number, Date of Question, Asking Party, Category, Status, Priority, Question, Answer, Reference, Response Date). Each dropdown offers the texts in that row, plus "Not in this sheet". Question is required. If no heading row was found, Settings first asks for the heading row from the sheet's first rows that contain text.
+- Settings keeps its one-line Q&A log row. Choosing or changing the workbook opens a dialog, like the other Settings dialogs: the file name, a Worksheet dropdown, and one dropdown per field, always all ten (Number, Date of Question, Asking Party, Category, Status, Priority, Question, Response Date, Answer, Reference). Each is pre-filled from detection, so a wrong guess is visible and can be corrected before saving. Each offers the texts in the heading row, plus "Not in this sheet".
+- A field that two columns match shows "Choose a column". "Use this log" stays disabled until Question is set and no field is left on "Choose a column". If no heading row was found, the dialog first asks for the heading row from the sheet's first rows that contain text. Cancel or close leaves the saved log unchanged.
 - Saving stores a complete map: for every field, either the heading text the banker chose or "not in this sheet", so a banker's "not in this sheet" is never overridden by detection. It is part of the log setting (`schema/src/project.ts` `Log` and `SavedLog`, carried into `Diligence.Scope`). Project update validates it against the workbook, as it validates the sheet today (`project.ts:403-420`).
 - Reading the log finds the one row that contains all saved heading texts and locates each column by its text. Moving columns in Excel therefore keeps working. If a saved heading is renamed or deleted, the log reports which heading is missing and asks the banker to check the columns in Settings.
 - A saved log without a map behaves as today, with the more forgiving detection.
@@ -120,7 +121,7 @@ The template is a committed `.xlsx`, embedded in the build like other bundled fi
 
 - One small helper change: list hidden sheets by name and visibility, without cells (part 1). The app only runs a helper whose SHA-256 matches `OPENDILIGENCE_WORKBOOK_SHA256` (`packages/core/src/diligence/qa/engine.ts:13-33`). The build reads that value from the environment (`packages/cli/script/build.ts:190`), and nothing in this repo sets it, so the release build must ship the rebuilt helper with its new digest.
 - Stay behind the existing `workbook_editing` flag. No new flag.
-- `packages/desktop`: no tests, explicit state machines for new UI states, files at most 800 lines (`packages/desktop/AGENTS.md`). The Settings page's `Draft` enum (`workbook.rs:17-34`) gets the column-choosing state.
+- `packages/desktop`: no tests, explicit state machines for new UI states, files at most 800 lines (`packages/desktop/AGENTS.md`). The dialog's states are one explicit state machine, like the page's existing `Draft` enum (`workbook.rs:17-34`).
 - Core tests use `bun test` from `packages/core`; read `.opencode/skills/unit-tests` first. Run `bun run check` from the root.
 - Commit and PR titles follow `type(scope): summary`. A `feat` PR doesn't need a linked issue.
 
