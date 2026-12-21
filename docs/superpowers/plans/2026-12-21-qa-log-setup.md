@@ -189,7 +189,7 @@ Reasons, exactly:
 **Files:** `packages/core/src/diligence/qa/log.ts`, `packages/core/src/tool/plugin/qa.ts`, `packages/core/test/diligence/qa-proposal.test.ts`.
 
 **Produces:**
-- `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next empty cell right of the last heading, before any other change in the batch. A field that already has a column is refused. If that cell is hidden or part of a merged heading, the helper refuses it and names the cell (Task 3).
+- `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next column right of the last heading that is empty from the heading row down, before any other change in the batch. If the heading row belongs to a table or filter that doesn't include that column, the helper refuses the heading by name, also without an append. A field that already has a column is refused. If that cell is hidden or part of a merged heading, the helper refuses it and names the cell (Task 3).
 - If the saved log has `columns`, `qa_write` updates the added fields in it through `saveLog`, in the same transaction as the save.
 - When every existing question's Number cell is blank, an append first numbers them 1..n in row order. If only some are numbered, or some numbers aren't whole, it is refused: `Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered.` (one row: `Row 4 isn't numbered.`).
 
