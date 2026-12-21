@@ -212,6 +212,25 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
     Follow::Ignore
 }
 
+// File links clamp zero and reversed ranges, and discard the column in path:12:5.
+// Only follow the original line or range, never a clamped substitute.
+fn exact_lines(href: &str, start: u32, end: u32) -> bool {
+    let suffix = if let Some((_, fragment)) = href.rsplit_once("#L") {
+        fragment
+    } else if let Some((path, suffix)) = href.rsplit_once(':') {
+        if let Some((_, line)) = path.rsplit_once(':')
+            && let Ok(line) = line.parse::<u32>()
+        {
+            return line == start && line == end && suffix.parse::<u32>().is_ok_and(|col| col > 0);
+        }
+        suffix
+    } else {
+        return false;
+    };
+    let (a, b) = suffix.split_once('-').unwrap_or((suffix, suffix));
+    a.parse::<u32>() == Ok(start) && b.strip_prefix('L').unwrap_or(b).parse::<u32>() == Ok(end)
+}
+
 // Only lexical classification is needed here: never stat or reveal a source from a menu.
 fn classify(app: &App, href: &str) -> Option<Result<(Source, Destination), ()>> {
     if !crate::dirs::installed() {
@@ -235,22 +254,10 @@ fn classify(app: &App, href: &str) -> Option<Result<(Source, Destination), ()>> 
             heading,
         } => {
             let mut dest = Destination::parse(&path, lines, heading.as_deref())?;
-            // Historic file links clamp an invalid line or reversed range. Never
-            // silently redirect a cited line to a different location.
-            if let Some((start, end)) = lines {
-                let suffix = href
-                    .rsplit_once("#L")
-                    .or_else(|| href.rsplit_once(':'))
-                    .map(|(_, s)| s)?;
-                let (a, b) = suffix.split_once('-').unwrap_or((suffix, suffix));
-                let b = b.strip_prefix('L').unwrap_or(b);
-                if a.parse::<u32>() != Ok(start)
-                    || b.parse::<u32>() != Ok(end)
-                    || start == 0
-                    || end < start
-                {
-                    dest = Destination::Invalid;
-                }
+            if let Some((start, end)) = lines
+                && !exact_lines(href, start, end)
+            {
+                dest = Destination::Invalid;
             }
             Some(Ok((
                 Source {
@@ -310,16 +317,18 @@ fn check(app: &mut App, source: Source, destination: Destination) {
         Box::new(move |app: &mut App, tx: &mut Tx| {
             let active = app.active_session_id() == Some(&source.session)
                 && app.session_directory(&source.session) == Some(&root);
-            let status = checked
-                .as_ref()
-                .filter(|c| {
-                    c["directory"]
-                        .as_str()
-                        .is_some_and(|d| path::same(d, &root))
-                })
-                .and_then(|c| c["status"].as_str());
+            let checked = checked.as_ref().filter(|c| {
+                c["directory"]
+                    .as_str()
+                    .is_some_and(|d| path::same(d, &root))
+            });
+            let status = checked.and_then(|c| c["status"].as_str());
+            // Never select a hidden sheet or scroll to a neighboring visible cell.
+            // Opening just the workbook requires its own click and access check.
+            let visibility = checked.and_then(|c| c["visibility"].as_str());
             let valid = active
                 && status == Some("available")
+                && visibility.is_none()
                 && !matches!(destination, Destination::Invalid);
             let event = Event::Checked {
                 ticket,
@@ -337,7 +346,11 @@ fn check(app: &mut App, source: Source, destination: Destination) {
                         Destination::Lines(..) => "Cited lines missing",
                         Destination::Page(_) => "Cited page missing",
                         #[cfg(feature = "office")]
-                        Destination::Cell { .. } => "Sheet or cell missing",
+                        Destination::Cell { .. } => match visibility {
+                            Some("hidden") => "Cited sheet, row or column is hidden",
+                            Some(_) => "Cited sheet visibility is unknown",
+                            None => "Sheet or cell missing",
+                        },
                         _ => "Invalid citation location",
                     };
                     let entry = status_toast::Entry {
