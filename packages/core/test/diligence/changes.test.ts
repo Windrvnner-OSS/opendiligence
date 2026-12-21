@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Layer, Schedule } from "effect"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { DealChanges } from "@opencode/core/diligence/changes"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -129,6 +130,79 @@ it.live("a replacement in a granted folder is revised and withdrawing the grant 
     yield* atlas.select(["VDR"])
     yield* refresh
     expect(yield* atlas.changes).toEqual([[file, "newly_accessible"]])
+  }),
+)
+
+it.live("office lock and temporary files never show up as changes", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    for (const scratch of [
+      "~$Model.xlsx",
+      ".~lock.Model.xlsx#",
+      "._Model.xlsx",
+      ".DS_Store",
+      "Thumbs.db",
+      "~WRL0001.tmp",
+    ])
+      yield* atlas.write("VDR/" + scratch)
+    yield* atlas.write("VDR/New.pdf")
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([["VDR/New.pdf", "added"]])
+    const inventory = yield* DealChanges.inventory(yield* KV.Service, atlas.project)
+    expect(inventory?.entries.map((entry) => entry.path)).toEqual(["VDR/Model.xlsx", "VDR/New.pdf"])
+  }),
+)
+
+it.live("scratch files that an earlier version recorded are forgotten, not reported as deleted", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const kv = yield* KV.Service
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("VDR/.DS_Store")
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    // Earlier versions listed every file.
+    const [saved] = yield* KV.scanAll(kv, '["deal_changes",')
+    const inventory = yield* DealChanges.inventory(kv, atlas.project)
+    const scratch = [
+      { path: "VDR/.DS_Store", stamp: "1:1:1:1", at: 1, change: null },
+      { path: "VDR/~$Model.xlsx", stamp: null, at: 1, change: "unavailable" },
+    ]
+    yield* kv.set(saved!.key, { ...inventory!, entries: [...inventory!.entries, ...scratch] })
+    expect((yield* refresh).map((entry) => entry.path)).toEqual(["VDR/Model.xlsx"])
+    expect(yield* atlas.changes).toEqual([])
+  }),
+)
+
+// A network share may send no alert for a colleague's edit. File times are checked on a timer.
+it.effect("a colleague's edit shows up without a file-change alert", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.select(["VDR"])
+    yield* DealChanges.track(atlas.project)
+    const settled = (count: number) =>
+      Effect.gen(function* () {
+        for (let tries = 0; tries < 500; tries++) {
+          const items = yield* atlas.changes
+          if (items?.length === count) return items
+          yield* Effect.promise(() => Bun.sleep(10))
+        }
+        return yield* atlas.changes
+      })
+    expect(yield* settled(0)).toEqual([])
+    yield* atlas.write("VDR/Model.xlsx", "revised by a colleague")
+    yield* atlas.write("VDR/Added.pdf")
+    yield* TestClock.adjust("31 seconds")
+    expect((yield* settled(2))?.sort()).toEqual([
+      ["VDR/Added.pdf", "added"],
+      ["VDR/Model.xlsx", "revised"],
+    ])
   }),
 )
 

@@ -277,7 +277,9 @@ export const Plugin = {
                   error instanceof ReadToolFileSystem.PathKindError ||
                   error instanceof ReadToolFileSystem.DirectoryOffsetError
                     ? error.message
-                    : `Unable to read ${input.path}`
+                    : Environment.isUnavailable(error)
+                      ? `Unable to read ${input.path}. ${Environment.unavailableMessage}`
+                      : `Unable to read ${input.path}`
                 return new ToolFailure({ message, error })
               }),
             )

@@ -148,7 +148,6 @@ pub fn document_id(ctx: &HostCtx<'_>, doc: Val) -> JsResult<u64> {
         .ok_or_else(|| JsError::runtime("not an OfficeDocument"))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finish_open(
     half: &Weak<Half>,
     vm: u64,
@@ -157,35 +156,30 @@ fn finish_open(
     waker: Option<rune::Waker>,
     done: TypedCompleter<spec::OfficeFile>,
     bytes: Result<Vec<u8>, (u64, String)>,
-    target: Option<(String, [u32; 2])>,
-) {
+) -> Option<u64> {
     // Drop bytes and completion immediately if the requesting half/VM stopped, reloaded,
     // or went dormant while the file read was in flight so nothing leaks into `REGISTRY`.
-    let Some(token) = owner_token(half, vm, allow_setup) else {
-        return;
-    };
+    let token = owner_token(half, vm, allow_setup)?;
     let bytes = match bytes {
         Ok(bytes) => bytes,
         Err((size, e)) => {
-            return done.resolve(answer(size, spec::OfficeSignature::Unreadable, Some(e)));
+            done.resolve(answer(size, spec::OfficeSignature::Unreadable, Some(e)));
+            return None;
         }
     };
     let size = bytes.len();
-    if bytes.starts_with(ZIP) {
-        if let Some(id) = registry::open(kind, bytes, size, waker, done.into_raw()) {
-            track_doc(token, vm, id);
-            if let Some((sheet, cell)) = target {
-                registry::target_on_open(id, sheet, cell);
-            }
-        }
-    } else {
+    if !bytes.starts_with(ZIP) {
         let sig = if bytes.starts_with(COMPOUND) {
             spec::OfficeSignature::Compound
         } else {
             spec::OfficeSignature::Other
         };
         done.resolve(answer(size as u64, sig, None));
+        return None;
     }
+    let id = registry::open(kind, bytes, size, waker, done.into_raw())?;
+    track_doc(token, vm, id);
+    Some(id)
 }
 
 /// `Office.OpenAsync(path, directory, kind)`: reads the file through the window's server (from
@@ -222,7 +216,7 @@ fn open(
             #[cfg(target_arch = "wasm32")]
             let bytes: Result<Vec<u8>, (u64, String)> =
                 Err((0, "Office.OpenAsync requires a live server on wasm32".into()));
-            finish_open(&half, vm, true, kind, waker, done, bytes, None);
+            finish_open(&half, vm, true, kind, waker, done, bytes);
             return;
         }
         let url = if opencode_kit::machine_path::is_machine_path(&path) {
@@ -252,8 +246,12 @@ fn open(
                 let Some((_, _, half)) = PENDING_OPENS.with_borrow_mut(|pending| pending.remove(&req_id)) else {
                     return;
                 };
-                let target = citation.and_then(|ticket| crate::files::citation::take_cell(app, ticket));
-                finish_open(&half, vm, false, kind, waker, done, bytes, target);
+                let cited = citation.map(|ticket| crate::files::citation::take_cell(app, ticket)).unwrap_or_default();
+                let Some(id) = finish_open(&half, vm, false, kind, waker, done, bytes) else { return };
+                registry::follow_citation(id, cited.target);
+                if let Some(version) = cited.version {
+                    crate::files::citation::workbook_opened(app, path, directory, version, id);
+                }
             }) as crate::jobs::Apply
         });
     })

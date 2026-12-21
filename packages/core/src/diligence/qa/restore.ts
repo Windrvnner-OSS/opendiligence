@@ -87,20 +87,54 @@ export const finish = Effect.fn("WorkbookRestore.finish")(function* (
   return { ...saved, previous, status: "saved" as const }
 })
 
-// Under the same immediate transaction as the grant check. Only observe
-// the destination. In particular, never finish a rename on behalf of a user.
-export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
+// For a save that stopped before it touched the workbook: Restore offers the save before it again.
+// Withdrawing the log meanwhile has already removed the record, so there is nothing to put back.
+export const abandon = Effect.fn("WorkbookRestore.abandon")(function* (
+  kv: KV.Interface,
+  scope: Diligence.Scope,
+  pending: typeof Saved.Type,
+) {
+  const key = WorkbookFiles.backupKey(scope)
+  if (Option.getOrUndefined(decode(yield* kv.get(key)))?.id !== pending.id) return
+  if (pending.previous === undefined) yield* kv.remove(key)
+  else yield* kv.set(key, pending.previous)
+})
+
+const pendingFor = Effect.fnUntraced(function* (kv: KV.Interface, scope: Diligence.Scope, session: Session.ID) {
+  const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope))))
+  if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision || saved.file !== scope.qa.file)
+    return
+  return saved
+})
+
+// Reads the destination, so run it outside any database transaction: a slow
+// share must not hold the database lock. reconcile applies the result.
+export const observe = Effect.fn("WorkbookRestore.observe")(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,
   session: Session.ID,
   data: string,
 ) {
+  const saved = yield* pendingFor(kv, scope, session)
+  if (saved?.before === undefined) return
+  const before = saved.before
+  return { id: saved.id, status: yield* Effect.promise(() => WorkbookFiles.outcome(scope, { ...saved, before }, data)) }
+})
+
+// Under the same immediate transaction as the grant check. Only observe
+// the destination. In particular, never finish a rename on behalf of a user.
+// A record that changed since it was observed counts as uncertain.
+export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
+  kv: KV.Interface,
+  scope: Diligence.Scope,
+  session: Session.ID,
+  observed: Effect.Success<ReturnType<typeof observe>>,
+) {
   const key = WorkbookFiles.backupKey(scope)
-  const saved = Option.getOrUndefined(decode(yield* kv.get(key)))
-  if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision || saved.file !== scope.qa.file)
-    return
+  const saved = yield* pendingFor(kv, scope, session)
+  if (!saved) return
   if (saved.before === undefined) return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
-  const status = WorkbookFiles.outcome(scope, { ...saved, before: saved.before }, data)
+  const status = observed?.id === saved.id ? observed.status : "uncertain"
   if (status === "saved" || status === "created") return yield* finish(kv, scope, saved)
   const { previous, ...attempt } = saved
   if (status === "uncertain") return { ...attempt, status, previous: undefined }
@@ -109,10 +143,20 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
   return { ...attempt, status, previous: attempt }
 })
 
+// The copies of a save that did not happen would only pile up, or outlive the access that allowed them.
+export const forget = Effect.fn("WorkbookRestore.forget")(function* (
+  data: string,
+  saved: WorkbookFiles.Prepared,
+  archived?: WorkbookFiles.Copy,
+) {
+  if (!(yield* Effect.promise(() => WorkbookFiles.forget(data, saved, archived))))
+    yield* Effect.logWarning("Could not remove the copies of an unfinished workbook save")
+})
+
 // Run only after the database transaction commits. A rollback must leave
 // the previous recovery copy available to its still-current record.
 export const retire = Effect.fn("WorkbookRestore.retire")(function* (data: string, previous: unknown) {
-  if (previous !== undefined && !WorkbookFiles.discard(data, previous))
+  if (previous !== undefined && !(yield* Effect.promise(() => WorkbookFiles.discard(data, previous))))
     yield* Effect.logWarning("Could not discard retired workbook backup")
 })
 
@@ -144,10 +188,10 @@ export const recover = Effect.gen(function* () {
   const claimed = new Set(yield* store.listSuspended())
   // A failed database commit may leave a pending save even when the turn
   // itself finished. Repair that binding without reopening the conversation.
-  const settle = Effect.fnUntraced(function* (sessionID: Session.ID) {
+  const settle = Effect.fnUntraced(function* (sessionID: Session.ID, observed: Parameters<typeof reconcile>[3]) {
     const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
     if (!scope?.qa) return
-    const result = yield* reconcile(kv, scope, sessionID, global.data)
+    const result = yield* reconcile(kv, scope, sessionID, observed)
     if (!result?.messageID || !result.callID || !claimed.has(sessionID)) return result
     const record = yield* store.message(SessionMessage.ID.make(result.messageID))
     if (record?.sessionID !== sessionID || record.message.type !== "assistant") return result
@@ -199,7 +243,10 @@ export const recover = Effect.gen(function* () {
       yield* retire(global.data, saved.previous)
       continue
     }
-    const result = yield* db.transaction(() => settle(id), { behavior: "immediate" }).pipe(Effect.orDie)
+    // Observe the workbook before the transaction so a slow share never holds the database lock.
+    const scope = yield* Diligence.scopeFor(db, id, "chat")
+    const observed = scope?.qa ? yield* observe(kv, scope, id, global.data) : undefined
+    const result = yield* db.transaction(() => settle(id, observed), { behavior: "immediate" }).pipe(Effect.orDie)
     yield* committed(result)
   }
 })
@@ -219,7 +266,62 @@ export const make = Effect.gen(function* () {
     if (!initial?.qa || initial.qa.create) return "stale" as const
     const file = path.join(initial.root, initial.qa.file)
     const request = { sessionID: session, agent: Agent.defaultID }
+    const current = Effect.fnUntraced(function* () {
+      const row = yield* db
+        .select({ archived: SessionTable.time_archived, parent: SessionTable.parent_id })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, session))
+        .get()
+        .pipe(Effect.orDie)
+      if (!row || row.archived || row.parent) return
+      const scope = yield* Diligence.scopeFor(db, session, "chat")
+      if (
+        !scope?.qa ||
+        scope.qa.create ||
+        scope.qa.revision !== initial.qa?.revision ||
+        scope.root !== initial.root ||
+        Installation.active()?.state !== "locked"
+      )
+        return
+      const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope))))
+      if (
+        !saved ||
+        saved.id !== id ||
+        saved.session !== session ||
+        saved.binding !== scope.qa.revision ||
+        saved.file !== scope.qa.file
+      )
+        return
+      return { scope, saved }
+    })
     let restored = false
+    // The app may give up on a slow share and close the request. What was started still finishes, so
+    // no staged copy stays behind and the record matches the workbook.
+    const replace = Effect.gen(function* () {
+      const before = yield* current()
+      if (!before) return "stale" as const
+      // Read the backup and stage the copy before the transaction, so a slow
+      // share never holds the database lock. Inside it, only checks and the rename.
+      const staged = yield* Effect.promise(() => WorkbookFiles.stageRestore(before.scope, before.saved, global.data))
+      if (staged.status !== "staged") return staged.status
+      const outcome = yield* db
+        .transaction(
+          () =>
+            Effect.gen(function* () {
+              const now = yield* current()
+              if (!now) return { status: "stale" as const }
+              const status = yield* Effect.promise(() => WorkbookFiles.finishRestore(now.scope, staged))
+              if (status !== "restored") return { status }
+              restored = true
+              yield* kv.remove(WorkbookFiles.backupKey(now.scope))
+              return { status, previous: now.saved }
+            }),
+          { behavior: "immediate" },
+        )
+        .pipe(Effect.ensuring(Effect.promise(() => WorkbookFiles.releaseRestore(staged))))
+      yield* retire(global.data, outcome.previous)
+      return outcome.status
+    }).pipe(Effect.uninterruptible)
     return yield* Effect.gen(function* () {
       const target = yield* access.resolve({ path: file, kind: "file" })
       if (target.absolute !== file || target.environment.id !== Environment.localID || target.externalDirectory)
@@ -228,44 +330,7 @@ export const make = Effect.gen(function* () {
       // prompting again or giving the model a reusable grant.
       yield* permission.assertNotDenied({ ...request, action: "read", resources: [target.resource] })
       yield* permission.assertNotDenied({ ...request, action: "qa_write", resources: [initial.qa!.file] })
-      const outcome = yield* db.transaction(
-        () =>
-          Effect.gen(function* () {
-            const row = yield* db
-              .select({ archived: SessionTable.time_archived, parent: SessionTable.parent_id })
-              .from(SessionTable)
-              .where(eq(SessionTable.id, session))
-              .get()
-              .pipe(Effect.orDie)
-            if (!row || row.archived || row.parent) return { status: "stale" as const }
-            const scope = yield* Diligence.scopeFor(db, session, "chat")
-            if (
-              !scope?.qa ||
-              scope.qa.create ||
-              scope.qa.revision !== initial.qa?.revision ||
-              scope.root !== initial.root ||
-              Installation.active()?.state !== "locked"
-            )
-              return { status: "stale" as const }
-            const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope))))
-            if (
-              !saved ||
-              saved.id !== id ||
-              saved.session !== session ||
-              saved.binding !== scope.qa.revision ||
-              saved.file !== scope.qa.file
-            )
-              return { status: "stale" as const }
-            const status = WorkbookFiles.restore(scope, saved, global.data)
-            if (status !== "restored") return { status }
-            restored = true
-            yield* kv.remove(WorkbookFiles.backupKey(scope))
-            return { status, previous: saved }
-          }),
-        { behavior: "immediate" },
-      )
-      yield* retire(global.data, outcome.previous)
-      return outcome.status
+      return yield* replace
     }).pipe(
       mutations.withLock([file]),
       Effect.catch(() =>

@@ -95,6 +95,8 @@ pub(crate) struct LocationFlags {
     next_req: u64,
     /// Untracked O(1) short-circuit cache for [`poll`].
     poll_stamp: std::cell::Cell<Option<FlagsPollCache>>,
+    /// Whether this window knows `network_drives` to be on for this machine's own server.
+    network_shares: browser_policy::NetworkShares,
 }
 
 impl LocationFlags {
@@ -426,6 +428,20 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
             }
         }
     }
+    follow_network_drives(s);
+}
+
+/// Mapped drives and mounted shares count as local only while a server on this machine reports
+/// `network_drives` for a location it serves. The server this window works against right now does not
+/// matter: it may be a remote one, or one checked out for a moment.
+fn follow_network_drives(s: &App) {
+    let store = s.kernel.slots.untracked(&FLAGS);
+    let on = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_)) && e.map().is_some_and(|m| m.get("network_drives") == Some(&true));
+    let local = |key: &ServerKey| {
+        use crate::servers::runtime::{is_local_sidecar, listed};
+        is_local_sidecar(key) || listed().iter().any(|l| !l.key.is_sidecar() && l.key == *key && l.server.is_local())
+    };
+    store.network_shares.set(store.entries.iter().any(|(k, e)| on(e) && local(&k.server)));
 }
 
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.
@@ -452,6 +468,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let finish = |s: &App, mut stamp: FlagsPollStamp, check_shown: bool| {
+        // A server may have been listed, moved or removed since its flags arrived.
+        follow_network_drives(s);
         let store = s.kernel.slots.untracked(&FLAGS);
         let srv = crate::servers::runtime::active(s);
         let default_due = store.retry_due(srv, None);

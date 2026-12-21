@@ -10,6 +10,8 @@ const MAX_PINNED_ROOTS: usize = 4096;
 #[derive(Clone)]
 enum PinnedRoot {
     Safe(String),
+    /// Safe too, but on a network share, which the browser engine doesn't read.
+    Share(String),
     Home(Option<String>),
     Broad(Option<String>),
     Unsafe,
@@ -18,7 +20,7 @@ enum PinnedRoot {
 impl PinnedRoot {
     fn status(&self) -> browser_policy::LocalWorkspaceRoot {
         match self {
-            Self::Safe(path) => browser_policy::LocalWorkspaceRoot::Safe(path.clone()),
+            Self::Safe(path) | Self::Share(path) => browser_policy::LocalWorkspaceRoot::Safe(path.clone()),
             Self::Home(_) => browser_policy::LocalWorkspaceRoot::Home,
             Self::Broad(_) => browser_policy::LocalWorkspaceRoot::Broad,
             Self::Unsafe => browser_policy::LocalWorkspaceRoot::Unsafe,
@@ -27,7 +29,7 @@ impl PinnedRoot {
 
     fn open_in_path(&self) -> Option<String> {
         match self {
-            Self::Safe(path) => Some(path.clone()),
+            Self::Safe(path) | Self::Share(path) => Some(path.clone()),
             Self::Home(path) | Self::Broad(path) => path.clone(),
             Self::Unsafe => None,
         }
@@ -53,10 +55,20 @@ pub(crate) fn pin_key(raw: &str) -> String {
     }
 }
 
+/// Pins made while network shares are enabled are kept apart from local-only pins, so a share
+/// folder refused before the server's flags arrived is resolved again once they enable it.
+fn table_key(raw: &str) -> String {
+    let key = pin_key(raw);
+    if key.is_empty() || !browser_policy::network_shares_enabled() {
+        return key;
+    }
+    format!("shares|{key}")
+}
+
 /// Returns the already-cached local workspace root pin status for `raw_dir` without touching
 /// disk or network, or `None` if `raw_dir` has not been pinned yet in this process.
 pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::LocalWorkspaceRoot> {
-    let key = pin_key(raw_dir);
+    let key = table_key(raw_dir);
     if key.is_empty() {
         return Some(browser_policy::LocalWorkspaceRoot::Unsafe);
     }
@@ -65,7 +77,7 @@ pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::
 }
 
 fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
-    let key = pin_key(raw_dir);
+    let key = table_key(raw_dir);
     if key.is_empty() {
         return PinnedRoot::Unsafe;
     }
@@ -80,6 +92,9 @@ fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
         }
     }
     let resolved = match browser_policy::resolve_local_workspace_root_status(raw_dir, home) {
+        browser_policy::LocalWorkspaceRoot::Safe(path) if browser_policy::is_on_network_share(&path) => {
+            PinnedRoot::Share(path)
+        }
         browser_policy::LocalWorkspaceRoot::Safe(path) => PinnedRoot::Safe(path),
         browser_policy::LocalWorkspaceRoot::Home => {
             PinnedRoot::Home(browser_policy::resolve_local_root(raw_dir).ok().map(|v| v.path))
@@ -96,10 +111,10 @@ fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
     if map.len() >= MAX_PINNED_ROOTS {
         return PinnedRoot::Unsafe;
     }
-    if let PinnedRoot::Safe(ref physical) = resolved {
-        let phys_key = pin_key(physical);
+    if let PinnedRoot::Safe(ref physical) | PinnedRoot::Share(ref physical) = resolved {
+        let phys_key = table_key(physical);
         if !phys_key.is_empty() && phys_key != key && map.len() + 1 < MAX_PINNED_ROOTS {
-            map.entry(phys_key).or_insert_with(|| PinnedRoot::Safe(physical.clone()));
+            map.entry(phys_key).or_insert_with(|| resolved.clone());
         }
     }
     map.insert(key, resolved.clone());
@@ -116,6 +131,15 @@ pub fn pinned_local_root_status(raw_dir: &str, home: Option<&str>) -> browser_po
 /// returning the verified physical directory (never the raw symlink/junction alias) or `None` if
 /// refused or past [`MAX_PINNED_ROOTS`] (fail-closed).
 pub fn pinned_local_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
+    match pin_local_root_entry(raw_dir, home) {
+        PinnedRoot::Safe(path) | PinnedRoot::Share(path) => Some(path),
+        _ => None,
+    }
+}
+
+/// Like [`pinned_local_root`], but only for a folder on this machine's own disk. The browser engine
+/// refuses network shares, so an HTML file there opens in the Files viewer instead.
+pub fn pinned_browser_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
     match pin_local_root_entry(raw_dir, home) {
         PinnedRoot::Safe(path) => Some(path),
         _ => None,

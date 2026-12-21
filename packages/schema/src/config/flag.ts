@@ -14,6 +14,8 @@ export const registry = {
   workbook_editing:
     "Enable Analyze’s Q&A workbook tools. OpenDiligence opts in at startup and requires a matching installed workbook component.",
   deal_changes: "Track changes to selected Rune deal files locally and list the changed paths on request.",
+  network_drives:
+    "In the desktop app, open, preview, reveal and open in other apps the files on mapped drives, mounted network shares and the project's own server like files on this computer. Paths on a server this computer isn't connected to stay refused.",
   document_readers: "Read and search selected Office, PDF and CSV files with source locations in Rune.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
   media_blob: "Store new session media once in a deduplicated blob table instead of inline in every message row.",
@@ -78,6 +80,7 @@ export const ui: readonly Key[] = [
   "sidebar_multi_select",
   "no_project",
   "live_access_expansion",
+  "network_drives",
 ]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
