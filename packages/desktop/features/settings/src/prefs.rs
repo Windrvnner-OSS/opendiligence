@@ -156,7 +156,12 @@ impl QuestionSubmitKey {
 
 choice! {
     /// The timeline's column (`general.timelineWidth`).
-    TimelineWidth { Focused => "focused", "settings.timeline.row.width.focused", Comfortable => "comfortable", "settings.timeline.row.width.comfortable", Wide => "wide", "settings.timeline.row.width.wide" } default Wide
+    TimelineWidth {
+        Focused => "focused", "settings.timeline.row.width.focused",
+        Comfortable => "comfortable", "settings.timeline.row.width.comfortable",
+        Wide => "wide", "settings.timeline.row.width.wide",
+        Ultrawide => "ultrawide", "rune.settings.timeline.row.width.ultrawide",
+    } default Wide
 }
 
 impl TimelineWidth {
@@ -165,6 +170,7 @@ impl TimelineWidth {
             TimelineWidth::Focused => opencode_ui::style::Width::Focused,
             TimelineWidth::Comfortable => opencode_ui::style::Width::Comfortable,
             TimelineWidth::Wide => opencode_ui::style::Width::Wide,
+            TimelineWidth::Ultrawide => opencode_ui::style::Width::Ultrawide,
         }
     }
 }
