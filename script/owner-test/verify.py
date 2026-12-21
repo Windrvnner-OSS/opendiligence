@@ -602,6 +602,13 @@ def main():
             if sys.platform == "darwin":
                 check = invoke("backend integrity check", "/usr/bin/codesign", "--verify", cli)
                 status["backend_code_integrity"] = check.returncode == 0
+                import pdf_preview
+
+                engine = resources / "engines/browser/OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine"
+                preview = pdf_preview.check(engine, work / "pdf-profile")
+                status["pdf_renderer"] = preview
+                if all(preview.get(key) for key in ("ready", "pdf", "first", "internal", "link")):
+                    status["checks"].append("Installed private PDF renderer drew page one and followed an internal link and a clicked loopback URL")
             if sys.platform == "win32":
                 refused = invoke("detached argument check", desktop, "--spawn-detached", cli, "--version", data=b"G")
                 require(refused.returncode == 1 and refused.stdout.strip() == b"ERR 0 unverified service",
@@ -621,6 +628,7 @@ def main():
             with runner_keychain(Path(directory).resolve(), "connection"):
                 run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
                     cli, office, timeout=180)
+            status["checks"].append("Setup offered built-in and custom providers and locked to the chosen connection")
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
             status["checks"].append("Revocation retained history and allowed a fresh read of the remaining workbook in the same chat")
             status["checks"].append("Installed Analyze archived and saved the log, then Restore recovered the original bytes after another source was withdrawn")
@@ -642,6 +650,9 @@ def main():
             if sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
                 status["checks"].append("Both disposable Keychains removed and runner settings restored")
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
+            if sys.platform == "darwin":
+                require(all(status["pdf_renderer"].get(key) for key in ("ready", "pdf", "first", "internal", "link")),
+                        "Installed private PDF renderer or its links failed")
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])
             if sys.platform == "win32" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":

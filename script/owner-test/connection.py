@@ -440,6 +440,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
 
         wait_for(lambda: listed("/api/integration", lambda entry: entry.get("id") == "cohere-north"),
                  "North integration did not become ready", process)
+        code, catalog = request(opener, origin, authorization, "/api/integration")
+        require(code == 200 and {"deepseek", "custom"} <= {item["id"] for item in catalog["data"]},
+                "Expected the installed provider catalog and a custom provider")
         code, _ = request(opener, origin, authorization, "/api/integration/cohere-north/connect/key", {
             "key": token,
             "answer": {"baseURL": f"https://127.0.0.1:{server.server_port}/synthetic", "authentication": "token"},
@@ -451,6 +454,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         wait_for(lambda: listed("/api/model", lambda entry: entry.get("id") == MODEL
                                and entry.get("providerID") == "cohere-north"),
                  "Installed service did not list the verified manual model", process)
+        code, catalog = request(opener, origin, authorization, "/api/integration")
+        require(code == 200 and {item["id"] for item in catalog["data"]} == {"cohere-north"},
+                "Installed setup still listed providers outside the installation")
         def api(path, payload=None, method=None):
             return request(opener, origin, authorization, path, payload, method)
 
