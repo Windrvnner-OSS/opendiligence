@@ -10,12 +10,13 @@ import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 
+// The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
+// Excel saved.
+const workbooks = new Set([".xlsx", ".xlsm", ".xltx", ".xltm", ".xls", ".xlsb"])
 // Macro-enabled packages and templates read like their base formats. Macros never run.
-const formats = new Set([".xlsx", ".xlsm", ".xltx", ".xltm", ".docx", ".docm", ".pptx", ".pptm", ".pdf"])
+const formats = new Set([...workbooks, ".docx", ".docm", ".pptx", ".pptm", ".pdf"])
 // Recognized so that reads and searches refuse them clearly instead of reading raw bytes.
-const unsupported = new Set([".xls", ".xlsb", ".doc", ".ppt"])
-// The engine labels each cell of these Sheet!A1.
-const workbooks = new Set([".xlsx", ".xlsm", ".xltx", ".xltm"])
+const unsupported = new Set([".doc", ".ppt"])
 export function supports(file: string) {
   const ext = path.extname(file).toLowerCase()
   return formats.has(ext) || unsupported.has(ext)

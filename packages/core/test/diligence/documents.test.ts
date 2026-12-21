@@ -11,8 +11,15 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(LayerNode.compile(AppProcess.node))
 const office = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.live : it.live.skip
 
-function fixture(name: string) {
-  return Effect.promise(() => Bun.file(new URL(`../fixtures/office/${name}`, import.meta.url)).bytes())
+// Writes an Office fixture into a memory file system and extracts it.
+function extractFixture(files: Environment.Files, name: string) {
+  return Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const file = AbsolutePath.make(`/${name}`)
+    const bytes = yield* Effect.promise(() => Bun.file(new URL(`../fixtures/office/${name}`, import.meta.url)).bytes())
+    yield* files.write(file, bytes)
+    return yield* Documents.extract(proc, files, file, name)
+  })
 }
 
 function longPdf() {
@@ -190,7 +197,7 @@ it.live("recognizes Office files it cannot read and refuses them clearly", () =>
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     expect(Documents.supports("Model.xltx")).toBe(true)
-    for (const name of ["Model.xls", "Model.xlsb", "Memo.doc", "Deck.ppt"]) {
+    for (const name of ["Memo.doc", "Deck.ppt"]) {
       expect(Documents.supports(name)).toBe(true)
       const file = AbsolutePath.make(`/${name}`)
       yield* files.write(file, new TextEncoder().encode("untrusted fallback"))
@@ -204,12 +211,7 @@ office("reads macro-enabled packages and templates like their base formats", () 
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
-    const extract = (name: string) =>
-      Effect.gen(function* () {
-        const file = AbsolutePath.make(`/${name}`)
-        yield* files.write(file, yield* fixture(name))
-        return (yield* Documents.extract(proc, files, file, name)).lines
-      })
+    const extract = (name: string) => extractFixture(files, name).pipe(Effect.map((doc) => doc.lines))
     for (const [base, variants] of [
       ["circular.xlsx", ["circular.xlsm", "circular.xltx", "circular.xltm"]],
       ["memo.docx", ["memo.docm"]],
@@ -224,5 +226,38 @@ office("reads macro-enabled packages and templates like their base formats", () 
     expect(yield* Documents.locate(proc, files, AbsolutePath.make("/circular.xlsm"), "Debt!A1")).toEqual({
       status: "available",
     })
+  }),
+)
+
+office("reads Excel's saved values and formulas from binary workbooks", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const full = Effect.provideService(Documents.WorkbookNumbers, "full")
+    const xls = yield* extractFixture(files, "model.xls")
+    expect(xls.lines).toEqual((yield* extractFixture(files, "model.xlsx")).lines)
+    expect((yield* full(extractFixture(files, "model.xls"))).lines).toEqual(
+      (yield* full(extractFixture(files, "model.xlsx"))).lines,
+    )
+    expect(xls.notice).toContain("Values are Excel's saved results, not recalculated")
+    expect(xls.notice).toContain("Number formats are not applied")
+
+    expect((yield* extractFixture(files, "financial-model.xls")).lines).toEqual([
+      ["Forecast!A1", "1234.6"],
+      ["Forecast!A2", "0.123456"],
+      ["Forecast!A3", "2024-01-01"],
+      ["Forecast!A4", "2469.2 [formula =A1*2; verify result]"],
+      ["[Hidden sheet] Supporting!C4", "74"],
+    ])
+    expect((yield* full(extractFixture(files, "financial-model.xls"))).lines).toContainEqual([
+      "Forecast!A3",
+      "45292 [display: 2024-01-01]",
+    ])
+    const file = AbsolutePath.make("/financial-model.xls")
+    expect(yield* Documents.locate(proc, files, file, "Supporting!C4")).toEqual({
+      status: "available",
+      visibility: "hidden",
+    })
+    expect(yield* Documents.locate(proc, files, file, "Supporting!C5")).toEqual({ status: "stale" })
   }),
 )
