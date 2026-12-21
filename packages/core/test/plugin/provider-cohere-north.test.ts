@@ -321,7 +321,7 @@ testEffect(PluginTestLayer).effect(
           type: "key",
           form: [
             { key: "baseURL", required: true },
-            { key: "authentication", options: [{ value: "token" }, { value: "browser" }, { value: "password" }] },
+            { key: "authentication", options: [{ value: "token" }, { value: "password" }] },
             { key: "email", when: [{ key: "authentication", op: "eq", value: "password" }] },
           ],
         },
