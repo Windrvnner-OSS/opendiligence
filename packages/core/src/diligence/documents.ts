@@ -31,6 +31,11 @@ export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/
   defaultValue: () => "display",
 })
 
+// The financial tool's nested read takes a whole document as one input, up to the engine's 16 MiB output limit.
+// Ordinary reads page it for the model.
+export const WholeText = Context.Reference<boolean>("@opencode/Documents/WholeText", { defaultValue: () => false })
+const wholeLimit = 16 * 1024 * 1024
+
 const Row = Schema.Tuple([Schema.String, Schema.String])
 const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String)])),
@@ -375,6 +380,13 @@ export const read = Effect.fn("Documents.read")(function* (
   if (!doc.lines.length && doc.media) {
     if (excerpt) return yield* new ToolFailure({ message: doc.notice ?? `No readable text in ${resource}.` })
     return { output: doc.media, notice: doc.notice }
+  }
+  if (yield* WholeText) {
+    const content = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
+    if (Buffer.byteLength(content) > wholeLimit)
+      return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
+    const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: doc.lines.length }
+    return { output, notice: doc.notice }
   }
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()

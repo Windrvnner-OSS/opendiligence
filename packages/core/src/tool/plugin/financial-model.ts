@@ -21,13 +21,18 @@ const Input = Schema.Struct({
 })
 const text = Schema.decodeUnknownEffect(ReadToolFileSystem.TextContent)
 const json = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
-const incomplete = () => new ToolFailure({ message: "Choose a complete text input that fits one read page." })
+const incomplete = () =>
+  new ToolFailure({
+    message:
+      "Choose a complete input: a document with up to 16 MiB of extracted text, or a text file that fits one read page.",
+  })
 
 // Only the host performs a read. Use this session's real tool snapshot, including its read permissions and limits.
+// A document arrives whole; a plain text file must still fit one read page.
 const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, source: string) {
   const file = yield* call.tool
     .call("read", { path: source })
-    .pipe(Effect.provideService(Documents.WorkbookNumbers, "full"))
+    .pipe(Effect.provideService(Documents.WorkbookNumbers, "full"), Effect.provideService(Documents.WholeText, true))
   const page = yield* text(file.output).pipe(Effect.mapError(incomplete))
   if (file.metadata?.truncated || page.next !== undefined) return yield* incomplete()
   const input = /\.json$/i.test(source)
@@ -69,10 +74,10 @@ export const Plugin = {
           input: Input,
           description: [
             "Run a read-only financial calculation in OpenCode Code Mode. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
-            "Optional source is a selected relative file that fits one read page. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
+            "Optional source is a selected relative file. A workbook, PDF, Word or PowerPoint file arrives whole, up to 16 MiB of extracted text with one cell, page, paragraph or slide per line. A CSV, JSON or other text file must fit one read page (2,000 lines or 50 KB). The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
             "For workbooks (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
-            "For large files, use a smaller selected input or verified figures. Cite inputs and label assumptions.",
+            "For larger inputs, use a smaller selected input or verified figures. Cite inputs and label assumptions.",
             "Each run starts fresh with no files, imports, tools, shell, credentials or network.",
           ].join(" "),
           execute: (args, call) =>

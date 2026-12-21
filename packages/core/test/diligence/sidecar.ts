@@ -956,6 +956,23 @@ if (modeling)
           ],
         },
       })
+      // A model larger than one read page reaches the program whole.
+      const large = "Model/Large.xlsx"
+      yield* Effect.promise(async () =>
+        Bun.write(
+          path.join(location.directory, large),
+          await Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes(),
+        ),
+      )
+      expect(JSON.stringify((yield* invoke("read", { path: large })).content)).toContain("Continue reading with offset")
+      expect(
+        yield* calculate(
+          large,
+          `const rows = input.split("\\n")
+          const total = rows.filter((row) => row.includes("!B")).reduce((sum, row) => sum + parseFloat(row.split(": ")[1]), 0)
+          return { rows: rows.length, last: rows.at(-1), total }`,
+        ),
+      ).toEqual({ rows: 6000, last: "Revenue!B3000: 4500", total: (1.5 * 3000 * 3001) / 2 })
       expect(JSON.stringify((yield* invoke("read", { path: source })).content)).toContain("Forecast!A1: 1,235")
       expect(JSON.stringify((yield* invoke("grep", { path: source, pattern: "12%" })).content)).toContain("12%")
       expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)

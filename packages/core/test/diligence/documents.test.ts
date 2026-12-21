@@ -74,6 +74,27 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
   }),
 )
 
+it.live("reads a whole document as one text when the modeling tool asks for it", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    const paged = yield* Documents.read(proc, files, file, "long.pdf", {})
+    if (paged.output.type !== "text") throw new Error("Expected extracted PDF text")
+    expect(paged.output.next).toBeDefined()
+    const whole = yield* Documents.read(proc, files, file, "long.pdf", {}).pipe(
+      Effect.provideService(Documents.WholeText, true),
+    )
+    if (whole.output.type !== "text") throw new Error("Expected extracted PDF text")
+    expect(whole.output.next).toBeUndefined()
+    expect(whole.output.oversized).toBeUndefined()
+    expect(whole.output.content).toBe("Page 1: " + ("Aé".repeat(50) + " ").repeat(560) + "FINAL MARKER")
+    expect(whole.attachment).toBeUndefined()
+  }),
+)
+
 // Counts byte reads, as a slow network share would feel them, and can drop the next one.
 function countedFiles() {
   const files = Environment.makeFiles(Environment.makeMemoryDriver())
