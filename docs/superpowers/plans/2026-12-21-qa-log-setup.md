@@ -69,11 +69,11 @@ Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `x
   - `The "Status" heading is chosen for two columns. Choose a different heading for each.`
 - `locate` is strict: the heading row is the one with the most chosen headings, ties going to the row with more text cells. Any other row with at least half of the chosen headings, in any columns, is an error naming both rows, even if one of them is incomplete. One exception: with two chosen headings, a row that has only one of them counts only if it is in the same column.
 - Returned and sent copies (`books` in `qa.ts`) of a log with `columns` are read with the same strict rule, using only the saved `number`, `question`, `date`, `answer` and `reference`. The other five are ignored. There is no fallback to recognized names. Without a sheet name, the copy must have exactly one visible sheet: `This copy has more than one sheet. Name the one with the replies.` Errors from a copy start with its file name. If the saved map has no Answer column, reading a returned copy is refused, without the file name because the problem is in the log: `This log has no Answer column, so it can't take replies.`
-- `Workbook.describe(sheet)` replaces `eligible`: `{ name, usable, reason?, header?, rows: { row, cells: { column, text }[] }[], columns: Partial<Columns> }`.
-  - `usable` is false only for hidden or protected sheets. `reason` can also accompany a usable sheet.
+- `Workbook.describe(sheet)` replaces `eligible`: `{ name, usable, reason?, header?, rows: { row, cells: { column, text }[], columns: Partial<Columns> }[] }`.
+  - `usable` is false only for hidden, protected or empty sheets. `reason` can also accompany a usable sheet.
   - `rows` is the first 20 rows with text, plus the heading row if it is lower. Cells are in sheet order (Z before AA).
   - `header` is the row today's names recognize, else a row with a recognized Question heading, else the first row with at least three text cells.
-  - `columns` holds the recognized headings of that row. A field that two columns match is left out.
+  - Each row's `columns` holds the headings recognized in it. A field that two columns match is left out.
 
 Reasons, exactly:
 
@@ -82,6 +82,7 @@ Reasons, exactly:
 | hidden | `This sheet is hidden. Unhide it in Excel.` |
 | very hidden | `This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.` |
 | not editable | `This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.` |
+| no text at all | `This sheet is empty. Choose another sheet.` |
 | no recognized Question (usable) | `No Question column was found. Choose the heading row and columns.` |
 | two recognized heading rows (usable) | `Rows 2 and 14 both look like heading rows. Remove one, or choose the row.` |
 
@@ -210,7 +211,7 @@ Reasons, exactly:
 - `SelectedSheet` gains the ten optional columns. `SheetCandidate` mirrors one `describe` entry.
 - One explicit state machine for the dialog: loading, failed, choosing, saving. It replaces the page's inline sheet picking in `Draft`; delete what becomes unused.
 - The page keeps its one-line Q&A log row. "Change workbook…" opens the file picker, then the dialog (`DialogSize::Normal`, `Fit::Content`, close button, Cancel and "Use this log"). Follow `apps/desktop/src/workspace/servers/dialog.rs`.
-- The dialog shows, top to bottom: the file; Worksheet; Heading row; and the ten columns. Unusable sheets are listed as `Internal notes (hidden)` or `Model (protected)` and can be selected: their full reason then shows under the Worksheet select in place of the columns, and "Use this log" is disabled. A usable sheet's reason shows in the same place, above its columns.
+- The dialog shows, top to bottom: the file; Worksheet; Heading row; and the ten columns. Unusable sheets are listed as `Internal notes (hidden)`, `Model (protected)` or `Sheet2 (empty)` and can be selected: their full reason then shows under the Worksheet select in place of the columns, and "Use this log" is disabled. A usable sheet's reason shows in the same place, above its columns.
 - Each column select offers the heading row's texts and "Not in this sheet". An unset field shows "Choose a column". "Use this log" is enabled only when Question has a column and nothing is unset. When Number or Status isn't in the sheet, show `Adding questions needs Number and Status columns. The model can add them.`
 - Save errors from the server show in the dialog. Cancel or close changes nothing. Save As is unchanged.
 
