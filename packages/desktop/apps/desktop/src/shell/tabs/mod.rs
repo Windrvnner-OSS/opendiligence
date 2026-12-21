@@ -420,7 +420,7 @@ impl Closed {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
         if let Some(id) = target {
             let at = self.0.iter().rposition(|e| e.tab.id == id)?;
-            return (!is_open(&self.0[at])).then(|| self.0.remove(at));
+            return (!is_open(&self.0[at]) && !skip(&self.0[at])).then(|| self.0.remove(at));
         }
         let mut i = self.0.len();
         while i > 0 {

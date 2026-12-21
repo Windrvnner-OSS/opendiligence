@@ -385,10 +385,11 @@ impl App {
         if self.project_state.closed.is_empty() || !crate::connect::installation::applies(self) {
             return false;
         }
-        if !session.project.is_empty() && session.project != "global" {
-            return self.is_project_closed(&session.project);
+        // A moved repository can retain its old ID on existing chats.
+        if let Some(project) = self.project_for_session(session) {
+            return self.is_project_closed(&project.id);
         }
-        self.project_for_session(session).is_some_and(|p| self.is_project_closed(&p.id))
+        session.project != "global" && self.is_project_closed(&session.project)
     }
 
     /// Inbox can show a subagent or an archived chat without an open tab.
@@ -422,7 +423,7 @@ impl App {
             // Hiding a tab does not interrupt work or answer a pending approval.
             let busy = installed && (s.project_state.registering(server, &project.directory)
                 || s.sessions.iter().chain(s.inbox_archived()).any(|session| {
-                    (session.project == id || s.project_for_session(session).is_some_and(|p| p.directory == project.directory))
+                    s.project_for_session(session).map_or_else(|| session.project == id, |p| p.id == id || p.directory == project.directory)
                         && (s.subtree_busy(&session.id) || s.stops.pending(&session.id)
                             || s.family_requests(s.root_of(&session.id)) != (None, None))
                 }));
@@ -441,8 +442,10 @@ impl App {
             .filter(|t| t.server == *server)
             .filter(|t| {
                 let face = crate::view::tab_strip::face(self, t);
-                face.project.is_some_and(|p| p.id == id || opencode_servers::home::same_directory_key(&p.directory) == target_key)
-                    || opencode_servers::home::same_directory_key(&t.directory) == target_key
+                face.project.map_or_else(
+                    || opencode_servers::home::same_directory_key(face.dir) == target_key,
+                    |p| p.id == id || opencode_servers::home::same_directory_key(&p.directory) == target_key,
+                )
             })
             .map(|t| t.uid())
             .collect();
