@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Deferred, Duration, Effect, Fiber, Layer, Schedule, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Option, PlatformError, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
@@ -12,6 +12,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const services = AppNodeBuilder.build(LayerNode.group([FSUtil.node, Bus.node]))
@@ -127,6 +128,114 @@ describe("FileWatch", () => {
       yield* Effect.promise(() => fs.writeFile(target, "edited by a colleague"))
       yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
       expect((yield* Fiber.join(events)).map((event) => event.data)).toEqual([{ file: target, event: "change" }])
+    }),
+  )
+})
+
+// A share answers for a file with its modification time, says it is gone, fails, or does not answer at all.
+type Answer = number | "gone" | "error" | "stalled"
+const answers = new Map<string, Answer>()
+const share = testEffect(
+  FileWatch.layer().pipe(
+    Layer.provideMerge(Watcher.testLayer),
+    Layer.provide(
+      Layer.effect(
+        FSUtil.Service,
+        Effect.gen(function* () {
+          const fs = yield* FSUtil.Service
+          const info = yield* fs.stat(import.meta.path)
+          const stat = (file: string) => {
+            const answer = answers.get(file)
+            if (answer === "stalled") return Effect.never
+            if (typeof answer === "number") return Effect.succeed({ ...info, mtime: Option.some(new Date(answer)) })
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: answer === "error" ? "Unknown" : "NotFound",
+                module: "FileSystem",
+                method: "stat",
+              }),
+            )
+          }
+          return FSUtil.Service.of({
+            ...fs,
+            stat,
+            existsSafe: (file) => Effect.isSuccess(stat(file)),
+          })
+        }),
+      ).pipe(Layer.provide(services)),
+    ),
+    Layer.provideMerge(services),
+  ),
+)
+
+describe("FileWatch on a network share", () => {
+  const input = file("model.xlsx")
+  const watched = Effect.gen(function* () {
+    const fileWatch = yield* FileWatch.Service
+    const watcher = yield* Watcher.Test
+    const bus = yield* Bus.Service
+    const events: string[] = []
+    answers.set(input.file, 1)
+    yield* bus.subscribe(FileSystem.Event.Changed).pipe(
+      Stream.runForEach((event) => Effect.sync(() => events.push(event.data.event))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* fileWatch.watch(input)
+    return {
+      events,
+      alert: watcher.emit({ path: input.file, type: "update" }).pipe(Effect.andThen(drain)),
+      timer: TestClock.adjust(FileWatch.POLL_INTERVAL).pipe(Effect.andThen(drain)),
+    }
+  })
+
+  share.effect("reports one edit once, whether the alert or the timer notices it first", () =>
+    Effect.gen(function* () {
+      const { events, alert, timer } = yield* watched
+      answers.set(input.file, 2)
+      yield* alert
+      yield* timer
+      expect(events).toEqual(["change"])
+      answers.set(input.file, 3)
+      yield* timer
+      yield* alert
+      yield* timer
+      expect(events).toEqual(["change", "change"])
+      answers.set(input.file, 4)
+      yield* alert
+      expect(events).toEqual(["change", "change", "change"])
+    }),
+  )
+
+  share.effect("a share that does not answer is not a deleted file", () =>
+    Effect.gen(function* () {
+      const { events, timer } = yield* watched
+      answers.set(input.file, "error")
+      yield* timer
+      answers.set(input.file, 1)
+      yield* timer
+      expect(events).toEqual([])
+      answers.set(input.file, "gone")
+      yield* timer
+      yield* timer
+      expect(events).toEqual(["unlink"])
+      answers.set(input.file, 1)
+      yield* timer
+      expect(events).toEqual(["unlink", "change"])
+    }),
+  )
+
+  share.effect("a stalled share holds up only its own file", () =>
+    Effect.gen(function* () {
+      const fileWatch = yield* FileWatch.Service
+      const stalled = file("stalled.xlsx")
+      answers.set(stalled.file, "stalled")
+      answers.set(input.file, 1)
+      yield* Effect.forkScoped(fileWatch.watch(stalled), { startImmediately: true })
+      const other = yield* Effect.forkScoped(fileWatch.watch(input), { startImmediately: true })
+      yield* drain
+      expect(other.pollUnsafe()).toBeDefined()
+      expect(yield* subscriptions).toBe(2)
+      yield* fileWatch.unwatch(stalled)
     }),
   )
 })
