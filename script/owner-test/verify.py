@@ -19,7 +19,7 @@ import time
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from package_metadata import PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import ARCHIVE_CHECK, PACKAGE_VERSION, SERVICE_VERSION, package_name
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -636,7 +636,7 @@ def main():
             status["checks"].append("Setup offered built-in and custom providers and locked to the chosen connection")
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
             status["checks"].append("Revocation retained history and allowed a fresh read of the remaining workbook in the same chat")
-            status["checks"].append("Installed Analyze archived and saved the log, then Restore recovered the original bytes after another source was withdrawn")
+            status["checks"].append(ARCHIVE_CHECK)
             status["checks"].append("Code Mode computed two debt balances from selected terms without host tools or writes")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
             original = create_workbook(sample)
