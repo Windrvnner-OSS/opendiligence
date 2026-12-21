@@ -94,7 +94,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 | Frozen | Rows 1–5 |
 | Widths (Excel's Column Width box) | A–D 2.5 · E 8 · F–H 18 · I–J 8 · K 40 · L 18 · M 40 · N 40 · O default |
 | Hidden | P to the last column |
-| Date of Question, Response Date | Date format `d mmm yyyy` |
+| Date of Question, Response Date | Date format `dd mmm yyyy` |
 | Rows below the headings | Arial 10, top-aligned; Question, Answer and VDR Reference wrap |
 
 - "Project <name>" in E3 is also the deal identity the app reads from a log's cover (`log.ts:124`), which lets returned copies be checked against the right deal (`log.ts:187, 232`).
@@ -105,7 +105,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 - When the banker asks for a Q&A log, the model searches the selected files for one (glob, then `qa_inspect`, as the diligence skill already says, `packages/core/src/plugin/skill/diligence.md:25`).
 - Found: the model proposes it as the log. The approval prompt shows the file, the sheet and all ten columns as it matched them. Approval saves the log setting, as Settings does.
 - Not found, or the banker declines: the model offers to create one. `qa_propose` accepts a create request: a new file name in a folder the banker has given access to (`packages/core/src/diligence/qa/files.ts:24, 33`), the project name for E3, and optionally the first questions. The `qa_write` prompt shows the file, "Q&A · Create", a line saying it starts from the standard template, and every cell change. Approval creates the file and saves it as the log, as `Scope.created` does for Save As.
-- If a log is already set, the model can propose replacing it; the prompt shows the current log and the new one. If the log setting changes while a proposal waits, the proposal is stale and refused.
+- Only when no log is set. If one is set, the model doesn't change it and tells the banker to change it in Settings. If a log is set while a proposal waits, the proposal is stale and refused.
 
 ### 5. Adding missing headings, and numbering
 
@@ -117,7 +117,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 ### 6. Helper changes
 
 - New cells take their column's formatting (number format, font, alignment, wrapping), so new rows match the template or the banker's own layout.
-- Dates are written as real Excel dates: the app sends a date, the helper writes the date serial, in the column's date format, or `d mmm yyyy` if the column has none. Reading dates already works (`main.rs:76-78`, `engine.ts:76`).
+- Dates are written as real Excel dates: the app sends a date, the helper writes the date serial, in the column's date format, or `dd mmm yyyy` if the column has none. Reading dates already works (`main.rs:76-78`, `engine.ts:76`).
 - Formula cells are read as their calculated value, so a Number column filled by a formula is recognized. New rows get plain numbers, shown in the prompt. Writing into formula cells stays refused.
 - Merged heading cells are read as the merged area's text, so merged headings are found. Writing into merged cells stays refused.
 - Hidden sheets are listed by name and visibility, without cells (part 1).
