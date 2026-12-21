@@ -12,7 +12,7 @@ import { Skill } from "@opencode/core/skill"
 import { Agent } from "@opencode/core/agent"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
-import { expect } from "bun:test"
+import { afterAll, expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
@@ -61,6 +61,48 @@ const coldDiscovery = recovering
   ? { arrived: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() }
   : undefined
 const sent: Request[] = []
+// The stand-in below answers every address, so a request to the wrong service would otherwise pass unnoticed.
+// Sign-in may go anywhere; once the installation is locked, a scenario may reach only its own provider.
+const provider: Record<string, string[]> = Object.fromEntries(
+  Object.entries({
+    "https://north.example": [
+      "north",
+      "north-manual",
+      "north-sessions",
+      "north-restored",
+      "north-crash",
+      "north-recovered",
+      "north-pause-crash",
+      "north-parked",
+      "incomplete-north",
+    ],
+    "https://api.anthropic.com": [
+      "anthropic",
+      "anthropic-manual",
+      "anthropic-restart",
+      "anthropic-denied",
+      "anthropic-rotation",
+    ],
+    "https://api.openai.com": ["chatgpt", "chatgpt-manual", "key-manual", "setup", "repair"],
+    "https://company.example": [
+      "cohere",
+      "copilot",
+      "custom",
+      "custom-restart",
+      "deepseek",
+      "deepseek-restart",
+      "google",
+    ],
+    "https://zenmux.ai": ["zenmux"],
+    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in"],
+  }).flatMap(([origin, scenarios]) => scenarios.map((name) => [name, [origin]])),
+)
+const afterSignIn: string[] = []
+const strays = () => afterSignIn.filter((url) => !provider[scenario].includes(new URL(url).origin))
+afterAll(() => {
+  expect(provider[scenario], "add this scenario's provider origins").toBeArray()
+  expect(strays()).toEqual([])
+})
 let entitlement: string[] | undefined
 let restoring = false
 let loseReceipt = false
@@ -205,6 +247,7 @@ const it = testEffect(
         LayerNodePlatform.fetchLayer(async (input, init) => {
           const req = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
           sent.push(req)
+          if (Installation.current()?.state === "locked") afterSignIn.push(req.url)
           if (coldDiscovery && req.url === base + "/v2/models") {
             coldDiscovery.arrived.resolve()
             await coldDiscovery.response.promise
@@ -578,6 +621,8 @@ it.live("sidecar connection: " + scenario, () =>
         yield* sessions.prompt({ sessionID: chat.id, text: "Queued before exit", delivery: "queue", resume: false })
         const target = scenario === "north-crash" ? stopped.id : chat.id
         expect(yield* sessions.interrupt(target, { resume: true })).toBeTrue()
+        // The crash skips afterAll.
+        expect(strays()).toEqual([])
         process.exit(78)
       }
       if (scenario === "north-parked") {
