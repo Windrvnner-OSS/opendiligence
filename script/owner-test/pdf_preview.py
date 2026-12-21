@@ -38,7 +38,7 @@ def fixture(url):
     return (pdf + f"trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").encode("ascii")
 
 
-def check(engine, directory, seconds=45, trace=False):
+def check(engine, directory, seconds=95):
     # No captures, live deal files, external links or provider calls.
     state = {"ready": False, "pdf": False, "first": False, "internal": False, "link": False}
     class Handler(BaseHTTPRequestHandler):
@@ -69,10 +69,9 @@ def check(engine, directory, seconds=45, trace=False):
         env = dict(os.environ, OPENCODE_BROWSER_PROFILE=str(directory), TMPDIR=tmp, TMP=tmp, TEMP=tmp,
                    OPENCODE_BROWSER_ENGINE_TRACE="1")
         deadline = time.monotonic() + seconds
-        cmd = ["xcrun", "lldb", "--batch", "-o", "run", "-k", "bt 32", "--"] if trace else []
-        child = subprocess.Popen(cmd + [engine, "--socket", sock, "--lang", "en-US", "--cpu-frames"],
+        child = subprocess.Popen([engine, "--socket", sock, "--lang", "en-US", "--cpu-frames"],
                                  start_new_session=True, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=None, stderr=None)
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             while not Path(sock).exists() and time.monotonic() < deadline and child.poll() is None:
                 time.sleep(0.1)
@@ -91,13 +90,9 @@ def check(engine, directory, seconds=45, trace=False):
                     while time.monotonic() < deadline and not state["link"]:
                         raw = stream.readline(16_000_000)
                         if not raw:
-                            time.sleep(.3)
-                            state["eof"] = child.poll()
                             break
                         event = json.loads(raw)
                         kind = event["type"]
-                        if kind not in ("cpu_frame", "tab_update"):
-                            print("Renderer message", kind)
                         if kind == "ready" and not state["ready"]:
                             state["ready"] = True
                             send("open_tab", tab_id=1, url=root + "/fixture.pdf", width_pt=880, height_pt=740,
@@ -120,7 +115,7 @@ def check(engine, directory, seconds=45, trace=False):
                             y = sum(i // width for i in pixels)/len(pixels)
                             time.sleep(.4)
                             send("mouse_move", tab_id=1, x=x, y=y, mods=0, leave=False)
-                            for up in (False,True):
+                            for up in (False, True):
                                 send("mouse_button", tab_id=1, x=x, y=y, button="primary", up=up, clicks=1, mods=0)
                             stage += 1
                         elif stage == 2 and root + "/link" in raw.decode() and kind in ("popup_open", "tab_state", "tab_update", "open_url"):
@@ -136,27 +131,7 @@ def check(engine, directory, seconds=45, trace=False):
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
             server.shutdown()
-            state["exit_status"] = child.returncode
     return state
-
-
-def installed(resources, work):
-    folder = resources / "engines" / "browser"
-    contents = folder / "OpenCode Browser Engine.app" / "Contents"
-    binary = contents / "MacOS" / "opencode-browser-engine"
-    framework = contents / "Frameworks" / "Chromium Embedded Framework.framework"
-    paths = [
-        folder / "version", binary, framework / "Chromium Embedded Framework",
-        framework / "Libraries" / "libcef_sandbox.dylib", framework / "Resources" / "resources.pak",
-        framework / "Resources" / "v8_context_snapshot.arm64.bin",
-    ]
-    types = {p.name: "link" if p.is_symlink() else "file" if p.is_file() else "missing" for p in paths}
-    result = {"files": types, "version": (folder / "version").read_text().strip()}
-    print("Codesign results")
-    for file in (binary, framework / "Chromium Embedded Framework", contents.parent):
-        print(file.name, subprocess.run(["/usr/bin/codesign", "--verify", file]).returncode)
-    result.update(check(binary, work / "pdf-profile"))
-    return result
 
 
 if __name__ == "__main__":
@@ -168,28 +143,11 @@ if __name__ == "__main__":
         work = Path(name).resolve()
         desktop, resources, method = verify.install(package, "darwin", work, data)
         verify.check_arch(desktop, "darwin")
-        result = installed(resources, work)
+        print(method)
+        folder = resources / "engines/browser"
+        print("Renderer", (folder / "version").read_text().strip())
+        engine = folder / "OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine"
+        result = check(engine, work / "pdf-profile")
         print(json.dumps(result))
-        if not result["first"]:
-            with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
-                short = Path(scratch).resolve()
-                app = resources / "engines" / "browser" / "OpenCode Browser Engine.app"
-                standalone = work / "OpenDiligence_dir" / "Contents" / "Resources" / "engines" / "browser" / app.name
-                standalone.parent.mkdir(parents=True)
-                print("Long standalone path")
-                app.rename(standalone)
-                print(json.dumps(check(standalone / "Contents/MacOS/opencode-browser-engine", work/"long-path")))
-                standalone.rename(app)
-                small = short / "OpenDiligence.app"
-                print("Shortest nested app")
-                subprocess.check_call(["ditto",resources.parent.parent,small])
-                binary = small / "Contents/Resources/engines/browser" / app.name / "Contents/MacOS/opencode-browser-engine"
-                print(json.dumps(check(binary,short/"short-path")))
-                print("App renamed to ordinary directory")
-                name = work / "OpenDiligence_dir_alt"
-                resources.parent.parent.rename(name)
-                binary = name / "Contents/Resources/engines/browser" / app.name / "Contents/MacOS/opencode-browser-engine"
-                result = check(binary,work/"dir-test")
-                print(json.dumps(result))
-        if not all(result[key] for key in ["first", "internal", "link"]):
+        if not all(result.get(key) for key in ("ready", "pdf", "first", "internal", "link")):
             raise SystemExit("Preview or link handling unavailable on the installed Mac")

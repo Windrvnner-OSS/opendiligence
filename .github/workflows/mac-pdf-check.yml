@@ -15,12 +15,12 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: OpenDiligence-macos-arm64-cc4f8f272213e8fb017f3f41456bf5b989715d29
+          name: OpenDiligence-macos-arm64-ce6706824df86fe11b1e2fc14fd747e922b09611
           path: ${{ runner.temp }}/packages
           github-token: ${{ github.token }}
-          run-id: 50647705025
+          run-id: 50700743239
       - name: Launch the packaged private PDF renderer with a loopback document
         env:
-          OD_BUILD_SHA: cc4f8f272213e8fb017f3f41456bf5b989715d29
+          OD_BUILD_SHA: ce6706824df86fe11b1e2fc14fd747e922b09611
           OD_OUTPUT: ${{ runner.temp }}/packages
         run: python3 -Bu script/owner-test/pdf_preview.py
