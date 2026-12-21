@@ -66,9 +66,7 @@ test("a save refuses a workbook, source or staged copy whose content changed but
     changed,
   )
   const prepared = await WorkbookFiles.prepare(scope, [target, source], approved)
-  await expect(WorkbookFiles.settle(scope, [target, source], readBeforeEdit(prepared), temp.path)).rejects.toThrow(
-    changed,
-  )
+  await expect(WorkbookFiles.settle(scope, [target, source], readBeforeEdit(prepared))).rejects.toThrow(changed)
   await WorkbookFiles.unstage(working, prepared)
   expect(fs.readFileSync(working, "utf8")).toBe("old")
   expect(fs.readdirSync(dir).sort()).toEqual(["Response.xlsx", "Working.xlsx"])
@@ -351,6 +349,39 @@ test("an existing numbered Archive beside a nested log keeps its name and earlie
   const copies = fs.readdirSync(dir).filter((name) => name !== "old.xlsx")
   expect(copies).toHaveLength(1)
   expect(fs.readFileSync(path.join(dir, copies[0]!))).toEqual(original)
+})
+
+test("a save that did not happen removes only the copies it wrote itself", async () => {
+  await using temp = await tmpdir()
+  const { scope, original, save } = workbook(temp.path)
+  const kept = await save("first")
+  const dir = path.join(temp.path, "Archive")
+  const [earlier] = fs.readdirSync(dir)
+  const attempt = async () => {
+    const pins = [(await WorkbookFiles.read(scope, scope.qa.file)).pin]
+    const prepared = await WorkbookFiles.prepare(scope, pins, Buffer.from("second"))
+    await WorkbookFiles.unstage(pins[0]!.absolute, prepared)
+    const bytes = await WorkbookFiles.verify(scope, pins)
+    await WorkbookFiles.backup(temp.path, prepared, bytes)
+    return { prepared, archived: (await WorkbookFiles.archive(scope, pins[0]!, prepared, bytes))! }
+  }
+  const { prepared, archived } = await attempt()
+  expect(fs.readdirSync(dir)).toHaveLength(2)
+  expect(await WorkbookFiles.forget(temp.path, prepared, archived)).toBe(true)
+  expect(fs.readdirSync(dir)).toEqual([earlier!])
+  expect(fs.readFileSync(path.join(dir, earlier!))).toEqual(original)
+  expect(await WorkbookFiles.forget(temp.path, prepared, archived)).toBe(true)
+
+  // Someone else's file under the same name stays, whether edited in place or replaced by the same bytes.
+  const edited = await attempt()
+  fs.writeFileSync(edited.archived.file, "Colleague")
+  expect(await WorkbookFiles.forget(temp.path, edited.prepared, edited.archived)).toBe(false)
+  const replaced = await attempt()
+  fs.copyFileSync(replaced.archived.file, replaced.archived.file + ".new")
+  fs.renameSync(replaced.archived.file + ".new", replaced.archived.file)
+  expect(await WorkbookFiles.forget(temp.path, replaced.prepared, replaced.archived)).toBe(false)
+  expect(fs.readdirSync(dir)).toHaveLength(3)
+  expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toEqual([kept.backup])
 })
 
 test("an unavailable Archive prevents replacement and retains the previous Restore", async () => {

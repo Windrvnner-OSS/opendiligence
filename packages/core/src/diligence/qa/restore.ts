@@ -87,6 +87,19 @@ export const finish = Effect.fn("WorkbookRestore.finish")(function* (
   return { ...saved, previous, status: "saved" as const }
 })
 
+// For a save that stopped before it touched the workbook: Restore offers the save before it again.
+// Withdrawing the log meanwhile has already removed the record, so there is nothing to put back.
+export const abandon = Effect.fn("WorkbookRestore.abandon")(function* (
+  kv: KV.Interface,
+  scope: Diligence.Scope,
+  pending: typeof Saved.Type,
+) {
+  const key = WorkbookFiles.backupKey(scope)
+  if (Option.getOrUndefined(decode(yield* kv.get(key)))?.id !== pending.id) return
+  if (pending.previous === undefined) yield* kv.remove(key)
+  else yield* kv.set(key, pending.previous)
+})
+
 const pendingFor = Effect.fnUntraced(function* (kv: KV.Interface, scope: Diligence.Scope, session: Session.ID) {
   const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope))))
   if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision || saved.file !== scope.qa.file)
@@ -128,6 +141,16 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
   if (previous === undefined) yield* kv.remove(key)
   else yield* kv.set(key, previous)
   return { ...attempt, status, previous: attempt }
+})
+
+// The copies of a save that did not happen would only pile up, or outlive the access that allowed them.
+export const forget = Effect.fn("WorkbookRestore.forget")(function* (
+  data: string,
+  saved: WorkbookFiles.Prepared,
+  archived?: WorkbookFiles.Copy,
+) {
+  if (!(yield* Effect.promise(() => WorkbookFiles.forget(data, saved, archived))))
+    yield* Effect.logWarning("Could not remove the copies of an unfinished workbook save")
 })
 
 // Run only after the database transaction commits. A rollback must leave

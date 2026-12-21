@@ -2,7 +2,7 @@
 import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { Effect, Fiber, Schedule } from "effect"
+import { Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -108,8 +108,9 @@ const deal = Effect.gen(function* () {
     fs.writeFileSync(path.join(project.canonical, "Notes.txt"), "notes")
   })
   const qa = { file: "Deal/Log.xlsx", sheet: "Requests", create: false }
+  // Changing the selection pauses this chat instead of ending it, so Restore can be tried afterwards.
   const select = (files: string[], folders: string[]) =>
-    projects.update({ projectID: project.id, selection: { files, folders } })
+    projects.update({ projectID: project.id, selection: { files, folders } }, { liveAccessExpansion: true })
   yield* select([], [])
   yield* select(["Notes.txt"], ["Deal"])
   // The log is confirmed from a folder that is already selected. Later selections keep it.
@@ -208,6 +209,31 @@ const holdAt = (matches: (file: string, flags: unknown) => boolean) =>
   )
 
 const staging = (file: string) => path.basename(file).startsWith(".qa-")
+// What the save does with the original once it is recorded: read it again, then write each copy.
+const steps = {
+  "reading the original": (file: string, flags: unknown) =>
+    path.basename(file) === "Log.xlsx" && flags !== "r+" && fs.readdirSync(path.dirname(file)).some(staging),
+  "writing the private backup": (file: string, flags: unknown) =>
+    flags === "wx+" && path.basename(path.dirname(file)) === "qa-backups",
+  "writing the Archive copy": (file: string, flags: unknown) =>
+    flags === "wx+" && path.basename(path.dirname(file)) === "Archive",
+}
+type Room = Effect.Success<typeof deal>
+
+// Saves once, then changes something while a second save is at `step`.
+const interfere = Effect.fnUntraced(function* (
+  room: Room,
+  step: keyof typeof steps,
+  change: Effect.Effect<unknown, unknown>,
+) {
+  const first = yield* room.save("C2", "First")
+  const held = yield* holdAt(steps[step])
+  const saving = yield* Effect.forkScoped(room.save("C3", "Second"))
+  yield* held.reached
+  yield* change
+  yield* held.release
+  return { first: first.restore!.id, second: yield* Fiber.await(saving), created: held.created }
+})
 
 it.live("Stop while the copy is staged leaves nothing behind and saves nothing", () =>
   Effect.gen(function* () {
@@ -224,6 +250,54 @@ it.live("Stop while the copy is staged leaves nothing behind and saves nothing",
       backups: 0,
       answers: [undefined, undefined],
       record: undefined,
+    })
+  }),
+)
+
+for (const step of ["reading the original", "writing the private backup", "writing the Archive copy"] as const)
+  it.live(`withdrawing the log while ${step} stops the save and leaves no copy of it`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const { second, created } = yield* interfere(room, step, room.select(["Notes.txt"], []))
+      expect(Exit.isFailure(second)).toBe(true)
+      expect(created).toEqual([])
+      // The Archive keeps the copy from the first save.
+      expect(yield* room.left).toEqual({
+        folder: ["Archive", "Log.xlsx"],
+        archived: 1,
+        backups: 0,
+        answers: ["First", undefined],
+        record: undefined,
+      })
+    }),
+  )
+
+it.live("withdrawing another file stops the save and keeps Restore for the save before it", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const { first, second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
+    expect(Exit.isFailure(second)).toBe(true)
+    const left = { folder: ["Archive", "Log.xlsx"], archived: 1, backups: 1, answers: ["First", undefined] }
+    expect(yield* room.left).toEqual({ ...left, record: first })
+    expect(yield* room.restore(first)).toBe("restored")
+    expect(yield* room.left).toEqual({ ...left, backups: 0, answers: [undefined, undefined], record: undefined })
+  }),
+)
+
+it.live("a colleague's edit while the original is copied stops the save and stays", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const edit = Effect.sync(() =>
+      fs.writeFileSync(room.workbook, book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" })),
+    )
+    const { first, second } = yield* interfere(room, "writing the Archive copy", edit)
+    expect(Exit.isFailure(second)).toBe(true)
+    expect(yield* room.left).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      archived: 1,
+      backups: 1,
+      answers: ["Colleague", undefined],
+      record: first,
     })
   }),
 )

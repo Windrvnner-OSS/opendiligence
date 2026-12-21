@@ -443,25 +443,42 @@ export const Plugin = {
                     () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared))),
                     transaction,
                   )
+                  let archived: WorkbookFiles.Copy | undefined
+                  let started = false
                   let replaced = false
                   // Copy the original and read every workbook again in full before the final
                   // transaction, so a slow share never holds the database lock. Inside it, only
-                  // the stat checks and the rename remain.
-                  const result = yield* Effect.acquireUseRelease(
-                    attempt(() => WorkbookFiles.settle(scope, pins, prepared, global.data)),
-                    () =>
-                      db.transaction(
-                        () =>
-                          Effect.gen(function* () {
-                            yield* check
-                            yield* attempt(() => WorkbookFiles.commit(scope, pins, prepared))
-                            replaced = true
-                            return yield* WorkbookRestore.finish(kv, scope, pending)
-                          }),
-                        transaction,
-                      ),
-                    (lock) => Effect.promise(async () => lock?.close()),
-                  ).pipe(Effect.exit)
+                  // the stat checks and the rename remain. Access can be withdrawn during the slow
+                  // steps, so check it right before each copy as well.
+                  const result = yield* Effect.gen(function* () {
+                    if (!target.create) {
+                      const original = yield* attempt(() => WorkbookFiles.verify(scope, pins))
+                      yield* check
+                      yield* attempt(() => WorkbookFiles.backup(global.data, prepared, original))
+                      yield* check
+                      archived = yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
+                    }
+                    return yield* Effect.acquireUseRelease(
+                      attempt(() => WorkbookFiles.settle(scope, pins, prepared)),
+                      () =>
+                        db.transaction(
+                          () =>
+                            Effect.gen(function* () {
+                              yield* check
+                              yield* attempt(() => WorkbookFiles.confirm(scope, pins, prepared))
+                              started = true
+                              yield* attempt(() => WorkbookFiles.replace(target, prepared))
+                              replaced = true
+                              return yield* WorkbookRestore.finish(kv, scope, pending)
+                            }),
+                          transaction,
+                        ),
+                      (lock) =>
+                        Effect.promise(async () => lock?.close()).pipe(
+                          Effect.ignoreCause({ log: "Warn", message: "Could not release the workbook lock" }),
+                        ),
+                    )
+                  }).pipe(Effect.exit)
                   if (Exit.isSuccess(result)) {
                     yield* committed(result.value)
                     return target.create ? undefined : pending
@@ -472,18 +489,23 @@ export const Plugin = {
                     yield* Effect.logWarning("Workbook saved with recovery pending")
                     return target.create ? undefined : pending
                   }
-                  const latest = yield* Diligence.scopeFor(db, call.sessionID)
-                  const observed = latest && (yield* WorkbookRestore.observe(kv, latest, call.sessionID, global.data))
-                  yield* db
-                    .transaction(
-                      () =>
-                        Effect.gen(function* () {
-                          const current = yield* Diligence.scopeFor(db, call.sessionID)
-                          if (current) return yield* WorkbookRestore.reconcile(kv, current, call.sessionID, observed)
-                        }),
-                      transaction,
-                    )
-                    .pipe(Effect.flatMap(committed))
+                  if (!started) {
+                    yield* WorkbookRestore.forget(global.data, prepared, archived)
+                    yield* db.transaction(() => WorkbookRestore.abandon(kv, scope, pending), transaction)
+                    return yield* Effect.failCause(result.cause)
+                  }
+                  // Look through the deal's selection now. A changed one ends this chat's own access.
+                  const selection = Diligence.current(db, scope.projectId, scope.root)
+                  const observed = yield* WorkbookRestore.observe(kv, yield* selection, call.sessionID, global.data)
+                  const settled = yield* db.transaction(
+                    () =>
+                      Effect.gen(function* () {
+                        return yield* WorkbookRestore.reconcile(kv, yield* selection, call.sessionID, observed)
+                      }),
+                    transaction,
+                  )
+                  yield* committed(settled)
+                  if (settled?.status === "original") yield* WorkbookRestore.forget(global.data, prepared, archived)
                   return yield* Effect.failCause(result.cause)
                 }, Effect.uninterruptible)
                 // Nothing cuts staging short, so the staged copy is always removed again. A Stop

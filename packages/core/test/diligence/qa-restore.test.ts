@@ -48,7 +48,10 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
       const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from(bytes)))
       const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + bytes), id: "call_" + bytes }
       const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
-      const lock = yield* Effect.promise(() => WorkbookFiles.settle(scope, pins, staged, global.data))
+      const lock = yield* Effect.promise(async () => {
+        await WorkbookFiles.backup(global.data, staged, await WorkbookFiles.verify(scope, pins))
+        return WorkbookFiles.settle(scope, pins, staged)
+      })
       return yield* db
         .transaction(() =>
           Effect.gen(function* () {
