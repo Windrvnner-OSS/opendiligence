@@ -38,7 +38,7 @@ def fixture(url):
     return (pdf + f"trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n").encode("ascii")
 
 
-def check(engine, directory, seconds=95):
+def check(engine, directory, seconds=45, trace=False):
     # No captures, live deal files, external links or provider calls.
     state = {"ready": False, "pdf": False, "first": False, "internal": False, "link": False}
     class Handler(BaseHTTPRequestHandler):
@@ -69,9 +69,10 @@ def check(engine, directory, seconds=95):
         env = dict(os.environ, OPENCODE_BROWSER_PROFILE=str(directory), TMPDIR=tmp, TMP=tmp, TEMP=tmp,
                    OPENCODE_BROWSER_ENGINE_TRACE="1")
         deadline = time.monotonic() + seconds
-        child = subprocess.Popen([engine, "--socket", sock, "--lang", "en-US", "--cpu-frames"],
+        cmd = ["xcrun", "lldb", "--batch", "-o", "run", "-k", "bt 32", "--"] if trace else []
+        child = subprocess.Popen(cmd + [engine, "--socket", sock, "--lang", "en-US", "--cpu-frames"],
                                  start_new_session=True, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=None)
+                                 stdout=None, stderr=None)
         try:
             while not Path(sock).exists() and time.monotonic() < deadline and child.poll() is None:
                 time.sleep(0.1)
@@ -191,18 +192,20 @@ if __name__ == "__main__":
         result = installed(resources, work)
         print(json.dumps(result))
         if not result["first"]:
-            print("Testing inside-out signatures from PR 24")
-            adhoc_sign(resources / "engines" / "browser" / "OpenCode Browser Engine.app")
-            result = installed(resources, work)
-            print(json.dumps(result))
-            time.sleep(5)
-            for log in work.rglob("debug.log"):
-                print("CEF debug", log.read_text(errors="ignore")[-1300:])
-            subprocess.run(["/usr/bin/log","show","--last","25s","--predicate",'process == "opencode-browser-engine" AND (messageType == error OR messageType == fault)',"--style","compact"])
-            for file in (Path.home() / "Library/Logs/DiagnosticReports").glob("opencode-browser-engine*.ips"):
-                print("Diagnostic report for engine")
-                for line in file.read_text(errors="ignore").splitlines():
-                    if line.strip().startswith(('"exception"', '"termination"', '"asi"')):
-                        print(line[:800])
+            with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
+                short = Path(scratch).resolve()
+                app = resources / "engines" / "browser" / "OpenCode Browser Engine.app"
+                print("Identical original engine with short profile")
+                result = check(app / "Contents/MacOS/opencode-browser-engine", short / "profile")
+                print(json.dumps(result))
+                print("Same engine outside container app")
+                independent = short / app.name
+                subprocess.check_call(["ditto",app,independent])
+                print(json.dumps(check(independent / "Contents/MacOS/opencode-browser-engine", short/"another")))
+                print("Collecting crash trace")
+                print(json.dumps(check(app / "Contents/MacOS/opencode-browser-engine", work / "trace", trace=True)))
+                for folder in (work, short):
+                    for log in folder.rglob("debug.log"):
+                        print("Debug log", log.read_text(errors="ignore")[-1500:])
         if not all(result[key] for key in ["first", "internal", "link"]):
             raise SystemExit("Preview or link handling unavailable on the installed Mac")
