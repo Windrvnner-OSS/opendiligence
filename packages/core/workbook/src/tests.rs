@@ -266,6 +266,11 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         .into(),
     };
     let bytes = edit(TEMPLATE, &mut first, false).unwrap();
+    // The other side can see who made a file, with what and when.
+    for file in [TEMPLATE, &bytes] {
+        let parts = unzip_parts(file).unwrap();
+        assert!(!parts.iter().any(|(name, _)| name.starts_with("docProps/")));
+    }
     let book = Workbook::open(&bytes).unwrap();
     let sheet = &book.model().sheets[0];
     let styles = &book.model().styles;

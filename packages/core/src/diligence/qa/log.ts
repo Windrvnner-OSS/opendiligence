@@ -8,6 +8,7 @@ const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
 const row = Schema.Int.check(Schema.isGreaterThan(0))
 export const Proposal = Schema.Struct({
   project: Schema.optional(text),
+  undated: Schema.optional(Schema.Boolean),
   edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: text }))),
   append: Schema.optional(
     Schema.Array(
@@ -293,6 +294,7 @@ export function prepare(
   const changes: Change[] = []
   const targets = new Set<string>()
   const dates = [w.columns.raised, w.columns.date]
+  const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number, source?: string) => {
     const before = w.sheet.cells[cell] ?? ""
     if (!cell || String(value).trim() === "" || w.sheet.cells[cell] === null || targets.has(cell))
@@ -304,9 +306,9 @@ export function prepare(
     changes.push({ cell, value: dates.includes(split(cell).col) ? { date: String(value) } : value, before, source })
   }
   if (create) {
-    if (!input.project?.trim())
-      throw new Error("This log is new. Supply project, the name for its title, such as Alder.")
-    add("E3", `Project ${input.project}`)
+    const project = input.project?.trim().replace(/^project(\s+|$)/i, "")
+    if (!project) throw new Error("This log is new. Supply project, the name for its title, such as Alder.")
+    add("E3", `Project ${project}`)
   }
   const revised = new Map<number, string>()
   const edits = input.edits ?? []
@@ -322,10 +324,10 @@ export function prepare(
       throw new Error(`${edit.cell} already records an exchange. Preserve it and append a follow-up.`)
     if (field === "question" && normalize(edit.value) !== normalize(w.get(field, row))) revised.set(row, edit.value)
     add(edit.cell, edit.value)
-    if (field !== "answer" || w.get(field, row)) continue
+    if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)
     // A blank cell that has an entry, such as an empty formula result, can't be written to.
-    if (date && !(date in w.sheet.cells) && !edits.some((other) => other.cell === date)) add(date, today)
+    if (date && !(date in w.sheet.cells) && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
   const destinations = new Set<number>()
   const sources = new Set<number>()
@@ -399,7 +401,7 @@ export function prepare(
     if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
     add(w.at("number", row), number)
     add(w.at("status", row), "Open")
-    for (const [key, value] of Object.entries({ ...entry, raised: entry.raised ?? (w.columns.raised && today) })) {
+    for (const [key, value] of Object.entries({ ...entry, raised: entry.raised ?? (w.columns.raised && fallback) })) {
       if (key === "row" || key === "number" || value === undefined) continue
       const cell = w.at(key as Field, row)
       if (!cell)

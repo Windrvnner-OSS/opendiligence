@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { Template } from "@opencode/core/diligence/qa/template"
 
@@ -57,9 +58,12 @@ test("a new log names the project and appends to the template", () => {
   const first = (raised?: string) => prepare(create, { project: "Alder", append: [{ question, raised }] })
   expect(first("2026-12-21")).toEqual({ header: 5, append: 1, changes: changes("2026-12-21") })
   expect(first().changes).toEqual(changes(today))
-  expect(() => prepare(create, { append: [{ question }] })).toThrow("Supply project")
-  const undated = prepare({ working: Workbook.log([sheet]) }, { append: [{ question }] })
-  expect(undated.changes.map((change) => change.cell)).toEqual(["A5", "D5", "B5"])
+  const undated = { project: "PROJECT  Alder", undated: true, append: [{ question }] }
+  expect(prepare(create, undated).changes).toEqual(changes(today).slice(0, -1))
+  for (const project of [undefined, " ", "Project"])
+    expect(() => prepare(create, { project, append: [{ question }] })).toThrow("Supply project")
+  const other = prepare({ working: Workbook.log([sheet]) }, { append: [{ question }] })
+  expect(other.changes.map((change) => change.cell)).toEqual(["A5", "D5", "B5"])
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
@@ -76,6 +80,24 @@ test.each([
 ])("answers from the chat are dated today (Response Date %s)", (_, cells, edits, changes) => {
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, ...cells } }])
   expect(prepare({ working }, { edits }).changes).toMatchObject(changes)
+  const supplied = changes.filter((change) => edits.some((edit) => edit.cell === change.cell))
+  expect(prepare({ working }, { edits, undated: true }).changes).toMatchObject(supplied)
+})
+
+test.each([
+  ["1900-03-01", -25508],
+  ["1970-01-01", 0],
+  ["2026-12-21", 20808],
+  ["9999-12-31", 2932896],
+])("the helper gets %s as days and it reads back the same", (date, days) => {
+  const change = (value: string | { date: string }) => ({ cell: "F6", before: "", value })
+  const batch = { sheet: "Q&A", header: 5, append: 1, changes: [change({ date }), change(date)] }
+  const sent = JSON.parse(WorkbookEngine.encode(batch))
+  expect(sent).toEqual({ ...batch, changes: [{ ...change(date), value: { days } }, change(date)] })
+  const [read] = WorkbookEngine.sheets(
+    Buffer.from(JSON.stringify([{ ...sheet, cells: { F6: sent.changes[0].value } }])),
+  )
+  expect(read!.cells.F6).toBe(date)
 })
 
 const replies = {

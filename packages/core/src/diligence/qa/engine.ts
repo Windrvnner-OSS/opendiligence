@@ -41,14 +41,7 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   const file = yield* Effect.tryPromise({ try: resolve, catch: unavailable })
   const result = yield* proc
     .run(ChildProcess.make(file, [], { cwd: path.dirname(file), extendEnv: false }), {
-      stdin: Buffer.concat([
-        Buffer.from(
-          JSON.stringify(batch ?? null, (_key, v) =>
-            typeof v?.date === "string" ? { days: Date.parse(v.date) / 86400000 } : v,
-          ) + "\n",
-        ),
-        bytes,
-      ]),
+      stdin: Buffer.concat([Buffer.from(encode(batch) + "\n"), bytes]),
       timeout: "30 seconds",
       maxOutputBytes: 20 << 20,
       maxErrorBytes: 512,
@@ -76,6 +69,11 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   }
   return result.stdout
 })
+// The helper takes and gives dates as days since 1970-01-01.
+export const encode = (batch?: Batch) =>
+  JSON.stringify(batch ?? null, (_key, v) =>
+    typeof v?.date === "string" ? { days: Date.parse(v.date) / 86400000 } : v,
+  )
 const decode = Schema.decodeUnknownSync(Schema.Array(Workbook.Sheet))
 export function sheets(data: Buffer) {
   return decode(
