@@ -102,11 +102,12 @@ Reasons, exactly:
 - `Template` module: `bytes()`, `sheet = "Q&A"` and `columns` (the ten headings). Import the asset `with { type: "file" }`, as `packages/core/src/image/photon-wasm.bun.ts` does.
 - `Workbook.blank()` returns the template's log: headings on E5:N5 and `Project []` in E3. `prepare` takes `project` (required when `create`) and writes only `E3: "Project []" → "Project <name>"` plus the appended rows.
 - For a create, the helper gets `Template.bytes()` instead of an empty workbook. Delete the helper's empty-workbook path (`main.rs`, the `raw.is_empty()` branch) and its tests.
-- An appended question without `raised` gets today's date when the log has a Date of Question column, in any log, not only new ones. `qa.ts` passes today into `prepare` as the computer's local `YYYY-MM-DD` (not UTC, which is already tomorrow on a US evening).
+- Today's date is the default, in any log that has the column, not only new ones: an appended question without `raised` gets it in Date of Question, and an `edits` entry that fills a blank Answer gets it in Response Date if that cell is blank and the batch doesn't set it. `transfers` never get it. `qa.ts` passes today into `prepare` as the computer's local `YYYY-MM-DD` (not UTC, which is already tomorrow on a US evening).
 - `Change.value` in TypeScript is `string | number | { date: string }`. `raised` and `date` values are kept as `{ date }`, shown in the prompt as `YYYY-MM-DD`, and turned into `{ days }` where `engine.ts` sends the batch, next to the code that already turns `days` back into dates (`engine.ts:74-78`).
 
 - [ ] **Step 1: Write failing tests.**
   - Core, `a new log names the project and appends to the template`: a create with project `Alder` and one question raised `2026-12-21` changes exactly E3, E6 = 1, I6 = `Open`, K6 = the question and F6 = `{ date: "2026-12-21" }`. A create without a project is refused. The same append without `raised` puts the given today in F6, and a log without that column gets no date.
+  - Core, `answers from the chat are dated today`, one table: a blank Response Date gets today; a date in the same batch wins; a filled one is kept; a log without the column gets none; a returned reply without a date stays blank.
   - Rust, `the template matches the app and takes a first question`, on `include_bytes!` of the template: headings and E3 as above, `internal` is false, F6 is a real date shown as `dd mmm yyyy`, K6 wraps, rows 1–5 are frozen and P onwards is hidden.
 - [ ] **Step 2:** Both fail.
 - [ ] **Step 3:** Implement.
