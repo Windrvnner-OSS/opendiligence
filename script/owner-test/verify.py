@@ -113,7 +113,7 @@ def probe_failure(stderr):
     for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
                   "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
                   "stop-recovered-service", "replace-installation", "damaged-installation",
-                  "credential-cleanup", "profile-cleanup"):
+                  "orphaned-installation", "credential-cleanup", "profile-cleanup"):
         if f"OPENDILIGENCE_SMOKE_STAGE={stage}" in text.splitlines():
             stages.append(stage)
     lines = re.findall(r"(service-smoke\.ts:|connection\.py\", line )(\d{1,3})\b", text)
@@ -597,6 +597,11 @@ def main():
             work = Path(directory).resolve()
             desktop, resources, installed = install(package, sys.platform, work, metadata)
             status["checks"].append(installed)
+            if sys.platform == "darwin":
+                for bundle in (resources / "engines/office/OpenCode Office Engine.app",
+                               resources / "engines/browser/OpenCode Browser Engine.app", resources.parent.parent):
+                    run(f"installed {bundle.name} signature", "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle)
+                status["checks"].append("Extracted app, Office and browser bundles passed deep strict signature verification")
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
             if sys.platform == "darwin":
@@ -650,6 +655,7 @@ def main():
             if sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
                 status["checks"].append("Both disposable Keychains removed and runner settings restored")
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
+            status["checks"].append("Reset cleared an orphaned receipt and was refused for damaged and fresh installations")
             if sys.platform == "darwin":
                 require(all(status["pdf_renderer"].get(key) for key in ("ready", "pdf", "first", "internal", "link")),
                         "Installed private PDF renderer or its links failed")
