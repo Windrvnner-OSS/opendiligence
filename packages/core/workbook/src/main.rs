@@ -273,22 +273,14 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
     let calculation = book.last_calculation();
-    // TODAY() and NOW() have no date here, so their formulas keep the last result until Excel opens the file.
-    // Excel wouldn't update a cell skipped for another reason, so check that a date is all that is missing.
-    let skipped = &calculation.unevaluated_cells;
-    let undated = skipped.is_empty() || {
-        let mut dated = book.model().clone();
-        let mut graph = DepGraph::build(&dated);
-        let volatile = HashSet::<_>::from_iter(graph.volatile_cells());
-        let result = recalc_after_with_seed(&mut dated, &mut graph, &[], Some(46_377.), seed);
-        result.unevaluated_cells.is_empty()
-            && !result.budget_exhausted
-            && skipped
-                .iter()
-                .all(|c| volatile.contains(&(c.address.sheet, c.address.cell)))
-    };
+    // A skipped cell keeps its last result. That is fine for a volatile formula, such as one with TODAY(), because
+    // Excel recalculates it when it opens the file.
+    let volatile = HashSet::<_>::from_iter(DepGraph::build(book.model()).volatile_cells());
     ensure!(
-        undated
+        calculation
+            .unevaluated_cells
+            .iter()
+            .all(|c| volatile.contains(&(c.address.sheet, c.address.cell)))
             && calculation.cycle_cells.is_empty()
             && calculation.limited_cells.is_empty()
             && !calculation.budget_exhausted

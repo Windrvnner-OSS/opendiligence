@@ -345,6 +345,7 @@ fn leaves_today_formulas_for_excel_to_update() {
         ("D1", "IF(A1>0,TODAY()-A1,\"\")", number(7.)),
         ("E1", "NETWORKDAYS(A1,TODAY())", number(5.)),
         ("F1", "C1+1", number(8.)),
+        ("I1", "TODAY()-\"21/12/2026\"", number(0.)),
         // The edit changes A1 to 2, so this one is due a date.
         ("G1", "IF(A1=1,\"\",TODAY())", blank.clone()),
     ];
@@ -364,13 +365,8 @@ fn leaves_today_formulas_for_excel_to_update() {
             assert_eq!(&cell.value, value);
         }
     }
-    // None of these lacks only TODAY() or NOW(). "21 Dec" lacks a year, which Excel wouldn't add on opening.
-    for formula in [
-        "UNKNOWN(A1)",
-        "\"21/12/2026\"+A1",
-        "TODAY()-\"21/12/2026\"",
-        "\"21 Dec\"+A1",
-    ] {
+    // Excel doesn't recalculate these when it opens the file.
+    for formula in ["UNKNOWN(A1)", "\"21/12/2026\"+A1", "\"21 Dec\"+A1"] {
         let mut model = model.clone();
         set(&mut model, "H1", formula, &number(1.));
         let error = edit(&package(model), &mut batch(), false).unwrap_err();
