@@ -138,6 +138,9 @@ jobs:
           GITHUB_ACTIONS=false bun turbo test --concurrency=3
         env:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
+          # Send app debug logs to the Actions console while unit tests run.
+          OPENCODE_LOG_LEVEL: debug
+          OPENCODE_PRINT_LOGS: "1"
           PACKAGES: ${{ inputs.packages }}
 
       - name: Run model-based tests
