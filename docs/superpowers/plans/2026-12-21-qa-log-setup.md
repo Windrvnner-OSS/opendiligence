@@ -113,7 +113,7 @@ Reasons, exactly:
 - [ ] **Step 1: Write failing tests.**
   - Core, `a new log names the project and appends to the template`: a create with project `Alder` and one question raised `2026-12-21` changes exactly E3, E6 = 1, I6 = `Open`, K6 = the question and F6 = `{ date: "2026-12-21" }`. A create without a project is refused. The same append without `raised` puts the given today in F6, and a log without that column gets no date.
   - Core, `answers from the chat are dated today`, one table: a blank Response Date gets today; a date in the same batch wins; a filled one is kept; a log without the column gets none; a returned reply without a date stays blank.
-  - Rust, `the template matches the app and takes a first question`, on `include_bytes!` of the template: headings and E3 as above, `internal` is false, F6 is a real date shown as `dd mmm yyyy`, K6 wraps, rows 1–5 are frozen and P onwards is hidden.
+  - Rust, `the template matches the app and takes a first question`, on `include_bytes!` of the template: headings and E3 as above, `internal` is false, F6 is a real date shown as `dd mmm yyyy`, E6 and F6 are left-aligned, K6 wraps, rows 1–5 are frozen and P onwards is hidden.
 - [ ] **Step 2:** Both fail.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Both test suites and `bun run check` pass.

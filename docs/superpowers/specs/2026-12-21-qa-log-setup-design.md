@@ -93,7 +93,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 | Widths (Excel's Column Width box) | A–D 2.5 · E 8 · F–H 18 · I–J 8 · K 40 · L 18 · M 40 · N 40 · O default |
 | Hidden | P to the last column |
 | Date of Question, Response Date | Date format `dd mmm yyyy` |
-| Rows below the headings | Arial 10, top-aligned; Question, Answer and VDR Reference wrap |
+| Rows below the headings | Arial 10, top-aligned; Number, Date of Question and Response Date left-aligned; Question, Answer and VDR Reference wrap |
 
 - "Project <name>" in E3 is also the deal identity the app reads from a log's cover (`log.ts:124`), which lets returned copies be checked against the right deal (`log.ts:187, 232`).
 - Save As and chat creation both start from the template instead of an empty workbook. The project name is required in the first save of a new log. The saved column map is set from the template's headings.
