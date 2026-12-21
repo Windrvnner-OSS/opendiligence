@@ -33,7 +33,7 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
     let (title, description, action, provider) = match connection(s) {
         Some((_, InstallationState::Setup { .. })) => (
             "Choose your connection",
-            "Choose a provider or search for “Custom provider” to use your own endpoint. You can switch models in a chat. Changing the provider, endpoint or login requires reinstalling OpenDiligence.".to_owned(),
+            "Choose a provider or search for “Custom provider” to use your own endpoint. You can switch models in chat and replace API keys in Settings. Changing the provider or endpoint requires reinstalling OpenDiligence.".to_owned(),
             t!("common.connect"),
             None,
         ),

@@ -683,7 +683,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             match result {
                 Ok(()) if installed => host.toast_succeed(
                     format!("Signed out of {name}"),
-                    "Sign in again with the same login to reopen your projects.".to_owned(),
+                    "Sign in again to reopen your projects and chats.".to_owned(),
                 ),
                 Ok(()) => host.toast_succeed(
                     t!("provider.disconnect.toast.disconnected.title", provider = name),
