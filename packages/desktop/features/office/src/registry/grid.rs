@@ -247,6 +247,15 @@ pub fn scrolled(id: u64, scroll: [f32; 2], size: [f32; 2], header_w: f32, frozen
         let resized = grid.view.size != size || grid.view.header_w != header_w;
         grid.view = crate::sheet::state::View { scroll, size, header_w, frozen };
         let cells = [size[0] - header_w, size[1] - crate::sheet::HEADER_H];
+        // A layout reply can precede the first mounted scroll view. Only ask
+        // for the position once Rune has a viewport that can receive the jump.
+        if cells[0] > 0.0 && cells[1] > 0.0
+            && let Some(layout) = &open.sheet.layout
+            && let Some(cell) = open.sheet.target.take()
+        {
+            send_asks(id, open.sheet.index, grid.go_to(cell, layout));
+            doc.version += 1;
+        }
         let layout = open.sheet.layout.as_ref().map_or([0.0; 2], |l| [l.width as f32, l.height as f32]);
         let near = (0..2).any(|i| scroll[i] + cells[i] > layout[i].max(grid.reach[i]) + cells[i] / 2.0);
         if near {
