@@ -36,7 +36,7 @@ pub use download::{
 #[cfg(unix)]
 pub use local_fs::{final_path_of, fstat_of};
 pub use local_fs::{
-    LocalPathError, VerifiedLocalPath, is_local_fixed_drive, is_macos_bundle, resolve_local_root,
+    LocalPathError, VerifiedLocalPath, is_local_fixed_drive, is_macos_bundle, is_on_network_share, resolve_local_root,
     reveal_in_file_manager, verify_local_path, verify_local_regular_file,
     verify_local_regular_file_within_root, verify_within_root,
 };

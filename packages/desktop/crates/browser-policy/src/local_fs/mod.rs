@@ -163,6 +163,24 @@ pub fn resolve_local_root(raw: &str) -> Result<VerifiedLocalPath, LocalPathError
     }
 }
 
+/// Whether an already verified path is on a mounted network share or mapped drive rather than on
+/// this machine's own disk. The browser engine reads only the latter.
+pub fn is_on_network_share(verified: &str) -> bool {
+    #[cfg(windows)]
+    {
+        windows::is_on_share(verified)
+    }
+    #[cfg(unix)]
+    {
+        unix_mounts::is_on_share(verified)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = verified;
+        false
+    }
+}
+
 /// Resolves a local workspace root for uncached Play-click media playback, permitting local
 /// symlink/junction aliases up to the root-alias hop cap while validating every directory
 /// component through pre-probe mount protection BEFORE `openat`.

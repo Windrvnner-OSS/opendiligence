@@ -124,6 +124,13 @@ pub(crate) fn is_connected_drive(letter: char) -> bool {
         && unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE
 }
 
+/// Whether a verified path is on a share: `\\server\share\...`, which is also what files on a mapped
+/// drive resolve to, or a mapped drive letter.
+pub(super) fn is_on_share(verified: &str) -> bool {
+    verified.starts_with(r"\\")
+        || (verified.as_bytes().get(1) == Some(&b':') && verified.chars().next().is_some_and(is_connected_drive))
+}
+
 /// Servers that a drive letter is connected to (`net use Z: \\server\share`), read from the
 /// drive-letter table without contacting any of them.
 pub(crate) fn mapped_servers() -> Vec<String> {
