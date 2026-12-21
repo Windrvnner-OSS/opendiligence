@@ -169,6 +169,7 @@ module.exports = plugin.defineWindow((ctx) => {
         redraw,
     };
     env = {
+        installed: ctx.GetService("App").Platform !== "web",
         Server,
         Servers,
         I18n,
@@ -317,12 +318,13 @@ module.exports = plugin.defineWindow((ctx) => {
             for (const service of lists.all()) {
                 const [load] = lists.read(env, service, directory);
                 const [failed, count] = lists.summary(load);
+                const detail = load.kind === "installed" ? I18n.T(`${service}.status`) : null;
                 rows.push(
                     ui.flyoutRow({
                         key: `details-${service}`,
                         text: I18n.T(service),
                         icon: lists.icon(service),
-                        detail: count > 0 ? String(count) : null,
+                        detail: count > 0 ? String(count) : detail,
                         alert: failed,
                         popover: "list",
                         props: { service },

@@ -29,6 +29,8 @@
   "rune.automations.pill.one": "{{count}} automation",
   "rune.automations.pill.other": "{{count}} automations",
   "rune.automations.trigger.monthly": "Day {{day}} of every month at {{time}}",
+  "rune.automations.unavailable.description": "This installation does not run automatic AI reviews. Ask in a deal chat when you want to review selected files.",
+  "rune.automations.unavailable.title": "Scheduled runs are unavailable",
   "rune.branch.choose": "Choose branch",
   "rune.branch.loadFailed": "Couldn't load branches",
   "rune.browser.comment.attach": "Add to session",
