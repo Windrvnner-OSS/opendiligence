@@ -41,6 +41,8 @@ export function destinations(connection: { providerID: string; baseURL: string }
     if (api === "chat-completions" || api === "mistral-chat") return [url + "/chat/completions"]
   }
   if (api === "messages" && zen && url === base + "/anthropic/v1") return [url + "/messages"]
+  if (api === "messages" && connection.providerID === "github-copilot")
+    return url === base + "/v1" ? [url + "/messages"] : []
   if (api === "messages" && connection.providerID === "anthropic" && url === base) return [url + "/messages?beta=true"]
   if (api === "messages" && !zen && url === base) return [url + "/messages"]
   if (api === "interactions" && !zen && url === base) return [url + "/interactions"]

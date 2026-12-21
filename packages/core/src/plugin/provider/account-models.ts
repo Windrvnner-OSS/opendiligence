@@ -27,9 +27,10 @@ const compatible = "@opencode/ai/providers/openai-compatible"
 const custom = "custom"
 const customName = "Custom provider (OpenAI-compatible)"
 
-// OpenCode multiplexes native protocols below its inference root. Keep only
-// these known subpaths when the user chooses a different deployment.
+// Keep known protocol paths below the chosen deployment. Never copy a catalog origin.
 function modelBase(id: string, baseURL: string, endpoint?: unknown) {
+  // Copilot serves Messages under /v1, and Responses and Chat at its root.
+  if (id === "github-copilot" && endpoint === "https://api.githubcopilot.com/v1") return baseURL + "/v1"
   if (id !== "opencode") return baseURL
   if (endpoint === Installation.keyBases.opencode + "/anthropic/v1") return baseURL + "/anthropic/v1"
   if (endpoint === Installation.keyBases.opencode + "/google/v1beta") return baseURL + "/google/v1beta"

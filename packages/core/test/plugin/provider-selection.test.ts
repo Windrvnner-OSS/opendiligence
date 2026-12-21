@@ -97,6 +97,13 @@ test.each(["deepseek", "custom"])(
   150000,
 )
 
+test("Connect keeps Copilot Messages and Responses under the chosen deployment", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "copilot")
+})
+
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")
   await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
