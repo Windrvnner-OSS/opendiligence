@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { crc32, deflateRawSync } from "node:zlib"
 import { Documents } from "@opencode/core/diligence/documents"
 import { Environment } from "@opencode/core/environment/index"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -20,6 +21,98 @@ function extractFixture(files: Environment.Files, name: string) {
     yield* files.write(file, bytes)
     return yield* Documents.extract(proc, files, file, name)
   })
+}
+
+// Writes a generated workbook into a memory file system and extracts it.
+function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>) {
+  return Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make(`/${name}`)
+    yield* files.write(file, workbook(sheets))
+    return yield* Documents.extract(proc, files, file, name)
+  })
+}
+
+// A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
+// fixture.
+function workbook(sheets: ReadonlyArray<readonly [string, string]>) {
+  const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
+  const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+  const each = (part: (index: number, name: string) => string) => sheets.map(([name], i) => part(i + 1, name)).join("")
+  return zip([
+    [
+      "[Content_Types].xml",
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${each((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${type}.worksheet+xml"/>`)}</Types>`,
+    ],
+    [
+      "_rels/.rels",
+      `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    ],
+    [
+      "xl/workbook.xml",
+      `<workbook xmlns="${main}" xmlns:r="${office}"><sheets>${each((i, name) => `<sheet name="${name}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets></workbook>`,
+    ],
+    [
+      "xl/_rels/workbook.xml.rels",
+      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}</Relationships>`,
+    ],
+    ...sheets.map(
+      ([, rows], i) =>
+        [
+          `xl/worksheets/sheet${i + 1}.xml`,
+          `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
+        ] as const,
+    ),
+  ])
+}
+
+// Deflated entries and a central directory: enough of a zip for an Office package.
+function zip(entries: ReadonlyArray<readonly [string, string]>) {
+  const local: Buffer[] = []
+  const directory: Buffer[] = []
+  let offset = 0
+  for (const [name, text] of entries) {
+    const data = Buffer.from(text)
+    const packed = deflateRawSync(data)
+    // Version 2.0, deflate, 2024-01-01, CRC-32, sizes and name length, shared by the local header and the directory.
+    const fields = Buffer.alloc(26)
+    fields.writeUInt16LE(20, 0)
+    fields.writeUInt16LE(8, 4)
+    fields.writeUInt16LE(0x5821, 8)
+    fields.writeUInt32LE(crc32(data), 10)
+    fields.writeUInt32LE(packed.length, 14)
+    fields.writeUInt32LE(data.length, 18)
+    fields.writeUInt16LE(Buffer.byteLength(name), 22)
+    const header = Buffer.alloc(30)
+    header.writeUInt32LE(0x04034b50, 0)
+    fields.copy(header, 4)
+    const entry = Buffer.alloc(46)
+    entry.writeUInt32LE(0x02014b50, 0)
+    entry.writeUInt16LE(20, 4)
+    fields.copy(entry, 6)
+    entry.writeUInt32LE(offset, 42)
+    local.push(header, Buffer.from(name), packed)
+    directory.push(entry, Buffer.from(name))
+    offset += header.length + Buffer.byteLength(name) + packed.length
+  }
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(
+    directory.reduce((size, part) => size + part.length, 0),
+    12,
+  )
+  end.writeUInt32LE(offset, 16)
+  return new Uint8Array(Buffer.concat([...local, ...directory, end]))
+}
+
+// Zero-based column index to letters: 0 is A, 26 is AA.
+function column(index: number): string {
+  return (index < 26 ? "" : column(Math.floor(index / 26) - 1)) + String.fromCharCode(65 + (index % 26))
 }
 
 function longPdf() {
@@ -307,5 +400,77 @@ office("shows the result Excel saved for circular cells, labelled as not recalcu
 
     const unsaved = (yield* extractFixture(files, "circular-unsaved.xlsx")).lines
     expect(value(unsaved, "Debt!B1")).toBe("[result unresolved] [formula =A1*0.1+C1*0.05; verify result]")
+  }),
+)
+
+office("reads every cell of a workbook larger than one engine export, in row order", () =>
+  Effect.gen(function* () {
+    // 3,000 rows of 50 cells. One BetterOffice export of a workbook like this stopped at row 630.
+    const rows = Array.from({ length: 3000 }, (_, i) => i + 1)
+    const values = Array.from({ length: 48 }, (_, i) => i + 1)
+    const doc = yield* extractWorkbook("model.xlsx", [
+      [
+        "Model",
+        rows
+          .map(
+            (row) =>
+              `<row r="${row}"><c r="A${row}" t="inlineStr"><is><t>Line ${row}</t></is></c>${values.map((col) => `<c r="${column(col)}${row}"><v>${row * 100 + col}</v></c>`).join("")}<c r="AX${row}"><f>B${row}*2</f></c></row>`,
+          )
+          .join(""),
+      ],
+    ])
+    expect(doc.lines).toEqual(
+      rows.flatMap((row) => [
+        [`Model!A${row}`, `Line ${row}`],
+        ...values.map((col) => [`Model!${column(col)}${row}`, String(row * 100 + col)] as const),
+        [`Model!AX${row}`, `${(row * 100 + 1) * 2} [formula =B${row}*2; verify result]`],
+      ]),
+    )
+    expect(doc.notice).not.toContain("Export stopped")
+  }),
+)
+
+office("reads every sheet of a many-tab model in order", () =>
+  Effect.gen(function* () {
+    const tabs = Array.from({ length: 50 }, (_, i) => `Tab ${i + 1}`)
+    const doc = yield* extractWorkbook(
+      "tabs.xlsx",
+      tabs.map(
+        (tab, i) =>
+          [
+            tab,
+            `<row r="1"><c r="A1" t="inlineStr"><is><t>${tab}</t></is></c><c r="B1"><v>${i + 1}</v></c></row>`,
+          ] as const,
+      ),
+    )
+    expect(doc.lines).toEqual(
+      tabs.flatMap((tab, i) => [
+        [`${tab}!A1`, tab],
+        [`${tab}!B1`, String(i + 1)],
+      ]),
+    )
+  }),
+)
+
+office("stops at the 16 MiB output limit with a note instead of failing", () =>
+  Effect.gen(function* () {
+    // 600 cells of 32,000 characters: more text than Core reads from the engine.
+    const text = "x".repeat(32_000)
+    const doc = yield* extractWorkbook("notes.xlsx", [
+      [
+        "Notes",
+        Array.from(
+          { length: 600 },
+          (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${text}</t></is></c></row>`,
+        ).join(""),
+      ],
+    ])
+    const kept = doc.lines.length
+    expect(kept).toBeGreaterThan(400)
+    expect(kept).toBeLessThan(600)
+    expect(doc.lines.at(-1)).toEqual([`Notes!A${kept}`, text])
+    expect(doc.notice).toContain(
+      `Export stopped at the 16 MiB text limit before Notes!A${kept + 1}; nothing from there on is covered.`,
+    )
   }),
 )

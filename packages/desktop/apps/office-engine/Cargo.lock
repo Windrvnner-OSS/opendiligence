@@ -1495,7 +1495,6 @@ dependencies = [
  "office-preview",
  "office-protocol",
  "pollster",
- "serde_json",
  "vello",
  "windows",
 ]

@@ -8,7 +8,7 @@ use std::io::{Cursor, Write};
 
 use anyhow::Result;
 use calamine::{Data, Reader, SheetType, SheetVisible, Sheets, Xls, Xlsb};
-use office_preview::extract::Numbers;
+use office_preview::extract::{Numbers, Text};
 
 // A cell's saved value and formula. A formula can come without a saved value.
 type Cell<'a> = (Option<&'a Data>, Option<&'a str>);
@@ -38,28 +38,30 @@ pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write
         Format::Xls => Sheets::Xls(Xls::new(input)?),
         Format::Xlsb => Sheets::Xlsb(Xlsb::new(input)?),
     };
-    let mut rows = Vec::new();
-    let mut coverage = vec![
-        "Values are Excel's saved results, not recalculated".to_owned(),
-        "Number formats are not applied".to_owned(),
-        "Hidden rows and columns are not marked".to_owned(),
-        "Comments are omitted".to_owned(),
-    ];
-    for sheet in workbook.sheets_metadata().to_vec() {
+    let mut text = Text::default();
+    for note in [
+        "Values are Excel's saved results, not recalculated",
+        "Number formats are not applied",
+        "Hidden rows and columns are not marked",
+        "Comments are omitted",
+    ] {
+        text.note(note.into());
+    }
+    'sheets: for sheet in workbook.sheets_metadata().to_vec() {
         let visibility = match sheet.visible {
             SheetVisible::Visible => "",
             SheetVisible::Hidden => "[Hidden sheet] ",
             SheetVisible::VeryHidden => "[Very hidden sheet] ",
         };
         if sheet.typ != SheetType::WorkSheet {
-            coverage.push(format!("{}: Unsupported sheet", sheet.name));
+            text.note(format!("{}: Unsupported sheet", sheet.name));
             continue;
         }
         let (Ok(values), Ok(formulas)) = (
             workbook.worksheet_range(&sheet.name),
             workbook.worksheet_formula(&sheet.name),
         ) else {
-            coverage.push(format!("{}: Sheet could not be read", sheet.name));
+            text.note(format!("{}: Sheet could not be read", sheet.name));
             continue;
         };
         // Used cells are relative to each range's first cell. Key both by absolute (row, column).
@@ -79,23 +81,20 @@ pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write
                 .1 = Some(formula.as_str());
         }
         for ((row, col), (value, formula)) in cells {
-            let mut text = value.map(|value| saved(value, numbers)).unwrap_or_default();
+            let mut shown = value.map(|value| saved(value, numbers)).unwrap_or_default();
             if let Some(formula) = formula.filter(|formula| !formula.is_empty()) {
-                if text.is_empty() {
-                    text = "[result unresolved]".into();
+                if shown.is_empty() {
+                    shown = "[result unresolved]".into();
                 }
-                text.push_str(&format!(" [formula ={formula}; verify result]"));
+                shown.push_str(&format!(" [formula ={formula}; verify result]"));
             }
-            if !text.trim().is_empty() {
-                rows.push((
-                    format!("{visibility}{}!{}{}", sheet.name, column(col), row + 1),
-                    text,
-                ));
+            let label = format!("{visibility}{}!{}{}", sheet.name, column(col), row + 1);
+            if !text.push(label, shown) {
+                break 'sheets;
             }
         }
     }
-    serde_json::to_writer(out, &(&rows, &coverage))?;
-    Ok(())
+    text.finish(out)
 }
 
 // The saved value as stored. Full precision keeps every digit and a date's serial number.
