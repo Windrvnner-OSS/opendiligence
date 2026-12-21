@@ -54,37 +54,27 @@ fn is_date(format: &str) -> bool {
     format.contains('y') && format.contains('d')
 }
 
-// The Excel serial of a YYYY-MM-DD date.
-fn serial(date: &str, system: DateSystem) -> Option<i64> {
-    let mut parts = date
-        .split('-')
-        .map_while(|part| part.parse::<u16>().ok().map(i64::from));
-    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
-    // Start each year in March, so a leap day comes last.
-    let (y, m) = (year - i64::from(month < 3), (month + 9) % 12);
-    let unix_days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719_469;
-    let serial = unix_days
-        + match system {
-            DateSystem::V1900 => 25_569,
-            DateSystem::V1904 => 24_107,
-        };
-    // Excel must show the same date. An impossible one such as 02-31 would show as 03-03.
-    let value = CellValue::Number {
-        value: serial as f64,
-    };
-    (format_value(&value, "yyyy-mm-dd", system).text == date).then_some(serial)
-}
-
 // Only a cell that already shows dates gets a real one. Others get the text.
 fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
     let (_, sheet) = book
         .sheet_by_name(&batch.sheet)
         .context("Confirm the sheet name")?;
     for change in &mut batch.changes {
-        let Some(date) = change.value.get("date").and_then(Value::as_str) else {
+        let Some(days) = change.value.get("days").and_then(Value::as_i64) else {
             continue;
         };
-        let serial = serial(date, book.date_system).context("Invalid date")?;
+        let offset = match book.date_system {
+            DateSystem::V1900 => 25_569,
+            DateSystem::V1904 => 24_107,
+        };
+        let value = (days + offset) as f64;
+        // Excel can't show a negative serial or a day after 9999-12-31.
+        ensure!(
+            value >= 0.0
+                && days <= 2_932_896
+                && book.date_system.serial_to_unix_days(value) == Some(days),
+            "Invalid date"
+        );
         let at = CellRef::parse_a1(&change.cell)
             .ok()
             .context("Invalid address")?;
@@ -94,9 +84,9 @@ fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
             FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
         };
         change.value = if is_date(format) {
-            json!(serial)
+            json!(value)
         } else {
-            json!(date)
+            json!(format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text)
         };
     }
     Ok(())

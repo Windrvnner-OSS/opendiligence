@@ -167,14 +167,14 @@ fn reads_formula_values_and_merged_headings() {
 
 #[test]
 fn writes_real_dates_only_where_the_cell_shows_dates() {
-    let append = |date: &str| Batch {
+    let append = |days: i64| Batch {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
         changes: [
-            ("F8", json!({"date":date})),
-            ("L8", json!({"date":date})),
-            ("G8", json!({"date":date})),
+            ("F8", json!({"days":days})),
+            ("L8", json!({"days":days})),
+            ("G8", json!({"days":days})),
             ("K8", json!("Third question")),
         ]
         .map(|(cell, value)| Change {
@@ -186,20 +186,17 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
     };
     let mut from_1904 = Workbook::open(LOG).unwrap().model().clone();
     from_1904.date_system = DateSystem::V1904;
-    for (source, date, serial, days) in [
-        (LOG, "2026-12-21", 46377, 20808),
-        (&package(from_1904), "2028-02-29", 45350, 21243),
-    ] {
-        let bytes = edit(source, &mut append(date), false).unwrap();
+    for (source, serial) in [(LOG, 46377), (&package(from_1904), 44915)] {
+        let bytes = edit(source, &mut append(20808), false).unwrap();
         let book = Workbook::open(&bytes).unwrap();
         let sheet = &book.model().sheets[1];
         let cell = |a1| sheet.cell(CellRef::parse_a1(a1).unwrap()).unwrap();
         let cells = &catalog(&book).unwrap()[1]["cells"];
         for at in ["F8", "L8"] {
             assert_eq!(cell(at).value, literal(&json!(serial)).unwrap());
-            assert_eq!(cells[at], json!({"days":days}));
+            assert_eq!(cells[at], json!({"days":20808}));
         }
-        assert_eq!(cells["G8"], date);
+        assert_eq!(cells["G8"], "2026-12-21");
         let styles = &book.model().styles;
         let style = cell("K8").style.unwrap();
         let alignment = styles.alignment_for(style).unwrap();
@@ -210,9 +207,10 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             (Some("Arial"), Some(10.))
         );
         assert_eq!(sheet.freeze_pane.unwrap().rows, 5);
-    }
-    for date in ["2026-02-31", "2026-13-01", "2026-2-3", "1899-12-31"] {
-        let error = edit(LOG, &mut append(date), false).unwrap_err();
-        assert_eq!(error.to_string(), "Invalid date");
+        // 1899-12-31 and 10000-01-01.
+        for days in [-25_568, 2_932_897] {
+            let error = edit(source, &mut append(days), false).unwrap_err();
+            assert_eq!(error.to_string(), "Invalid date");
+        }
     }
 }
