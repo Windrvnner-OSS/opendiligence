@@ -168,3 +168,33 @@ it.live("live subscriptions follow the selection and distinguish uploads from gr
     expect(yield* atlas.until(4)).toContainEqual(["VDR/After withdrawal.pdf", "newly_accessible"])
   }),
 )
+
+// Windows keeps a project folder's typed casing when it differs from the disk only in case (FSUtil resolve).
+;(process.platform === "win32" ? it.live : it.live.skip)("a deal opened in another case is watched and tracked", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const parent = yield* Effect.promise(() => fs.realpath(tmp.path))
+    yield* Effect.promise(() => Bun.write(path.join(parent, "Atlas", "VDR", "Model.xlsx"), "model"))
+    const projects = yield* Project.Service
+    const kv = yield* KV.Service
+    const watcher = yield* Watcher.Test
+    const project = yield* projects.resolve(AbsolutePath.make(path.join(parent, "atlas")))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    const until = (count: number) =>
+      DealChanges.inventory(kv, project).pipe(
+        Effect.map((data) => data?.entries.filter((item) => item.change).map((item) => [item.path, item.change])),
+        Effect.filterOrFail((items) => items?.length === count),
+        Effect.retry(Schedule.spaced("10 millis")),
+        Effect.timeout("10 seconds"),
+      )
+    yield* DealChanges.track(project)
+    yield* until(0)
+    expect(yield* watcher.subscriptions()).toContainEqual({
+      type: "directory",
+      path: path.join(project.directory, "VDR"),
+    })
+    yield* Effect.promise(() => Bun.write(path.join(parent, "Atlas", "VDR", "New.pdf"), "new"))
+    yield* watcher.emit({ path: path.join(project.directory, "VDR", "New.pdf"), type: "create" })
+    expect(yield* until(1)).toEqual([["VDR/New.pdf", "added"]])
+  }),
+)
