@@ -200,4 +200,8 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   const lower = Workbook.describe({ ...sheet, cells: { ...sheet.cells, A8: "ID", B8: "Question" } })
   expect(lower.header).toBe(8)
   expect(lower.rows.at(-1)?.columns).toEqual({ number: "ID", question: "Question" })
+  // Both rows that the reason names can be chosen.
+  const two = Workbook.describe({ ...sheet, cells: { ...long, A3: "ID", B3: "Question", A50: "ID", B50: "Question" } })
+  expect(two.reason).toStartWith("Rows 3 and 50 both")
+  expect(two.rows.slice(19).map(({ row }) => row)).toEqual([20, 50])
 })
