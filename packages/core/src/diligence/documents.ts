@@ -252,7 +252,11 @@ export const read = Effect.fn("Documents.read")(function* (
   page: ReadToolFileSystem.PageInput,
 ) {
   const doc = yield* extract(proc, files, absolute, resource)
-  if (!doc.lines.length && doc.media) return { output: doc.media, notice: doc.notice }
+  const excerpt = ReadToolFileSystem.isExcerpt(page)
+  if (!doc.lines.length && doc.media) {
+    if (excerpt) return yield* new ToolFailure({ message: doc.notice ?? `No readable text in ${resource}.` })
+    return { output: doc.media, notice: doc.notice }
+  }
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()
   let scratch: Uint8Array<ArrayBuffer> | undefined
@@ -284,5 +288,5 @@ export const read = Effect.fn("Documents.read")(function* (
   const file = AbsolutePath.make("/document")
   yield* memory.write(file, encoder.encode(lines.join("\n")))
   const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
-  return { output, notice: doc.notice, attachment: doc.media }
+  return { output, notice: doc.notice, attachment: excerpt ? undefined : doc.media }
 })

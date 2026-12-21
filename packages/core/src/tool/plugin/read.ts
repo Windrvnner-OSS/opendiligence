@@ -68,7 +68,7 @@ export const Plugin = {
             : { codemode: false },
           description:
             scoped && flags.current().document_readers.enabled
-              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. PDFs with images or textless pages require PDF input for full review. Report unreviewed or ambiguous material."
+              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. An unrestricted PDF read may attach the entire PDF for visual review. Report unreviewed or ambiguous material."
               : description(false),
           input: Input,
           output: ReadToolFileSystem.Output,
@@ -261,6 +261,7 @@ export const Plugin = {
                 const message =
                   error instanceof ReadToolFileSystem.BinaryFileError ||
                   error instanceof ReadToolFileSystem.MediaIngestLimitError ||
+                  error instanceof ReadToolFileSystem.PdfExcerptError ||
                   error instanceof ReadToolFileSystem.PathKindError ||
                   error instanceof ReadToolFileSystem.DirectoryOffsetError
                     ? error.message

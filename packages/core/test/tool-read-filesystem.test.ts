@@ -830,6 +830,10 @@ describe("ReadToolFileSystem", () => {
         bytes: expect.any(Uint8Array),
       })
       expect(result.type === "media" && Buffer.from(result.bytes).toString()).toBe("%PDF-1.7\ncontent")
+      const excerpt = yield* ReadToolFileSystem.read(environment, absolute(file), "document.pdf", { offset: 2 }).pipe(
+        Effect.flip,
+      )
+      expect(excerpt.message).toContain("PDF excerpt")
     }),
   )
 })
