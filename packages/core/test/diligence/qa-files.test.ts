@@ -438,3 +438,25 @@ $acl.GetSecurityDescriptorSddlForm($required)
     expect(fs.readFileSync(dest)).toEqual(original)
   },
 )
+// Windows keeps a project folder's typed casing when it differs from the disk only in case (FSUtil resolve).
+// The synchronous realpath these checks use keeps it too. The private data folder is the app's own canonical path.
+test.skipIf(process.platform !== "win32")(
+  "a project folder opened in another case still saves, archives, discards drafts and restores",
+  async () => {
+    await using temp = await tmpdir()
+    const data = fs.realpathSync.native(temp.path)
+    const deal = path.join(data, "Deal")
+    fs.mkdirSync(deal)
+    const { scope, dest, original } = workbook(path.join(data, "deal"))
+    const pins = () => [WorkbookFiles.read(scope, scope.qa.file).pin]
+    const draft = WorkbookFiles.prepare(scope, pins(), Buffer.from("draft"))
+    WorkbookFiles.unstage(path.join(scope.root, scope.qa.file), draft)
+    expect(fs.readdirSync(deal)).toEqual(["Working.xlsx"])
+    const saved = WorkbookFiles.install(scope, pins(), Buffer.from("approved"), data)!
+    expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+    const [copy] = fs.readdirSync(path.join(deal, "Archive"))
+    expect(fs.readFileSync(path.join(deal, "Archive", copy!))).toEqual(original)
+    expect(WorkbookFiles.restore(scope, saved, data)).toBe("restored")
+    expect(fs.readFileSync(dest)).toEqual(original)
+  },
+)
