@@ -12,7 +12,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tmpdirScoped } from "../fixture/tmpdir"
-import { drain } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 
 const services = AppNodeBuilder.build(LayerNode.group([FSUtil.node, Bus.node]))
@@ -255,7 +255,7 @@ describe("FileWatch dead watches", () => {
           ),
         ),
       ),
-      Layer.provide(services),
+      Layer.provideMerge(services),
     ),
   )
   failing.effect("starts a new watch when the previous one ended", () =>
@@ -265,6 +265,32 @@ describe("FileWatch dead watches", () => {
       yield* Effect.repeat(Effect.yieldNow, { times: 10 })
       yield* fileWatch.watch(file("a.ts"))
       expect(counts.subscribes).toBe(2)
+    }),
+  )
+
+  // The timer is all that is left on a share that can't be watched for changes.
+  failing.effect("still notices edits, also after the file is watched again", () =>
+    Effect.gen(function* () {
+      const fileWatch = yield* FileWatch.Service
+      const bus = yield* Bus.Service
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "a.ts")
+      const input = { location: { directory: AbsolutePath.make(tmp.path) }, file: target }
+      const events: string[] = []
+      yield* Effect.promise(() => fs.writeFile(target, "a"))
+      yield* bus.subscribe(FileSystem.Event.Changed).pipe(
+        Stream.runForEach((event) => Effect.sync(() => events.push(event.data.event))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* fileWatch.watch(input)
+      yield* Effect.promise(() => fs.writeFile(target, "edited by a colleague"))
+      // An edit made between two checks is not lost when the file is watched again.
+      yield* fileWatch.watch(input)
+      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
+      yield* advance(() => events.length > 0)
+      yield* TestClock.adjust(FileWatch.POLL_INTERVAL)
+      yield* drain
+      expect(events).toEqual(["change"])
     }),
   )
 

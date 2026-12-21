@@ -56,7 +56,13 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-type Entry = { expires: number; scope: Scope.Closeable; ready: Effect.Effect<unknown> }
+type Entry = {
+  expires: number
+  scope: Scope.Closeable
+  ready: Effect.Effect<unknown>
+  /** Asks for change alerts again if they ended. */
+  listen: Effect.Effect<void>
+}
 
 // Global rather than location-scoped so watches outlive idle location eviction.
 export const layer = (options?: Options) =>
@@ -121,30 +127,29 @@ export const layer = (options?: Options) =>
         const found = yield* comparing
           .withPermit(Effect.map(stamp(input.file), (current) => void (seen = current)))
           .pipe(Effect.forkIn(child, { startImmediately: true }))
-        // The timer lives in the watch's scope, so it stops when the watch ends, fails or is removed.
+        // The timer lives in the watch's scope, so it stops when the watch is removed. It goes on when alerts
+        // end or never start: a share that can't be watched for changes is where it is needed most.
         yield* compare(false).pipe(Effect.delay(POLL_INTERVAL), Effect.forever, Effect.forkIn(child))
-        yield* Effect.gen(function* () {
-          const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
-          yield* Stream.runForEach(updates, () => compare(true))
-        }).pipe(
-          Effect.catchCauseIf(
-            (cause) => !Cause.hasInterrupts(cause),
-            (cause) => Effect.logError("file watch failed", { file: input.file, cause }),
-          ),
-          // The watch ended or failed (e.g. its directory vanished): forget it so the next watch starts a new one.
-          // Interrupts skip this. The scope closes from another fiber because closing it interrupts this one.
-          Effect.andThen(
-            lock.withPermit(
-              Effect.suspend(() => {
-                if (locations.get(key)?.get(input.file)?.scope !== child) return Effect.void
-                remove(key, input.file)
-                return Scope.close(child, Exit.void).pipe(Effect.forkIn(scope), Effect.asVoid)
-              }),
+        let listening = false
+        const listen = Effect.suspend(() => {
+          if (listening) return Effect.void
+          listening = true
+          return Effect.gen(function* () {
+            const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
+            yield* Stream.runForEach(updates, () => compare(true))
+          }).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterrupts(cause),
+              (cause) => Effect.logError("file watch failed", { file: input.file, cause }),
             ),
-          ),
-          Effect.forkIn(child, { startImmediately: true }),
-        )
-        return { scope: child, ready: Fiber.await(found) }
+            // Alerts ended or failed (e.g. the directory vanished): the next watch asks for them again.
+            Effect.andThen(Effect.sync(() => void (listening = false))),
+            Effect.forkIn(child, { startImmediately: true }),
+            Effect.asVoid,
+          )
+        })
+        yield* listen
+        return { scope: child, ready: Fiber.await(found), listen }
       })
 
       const sweep = lock.withPermit(
@@ -168,6 +173,7 @@ export const layer = (options?: Options) =>
                 const existing = locations.get(key)?.get(input.file)
                 if (existing) {
                   existing.expires = expires
+                  yield* existing.listen
                   return existing
                 }
                 const full = locations.get(key)
