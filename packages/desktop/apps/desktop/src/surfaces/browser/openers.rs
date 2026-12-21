@@ -432,6 +432,10 @@ impl App {
         let popups: Vec<_> = self.workspace_panes.browser.host.drain_popup_opens().collect();
         let mut changed = false;
         for popup in popups {
+            if crate::dialogs::connect::north_browser_tab_id(self) == Some(popup.opener_tab_id) {
+                changed |= crate::dialogs::connect::north_browser_popup_blocked(self, popup.opener_tab_id);
+                continue;
+            }
             if crate::plugin_host::native::embeds::is_embed_tab(self, popup.opener_tab_id) {
                 continue;
             }

@@ -359,12 +359,12 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn open_north_browser(&mut self, _base_url: &str, _tx: &mut Tx) -> Result<(), String> {
         Err("The integrated browser is unavailable. Paste a North API token instead.".to_owned())
     }
-    /// Renders just the sign-in page and indicates when the user can confirm the account.
-    fn north_browser_view(&self, _base_url: &str, _p: &opencode_ui::palette::Pal) -> Option<(rune::El, bool)> {
+    /// Renders the North sign-in page inside Connect while the browser flow is active.
+    fn north_browser_view(&self, _base_url: &str, _p: &opencode_ui::palette::Pal) -> Option<rune::El> {
         None
     }
-    /// Starts a user-confirmed sign-in read from this attempt's browser only.
-    fn request_north_browser_cookie(&mut self, _base_url: &str) -> Result<u64, String> {
+    /// Starts a profile cookie read, or returns `None` while the integrated browser starts.
+    fn request_north_browser_cookie(&mut self, _base_url: &str) -> Result<Option<u64>, String> {
         Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
     }
     fn north_browser_cookie(&mut self, _base_url: &str, _request_id: u64) -> Result<std::task::Poll<Option<String>>, String> {

@@ -484,9 +484,12 @@ impl App {
     }
 
     fn sync_visible_browser_tabs_at(&mut self, now: Instant, hard_hidden: bool) {
+        let north_tab = (!self.window.hidden && !rune::Tracked::untracked(&self.workspace_panes.browser).visibility.window.is_hidden())
+            .then(|| crate::dialogs::connect::north_browser_tab_id(self))
+            .flatten();
         let side_closing = self.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some();
         let embeds_empty = self.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty() && crate::surfaces::files::pdf::is_empty(self);
-        let stamp = if embeds_empty && !side_closing {
+        let stamp = if north_tab.is_none() && embeds_empty && !side_closing {
             let vis = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility;
             if matches!(vis.slide, CloseSlide::Idle) {
                 let s = super::poll_fast::vis_stamp(self);
@@ -507,7 +510,7 @@ impl App {
                 (false, [None; 3], self.visible_browser_tabs_with_pane(true).into_iter().map(|(_, id)| id).collect())
             }
         } else { (true, [None; 3], Vec::new()) };
-        let fast = if embeds_empty {
+        let fast = if north_tab.is_none() && embeds_empty {
             let no_tabs = rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty();
             if no_tabs || hard_hidden || (!side_open && !bottom_open) { Some(None) }
             else { super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open).map(Some) }
@@ -515,14 +518,14 @@ impl App {
         let (cacheable, sibling_guards, current_with_pane) = if let Some(f) = fast {
             let can_cache = occluded_cacheable && f.as_ref().is_none_or(|v| v.cacheable);
             let guards = f.as_ref().map_or(occluded_guards, |v| v.sibling_guards);
-            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter)) {
+            if north_tab.is_none() && super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter)) {
                 rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.set_vis_stamp(if can_cache { stamp } else { None }, guards);
                 return;
             }
             (can_cache, guards, f.map_or_else(Vec::new, super::poll_fast::FastVisibleTabs::into_vec))
         } else {
             let vec = self.visible_browser_tabs_with_pane(false);
-            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, vec.iter().copied()) {
+            if north_tab.is_none() && super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, vec.iter().copied()) {
                 rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.set_vis_stamp(None, [None; 3]);
                 return;
             }
@@ -536,6 +539,7 @@ impl App {
             .filter_map(|&(pane, id)| pane.map(|p| (p, id)))
             .collect();
         let mut effective = current.clone();
+        if let Some(id) = north_tab.filter(|id| self.workspace_panes.browser.host.tab(*id).is_some() && !effective.contains(id)) { effective.push(id); }
         let pane_vps = rune::Tracked::untracked(&self.workspace_panes.browser).visibility.pane_viewports.get();
         let prev_visible: Vec<u64> = self.workspace_panes.browser.host.visible_tabs().to_vec();
         let current_scale = (crate::windows::view_scale(self) / self.effective_zoom().clamp(0.25, 4.0)).max(1.0);
@@ -603,7 +607,7 @@ impl App {
             b.visibility.pane_viewports.set(vps);
         }
         let vis = &b.visibility;
-        let can_stamp = cacheable && embeds_empty && !side_closing && matches!(vis.slide, CloseSlide::Idle);
+        let can_stamp = north_tab.is_none() && cacheable && embeds_empty && !side_closing && matches!(vis.slide, CloseSlide::Idle);
         vis.cache.set_vis_stamp(can_stamp.then(|| super::poll_fast::vis_stamp(self)), sibling_guards);
     }
 
@@ -737,6 +741,7 @@ impl App {
         let (side_open, bottom_open) = (self.side_open(), self.bottom_open());
         // Keep keyboard focus on the routed session's active browser tab when its pane is open.
         if !hard_hidden
+            && crate::dialogs::connect::north_browser_tab_id(self).is_none()
             && (side_open || bottom_open)
             && let (Some(sid), Some(id)) = (self.panel_session_id(), self.active_browser_tab_id())
             && self.kernel.slots.untracked(&crate::panels::SIDE).sessions.get(sid)
