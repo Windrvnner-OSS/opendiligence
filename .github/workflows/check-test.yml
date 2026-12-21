@@ -180,6 +180,26 @@ jobs:
         working-directory: packages/protocol
         run: bun run check:generated
 
+  egress:
+    # Catches new outbound requests before merge (issue #51): Core's connection scenarios run with only loopback
+    # reachable, and each checks that requests after sign-in go only to its provider. Runs on every change.
+    name: egress (linux)
+    if: ${{ !inputs.packages && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Run the connection scenarios with only loopback reachable
+        working-directory: packages/core
+        run: bash ../../script/no-network.sh bun run script/test.ts test/plugin/provider-selection.test.ts
+
   build-web:
     name: build web
     if: ${{ !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
