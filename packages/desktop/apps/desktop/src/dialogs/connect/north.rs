@@ -57,7 +57,9 @@ pub(super) fn close(s: &mut App) {
 pub(super) fn can_confirm(s: &App, login: &str) -> bool {
     let Some(browser) = s.kernel.slots.try_get(&BROWSER) else { return false };
     let Some(tab) = browser.focused_tab() else { return false };
-    if browser.status() != EngineStatus::Ready || tab.loading || tab.load_error.is_some() || !allowed(s, login) {
+    if browser.status() != EngineStatus::Ready || tab.loading || tab.load_error.is_some()
+        || tab.prompts.has_blocking_modal() || !allowed(s, login)
+    {
         return false;
     }
     let (Ok(current), Ok(target)) = (Url::parse(&tab.url), Url::parse(login)) else { return false };
@@ -86,7 +88,14 @@ pub(super) fn view(s: &App, p: &Pal, base_url: &str) -> Option<(El, bool)> {
         text("This sign-in tried to open a pop-up. Continue in this window or choose Paste a token instead.")
             .font(BODY).color(p.text).wrap().px(16.0).pb(12.0).role("alert")
     });
-    let page = if status == EngineStatus::Ready {
+    // Workspace prompt controls cannot reply to this separate sign-in host.
+    // Keep Connect's manual option available instead of showing an inert page.
+    let page = if tab.prompts.has_blocking_modal() {
+        col().grow(1.0).center().child(
+            text("This sign-in needs a browser dialog that Connect can’t display. Choose Paste a token instead.")
+                .font(BODY).color(p.text).wrap().px(16.0).role("alert"),
+        )
+    } else if status == EngineStatus::Ready {
         browser.surface_el_with_read(
             "north-sign-in-page",
             tab.id,
