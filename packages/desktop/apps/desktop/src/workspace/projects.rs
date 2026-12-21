@@ -265,6 +265,10 @@ impl ProjectsHost for App {
         if dir.is_empty() {
             return;
         }
+        if !self.settings_open() {
+            self.edit_project(&dir, tx);
+            return;
+        }
         self.open_settings_page(
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
             tx,
@@ -363,7 +367,13 @@ impl App {
     }
 
     pub fn other_projects(&self) -> Vec<&Project> {
-        other_projects(self)
+        let mut others = other_projects(self);
+        if crate::connect::installation::applies(self) {
+            // A removed deal should not reappear under Other projects. Choosing
+            // its folder again calls touch_project and clears the saved closed ID.
+            others.retain(|project| !self.is_project_closed(&project.id));
+        }
+        others
     }
 
     pub fn is_project_closed(&self, id: &str) -> bool {
@@ -402,6 +412,9 @@ impl App {
             self.close_tab(&uid, tx);
         }
         crate::servers::runtime::with_server(self, server, |s| s.hide_project(id, tx));
+        if crate::connect::installation::applies(self) {
+            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choose the folder again to reopen it.");
+        }
     }
 
     /// Opens Settings directly to project `id` on `server` (`opencode#69108`).
@@ -442,7 +455,11 @@ impl App {
     }
 
     pub fn open_project_dialog(&mut self, tx: &mut Tx) {
-        open_project_dialog(self, tx);
+        if crate::view::home::needs_deal(self) {
+            open_project_dialog_in_settings(self, tx);
+        } else {
+            open_project_dialog(self, tx);
+        }
     }
 
     pub fn open_project_dir(&mut self, raw_dir: &str, start_session: bool, tx: &mut Tx) {

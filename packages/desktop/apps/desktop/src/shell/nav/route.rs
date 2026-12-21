@@ -18,8 +18,16 @@ impl crate::App {
             self.select_tab(&tab.uid(), tx);
             return true;
         }
-        if crate::view::home::connection_required(self) {
+        if crate::view::home::connection_required(self) || crate::view::home::needs_deal(self) {
             return false;
+        }
+        // Do not open a new draft in the fallback home directory after a restart
+        // or when closing the last tab in a project that has just been removed.
+        if crate::connect::installation::applies(self) && crate::arg("--directory").is_none()
+            && let Some(project) = self.last_used_project()
+            && self.project_at(&self.default_dir).is_none_or(|p| self.is_project_closed(&p.id))
+        {
+            *self.default_dir = project.directory.clone();
         }
         if self.default_dir.is_empty() && let Some(dir) = crate::start_location::server_directory(self) {
             *self.default_dir = dir.to_owned();

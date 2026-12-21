@@ -228,7 +228,7 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
                         .gap(4.0)
                         .item(Item::new("edit", t!("dialog.project.edit.title")))
                         .separator()
-                        .item(Item::new("close", t!("common.close")));
+                        .item(crate::settings::pages::project::remove_item());
                     let (srv, id) = (server.clone(), pid.clone());
                     popup::open_drawn(s, menu, anchor.clone(), tx, move |s: &mut App, picked, tx| match picked {
                         Some("edit") => s.open_project_settings(&srv, &id, tx),
