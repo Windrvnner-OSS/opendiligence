@@ -101,6 +101,7 @@ async function readFile(absolute: string) {
 export type Pin = Awaited<ReturnType<typeof read>>["pin"]
 
 class Locked extends Error {}
+const closeFirst = "Close the open workbook and compare again."
 
 // Reads every pin again in full and returns the target's bytes.
 export async function verifyInputs(scope: Diligence.Scope, pins: readonly Pin[]) {
@@ -132,25 +133,26 @@ async function sameStat(scope: Diligence.Scope, pins: readonly Pin[]) {
 export async function checkWritable(target: Pin) {
   const folder = path.dirname(target.absolute)
   const name = path.basename(target.absolute)
-  // Excel and LibreOffice on Windows hold an open workbook without write sharing, locally and on
-  // a share, so opening it for writing tells whether it is really open. A lock file left behind
-  // by a closed or crashed app then no longer blocks saving. Elsewhere the lock file decides.
-  if (!target.create && process.platform === "win32") {
-    const handle = await fs.promises.open(target.absolute, "r+").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "EBUSY") throw new Locked("Close the open workbook and compare again.", { cause: error })
-      throw error
-    })
-    return handle.close()
-  }
+  // On every platform: a colleague in LibreOffice or on a Mac may leave only this file. One can also
+  // outlive a crashed app, so say which file to delete.
   for (const lock of [`~$${name}`, `.~lock.${name}#`]) {
     const found = await exists(path.join(folder, lock)).catch((error: NodeJS.ErrnoException) => {
       // The workbook can fit even when the filesystem rejects a longer lock filename.
       if (error.code === "ENAMETOOLONG" && Buffer.byteLength(lock) > maxNameBytes) return false
       throw error
     })
-    if (found) throw new Locked("Close the open workbook and compare again.")
+    if (found)
+      throw new Locked(`${closeFirst} If nobody has it open, delete the lock file "${lock}" in the same folder.`)
   }
   await fs.promises.access(target.create ? folder : target.absolute, fs.constants.W_OK)
+  if (target.create || process.platform !== "win32") return
+  // Office apps on Windows hold an open workbook without write sharing, locally and on a share,
+  // so opening it for writing notices one whose lock file is missing.
+  const handle = await fs.promises.open(target.absolute, "r+").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
+    throw error
+  })
+  await handle.close()
 }
 
 export async function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
@@ -289,7 +291,7 @@ async function lockTarget(target: Pin) {
     return handle
   await handle.close()
   if (status === 0) throw new Error(changed)
-  if (status === 75) throw new Locked("Close the open workbook and compare again.")
+  if (status === 75) throw new Locked(closeFirst)
   throw new Error("Could not obtain a workbook lock.")
 }
 
@@ -439,8 +441,7 @@ export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved
       return
     }
     await fs.promises.rename(temp, target.absolute).catch((error: NodeJS.ErrnoException) => {
-      if (process.platform === "win32" && error.code === "EBUSY")
-        throw new Locked("Close the open workbook and compare again.", { cause: error })
+      if (process.platform === "win32" && error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
       throw error
     })
     return saved

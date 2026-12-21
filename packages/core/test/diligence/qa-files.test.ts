@@ -108,25 +108,31 @@ test("Save As is exclusive inside a selected folder", async () => {
 async function openInExcel(file: string, lock = "~$" + path.basename(file)) {
   const marker = path.join(path.dirname(file), lock)
   fs.writeFileSync(marker, "busy")
-  const holder =
-    process.platform === "win32"
-      ? Bun.spawn(
-          [
-            path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$f = [System.IO.File]::Open($env:QA_TEST_WORKBOOK, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine() | Out-Null",
-          ],
-          { env: { ...process.env, QA_TEST_WORKBOOK: file }, stdin: "pipe", stdout: "pipe" },
-        )
-      : undefined
-  if (holder) await holder.stdout.getReader().read()
+  const holder = process.platform === "win32" ? await holdOpen(file) : undefined
   return {
     close: async () => {
-      holder?.kill()
-      await holder?.exited
+      await holder?.close()
       fs.rmSync(marker, { force: true })
+    },
+  }
+}
+
+async function holdOpen(file: string) {
+  const holder = Bun.spawn(
+    [
+      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$f = [System.IO.File]::Open($env:QA_TEST_WORKBOOK, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine() | Out-Null",
+    ],
+    { env: { ...process.env, QA_TEST_WORKBOOK: file }, stdin: "pipe", stdout: "pipe" },
+  )
+  await holder.stdout.getReader().read()
+  return {
+    close: async () => {
+      holder.kill()
+      await holder.exited
     },
   }
 }
@@ -168,17 +174,35 @@ test("another fiber keeps running while a large workbook saves", async () => {
   expect(fs.readFileSync(dest)).toEqual(Buffer.alloc(18 * 1024 * 1024, 9))
 })
 
-// A lock file outlives a crashed or force-quit app. Windows can tell whether the workbook is really open.
-test.skipIf(process.platform !== "win32")("a lock file left by a closed app does not block saving", async () => {
+// A colleague in LibreOffice or on a Mac may only leave a lock file, so it blocks saving on Windows too.
+// One also outlives a crashed app, so the refusal says which file to delete.
+test.each(["~$Working.xlsx", ".~lock.Working.xlsx#"])(
+  "the lock file %s blocks saving until it is gone",
+  async (lock) => {
+    await using temp = await tmpdir()
+    const { scope, dest, original, save } = workbook(temp.path)
+    fs.writeFileSync(path.join(temp.path, lock), "Colleague")
+    await expect(save("blocked")).rejects.toThrow(
+      `Close the open workbook and compare again. If nobody has it open, delete the lock file "${lock}" in the same folder.`,
+    )
+    expect(fs.readFileSync(dest)).toEqual(original)
+    fs.rmSync(path.join(temp.path, lock))
+    const saved = await save("approved")
+    fs.writeFileSync(path.join(temp.path, lock), "Colleague")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
+    expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  },
+)
+
+// Windows itself refuses to write a workbook an app holds open, even when its lock file is missing.
+test.skipIf(process.platform !== "win32")("a workbook held open without a lock file blocks saving", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  fs.writeFileSync(path.join(temp.path, "~$Working.xlsx"), "left behind")
   const saved = await save("approved")
-  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
-  const excel = await openInExcel(dest)
+  const holder = await holdOpen(dest)
   await expect(save("blocked")).rejects.toThrow("Close the open workbook")
   expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
-  await excel.close()
+  await holder.close()
   expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
 })
 

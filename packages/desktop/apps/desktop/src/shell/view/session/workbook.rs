@@ -356,7 +356,7 @@ fn notify(app: &mut App, failure: Failure) {
         Failure::Busy => "Wait for a workbook restore to finish and try again.",
         Failure::Spawn => "Could not start the workbook restore. Try again.",
         Failure::Locked => {
-            "Nothing was restored. Close the workbook in Excel or LibreOffice and try again."
+            "Nothing was restored. Close the workbook in Excel or LibreOffice and try again. If nobody has it open, delete its lock file (~$ or .~lock) in the same folder."
         }
         Failure::Unavailable => {
             "Nothing was restored. The workbook or its private backup could not be verified."
