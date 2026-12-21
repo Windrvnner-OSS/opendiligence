@@ -16,6 +16,7 @@
 - Stay behind the existing `workbook_editing` flag. No new flag.
 - Every change to a log or the log setting from the chat goes through a fresh approval prompt with action `qa_write`, which already refuses "always" (`packages/core/src/permission.ts:283, 414`).
 - The helper never changes a cell's formatting.
+- Texts for the banker and instructions for the model don't call anyone the seller or buyer: say "returned copy", "replies" or "the other side". Headings in a banker's own workbook are theirs and can say anything.
 - A saved log without `columns` behaves as today.
 - Experimental endpoints change without aliases. After a Protocol change run `bun run generate` in `packages/client`. Never edit generated files.
 - `packages/desktop`: no tests, explicit state machines, files ≤ 800 lines, run `scripts/guardrails.sh` from `packages/desktop`.
@@ -151,7 +152,7 @@ Reasons, exactly:
 - `qa_inspect` accepts `create`, a new `.xlsx` path, only when no log is set. The rest of the flow treats it like a log saved with `create: true`. `qa_propose` accepts `project`.
 - `Diligence.tools`: `qa_select` only without a log. `qa_propose` and `qa_write` no longer need one, but refuse anything except a create without it.
 - `WorkbookRestore.begin`, `finish` and `reconcile` read `scope.qa` today. They must also work for a create with no saved log, including after a crash.
-- The tool descriptions and `diligence.md` tell the model: when the banker asks for a Q&A log, search the selected files. If one is found, propose it with `qa_select`. If not, offer to create one. If a log is already set, leave it and point to Project Settings.
+- The tool descriptions and `diligence.md` tell the model: when the banker asks for a Q&A log, search the selected files. If one is found, propose it with `qa_select`. If not, offer to create one. If a log is already set, leave it and point to Project Settings. In the same two files, replace the existing "seller" wording (`qa.ts:74`, `diligence.md:38`) with neutral wording that means the same.
 
 - [ ] **Step 1: Write failing tests.**
   - `saveLog refuses when the log setting changed meanwhile`: a table of none → set, set → changed, and set → cleared.
