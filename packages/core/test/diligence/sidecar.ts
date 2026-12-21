@@ -14,6 +14,8 @@ import { Global } from "@opencode/util/global"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { AbsolutePath } from "@opencode/core/schema"
 import { PermissionSaved } from "@opencode/core/permission/saved"
@@ -394,6 +396,7 @@ it.live(
         Effect.promise(() => Bun.write(path.join(location.directory, file), text))
       yield* write("Orders/contract.txt", "Alpha volume 30 tonnes")
       yield* write("Orders/0. Archive/prior.txt", "Alpha volume 17 tonnes")
+      yield* write("Orders/1.2 Archive/prior.txt", "Alpha volume 19 tonnes")
       yield* write("Orders/denied.txt", "Alpha volume 99 tonnes")
       yield* write("Unselected/fees.txt", "Alpha volume 92 tonnes")
       yield* projects.update({ projectID: project.id, selection: { folders: ["Orders"], files: [] } })
@@ -443,14 +446,78 @@ it.live(
       const conflicting = yield* review()
       expect(conflicting.evidence).toContain("Alpha volume 22 tonnes")
       expect(conflicting.evidence).toContain("Alpha volume 30 tonnes")
+      expect(conflicting.appendBlocked).toBeUndefined()
       if (!process.env.OPENCODE_FLAGS?.includes("-document_readers")) {
         yield* write("Orders/pricing.xlsm", "Alpha price USD 42 per tonne")
         const incomplete = yield* review()
         expect(incomplete.evidence).toContain("Unreviewed Orders/pricing.xlsm")
         expect(incomplete.evidence).not.toContain("USD 42")
+        expect(incomplete.appendBlocked).toBeUndefined()
       }
     }),
 )
+
+if (process.env.OPENCODE_FLAGS?.split(",").includes("workbook_editing")) {
+  it.live("capped question evidence cannot authorize a workbook append", () =>
+    Effect.gen(function* () {
+      const projects = yield* Project.Service
+      const sessions = yield* Session.Service
+      const context = yield* SessionContext.Service
+      const location = yield* Location.Service
+      const kv = yield* KV.Service
+      const bus = yield* Bus.Service
+      yield* Plugin.awaitActivation
+      const project = yield* projects.resolve(location.directory)
+      // Seed an accepted Save As binding so inspection can read a blank log without the installed editor.
+      const key = JSON.stringify(["selection", project.id, project.canonical])
+      const qa = { file: "Orders/Working.xlsx", sheet: "Requests", create: true, revision: "bound" }
+      yield* kv.set(key, { folders: ["Orders"], files: [], qa, revision: "selected" })
+      yield* Effect.promise(() =>
+        Bun.write(path.join(location.directory, "Orders/notes.txt"), "The secret word is under review.\n".repeat(13)),
+      )
+      yield* Effect.promise(() =>
+        fs.copyFile(
+          path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"),
+          path.join(location.directory, "Orders/answer.pdf"),
+        ),
+      )
+      const { id: sessionID } = yield* sessions.create({ location })
+      const selected = yield* context.select(sessionID)
+      const inboxID = SessionMessage.ID.create()
+      yield* sessions.prompt({ id: inboxID, sessionID, text: "Check evidence before drafting.", resume: false })
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+      yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: toolIdentity.messageID,
+        agent: Agent.defaultID,
+        model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+        started: 0,
+      })
+      const call = (name: string, input: unknown) =>
+        selected.tools.execute({ ...toolIdentity, sessionID, call: { type: "tool-call", name, id: name, input } })
+      const inspect = Effect.fnUntraced(function* (evidenceInclude?: string) {
+        const { content } = yield* call("qa_inspect", { evidence: "secret word", evidenceInclude })
+        const text = content?.[0]
+        if (text?.type !== "text") throw new Error("Expected an inspection")
+        return JSON.parse(text.text)
+      })
+      const review = yield* inspect()
+      expect(review.evidence).toContain("Results are truncated")
+      expect(review.evidence).not.toContain("PINEAPPLE")
+      expect(review.appendBlocked).toContain("Restart qa_inspect")
+      const blocked = yield* call("qa_propose", {
+        inspection: review.inspection,
+        append: [{ question: "What is the secret word?" }],
+      }).pipe(Effect.flip)
+      expect(blocked.message).toContain(review.appendBlocked)
+      const narrowed = yield* inspect("*.pdf")
+      expect(narrowed.evidence).toContain("Page 1: The secret word is PINEAPPLE")
+      expect(narrowed.appendBlocked).toBeUndefined()
+      expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, qa.file)).exists())).toBe(false)
+    }),
+  )
+}
 
 const running = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Session.node, SessionExecution.node, Project.node]), [
