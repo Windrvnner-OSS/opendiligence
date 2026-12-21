@@ -63,7 +63,7 @@ Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `x
 - Schema: `Project.Columns`, a struct with the ten keys `number, raised, party, category, status, priority, question, date, answer, reference`, each `Schema.NullOr(Schema.NonEmptyString)`. Null means "Not in this sheet". `Log` gains `columns: optional(Columns)`; `SavedLog` inherits it.
 - `Workbook.Sheet` gains `visibility`. `headers` and `fields` move to that key order (Response Date before Answer).
 - `Workbook.log(book, name?, columns?)`: with `columns`, it finds the one row that contains every chosen heading (compared with `normalize`). Without, today's detection, unchanged. Errors:
-  - `The "Seller Response" heading is missing. Restore it, or check the Q&A log columns in Project Settings.`
+  - `The "Seller Response" heading is missing. Add or restore it in Excel, or check the Q&A log columns in Project Settings.`
   - `The "Status" heading appears twice. Rename one in Excel.`
   - `Rows 3 and 9 both contain the Q&A log headings. Remove one.`
   - `The "Status" heading is chosen for two columns. Choose a different heading for each.`
@@ -191,6 +191,10 @@ Reasons, exactly:
 
 **Produces:**
 - `Proposal.headings`, an optional list of field keys. `prepare` puts each template heading in the next column right of the last heading that is empty from the heading row down, before any other change in the batch. If the heading row belongs to a table or filter that doesn't include that column, the helper refuses the heading by name, also without an append. A field that already has a column is refused. If that cell is hidden or part of a merged heading, the helper refuses it and names the cell (Task 3).
+- The helper marks a sheet that has non-empty cells in hidden rows or columns from the heading row down. For such a sheet `prepare` refuses `headings` and filling in numbers: `This sheet has hidden rows or columns with content. Unhide them in Excel first.`
+- `qa_inspect` returns the heading row's texts. When Number or Status is missing, the refusal is: `Adding questions needs Number and Status columns. If the sheet has them under other names, the banker can choose them in Project Settings. Otherwise propose the missing ones in headings.`
+- A heading is refused if the table or filter that covers the log's own headings doesn't include its column, or if a merged area below covers it.
+- Restore sets every field that names an added heading back to null.
 - If the saved log has `columns`, `qa_write` updates the added fields in it through `saveLog`, in the same transaction as the save.
 - When every existing question's Number cell is blank, an append first numbers them 1..n in row order. If only some are numbered, or some numbers aren't whole, it is refused: `Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered.` (one row: `Row 4 isn't numbered.`).
 
