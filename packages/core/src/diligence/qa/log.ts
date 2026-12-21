@@ -91,11 +91,13 @@ function locate(rows: Row[], chosen: Project.Columns) {
   const count = (row: Row) => needed.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
   const pairs = best?.pairs ?? []
-  // Unless a row has every heading, only those in the same columns count. Other cells can hold the same text.
   const repeated = (row: Row) =>
-    row.pairs.filter((cell) => pairs.some((pair) => pair.key === cell.key && pair.column === cell.column)).length
-  const complete = (row: Row) => needed.length > 1 && count(row) === needed.length
-  const [upper, lower] = rows.filter((row) => row === best || complete(row) || repeated(row) * 2 >= needed.length)
+    row.pairs.some((cell) => pairs.some((pair) => pair.key === cell.key && pair.column === cell.column))
+  // Half of the headings is enough, in any columns. One of two must be in the same column, because a question's
+  // other cells can hold that text.
+  const second = (row: Row) =>
+    count(row) * 2 >= needed.length && (count(row) > 1 || needed.length === 1 || repeated(row))
+  const [upper, lower] = rows.filter((row) => row === best || second(row))
   if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain the Q&A log headings. Remove one.`)
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
@@ -160,8 +162,8 @@ export function log(book: readonly Sheet[], name?: string, chosen?: Project.Colu
 }
 // Replies in a returned or sent copy are matched and copied by five columns. Bankers often remove the others.
 export function copy(file: string, book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
+  if (chosen && !chosen.answer) throw new Error("This log has no Answer column, so it can't take replies.")
   try {
-    if (chosen && !chosen.answer) throw new Error("This log has no Answer column, so it can't take replies.")
     const visible = book.filter((sheet) => sheet.visibility === "visible")
     if (chosen && !name && visible.length > 1)
       throw new Error("This copy has more than one sheet. Name the one with the replies.")

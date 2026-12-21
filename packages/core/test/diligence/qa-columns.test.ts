@@ -70,6 +70,12 @@ test.each([
   ],
   [{ cells: { ...sheet.cells, ...lower } }, columns, "Rows 3 and 40 both contain the Q&A log headings. Remove one."],
   [
+    // The question row has the chosen heading as its Type, and more text than the heading row.
+    { cells: { A3: "Request", B3: "Type", A4: "Supply the lease.", B4: "Request", C4: "Urgent" } },
+    { ...columns, number: null, status: null, question: "Request", date: null, answer: null, reference: null },
+    "Rows 3 and 4 both contain the Q&A log headings. Remove one.",
+  ],
+  [
     {},
     { ...columns, priority: "Status" },
     'The "Status" heading is chosen for two columns. Choose a different heading for each.',
@@ -87,6 +93,8 @@ test.each<[string, Record<string, string | number>]>([
   ["edited in the first", { ...lower, E3: "State" }],
   ["incomplete in the second", { ...lower, E40: "" }],
   ["complete, one column to the right", Object.fromEntries(shifted)],
+  ["edited in the first, one column to the right", { ...Object.fromEntries(shifted), E3: "State" }],
+  ["incomplete in the second, one column to the right", { ...Object.fromEntries(shifted), F40: "" }],
 ])("refuses a repeated heading row (%s)", (_, change) => {
   const cells = { ...sheet.cells, ...change }
   expect(() => Workbook.log([{ ...sheet, cells }], sheet.name, columns)).toThrow("Rows 3 and 40 both contain")
@@ -132,10 +140,14 @@ test.each([
   [[{ ...sheet, cells: { ...returned, C2: "Date of Response" } }], columns, 'The "Date Replied" heading is missing.'],
   [[{ ...sheet, cells: { ...returned, A2: "Comments" } }], columns, 'The "Seller Response" heading is missing.'],
   [[sheet, { ...sheet, name: "Return" }], columns, "This copy has more than one sheet. Name the one with the replies."],
-  [[sheet], { ...columns, answer: null }, "This log has no Answer column, so it can't take replies."],
   [[sheet], undefined, "Confirm a unique Q&A sheet and headings in Project Settings."],
 ])("names the copy and what stops it from being read (%#)", (book, columns, message) => {
   expect(() => Workbook.copy("Return.xlsx", book, undefined, columns)).toThrow("Return.xlsx: " + message)
+})
+
+test("a log without an Answer column can't take replies, whichever copy is read", () => {
+  const read = () => Workbook.copy("Return.xlsx", [sheet], undefined, { ...columns, answer: null })
+  expect(read).toThrow(/^This log has no Answer column, so it can't take replies\.$/)
 })
 
 const headings = { A2: "Number", B2: "Question", A14: "ID", B14: "Request" }
