@@ -93,6 +93,51 @@ describe("ReadToolFileSystem scan ranges", () => {
     }),
   )
 
+  it.effect("starts the next page where the last one ended instead of scanning from the start", () =>
+    Effect.gen(function* () {
+      const line = "x".repeat(127) + "\n"
+      const file = synthetic(20 * 1024 * 1024, (offset, length) =>
+        Buffer.alloc(length + (offset % 128), line).subarray(offset % 128),
+      )
+      const first = yield* file.read({ offset: 163_741, limit: 10 })
+      expect(first).toMatchObject({ offset: 163_741, next: 163_751 })
+      const scanned = file.calls.length
+      expect(yield* file.read({ offset: 163_751, limit: 10 })).toEqual({
+        type: "text",
+        content: Array.from({ length: 10 }, () => line.slice(0, -1)).join("\n"),
+        offset: 163_751,
+        lineCount: 10,
+        next: 163_761,
+      })
+      // The first chunk (for media detection), then one read at the remembered line start.
+      expect(file.calls.length - scanned).toBe(2)
+      expect(file.calls.at(-1)?.offset).toBe(163_750 * 128 - 1)
+    }),
+  )
+
+  it.effect("scans from the start again once the file changes", () =>
+    Effect.gen(function* () {
+      const state = { content: Buffer.from(Array.from({ length: 40_000 }, (_, i) => `line ${i + 1}\n`).join("")) }
+      const files: Environment.Files = {
+        ...Environment.makeFiles(Environment.makeMemoryDriver()),
+        read: (_, range) =>
+          Effect.sync(() => ({
+            info: { type: "file" as const, size: state.content.length, mtimeMs: state.content.length },
+            bytes: state.content.subarray(range?.offset ?? 0, (range?.offset ?? 0) + (range?.length ?? Infinity)),
+          })),
+      }
+      const read = (offset: number) =>
+        ReadToolFileSystem.read(files, absolute(path.resolve("changing.txt")), "changing.txt", { offset, limit: 2 })
+      expect(yield* read(30_000)).toMatchObject({ content: "line 30000\nline 30001", next: 30_002 })
+      expect(yield* read(30_002)).toMatchObject({ content: "line 30002\nline 30003", next: 30_004 })
+      // Past the end, the last lines still come from counting the whole file.
+      expect(yield* read(30_004 + 20_000)).toMatchObject({ content: "line 39999\nline 40000", offset: 39_999 })
+      // A colleague inserts lines above: the remembered byte no longer starts line 30002.
+      state.content = Buffer.concat([Buffer.from("new 1\nnew 2\nnew 3\n"), state.content])
+      expect(yield* read(30_002)).toMatchObject({ content: "line 29999\nline 30000", next: 30_004 })
+    }),
+  )
+
   it.effect("keeps scan requests at least 256 KiB after a short read", () =>
     Effect.gen(function* () {
       const content = Buffer.from("x\n".repeat(4_000) + "target\n")

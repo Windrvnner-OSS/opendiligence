@@ -7,7 +7,7 @@ import { pathToFileURL } from "url"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { Effect, Schema } from "effect"
 import { Environment } from "../environment/index.js"
-import type { Files } from "../environment/index.js"
+import type { FileInfo, Files } from "../environment/index.js"
 import { Mime } from "../mime.js"
 import { AbsolutePath, NonNegativeInt, PositiveInt } from "../schema.js"
 
@@ -187,13 +187,46 @@ const readFile = (
 // The first line ending in a chunk may have started many chunks earlier.
 type Checkpoint = { byte: number; length: number; firstLine: number; start: number; lastLine: number }
 
+// Paging forward through a long file asks for the line after the last page. Remember where that line starts in
+// this version of the file (size and modification time), so the next page seeks there instead of counting lines
+// from the start again, which on a network share means reading the whole file again.
+type PageStarts = { size: number; mtimeMs: number; lines: Map<number, number> }
+const pageStarts = new WeakMap<Files, Map<string, PageStarts>>()
+const MAX_REMEMBERED_FILES = 64
+const MAX_REMEMBERED_STARTS = 256
+
+function rememberedStart(files: Files, input: AbsolutePath, info: FileInfo, line: number) {
+  const known = pageStarts.get(files)?.get(input)
+  if (!known || known.size !== info.size || known.mtimeMs !== info.mtimeMs) return
+  let best: { line: number; byte: number } | undefined
+  for (const [start, byte] of known.lines)
+    if (start <= line && (!best || start > best.line)) best = { line: start, byte }
+  return best
+}
+
+function rememberStart(files: Files, input: AbsolutePath, info: FileInfo, line: number, byte: number) {
+  const byFile = pageStarts.get(files) ?? new Map<string, PageStarts>()
+  pageStarts.set(files, byFile)
+  const current = byFile.get(input)
+  const known =
+    current && current.size === info.size && current.mtimeMs === info.mtimeMs
+      ? current
+      : { size: info.size, mtimeMs: info.mtimeMs, lines: new Map<number, number>() }
+  byFile.delete(input)
+  byFile.set(input, known)
+  if (byFile.size > MAX_REMEMBERED_FILES) byFile.delete(byFile.keys().next().value!)
+  known.lines.set(line, byte)
+  if (known.lines.size > MAX_REMEMBERED_STARTS) known.lines.delete(known.lines.keys().next().value!)
+}
+
 const textPage = Effect.fnUntraced(function* (
   files: Files,
   input: AbsolutePath,
   resource: string,
-  first: { bytes: Uint8Array; info: { size: number } },
+  first: { bytes: Uint8Array; info: FileInfo },
   page: PageInput,
-) {
+  resume = true,
+): Effect.fn.Return<TextPage, ReadError> {
   const requested = page.offset || 1
   const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
   const checkpoints: Checkpoint[] = []
@@ -292,6 +325,20 @@ const textPage = Effect.fnUntraced(function* (
   let start = 0
   let chunk = first.bytes
   let lastByte = 0
+  const known = resume && requested > 1 ? rememberedStart(files, input, first.info, requested) : undefined
+  // A remembered start counts only while the byte before it still ends a line.
+  const resumed =
+    known && known.byte > first.bytes.length
+      ? yield* range(known.byte - 1, Math.min(FIRST_CHUNK, first.info.size - known.byte) + 1)
+      : undefined
+  const skipped = known && resumed && resumed.bytes[0] === 10 && resumed.bytes.length > 1
+  if (skipped) {
+    byte = known.byte
+    total = known.line - 1
+    start = known.byte
+    lastByte = known.byte
+    chunk = resumed.bytes.subarray(1)
+  }
   while (chunk.length > 0) {
     lastByte = byte
     if (firstNul === Infinity) {
@@ -334,6 +381,8 @@ const textPage = Effect.fnUntraced(function* (
     checkpoints.push(point)
     if (requested > 0 && total >= requested) yield* collect(point, chunk)
   }
+  // A past-end tail needs every line of the file, including the skipped ones.
+  if (skipped && requested > total) return yield* textPage(files, input, resource, first, page, false)
   if (requested < 0 || requested > total) {
     tail = requested > total
     from = Math.max(1, total + 1 + (tail ? -Math.min(page.limit || TAIL_LINES, TAIL_LINES) : requested))
@@ -356,6 +405,8 @@ const textPage = Effect.fnUntraced(function* (
   }
 
   if (firstNul < consumed) return yield* new BinaryFileError({ resource })
+  if (next !== undefined && !tail && consumed > first.bytes.length)
+    rememberStart(files, input, first.info, next, consumed)
   const shown = entries.length === 0 ? oversized : undefined
   return {
     type: "text" as const,
