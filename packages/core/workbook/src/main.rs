@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
     CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
-    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
+    RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
     XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
@@ -175,25 +175,13 @@ fn main() -> Result<()> {
     let Some(mut batch) = batch else {
         return inspect(&Workbook::open(raw)?);
     };
-    let empty;
-    let bytes = if raw.is_empty() {
-        empty = Workbook::from_model(WorkbookModel {
-            sheets: vec![Sheet::new(&batch.sheet)],
-            ..Default::default()
-        })?
-        .save()?;
-        &empty[..]
-    } else {
-        raw
-    };
-    let text_only = !raw.is_empty()
-        && batch.append == 0
+    let text_only = batch.append == 0
         && !batch.changes.is_empty()
         && batch.changes.iter().all(|change| {
             change.before.as_str().is_some_and(|s| !s.is_empty())
                 && change.value.as_str().is_some_and(|s| !s.is_empty())
         });
-    let staged = edit(bytes, &mut batch, text_only)?;
+    let staged = edit(raw, &mut batch, text_only)?;
     std::io::stdout().lock().write_all(&staged)?;
     Ok(())
 }

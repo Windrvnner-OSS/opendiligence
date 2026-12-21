@@ -5,7 +5,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
-import { Effect, Exit, Schema } from "effect"
+import { DateTime, Effect, Exit, Schema } from "effect"
 import { and, desc, eq, inArray } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -19,6 +19,7 @@ import { WorkbookRestore } from "../../diligence/qa/restore.js"
 import { WorkbookFiles } from "../../diligence/qa/files.js"
 import { WorkbookEngine } from "../../diligence/qa/engine.js"
 import { Workbook } from "../../diligence/qa/log.js"
+import { Template } from "../../diligence/qa/template.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
@@ -252,7 +253,7 @@ export const Plugin = {
         pins,
         logs: {
           create: qa.create,
-          working: qa.create ? Workbook.blank(qa.sheet) : Workbook.log(source.sheets, qa.sheet, qa.columns),
+          working: qa.create ? Workbook.blank() : Workbook.log(source.sheets, qa.sheet, qa.columns),
           returned: returned && Workbook.copy(returned.pin.file, returned.sheets, roles.returnedSheet, qa.columns),
           sent: sent && Workbook.copy(sent.pin.file, sent.sheets, roles.sentSheet, qa.columns),
         },
@@ -356,7 +357,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Schema.Struct({ inspection: Schema.NonEmptyString, ...Workbook.Proposal.fields }),
           description:
-            "Prepare a private batch without saving. For confirmed returned replies and dates supply transfers only, with exact sheet row numbers from (returned), to (working) and sent (if applicable). For direct requests use edits at exact A1 cells or append questions. For an ambiguous append, ask the banker to confirm the exact append row and unused number before supplying row and number. Change status only if instructed. Use YYYY-MM-DD for supplied dates. Preserve all existing answers.",
+            "Prepare a private batch without saving. For confirmed returned replies and dates supply transfers only, with exact sheet row numbers from (returned), to (working) and sent (if applicable). For direct requests use edits at exact A1 cells or append questions. For an ambiguous append, ask the banker to confirm the exact append row and unused number before supplying row and number. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. A new log also needs project, the name for its title without the word Project. Preserve all existing answers.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
@@ -370,8 +371,9 @@ export const Plugin = {
                 )
               for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
               const bytes = yield* validate(() => WorkbookFiles.verifyInputs(scope, pins))
+              const today = DateTime.formatIsoDate(DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal()))
               const batch = yield* validate(() => ({
-                ...Workbook.prepare(logs, input),
+                ...Workbook.prepare(logs, input, today),
                 sheet: logs.working.sheet.name,
               }))
               if (!batch.changes.length) {
@@ -380,7 +382,7 @@ export const Plugin = {
                 return response({ changes: [] })
               }
               yield* validate(() => WorkbookFiles.checkWritable(pins[0]!))
-              const staged = yield* WorkbookEngine.run(proc, bytes, batch)
+              const staged = yield* WorkbookEngine.run(proc, logs.create ? Template.bytes() : bytes, batch)
               yield* active(call, scope, banker)
               if (state !== current.get(call.sessionID)) return yield* failure(stale)
               const proposal = crypto.randomUUID()
@@ -414,14 +416,14 @@ export const Plugin = {
                 yield* validate(() => WorkbookFiles.verify(scope, pins))
                 const changes = state.changes.map(
                   (c) =>
-                    `${sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(c.value)}${c.source ? "  ·  " + c.source : ""}`,
+                    `${sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(typeof c.value === "object" ? c.value.date : c.value)}${c.source ? "  ·  " + c.source : ""}`,
                 )
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
                   resources: [
                     target.file,
-                    `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create" : ""}`,
+                    `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template" : ""}`,
                     ...pins.slice(1).map((p) => p.file),
                     ...changes,
                   ],

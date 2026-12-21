@@ -1,9 +1,10 @@
 use super::*;
-use betteroffice_xlsx::{Cell, CellRange};
+use betteroffice_xlsx::{Cell, CellRange, Sheet};
 use ooxml_opc::{rezip_parts, unzip_parts};
-use xlsx_model::VAlign;
+use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
+const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
 fn batch() -> Batch {
     Batch {
@@ -233,4 +234,61 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             assert_eq!(error.to_string(), "Invalid date");
         }
     }
+}
+
+#[test]
+fn the_template_matches_the_app_and_takes_a_first_question() {
+    let sheets = catalog(&Workbook::open(TEMPLATE).unwrap()).unwrap();
+    // The title and headings are the ones in log.ts and template.ts.
+    assert_eq!(
+        sheets,
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"cells":{
+            "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
+            "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
+            "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"
+        }}])
+    );
+    let mut first = Batch {
+        sheet: "Q&A".into(),
+        header: 5,
+        append: 1,
+        changes: [
+            ("E3", "Project []", json!("Project Alder")),
+            ("E6", "", json!(1)),
+            ("K6", "", json!("First question")),
+            ("F6", "", json!({"days":20808})),
+        ]
+        .map(|(cell, before, value)| Change {
+            cell: cell.into(),
+            before: json!(before),
+            value,
+        })
+        .into(),
+    };
+    let bytes = edit(TEMPLATE, &mut first, false).unwrap();
+    let book = Workbook::open(&bytes).unwrap();
+    let sheet = &book.model().sheets[0];
+    let styles = &book.model().styles;
+    let cell = |a1| sheet.cell(CellRef::parse_a1(a1).unwrap()).unwrap();
+    let align = |a1| styles.alignment_for(cell(a1).style.unwrap()).unwrap();
+    assert_eq!(cell("F6").value, literal(&json!(46377)).unwrap());
+    assert_eq!(
+        styles.format_code_for(cell("F6").style.unwrap()),
+        FormatCode::Custom("dd mmm yyyy")
+    );
+    assert_eq!(
+        [align("E6").h, align("F6").h],
+        [Some(HAlign::Left), Some(HAlign::Left)]
+    );
+    assert!(align("K6").wrap_text);
+    // The app's viewer shows a black fill only if the file names the color.
+    assert_eq!(
+        styles.fill_for(cell("E5").style.unwrap()),
+        Some(&Fill::Solid(Color::Rgb("#000000".into())))
+    );
+    assert_eq!(sheet.freeze_pane.unwrap().rows, 5);
+    assert_eq!(
+        [14, 15, 16_383].map(|col| sheet.col_hidden(col)),
+        [false, true, true]
+    );
 }

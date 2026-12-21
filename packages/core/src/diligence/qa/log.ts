@@ -2,10 +2,12 @@ export * as Workbook from "./log.js"
 
 import type { Project } from "@opencode/schema/project"
 import { Schema } from "effect"
+import { Template } from "./template.js"
 
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
 const row = Schema.Int.check(Schema.isGreaterThan(0))
 export const Proposal = Schema.Struct({
+  project: Schema.optional(text),
   edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: text }))),
   append: Schema.optional(
     Schema.Array(
@@ -31,31 +33,8 @@ export const Sheet = Schema.Struct({
   cells: Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
 })
 type Sheet = typeof Sheet.Type
-export const headers = [
-  "Number",
-  "Date of Question",
-  "Asking Party / Firm",
-  "Category",
-  "Status",
-  "Priority",
-  "Question / Request",
-  "Response Date",
-  "Answer",
-  "VDR Reference Folder / referenced file",
-]
-const fields = [
-  "number",
-  "raised",
-  "party",
-  "category",
-  "status",
-  "priority",
-  "question",
-  "date",
-  "answer",
-  "reference",
-] as const
-type Field = (typeof fields)[number]
+type Field = keyof typeof Template.columns
+const fields = Object.keys(Template.columns) as Field[]
 const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
 const aliases = new Map<string, Field>([
   ["request id", "number"],
@@ -74,21 +53,12 @@ const aliases = new Map<string, Field>([
   ["date replied", "date"],
   ["date of response", "date"],
 ])
-headers.forEach((heading, i) => aliases.set(normalize(heading), fields[i]!))
+for (const key of fields) aliases.set(normalize(Template.columns[key]), key)
 
-export function blank(name = "Q&A") {
-  return log(
-    [
-      {
-        name,
-        visibility: "visible",
-        editable: true,
-        internal: false,
-        cells: Object.fromEntries(headers.map((v, i) => [String.fromCharCode(65 + i) + "1", v])),
-      },
-    ],
-    name,
-  )
+export function blank() {
+  const headings = Object.values(Template.columns).map((v, i) => [String.fromCharCode(69 + i) + "5", v])
+  const cells = { E3: "Project []", ...Object.fromEntries(headings) }
+  return log([{ name: Template.sheet, visibility: "visible", editable: true, internal: false, cells }])
 }
 
 const split = (cell: string) => {
@@ -232,7 +202,7 @@ export function describe(sheet: Sheet) {
 }
 
 type Log = ReturnType<typeof log>
-type Change = { cell: string; value: string | number; before: string | number; source?: string }
+type Change = { cell: string; value: string | number | { date: string }; before: string | number; source?: string }
 
 function checkDate(date: string, location: string) {
   if (
@@ -304,9 +274,12 @@ function transfer(working: Log, returned: Log, sent: Log | undefined, from: numb
 export function prepare(
   { working, returned, sent, create }: { working: Log; returned?: Log; sent?: Log; create?: boolean },
   input: typeof Proposal.Type,
+  today: string,
 ) {
   const w = working
   if (!w.sheet.editable) throw new Error("Protected or unavailable worksheet.")
+  if ((returned && (create || input.edits || input.append)) || (!returned && (input.transfers || sent)))
+    throw new Error("Use only inspected transfers for a return.")
   if (
     [returned, sent].some(
       (log) => log && (log.cover.length !== w.cover.length || log.cover.some((v, i) => v !== w.cover[i])),
@@ -315,22 +288,27 @@ export function prepare(
     throw new Error(
       `Hold the entire return${input.transfers?.[0] ? ` from returned row ${input.transfers[0].from}` : ""}. The deal or target evidence is missing or differs. Compare the cover details and select the correct working, returned and sent copies.`,
     )
-  if ((returned && (create || input.edits || input.append)) || (!returned && (input.transfers || sent)))
-    throw new Error("Use only inspected transfers for a return.")
   const changes: Change[] = []
   const targets = new Set<string>()
+  const dates = [w.columns.raised, w.columns.date]
   const add = (cell: string, value: string | number, source?: string) => {
-    const before = create ? "" : (w.sheet.cells[cell] ?? "")
+    const before = w.sheet.cells[cell] ?? ""
     if (!cell || String(value).trim() === "" || w.sheet.cells[cell] === null || targets.has(cell))
       throw new Error(
         `${w.sheet.name}!${cell || "(missing cell)"} is blank, repeated or unsupported. Confirm one writable cell for each change.`,
       )
     targets.add(cell)
-    if (before !== value) changes.push({ cell, value, before, source })
+    if (before === value) return
+    changes.push({ cell, value: dates.includes(split(cell).col) ? { date: String(value) } : value, before, source })
   }
-  if (create) for (const [cell, value] of Object.entries(w.sheet.cells)) add(cell, String(value))
+  if (create) {
+    if (!input.project?.trim())
+      throw new Error("This log is new. Supply project, the name for its title, such as Alder.")
+    add("E3", `Project ${input.project}`)
+  }
   const revised = new Map<number, string>()
-  for (const edit of input.edits ?? []) {
+  const edits = input.edits ?? []
+  for (const edit of edits) {
     const { col, row } = split(edit.cell)
     const field = fields.find((k) => w.columns[k] === col)
     if (!field || !["question", "answer", "date", "status"].includes(field) || !w.questions.includes(row))
@@ -342,6 +320,10 @@ export function prepare(
       throw new Error(`${edit.cell} already records an exchange. Preserve it and append a follow-up.`)
     if (field === "question" && normalize(edit.value) !== normalize(w.get(field, row))) revised.set(row, edit.value)
     add(edit.cell, edit.value)
+    if (field !== "answer" || w.get(field, row)) continue
+    const date = w.at("date", row)
+    // A blank cell that has an entry, such as an empty formula result, can't be written to.
+    if (date && !(date in w.sheet.cells) && !edits.some((other) => other.cell === date)) add(date, today)
   }
   const destinations = new Set<number>()
   const sources = new Set<number>()
@@ -415,7 +397,7 @@ export function prepare(
     if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
     add(w.at("number", row), number)
     add(w.at("status", row), "Open")
-    for (const [key, value] of Object.entries(entry)) {
+    for (const [key, value] of Object.entries({ ...entry, raised: entry.raised ?? (w.columns.raised && today) })) {
       if (key === "row" || key === "number" || value === undefined) continue
       const cell = w.at(key as Field, row)
       if (!cell)

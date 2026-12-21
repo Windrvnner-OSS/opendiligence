@@ -118,11 +118,11 @@ test("reads a returned copy with the log's own headings", () => {
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B5: returned.B3 } }], sheet.name, columns)
   const read = (other: typeof lists | typeof sheet, name?: string) => {
     const copy = Workbook.copy("Return.xlsx", [other, { ...sheet, name: "Return", cells: returned }], name, columns)
-    return Workbook.prepare({ working, returned: copy }, { transfers: [{ from: 3, to: 5 }] }).changes
+    return Workbook.prepare({ working, returned: copy }, { transfers: [{ from: 3, to: 5 }] }, "2026-12-22").changes
   }
   const reply = [
     { cell: "C5", value: "4 March." },
-    { cell: "D5", value: "2026-12-18" },
+    { cell: "D5", value: { date: "2026-12-18" } },
   ]
   expect(read(lists)).toMatchObject(reply)
   expect(read(sheet, "Return")).toMatchObject(reply)

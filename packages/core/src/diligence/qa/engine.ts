@@ -41,7 +41,14 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   const file = yield* Effect.tryPromise({ try: resolve, catch: unavailable })
   const result = yield* proc
     .run(ChildProcess.make(file, [], { cwd: path.dirname(file), extendEnv: false }), {
-      stdin: Buffer.concat([Buffer.from(JSON.stringify(batch ?? null) + "\n"), bytes]),
+      stdin: Buffer.concat([
+        Buffer.from(
+          JSON.stringify(batch ?? null, (_key, v) =>
+            typeof v?.date === "string" ? { days: Date.parse(v.date) / 86400000 } : v,
+          ) + "\n",
+        ),
+        bytes,
+      ]),
       timeout: "30 seconds",
       maxOutputBytes: 20 << 20,
       maxErrorBytes: 512,
