@@ -104,18 +104,18 @@ view.workbook = function (services, v, document, active, pick) {
     const children = [
         // The grid's `border-t border-v2-border-border-muted`.
         ui.divider(),
-        ui.officeSheet({
-            key: `office-sheet-${active}`,
-            w: "full",
-            grow: 1,
-            minH: 0,
-            document,
-            labels: {
-                name: document.sheets[active - 1],
-                copyTooLarge: services.I18n.T("sheet.copyTooLarge"),
-                copyFailed: services.I18n.T("sheet.copyFailed"),
-            },
-        }),
+        // Switching sheets resets the pane. The native grid keeps its own document
+        // key so Rune can find the scroll viewport for links and keyboard jumps.
+        ui.col({ key: `office-sheet-pane-${active}`, w: "full", grow: 1, minH: 0 }, [
+            ui.officeSheet({
+                document,
+                labels: {
+                    name: document.sheets[active - 1],
+                    copyTooLarge: services.I18n.T("sheet.copyTooLarge"),
+                    copyFailed: services.I18n.T("sheet.copyFailed"),
+                },
+            }),
+        ]),
     ];
     // The tabs' `h-9 border-t`: 36 tall with its rule inside.
     if (tabs.length > 0) {
