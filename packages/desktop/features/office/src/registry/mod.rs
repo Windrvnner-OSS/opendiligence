@@ -106,13 +106,23 @@ impl Doc {
     }
 }
 
-/// Apply a checked citation to this open only, once the engine supplies the sheet list.
-pub fn target_on_open(id: u64, sheet: String, cell: Cell) {
+/// Moves file `id` to a checked citation: at once when it is open, else when the engine supplies
+/// its sheet list. False when the file is closed or can't show, so its caller must read it again.
+pub fn follow_citation(id: u64, target: Option<(String, Cell)>) -> bool {
     REGISTRY.with_borrow_mut(|r| {
-        if let Some(doc) = r.docs.get_mut(&id) {
-            navigation::step(&mut doc.navigation, navigation::Event::Citation { sheet, cell });
+        let Some(doc) = r.docs.get_mut(&id) else { return false };
+        if matches!(doc.state, State::RenderFailed(_) | State::Failed) {
+            return false;
         }
-    });
+        let Some((sheet, cell)) = target else { return true };
+        navigation::step(&mut doc.navigation, navigation::Event::Citation { sheet, cell });
+        if let State::Open(open) = &mut doc.state {
+            let effect = navigation::step(&mut doc.navigation, navigation::Event::Opened(&open.sheets));
+            navigation::apply(id, &mut open.sheet, effect);
+            doc.version += 1;
+        }
+        true
+    })
 }
 
 /// Summary of an opened Office document returned to the caller of open.

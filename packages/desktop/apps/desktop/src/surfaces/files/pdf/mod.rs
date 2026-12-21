@@ -55,8 +55,6 @@ pub(super) struct PdfPreviewEntry {
     pub(super) url: String,
     pub(super) bytes_rev: u64,
     pub(super) phase: PdfPreviewPhase,
-    /// The file version a citation check reported just before these bytes were read, if any.
-    pub(super) version: Option<Box<str>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -148,8 +146,7 @@ impl PdfPreviews {
                     .saturating_add(sid.capacity())
                     .saturating_add(path.capacity())
                     .saturating_add(entry.token.capacity())
-                    .saturating_add(entry.url.capacity())
-                    .saturating_add(entry.version.as_ref().map_or(0, |v| v.len()));
+                    .saturating_add(entry.url.capacity());
                 match &entry.phase {
                     PdfPreviewPhase::Spawning => {}
                     PdfPreviewPhase::Attached { last_load_error, .. } => {
@@ -360,11 +357,9 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
         });
         match registered {
             Ok((srv, (token, mut url))) => {
-                let cited = super::citation::take_page(app, sid, path);
-                if let Some((page, _)) = &cited {
+                if let Some(page) = super::citation::take_page(app, sid, path) {
                     url.push_str(&format!("#page={page}"));
                 }
-                let version = cited.and_then(|(_, version)| version);
                 let existing_tab = {
                     let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
                     if let Some(entry) = pdfs.entries.get_mut(&key) {
@@ -372,13 +367,12 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                         entry.token = token;
                         entry.url.clone_from(&url);
                         entry.bytes_rev = entry.bytes_rev.wrapping_add(1);
-                        entry.version = version;
                         entry.step(PdfPhaseEvent::BytesRefreshed);
                         entry.tab_id()
                     } else {
                         pdfs.entries.insert(
                             key.clone(),
-                            PdfPreviewEntry { token, url: url.clone(), bytes_rev: 1, phase: PdfPreviewPhase::Spawning, version },
+                            PdfPreviewEntry { token, url: url.clone(), bytes_rev: 1, phase: PdfPreviewPhase::Spawning },
                         );
                         None
                     }
@@ -412,44 +406,12 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                 let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
                 pdfs.entries.insert(
                     key,
-                    PdfPreviewEntry {
-                        token: String::new(),
-                        url: String::new(),
-                        bytes_rev: 0,
-                        phase: PdfPreviewPhase::Failed(err),
-                        version: None,
-                    },
+                    PdfPreviewEntry { token: String::new(), url: String::new(), bytes_rev: 0, phase: PdfPreviewPhase::Failed(err) },
                 );
                 pdfs.rev = pdfs.rev.wrapping_add(1);
                 crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             }
         }
-    }
-}
-
-/// The bytes shown in `(sid, path)`'s open preview when they were read right after a citation
-/// check reported `version` and nothing has read the file since. Following another citation into
-/// the unchanged file then only moves the viewer to the cited page, instead of reading the file
-/// again, which is slow on a network share.
-pub(super) fn unchanged(app: &App, sid: &str, path: &str, version: &str) -> Option<Arc<[u8]>> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, sid, path, version);
-        None
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let pdfs = app.kernel.slots.try_untracked(&PDF_PREVIEWS)?;
-        let entry = pdfs.entries.get(&(sid.to_owned(), path.to_owned()))?;
-        let tid = entry.tab_id().filter(|_| entry.version.as_deref() == Some(version))?;
-        rune::Tracked::untracked(&app.workspace_panes.browser).host.tab(tid)?;
-        let files = app.files();
-        if files.reads.running(sid, path) || files.reads.stale(sid, path) {
-            return None;
-        }
-        let ws = files.sessions.get(sid)?;
-        ws.docs.get(path).filter(|d| !d.content().is_loading() && !d.content().is_failed())?;
-        ws.pdfs.get(path)?.bytes.clone()
     }
 }
 
