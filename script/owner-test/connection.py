@@ -465,6 +465,10 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
 
 
 def main():
+    # The installed backend writes app.opendiligence.desktop receipts to the OS credential store. On a personal
+    # computer an interrupted run can leave one behind and block the real installation.
+    require(os.environ.get("CI") or os.environ.get("OD_DISPOSABLE_CREDENTIAL_STORE") == "1",
+            "Run the connection smoke in CI, or set OD_DISPOSABLE_CREDENTIAL_STORE=1 in a disposable credential store")
     require(len(sys.argv) == 3, "Usage: connection.py /absolute/path/to/installed/opencode-cli /absolute/path/to/office-engine")
     cli, office = map(Path, sys.argv[1:])
     require(all(executable.is_absolute() and executable.is_file() for executable in (cli, office)),
