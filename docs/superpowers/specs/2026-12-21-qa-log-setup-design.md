@@ -61,7 +61,7 @@ B. Let the model write any empty cell in the heading row. Rejected because it's 
 ### 1. Reasons, and a check that matches what's needed
 
 - A sheet can be chosen if it is visible, editable, and has exactly one heading row with a Question column.
-- Today hidden sheets never reach the sheets endpoint: the helper's workbook export leaves them out by default (`include_hidden_sheets` defaults to false in betteroffice's `structured/walk.rs:286`). The helper changes to list hidden sheets by name and visibility only, without their cells, so hidden content still never reaches the model (my call). See Constraints.
+- Today hidden sheets never reach the sheets endpoint: the helper's workbook export leaves them out by default (`include_hidden_sheets` defaults to false in betteroffice's `structured/walk.rs:286`). The helper changes to list hidden sheets by name and visibility only, without their cells, so hidden content still never reaches the model. Settings shows them in the list, marked hidden, with how to fix it. They can't be chosen while hidden, because the helper refuses to write to hidden sheets (`main.rs:183-184`). See Constraints.
 - `editable: false` means the sheet is protected or isn't a regular worksheet (for example a chart sheet), so the reason says both.
 - The sheets endpoint returns, for each sheet: whether it can be used; if not, one plain reason; and if it can, which actions are unavailable and why. Examples:
   - "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
@@ -69,6 +69,7 @@ B. Let the model write any empty cell in the heading row. Rejected because it's 
   - "No Question column was found. Choose the heading row and columns below."
   - "Rows 2 and 14 both look like heading rows. Remove one, or choose the row below."
   - Unavailable action: "Adding questions needs Number and Status columns. The model can add them."
+  - Unavailable action: "Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered."
 - Settings shows the reason next to each unusable sheet in the dropdown and under it when selected, replacing the generic message.
 - The endpoint is experimental, so its response changes without an alias (AGENTS.md). Regenerate the clients with `bun run generate` in `packages/client`.
 
@@ -112,7 +113,8 @@ The template is a committed `.xlsx`, embedded in the build like other bundled fi
 - `qa_propose` accepts headings to add, by field. The app places each one in the next empty, visible, unmerged cell to the right of the last heading in the heading row, using the field's standard name. If that cell isn't usable, the proposal is refused with a reason.
 - Headings and the rows that use them can go in one proposal and one prompt. Headings are applied first.
 - Saving an approved heading also updates the saved column map for that field, because the approval is the banker's confirmation (my call). This includes a field set to "not in this sheet". The banker can move the column in Excel afterwards (see part 2).
-- Numbering when a Number column is added to a log that already has questions: OPEN, waiting on the owner. Today, adding questions requires every existing question to have a unique whole number (`log.ts:311-319`), and the model can't edit the Number column (`log.ts:256`).
+- Numbering (owner's decision: auto-number). Today, adding questions requires every existing question to have a unique whole number (`log.ts:311-319`), and the model can't edit the Number column (`log.ts:256`). When every existing question's Number cell is blank, because the column was just added or was never filled, the same proposal numbers them 1, 2, 3… in sheet row order, and new questions continue from there. Every number appears in the approval prompt. This needs a narrow exception to the edit rule for filling blank Number cells only.
+- When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is unavailable, and Settings names the rows to fix (my call).
 
 ## Constraints
 
