@@ -381,10 +381,13 @@ office("reads Excel's saved values and formulas from binary workbooks", () =>
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const full = Effect.provideService(Documents.WorkbookNumbers, "full")
+    // The same cells as the .xlsx, with every formula's text marked approximate.
+    const approximate = (doc: { readonly lines: ReadonlyArray<readonly [string, string]> }) =>
+      doc.lines.map(([label, value]) => [label, value.replace("[formula =", "[approximate formula =")] as const)
     const xls = yield* extractFixture(files, "model.xls")
-    expect(xls.lines).toEqual((yield* extractFixture(files, "model.xlsx")).lines)
+    expect(xls.lines).toEqual(approximate(yield* extractFixture(files, "model.xlsx")))
     expect((yield* full(extractFixture(files, "model.xls"))).lines).toEqual(
-      (yield* full(extractFixture(files, "model.xlsx"))).lines,
+      approximate(yield* full(extractFixture(files, "model.xlsx"))),
     )
     expect(xls.notice).toContain("Values are Excel's saved results, not recalculated")
     expect(xls.notice).toContain("Number formats are not applied")
@@ -393,7 +396,7 @@ office("reads Excel's saved values and formulas from binary workbooks", () =>
       ["Forecast!A1", "1234.6"],
       ["Forecast!A2", "0.123456"],
       ["Forecast!A3", "2024-01-01"],
-      ["Forecast!A4", "2469.2 [formula =A1*2; verify result]"],
+      ["Forecast!A4", "2469.2 [approximate formula =A1*2; verify result]"],
       ["[Hidden sheet] Supporting!C4", "74"],
     ])
     expect((yield* full(extractFixture(files, "financial-model.xls"))).lines).toContainEqual([
@@ -435,14 +438,32 @@ office("keeps the values of a .xlsb sheet when some of its formulas cannot be re
       ["Cases!C2", "0.3"],
       ["Other!A1", "1"],
     ])
-    expect(shown(doc, "Assumptions!C1")).toContain("formula =B1*2;")
-    expect(shown(doc, "Assumptions!B4")).toContain("formula =B2*(1+B3);")
-    expect(shown(doc, "Cases!B2")).toContain("formula =A2*2;")
+    expect(shown(doc, "Assumptions!C1")).toContain("approximate formula =B1*2;")
+    expect(shown(doc, "Assumptions!B4")).toContain("approximate formula =B2*(1+B3);")
+    expect(shown(doc, "Cases!B2")).toContain("approximate formula =A2*2;")
     expect(shown(doc, "Cases!C2")).toBe("0.3 [formula not readable; verify result]")
     expect(doc.notice).toContain(
       "Some formulas could not be read, so a number shown without a formula can still be calculated, on: Assumptions",
     )
     expect(doc.notice).not.toContain("Assumptions, Cases")
+  }),
+)
+
+office("leaves out formula text of a binary workbook that is wrong and marks the rest approximate", () =>
+  Effect.gen(function* () {
+    // The reader shows =SUM(Q1:Q3!B5) as one sheet, and an array constant and a table reference as SUM().
+    const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "approximate.xlsb")
+    expect(doc.lines).toEqual([
+      ["Tot!A1", "60 [approximate formula =SUM('Q1'!B5:B5); verify result]"],
+      ["Tot!B1", "6 [formula not readable; verify result]"],
+      ["Tot!C1", "7 [formula not readable; verify result]"],
+      ["Q1!B5", "10"],
+      ["Q2!B5", "20"],
+      ["Q3!B5", "30"],
+    ])
+    expect(doc.notice).toContain(
+      "Formula text is approximate: a link to another workbook can look like one inside this workbook, a sum across sheets can show only the first sheet, and a table or array can be missing",
+    )
   }),
 )
 

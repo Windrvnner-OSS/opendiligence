@@ -10,7 +10,7 @@ use anyhow::Result;
 use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, Xlsb, XlsbError};
 use office_preview::extract::{Numbers, Text};
 
-/// A cell's saved value, and its formula: empty when the cell has one that calamine could not read. A formula can come
+/// A cell's saved value, and its formula: empty when the cell has one that calamine reads wrongly or not at all. A formula can come
 /// without a saved value.
 type Cell = (Option<Data>, Option<String>);
 
@@ -68,6 +68,7 @@ fn export<E>(
     let mut text = Text::default();
     let mut unsupported = Vec::new();
     let mut lost_formulas = Vec::new();
+    let mut approximate = false;
     'sheets: for sheet in sheets {
         let visibility = match sheet.visible {
             SheetVisible::Visible => "",
@@ -91,7 +92,8 @@ fn export<E>(
                 shown.push_str(&if formula.is_empty() {
                     " [formula not readable; verify result]".into()
                 } else {
-                    format!(" [formula ={formula}; verify result]")
+                    approximate = true;
+                    format!(" [approximate formula ={formula}; verify result]")
                 });
             }
             if !text.push(format!("{visibility}{}!{}{}", sheet.name, column(col), row + 1), shown) {
@@ -116,6 +118,9 @@ fn export<E>(
         ));
     }
     text.note("Values are Excel's saved results, not recalculated".into());
+    if approximate {
+        text.note("Formula text is approximate: a link to another workbook can look like one inside this workbook, a sum across sheets can show only the first sheet, and a table or array can be missing".into());
+    }
     text.note("Number formats are not applied; hidden rows and columns are not marked; comments are omitted".into());
     text.finish(out)
 }
@@ -130,8 +135,11 @@ fn xls(workbook: &mut Xls<Cursor<&[u8]>>, name: &str) -> Result<Sheet, XlsError>
     }
     let (row0, col0) = formulas.start().unwrap_or_default();
     for (row, col, formula) in formulas.used_cells() {
-        // calamine puts its error in the formula's place.
-        let formula = if formula.starts_with("Unrecognised formula ") { String::new() } else { formula.clone() };
+        // calamine puts its error in the place of a formula it cannot parse, and placeholders in the place of add-in
+        // functions, names in other workbooks and array constants.
+        let wrong = formula.starts_with("Unrecognised formula ")
+            || ["[PtgNameX]", "{PtgArray}"].iter().any(|text| formula.contains(text));
+        let formula = if wrong { String::new() } else { formula.clone() };
         sheet.cells.entry((row0 + row as u32, col0 + col as u32)).or_default().1 = Some(formula);
     }
     Ok(sheet)
@@ -169,7 +177,47 @@ fn xlsb(workbook: &mut Xlsb<Cursor<&[u8]>>, name: &str) -> Result<Sheet, XlsbErr
             sheet.cells.entry(cell.get_position()).or_default().1 = Some(cell.get_value().clone());
         }
     }
+    for formula in sheet.cells.values_mut().filter_map(|(_, formula)| formula.as_mut()) {
+        if incomplete(formula) {
+            formula.clear();
+        }
+    }
     Ok(sheet)
+}
+
+// Whether a formula is missing something. calamine leaves table references and array constants out of an .xlsb formula,
+// so SUM(Table[Debt]) comes as SUM(). An argument left empty on purpose looks the same and counts too.
+fn incomplete(formula: &str) -> bool {
+    // Functions that take no arguments.
+    const BARE: [&str; 11] = ["NOW", "TODAY", "RAND", "PI", "NA", "TRUE", "FALSE", "ROW", "COLUMN", "SHEET", "SHEETS"];
+    let wants_operand = |last: char| "(,:*/^&=<>+-".contains(last);
+    let mut quote = None;
+    let mut last = '(';
+    for (at, c) in formula.char_indices() {
+        if let Some(open) = quote {
+            quote = (c != open).then_some(open);
+            continue;
+        }
+        let missing = match c {
+            ' ' => continue,
+            ')' if last == '(' => {
+                let name = formula[..at].trim_end().trim_end_matches('(');
+                !BARE.contains(&name.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or_default())
+            }
+            // <=, >= and <>
+            '=' | '>' if matches!(last, '<' | '>') => false,
+            ')' | ',' | ':' | '*' | '/' | '^' | '&' | '%' | '=' | '<' | '>' => wants_operand(last),
+            _ => false,
+        };
+        if missing {
+            return true;
+        }
+        if matches!(c, '"' | '\'') {
+            quote = Some(c);
+        }
+        last = c;
+    }
+    wants_operand(last) || ["EXTERNAL_WB_NAME", "#Unknown!"].iter().any(|text| formula.contains(text))
 }
 
 // Reads records to the end of a sheet, past those calamine cannot use. False if there were any.

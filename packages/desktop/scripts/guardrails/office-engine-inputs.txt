@@ -7,7 +7,7 @@ c10a86416cefa5ddacc784ee94e7749e17ecedc5 apps/office-engine/Cargo.lock
 7314e3bbd4b93447933705191c23e8a0d5afc2c8 apps/office-engine/scripts/package-macos.sh
 827df3223276ae1ccfa81a294e774884d7e4251f apps/office-engine/scripts/package-windows.ps1
 facc3a61d3d7bc2978a332d519028b9fe79e44da apps/office-engine/scripts/serve.ts
-d214c7454b0e7efd6f6252ba730c408436d40722 apps/office-engine/src/binary.rs
+af6eb6c1920aa112f8a5d591633ef1a219ef7628 apps/office-engine/src/binary.rs
 990f9d6e80bfd72e4ec1f25486bb9fa0e13cfc25 apps/office-engine/src/d3d_lane/dx12.rs
 2650db315fbd9ca1be6c450e5136012f8c2876b9 apps/office-engine/src/d3d_lane/iosurface.rs
 20371f2df179e2af5a76db83eb0d122a8b9b589b apps/office-engine/src/d3d_lane/mac.rs
