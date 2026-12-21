@@ -1,0 +1,105 @@
+name: OpenDiligence egress check of the fixed app (temporary)
+
+# The installed job from owner-test.yml, run on the packages built from this branch in run 50888130588.
+on:
+  push:
+    branches: [claude/zealous-brahmagupta-50c0r1]
+    paths: [.github/workflows/egress-fixed.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    permissions:
+      actions: read
+      contents: read
+    name: Verify installed ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64, py: python3 }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: OpenDiligence-${{ matrix.target }}-${{ '1392bf95c72ff9b860f48939f79d8b26e2413740' }}
+          path: ${{ runner.temp }}/packages
+          github-token: ${{ github.token }}
+          run-id: ${{ '50888130588' }}
+      - uses: ./.github/actions/setup-bun
+      # Issue #51: the checks below talk only to local stand-ins, so an installed process that reaches
+      # any other address fails the job.
+      - name: Start recording where installed processes connect
+        shell: pwsh
+        run: ${{ matrix.py }} script/owner-test/egress.py start "${{ runner.temp }}/egress"
+      - name: Install and verify the exact downloaded package
+        env:
+          OD_TEST_RUNNER: ${{ runner.environment }}
+          OD_BUILD_SHA: ${{ '1392bf95c72ff9b860f48939f79d8b26e2413740' }}
+          OD_OUTPUT: ${{ runner.temp }}/packages
+          OD_TARGET: ${{ matrix.target }}
+        shell: pwsh
+        run: |
+          if ($IsLinux) {
+            bash script/owner-test/linux.sh setup
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            python3 script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify bash script/owner-test/linux.sh run python3 script/owner-test/verify.py
+          } else { ${{ matrix.py }} script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify ${{ matrix.py }} script/owner-test/verify.py }
+          exit $LASTEXITCODE
+      - name: Crash the backend, and load a page in the browser engine with DNS at 8.8.8.8
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          ${{ matrix.py }} script/owner-test/egress.py install "${{ runner.temp }}/egress" "${{ runner.temp }}/packages"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ${{ matrix.py }} script/owner-test/egress.py crash "${{ runner.temp }}/egress"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ${{ matrix.py }} script/owner-test/egress.py doh "${{ runner.temp }}/egress"
+          exit $LASTEXITCODE
+      - name: Fail if an installed process left the machine
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ${{ matrix.py }} script/owner-test/egress.py check "${{ runner.temp }}/egress"
+      - name: Prepare pinned ripgrep for offline Q&A evidence tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            if (!helper) throw new Error("No pinned ripgrep for this runner")
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+      - name: Verify workbook file replacement, permission and restore on the native filesystem
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: packages/core
+        run: bun run test ./test/diligence/qa*.test.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/packages/verification.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
+      # Processes, names, addresses and counts only; never the capture itself.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: egress-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/egress/summary.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 30
+

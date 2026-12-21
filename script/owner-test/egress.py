@@ -90,8 +90,7 @@ def traced(d, name, cmd):
     user = getpass.getuser()
     return ["sudo", "-E", "env", f"PATH={os.environ['PATH']}", f"HOME={Path.home()}", f"USER={user}",
             f"LOGNAME={user}", "strace", "-f", "--seccomp-bpf", "-qq", "-ttt", "-s", "512", "-xx", "-u", user,
-            # sendmsg is left out: the browser engine's own IPC uses it on local sockets.
-            "-e", "trace=execve,clone,clone3,fork,vfork,socket,connect,sendto,sendmmsg",
+            "-e", "trace=execve,clone,clone3,fork,vfork,socket,close,connect,sendto,sendmsg,sendmmsg",
             "-o", str(d / f"strace-{name}.txt"), "--", *map(str, cmd)]
 
 
@@ -466,7 +465,11 @@ def linux_events(d):
                     fd = (group.get(pid, pid), result)
                     (udp_fds.add if opening.pop(pid, False) else udp_fds.discard)(fd)
                     probe_fds.discard(fd)
-            elif call in ("connect", "sendto", "sendmmsg"):
+            elif call == "close" and (number := re.match(r"\d+", rest)):
+                # The number can come back as a local socket that no traced call created.
+                for fds in (udp_fds, dns_fds, probe_fds):
+                    fds.discard((group.get(pid, pid), int(number[0])))
+            elif call in ("connect", "sendto", "sendmsg", "sendmmsg"):
                 fd = (group.get(pid, pid), int(re.match(r"(-?\d+)", rest)[1]))
                 address = inet.search(rest)
                 if call == "connect" and address:
