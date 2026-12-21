@@ -52,7 +52,12 @@ pub fn grow(
             let at = CellRef::parse_a1(&change.cell)
                 .ok()
                 .context("Invalid address")?;
-            ensure!(next.contains(at), "Change outside log range");
+            ensure!(
+                next.contains(at),
+                "{}!{} is outside the log's table or filter",
+                batch.sheet,
+                change.cell
+            );
         }
         Ok(next)
     };

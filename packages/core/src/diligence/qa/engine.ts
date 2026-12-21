@@ -48,13 +48,10 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
     })
     .pipe(Effect.mapError(unavailable))
   if (result.exitCode || result.stdoutTruncated || !result.stdout.length) {
-    const difference = result.stderr
-      .toString()
-      .trim()
-      .match(/^Error: (Unexpected change in [^\r\n]+)$/u)
-    if (difference)
+    const refused = reason(result.stderr.toString())
+    if (refused)
       return yield* new ToolFailure({
-        message: `${difference[1]}. The workbook is unchanged. Inspect the original and try again.`,
+        message: `${refused}. The workbook is unchanged. Inspect the original and try again.`,
       })
     return yield* new ToolFailure({
       message: batch
@@ -69,6 +66,11 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   }
   return result.stdout
 })
+// The refusals that name what is wrong in the workbook.
+export const reason = (stderr: string) =>
+  /^Error: (Unexpected change in .+|.+ is (?:hidden, merged or linked|outside the log's table or filter))$/u.exec(
+    stderr.trim(),
+  )?.[1]
 // The helper takes and gives dates as days since 1970-01-01.
 export const encode = (batch?: Batch) =>
   JSON.stringify(batch ?? null, (_key, v) =>

@@ -62,8 +62,9 @@ test("a new log names the project and appends to the template", () => {
   expect(prepare(create, undated).changes).toEqual(changes(today).slice(0, -1))
   for (const project of [undefined, " ", "Project"])
     expect(() => prepare(create, { project, append: [{ question }] })).toThrow("Supply project")
-  const other = prepare({ working: Workbook.log([sheet]) }, { append: [{ question }] })
-  expect(other.changes.map((change) => change.cell)).toEqual(["A5", "D5", "B5"])
+  const other = { working: Workbook.log([sheet]) }
+  expect(prepare(other, { append: [{ question }] }).changes.map((change) => change.cell)).toEqual(["A5", "D5", "B5"])
+  expect(() => prepare(other, { project: "Alder", append: [{ question }] })).toThrow("Leave out project")
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
@@ -75,6 +76,8 @@ test.each([
   ["filled", { F3: "2026-12-18" }, [answer], [answer]],
   ["filled with the date supplied", { F3: "2026-12-18" }, [{ cell: "F3", value: "2026-12-18" }], []],
   ["a formula without a result", { F3: "" }, [answer], [answer]],
+  ["unsupported", { F3: null }, [answer], [answer]],
+  ["only spaces", { F3: "  " }, [answer], [answer, { ...dated(today), before: "  " }]],
   ["not in the log", { F2: "" }, [answer], [answer]],
   ["blank, and the answer is there", { C3: "Included." }, [answer], []],
 ])("answers from the chat are dated today (Response Date %s)", (_, cells, edits, changes) => {
@@ -243,7 +246,8 @@ test("returns hold duplicate rows and conflicts, and preserve unanswered request
   expect(() => transfer({ ...replies.cells, C2: "South" }, 4)).toThrow("existing reply")
   expect(transfer({ ...replies.cells, E2: "" }).changes).toEqual([])
   expect(transfer({ ...replies.cells, D2: "" }).changes).toMatchObject([{ cell: "C3", value: "Copy to follow." }])
-  expect(() => transfer({ ...replies.cells, D2: "2025-02-30" })).toThrow("row 2")
+  for (const date of ["2025-02-30", "0202-12-18"])
+    expect(() => transfer({ ...replies.cells, D2: date })).toThrow("row 2")
 })
 
 test("a uniquely referenced local edit can be matched through its sent version", () => {
@@ -332,4 +336,13 @@ test("binding without chosen columns needs an editable sheet with one supported 
   expect(Workbook.describe({ ...sheet, editable: false }).usable).toBe(false)
   expect(() => Workbook.log([{ ...sheet, cells: { A1: "Summary", B2: 550 } }], sheet.name)).toThrow("unique Q&A sheet")
   expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow("duplicate")
+})
+
+test.each([
+  ["Q&A!L6 is hidden, merged or linked", "Q&A!L6 is hidden, merged or linked"],
+  ["Q&A!F8 is outside the log's table or filter", "Q&A!F8 is outside the log's table or filter"],
+  ["Unexpected change in Q&A!B1", "Unexpected change in Q&A!B1"],
+  ["Changed or formula target", undefined],
+])("passes on why the helper refused (%s)", (error, reason) => {
+  expect(WorkbookEngine.reason(`Error: ${error}\n`)).toBe(reason)
 })

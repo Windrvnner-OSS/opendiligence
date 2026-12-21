@@ -92,7 +92,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             fixture("", r#" hidden="1""#, ""),
             "A1",
             "Original",
-            "Hidden, merged or linked target",
+            "Example!A1 is hidden, merged or linked",
         ),
         (
             fixture("", "", r#"<sheetProtection sheet="1"/>"#),
@@ -108,7 +108,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             ),
             "A1",
             "Original",
-            "Hidden, merged or linked target",
+            "Example!A1 is hidden, merged or linked",
         ),
         (
             fixture(
@@ -118,7 +118,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             ),
             "A1",
             "Original",
-            "Hidden, merged or linked target",
+            "Example!A1 is hidden, merged or linked",
         ),
         (
             fixture(

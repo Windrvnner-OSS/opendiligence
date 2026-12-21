@@ -127,7 +127,8 @@ export function log(book: readonly Sheet[], name?: string, chosen?: Project.Colu
       const columns: Partial<Record<Field, string>> = Object.fromEntries(pairs.map((pair) => [pair.key, pair.column]))
       if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
       const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
-      const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "")
+      // Only spaces look blank in Excel.
+      const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
       const data = rows
         .filter(({ items }) => items.some((c) => c.value === null || String(c.value).trim()))
         .map(({ row }) => row)
@@ -207,8 +208,10 @@ export function describe(sheet: Sheet) {
 type Log = ReturnType<typeof log>
 type Change = { cell: string; value: string | number | { date: string }; before: string | number; source?: string }
 
+// Some workbooks can't hold a date before 1904, and here it is a typo.
 function checkDate(date: string, location: string) {
   if (
+    date < "1904" ||
     !/^\d{4}-\d\d-\d\d$/.test(date) ||
     !Number.isFinite(Date.parse(date)) ||
     new Date(date).toISOString().slice(0, 10) !== date
@@ -305,6 +308,8 @@ export function prepare(
     if (before === value) return
     changes.push({ cell, value: dates.includes(split(cell).col) ? { date: String(value) } : value, before, source })
   }
+  if (input.project && !create)
+    throw new Error("This log already has its title. Leave out project. The banker can change the title in Excel.")
   if (create) {
     const project = input.project?.trim().replace(/^project(\s+|$)/i, "")
     if (!project) throw new Error("This log is new. Supply project, the name for its title, such as Alder.")
@@ -326,8 +331,10 @@ export function prepare(
     add(edit.cell, edit.value)
     if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)
-    // A blank cell that has an entry, such as an empty formula result, can't be written to.
-    if (date && !(date in w.sheet.cells) && !edits.some((other) => other.cell === date)) add(date, fallback)
+    const old = w.sheet.cells[date]
+    // An empty formula result ("") or an unsupported cell (null) can't be written to.
+    const blank = !w.get("date", row) && old !== "" && old !== null
+    if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
   const destinations = new Set<number>()
   const sources = new Set<number>()

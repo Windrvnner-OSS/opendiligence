@@ -217,7 +217,9 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 && !sheet.col_hidden(at.col)
                 && !sheet.merges.iter().any(|r| r.contains(at))
                 && !sheet.hyperlinks.iter().any(|l| l.range.contains(at)),
-            "Hidden, merged or linked target"
+            "{}!{} is hidden, merged or linked",
+            batch.sheet,
+            change.cell
         );
         let target = RangeTarget {
             sheet_id: format!("sheet:{}", id.0),

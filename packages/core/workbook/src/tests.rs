@@ -164,13 +164,31 @@ fn reads_formula_values_and_merged_headings() {
     let log = cells(&Workbook::open(LOG).unwrap(), 1);
     assert_eq!(log.get("E7"), Some(&Value::Null));
     assert_eq!(log["N5"], "VDR Reference");
+}
+
+#[test]
+fn names_the_cell_it_cannot_write() {
+    let mut parts = unzip_parts(LOG).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(p, _)| p == "xl/worksheets/sheet2.xml")
+        .unwrap();
+    *xml = std::str::from_utf8(xml)
+        .unwrap()
+        .replace("</sheetData>", "</sheetData><autoFilter ref=\"E5:E7\"/>")
+        .into_bytes();
+    let filtered = rezip_parts(&parts).unwrap();
     // O5 is merged into N5 and has no entry in the file.
-    let mut covered = batch();
-    covered.sheet = "Q&A".into();
-    covered.changes[0].cell = "O5".into();
-    covered.changes[0].before = json!("");
-    let error = edit(LOG, &mut covered, false).unwrap_err();
-    assert_eq!(error.to_string(), "Hidden, merged or linked target");
+    for (cell, append, reason) in [
+        ("O5", 0, "hidden, merged or linked"),
+        ("F8", 1, "outside the log's table or filter"),
+    ] {
+        let mut batch = batch();
+        (batch.sheet, batch.header, batch.append) = ("Q&A".into(), 5, append);
+        (batch.changes[0].cell, batch.changes[0].before) = (cell.into(), json!(""));
+        let error = edit(&filtered, &mut batch, false).unwrap_err();
+        assert_eq!(error.to_string(), format!("Q&A!{cell} is {reason}"));
+    }
 }
 
 #[test]
@@ -268,8 +286,18 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     let bytes = edit(TEMPLATE, &mut first, false).unwrap();
     // The other side can see who made a file, with what and when.
     for file in [TEMPLATE, &bytes] {
-        let parts = unzip_parts(file).unwrap();
-        assert!(!parts.iter().any(|(name, _)| name.starts_with("docProps/")));
+        for (name, data) in unzip_parts(file).unwrap() {
+            let text = String::from_utf8(data).unwrap();
+            for mark in [
+                "docProps",
+                "calcPr",
+                "workbookProtection",
+                "definedNames",
+                "indexedColors",
+            ] {
+                assert!(!text.contains(mark), "{name} has {mark}");
+            }
+        }
     }
     let book = Workbook::open(&bytes).unwrap();
     let sheet = &book.model().sheets[0];
