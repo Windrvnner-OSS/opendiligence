@@ -218,7 +218,6 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page) -> u64 {
             let info = s.about_info();
             (
                 &info.version,
-                info.other_contributors,
                 opencode_ui::scroller::gutter("settings-about-notices") > 0.0,
             )
                 .hash(&mut h);
