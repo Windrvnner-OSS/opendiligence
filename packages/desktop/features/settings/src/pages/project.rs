@@ -8,9 +8,8 @@
 pub mod access;
 mod avatar;
 mod menu;
+pub mod qa_dialog;
 mod workbook;
-
-pub(crate) use workbook::sheets_loaded;
 
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_meta};
@@ -88,6 +87,7 @@ pub struct State {
     pub access: access::Access,
     access_filter: access::Filter,
     workbook: workbook::Draft,
+    qa_dialog: qa_dialog::Dialog,
     pub extensions: super::project_extensions::State,
 }
 

@@ -324,7 +324,7 @@ fn toggle(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
     }
 }
 
-fn editable_selection(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
+pub(super) fn editable_selection(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
     if !s.can_write() { return None; }
     let id = super::active_project_id(s)?;
     let selection = project_meta(&id).selection?;
