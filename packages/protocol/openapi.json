@@ -2889,6 +2889,10 @@
                     },
                     "directory": {
                       "type": "string"
+                    },
+                    "visibility": {
+                      "type": "string",
+                      "enum": ["hidden", "unknown"]
                     }
                   },
                   "required": ["status"],
@@ -2935,7 +2939,7 @@
             }
           }
         },
-        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. Experimental: may change without compatibility guarantees.",
+        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. Experimental: may change without compatibility guarantees.",
         "summary": "Check a selected source and its cited location"
       }
     },

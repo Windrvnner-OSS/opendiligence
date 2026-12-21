@@ -109,6 +109,14 @@ async function openPdf(bytes: Uint8Array) {
   return { task, OPS }
 }
 
+const available = { status: "available" } as const
+const stale = { status: "stale" } as const
+
+// office-preview emits these markers, in order, before the exact Sheet!A1.
+// Keep them on read and grep output, and distinguish hidden targets from missing ones.
+const visibilityMarkers =
+  /^(?:\[(?:Hidden sheet|Very hidden sheet|Sheet visibility unknown)\] )?(?:\[Hidden row\] )?(?:\[Hidden column\] )?/
+
 // Check the source label the reader supplied, never an extraction line number.
 // PDF pages with no extractable text can still be opened in the viewer.
 export const locate = Effect.fn("Documents.locate")(
@@ -116,15 +124,15 @@ export const locate = Effect.fn("Documents.locate")(
     const ext = path.extname(absolute).toLowerCase()
     if (ext === ".pdf") {
       const match = /^Page ([1-9]\d*)$/.exec(location)
-      if (!match) return false
+      if (!match) return stale
       const media = yield* ReadToolFileSystem.read(files, absolute, absolute)
-      if (media.type !== "media" || media.mime !== "application/pdf") return false
+      if (media.type !== "media" || media.mime !== "application/pdf") return stale
       return yield* Effect.tryPromise(async () => {
         const { task } = await openPdf(media.bytes)
         try {
           const doc = await task.promise
           const page = Number(match[1])
-          return page <= doc.numPages && (await doc.getPage(page)).pageNumber === page
+          return page <= doc.numPages && (await doc.getPage(page)).pageNumber === page ? available : stale
         } finally {
           await task.destroy()
         }
@@ -132,17 +140,29 @@ export const locate = Effect.fn("Documents.locate")(
     }
     if (ext === ".xlsx") {
       const doc = yield* extract(proc, files, absolute, absolute)
-      return doc.lines.some(([label]) => label === location)
+      for (const [label] of doc.lines) {
+        if (!label.endsWith(location)) continue
+        const prefix = visibilityMarkers.exec(label)?.[0] ?? ""
+        if (label.slice(prefix.length) !== location) continue
+        if (!prefix) return available
+        return {
+          ...available,
+          visibility: prefix === "[Sheet visibility unknown] " ? ("unknown" as const) : ("hidden" as const),
+        }
+      }
+      return stale
     }
     const line = /^L([1-9]\d*)$/.exec(location)
-    if (!line || supports(absolute)) return false
+    if (!line || supports(absolute)) return stale
     const offset = Number(line[1])
-    if (!Number.isSafeInteger(offset)) return false
+    if (!Number.isSafeInteger(offset)) return stale
     const page = yield* ReadToolFileSystem.read(files, absolute, absolute, { offset, limit: 1 })
     // Past EOF the reader intentionally returns a tail page for the model.
     return page.type === "text" && page.offset === offset && (page.lineCount > 0 || !!page.oversized)
+      ? available
+      : stale
   },
-  (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
+  (effect) => effect.pipe(Effect.orElseSucceed(() => stale)),
 )
 
 async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {

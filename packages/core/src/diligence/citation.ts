@@ -40,8 +40,9 @@ export const make = Effect.gen(function* () {
         action: "read",
         resources: [target.resource],
       })
-      const valid =
-        !input.location || (yield* Documents.locate(proc, target.environment.files, target.absolute, input.location))
+      const result = input.location
+        ? yield* Documents.locate(proc, target.environment.files, target.absolute, input.location)
+        : { status: "available" as const }
       // A document reader can run while the user changes the selection.
       const current = yield* Diligence.scopeFor(db, sessionID, "chat")
       if (
@@ -53,7 +54,7 @@ export const make = Effect.gen(function* () {
       )
         return unavailable
       yield* Effect.tryPromise(() => Diligence.resolveRead(current, input.file, "file"))
-      return { status: valid ? ("available" as const) : ("stale" as const), directory: current.root }
+      return { ...result, directory: current.root }
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => unavailable)),
   )

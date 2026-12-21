@@ -3146,11 +3146,20 @@ ExperimentalSessionCitationOutputStatus {
 }
 }
 
+literal_enum! {
+ExperimentalSessionCitationOutputVisibility {
+    Hidden => "hidden",
+    Unknown2 => "unknown",
+}
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExperimentalSessionCitationOutput {
     pub status: ExperimentalSessionCitationOutputStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<ExperimentalSessionCitationOutputVisibility>,
 }
 
 /// Input of `Client::experimental_session_restore_workbook`.

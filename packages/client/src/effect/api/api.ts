@@ -599,6 +599,7 @@ export type ExperimentalSessionCitationInput = {
 export type ExperimentalSessionCitationOutput = {
   readonly status: "available" | "stale" | "unavailable"
   readonly directory?: string
+  readonly visibility?: "hidden" | "unknown"
 }
 export type ExperimentalSessionCitationOperation<E = never> = (
   input: ExperimentalSessionCitationInput,

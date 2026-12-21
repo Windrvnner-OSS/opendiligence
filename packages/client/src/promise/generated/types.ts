@@ -4683,7 +4683,11 @@ export type ExperimentalSessionCitationInput = {
   readonly location?: string | undefined
 }
 
-export type ExperimentalSessionCitationOutput = { status: "available" | "stale" | "unavailable"; directory?: string }
+export type ExperimentalSessionCitationOutput = {
+  status: "available" | "stale" | "unavailable"
+  directory?: string
+  visibility?: "hidden" | "unknown"
+}
 
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
 
