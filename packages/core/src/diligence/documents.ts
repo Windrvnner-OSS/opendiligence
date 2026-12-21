@@ -2,6 +2,7 @@ export * as Documents from "./documents.js"
 
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
 import { Cache, Context, Duration, Effect, Exit, Schema } from "effect"
 import { ChildProcess } from "effect/process"
@@ -327,6 +328,8 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
 // file or a dropped share is read again on the next call. Concurrent requests for one version share one run.
+// The cache and its entries keep the context they were made in. A span in it would hold the results of every caller
+// above, outside the memory budget, so none is passed on.
 const snapshots = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files) {
   const prefix = crypto.randomUUID()
   const id = (version: Version) => `${prefix}\0${version.join("\0")}`
@@ -338,8 +341,12 @@ const snapshots = Effect.fnUntraced(function* (proc: AppProcess.Interface, files
     // Only the memory budget drops a kept extraction.
     { capacity: Number.POSITIVE_INFINITY, timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : 0) },
   )
-  return (version: Version) => Cache.get(cache, version).pipe(Effect.tap(() => keep(id(version))))
-})
+  return (version: Version) =>
+    Cache.get(cache, version).pipe(
+      Effect.tap(() => keep(id(version))),
+      withoutParentSpan,
+    )
+}, withoutParentSpan)
 type Snapshot = Effect.Success<ReturnType<typeof snapshot>>
 type Snapshots = Cache.Cache<Version, Snapshot, Effect.Error<ReturnType<typeof snapshot>>>
 const caches = new WeakMap<Environment.Files, Effect.Success<ReturnType<typeof snapshots>>>()

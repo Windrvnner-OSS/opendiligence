@@ -274,6 +274,38 @@ it.live("keeps recent extractions within the memory budget and always the latest
   }),
 )
 
+// Whether everything a caller held is garbage. The collector may need a few turns of the event loop.
+const collected = Effect.fnUntraced(function* (refs: ReadonlyArray<WeakRef<object>>) {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
+    Bun.gc(true)
+    if (refs.every((ref) => ref.deref() === undefined)) return true
+  }
+  return false
+})
+
+it.live("frees dropped extractions and what readers made of kept ones", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const names = ["a.pdf", "b.pdf", "c.pdf"]
+    yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), longPdf()))
+    // Only the latest extraction stays. Each is read whole, as the modeling tool does.
+    const refs = yield* Effect.forEach(names, (name) =>
+      Effect.gen(function* () {
+        const file = AbsolutePath.make(`/${name}`)
+        const { output } = yield* Documents.read(proc, files, file, name, {}).pipe(
+          Effect.provideService(Documents.WholeText, true),
+        )
+        const { media } = yield* Documents.extract(proc, files, file, name)
+        return { output: new WeakRef(output), media: new WeakRef(media!) }
+      }).pipe(Effect.provideService(Documents.MemoryBudget, 0)),
+    )
+    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.media), ...refs.map((ref) => ref.output)])).toBe(true)
+  }),
+)
+
 it.live("reads again after a dropped connection instead of keeping the failure", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
