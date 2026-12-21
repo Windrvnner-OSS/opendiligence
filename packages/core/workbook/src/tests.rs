@@ -209,18 +209,31 @@ fn names_the_cell_it_cannot_write() {
         .replace("</sheetData>", "</sheetData><autoFilter ref=\"E5:E7\"/>")
         .into_bytes();
     let filtered = rezip_parts(&parts).unwrap();
-    let outside = "outside the log's table or filter. Extend it in Excel first";
+    let heading = "outside the log's table or filter. Add this heading in Excel, \
+        inside the table or filter, then check the columns in Project Settings";
     // O5 is merged into N5 and has no entry in the file.
     for (cell, append, reason) in [
         ("O5", 0, "hidden, merged or linked"),
         ("E7", 0, "a formula"),
-        ("F8", 1, outside),
-        // A new heading.
-        ("P5", 0, outside),
+        (
+            "F8",
+            1,
+            "outside the log's table or filter. Extend it in Excel first",
+        ),
+        ("P5", 0, heading),
+        // With a question in the same batch.
+        ("P5", 1, heading),
     ] {
         let mut batch = batch();
         (batch.sheet, batch.header, batch.append) = ("Q&A".into(), 5, append);
         (batch.changes[0].cell, batch.changes[0].before) = (cell.into(), json!(""));
+        if append > 0 {
+            batch.changes.push(Change {
+                cell: "E8".into(),
+                before: json!(""),
+                value: json!(3),
+            });
+        }
         let error = edit(&filtered, &mut batch, false).unwrap_err();
         assert_eq!(error.to_string(), format!("Q&A!{cell} is {reason}"));
     }

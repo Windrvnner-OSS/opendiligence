@@ -11,6 +11,20 @@ fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))
 }
 
+// Excel names a table's new column itself, so extending the table alone doesn't make room for a heading.
+pub fn outside(batch: &Batch, at: CellRef) -> String {
+    let fix = if at.row + 1 == batch.header {
+        "Add this heading in Excel, inside the table or filter, then check the columns in Project Settings"
+    } else {
+        "Extend it in Excel first"
+    };
+    format!(
+        "{}!{} is outside the log's table or filter. {fix}",
+        batch.sheet,
+        at.to_a1()
+    )
+}
+
 pub fn grow(
     bytes: &[u8],
     batch: &Batch,
@@ -52,12 +66,7 @@ pub fn grow(
             let at = CellRef::parse_a1(&change.cell)
                 .ok()
                 .context("Invalid address")?;
-            ensure!(
-                next.contains(at),
-                "{}!{} is outside the log's table or filter. Extend it in Excel first",
-                batch.sheet,
-                change.cell
-            );
+            ensure!(next.contains(at), outside(batch, at));
         }
         Ok(next)
     };

@@ -231,9 +231,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             .chain(sheet.auto_filter.iter().map(|f| f.range));
         ensure!(
             !heading || !tables.any(|r| r.start.row == at.row && !r.contains(at)),
-            "{}!{} is outside the log's table or filter. Extend it in Excel first",
-            batch.sheet,
-            change.cell
+            package::outside(batch, at)
         );
         let target = RangeTarget {
             sheet_id: format!("sheet:{}", id.0),

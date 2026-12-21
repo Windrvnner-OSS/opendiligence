@@ -423,6 +423,10 @@ test.each([
     "Q&A!F8 is outside the log's table or filter. Extend it in Excel first",
     "Q&A!F8 is outside the log's table or filter. Extend it in Excel first",
   ],
+  [
+    "Q&A!F5 is outside the log's table or filter. Add this heading in Excel, inside the table or filter, then check the columns in Project Settings",
+    "Q&A!F5 is outside the log's table or filter. Add this heading in Excel, inside the table or filter, then check the columns in Project Settings",
+  ],
   ["Q&A!E7 is a formula", "Q&A!E7 is a formula"],
   ["Unexpected change in Q&A!B1", "Unexpected change in Q&A!B1"],
   ["Changed target", undefined],
