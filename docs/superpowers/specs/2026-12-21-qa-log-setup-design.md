@@ -12,7 +12,7 @@ The goal is that a banker can use the Q&A log they already have, in whatever lay
 
 1. Settings says why each sheet can't be used, in plain words.
 2. A sheet can be used as long as it has a Question column. Other columns only matter for the actions that need them, and Settings says which actions are unavailable.
-3. A model matches the columns, the banker confirms them, and the map is saved with the log. No hard-coded list of variant names.
+3. The banker confirms which column is which, and the map is saved with the log. In the chat the model matches the columns. Settings starts from the headings the app already recognizes, and the banker picks the rest.
 4. Moving columns around in Excel keeps working.
 5. In the chat, the banker can ask for a Q&A log and the model drives the setup: it finds and proposes an existing log, or offers to create one from the template.
 6. The model can propose adding a missing heading (for example Status).
@@ -37,14 +37,14 @@ The goal is that a banker can use the Q&A log they already have, in whatever lay
 - The saved log setting stores only `file`, `sheet` and `create` (`packages/schema/src/project.ts:41-45`). Only Settings can set it (`packages/core/src/project.ts:403`).
 - Save As stores `create: true` with sheet "Q&A" (`workbook.rs:288`). The first approved save builds the log from `Workbook.blank` (`packages/core/src/tool/plugin/qa.ts:255`): a bare sheet with the ten headings in row 1 and no formatting (`packages/core/workbook/src/main.rs:111-115`). After the save, `Scope.created` flips `create` to `false` (`packages/core/src/diligence/scope.ts:249-261`).
 - Saves go through `qa_propose` (prepares and checks a batch) and `qa_write` (asks for approval and saves). The prompt lists the file, "<project> · <sheet>", " · Create" for a new file, and every cell change with its before and after (`qa.ts:415-427`).
-- The workbook helper reads formula and merged cells as blank (`main.rs:72`), writes only text and plain numbers (`main.rs:36-46`), and writes new cells without their column's formatting (tested: a date written into a date-formatted column came out in General format). Dates are written as text `YYYY-MM-DD` (`log.ts:157-163`).
+- The workbook helper reads formula and merged cells as blank (`main.rs:72`) and writes only text and plain numbers (`main.rs:36-46`). A new cell already takes its column's formatting (tested with the unchanged helper on a formatted column: date format, wrapping and font are kept). Dates are written as text `YYYY-MM-DD` (`log.ts:157-163`).
 - The Q&A tools are behind the `workbook_editing` flag (`qa.ts:134`), which OpenDiligence turns on at startup (`packages/cli/src/backend.ts:59`).
 
 ## Approaches considered
 
 **Template formatting.** A. Ship a template `.xlsx`; new logs start as a copy. **Picked.** B. Build the formatting in the helper's code. Rejected: every tweak would need a code change.
 
-**Matching columns.** A. A model matches them; the banker confirms. **Picked.** B. A longer list of known names. Rejected: it always misses some variant.
+**Matching columns.** A. In the chat, the session model matches them. In Settings, the app's existing list of names gives a first guess and the banker picks the rest. **Picked.** B. A separate model call from Settings. Rejected: another endpoint, plus waiting for a model to load, to save a few dropdown choices.
 
 **Creating a log from the chat.** A. Creating is part of the model's first save: one prompt with the new file, the project name and any first questions. **Picked.** B. A separate create step. Rejected: two prompts.
 
@@ -59,23 +59,20 @@ The goal is that a banker can use the Q&A log they already have, in whatever lay
 - A sheet can be chosen if it is visible, editable, and has exactly one heading row with a Question column.
 - Hidden sheets are listed by name, marked hidden, with how to fix it. Their cells are never read. They can't be chosen while hidden, because the helper refuses to write to hidden sheets (`main.rs:183-184`).
 - `editable: false` means the sheet is protected or isn't a regular worksheet (for example a chart sheet), so the reason says both.
-- The sheets endpoint returns, for each sheet: whether it can be used; if not, one plain reason; if it can, which actions are unavailable and why. Examples:
+- The sheets endpoint returns, for each sheet: whether it can be used; if not, one plain reason; the rows to choose headings from; and the columns it recognizes. Examples:
   - "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
   - "This sheet is hidden. Unhide it in Excel."
+  - "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it."
   - "No Question column was found. Choose the heading row and columns."
   - "Rows 2 and 14 both look like heading rows. Remove one, or choose the row."
-  - Unavailable action: "Adding questions needs Number and Status columns. The model can add them."
-  - Unavailable action: "Adding questions needs whole numbers in the Number column. Rows 8 and 12 aren't numbered."
+- When the chosen columns lack Number or Status, the dialog says: "Adding questions needs Number and Status columns. The model can add them."
 - The endpoint is experimental, so its response changes without an alias (AGENTS.md). Regenerate the clients with `bun run generate` in `packages/client`.
 
 ### 2. Column map and matching
 
-- Matching. Headings that exactly match the template's names match without a model call. Otherwise a model matches the heading row to the ten fields. Only the heading row's text is sent, never other cells.
-  - In the chat, the session model does it as part of setting up the log (part 4). No extra call.
-  - In Settings, there is no session, so the dialog uses the default model: the configured default, or the first available text model (`packages/core/src/model-resolver.ts:162`, through `Generate.text`, `packages/core/src/generate.ts:168-173`).
-  - If no model is loaded yet, the dialog shows the exact matches and fills in the rest when the model loads (it listens for `model.updated`, as AGENTS.md "Plugin Loading" asks of clients). If the call fails, the banker picks.
+- Matching. In the chat, the session model matches the heading row to the ten fields as part of setting up the log (part 4). In Settings, the dialog pre-fills the headings the app already recognizes (`log.ts:32-75`) and the banker picks the rest. The heading row is the one the app recognizes, else the first row with at least three text cells.
 - Settings keeps its one-line Q&A log row. Choosing or changing the workbook opens a dialog, like the other Settings dialogs: the file name, a Worksheet dropdown, and one dropdown per field, always all ten (Number, Date of Question, Asking Party, Category, Status, Priority, Question, Response Date, Answer, Reference), pre-filled from matching. Each offers the texts in the heading row, plus "Not in this sheet". The dialog shows each unusable sheet's reason in the Worksheet dropdown and under it when selected.
-- A field with two likely columns shows "Choose a column". "Use this log" stays disabled until Question is set and nothing is left on "Choose a column". If no heading row was found, the dialog first asks for the heading row. Cancel or close leaves the saved log unchanged.
+- A field that isn't recognized, or that two columns match, shows "Choose a column". "Use this log" stays disabled until Question is set and nothing is left on "Choose a column". The dialog always shows which row it took the headings from, and the banker can change it. Cancel or close leaves the saved log unchanged.
 - Saving stores a complete map: for every field, the heading text chosen or "not in this sheet", so a banker's "not in this sheet" is never overridden. It is part of the log setting (`schema/src/project.ts` `Log` and `SavedLog`, carried into `Diligence.Scope`). Project update validates it against the workbook, as it validates the sheet today (`project.ts:403-420`).
 - Reading the log finds the one row that contains all saved heading texts and locates each column by its text, so moving columns in Excel keeps working. If a saved heading is renamed or deleted, the log says which heading is missing and asks the banker to check the columns.
 
@@ -98,7 +95,8 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 | Rows below the headings | Arial 10, top-aligned; Question, Answer and VDR Reference wrap |
 
 - "Project <name>" in E3 is also the deal identity the app reads from a log's cover (`log.ts:124`), which lets returned copies be checked against the right deal (`log.ts:187, 232`).
-- Save As and chat creation both start from the template instead of `Workbook.blank`. The project name is required in the first save of a new log. The saved column map is set from the template's headings.
+- Save As and chat creation both start from the template instead of an empty workbook. The project name is required in the first save of a new log. The saved column map is set from the template's headings.
+- The formatting below the headings is set on the columns, with no pre-formatted blank cells in the rows, because a blank cell's own formatting wins over its column's.
 
 ### 4. Setting up the log from the chat
 
@@ -112,14 +110,13 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 - `qa_propose` accepts headings to add, by field. The app places each in the next empty, visible, unmerged cell to the right of the last heading, using the field's standard name. If that cell isn't usable, the proposal is refused with a reason.
 - Headings and the rows that use them can go in one proposal and one prompt. Headings are applied first. Approval also updates the saved column map for that field. The banker can move the column in Excel afterwards.
 - When every existing question's Number cell is blank, the same proposal numbers them 1, 2, 3… in row order, and new questions continue from there. Every number appears in the prompt. This needs a narrow exception to the rule that the model can't edit the Number column (`log.ts:256`), for blank Number cells only.
-- When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is unavailable, and Settings names the rows to fix.
+- When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is refused, and the chat names the rows to fix.
 
 ### 6. Helper changes
 
-- New cells take their column's formatting (number format, font, alignment, wrapping), so new rows match the template or the banker's own layout.
-- Dates are written as real Excel dates: the app sends a date, the helper writes the date serial, in the column's date format, or `dd mmm yyyy` if the column has none. Reading dates already works (`main.rs:76-78`, `engine.ts:76`).
+- Dates: the app sends a date. If the cell already displays dates, through its own format or its column's, the helper writes a real Excel date. Otherwise it writes the text `YYYY-MM-DD`, as today. The helper never changes a cell's formatting. The template's date columns are formatted, so logs made from it always get real dates.
 - Formula cells are read as their calculated value, so a Number column filled by a formula is recognized. New rows get plain numbers, shown in the prompt. Writing into formula cells stays refused.
-- Merged heading cells are read as the merged area's text, so merged headings are found. Writing into merged cells stays refused.
+- A merged heading is read at its first cell, so merged headings are found. Writing into merged cells stays refused.
 - Hidden sheets are listed by name and visibility, without cells (part 1).
 
 ## Constraints
@@ -132,7 +129,6 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 
 ## Left to the builder
 
-- The matching prompt and the shape of its answer.
 - Field names and shape of the endpoint response and the saved map.
 - Settings layout details and the wording of each reason, as long as each names the problem and the fix.
 - How the template file is produced, as long as it matches the table and is checked with the helper.
