@@ -147,15 +147,6 @@ fn catalog(book: &Workbook) -> Result<Value> {
             };
             cells.insert(a1, value);
         }
-        // Mark the rest of a merged heading, so it doesn't look like free cells.
-        for merge in &book.model().sheets[id.index as usize].merges {
-            let text = cells.get(&merge.start.to_a1()).and_then(Value::as_str);
-            if text.is_some_and(|text| !text.trim().is_empty()) {
-                for col in merge.start.col + 1..=merge.end.col {
-                    cells.insert(CellRef::new(merge.start.row, col).to_a1(), Value::Null);
-                }
-            }
-        }
         let internal = !sheet.hidden_columns.is_empty()
             || !sheet.hidden_rows.is_empty()
             || read

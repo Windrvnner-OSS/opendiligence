@@ -157,19 +157,19 @@ fn reads_formula_values_and_merged_headings() {
             style: sheet.effective_style(at),
         };
         sheet.set_cell(at, cell);
-        sheet.set_calculated_value(
-            CellRef::parse_a1("G7").unwrap(),
-            literal(&json!(" ")).unwrap(),
-        );
-        sheet.merges.push(CellRange::parse_a1("G7:H7").unwrap());
         let log = cells(&Workbook::open(&package(model)).unwrap(), 1);
         assert_eq!(log["F6"], value);
-        assert_eq!(log.get("H7"), None);
     }
     let log = cells(&Workbook::open(LOG).unwrap(), 1);
     assert_eq!(log.get("E7"), Some(&Value::Null));
     assert_eq!(log["N5"], "VDR Reference");
-    assert_eq!(log.get("O5"), Some(&Value::Null));
+    // O5 is merged into N5 and has no entry in the file.
+    let mut covered = batch();
+    covered.sheet = "Q&A".into();
+    covered.changes[0].cell = "O5".into();
+    covered.changes[0].before = json!("");
+    let error = edit(LOG, &mut covered, false).unwrap_err();
+    assert_eq!(error.to_string(), "Hidden, merged or linked target");
 }
 
 #[test]
