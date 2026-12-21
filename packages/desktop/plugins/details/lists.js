@@ -230,6 +230,11 @@ lists.invalidate = function (env, service, directory) {
 
 // `service`'s list for directory `directory`, as read for this open.
 lists.read = function (env, service, directory) {
+    // The installed service blocks extension APIs even after sign-in. Both the flyout and
+    // drawer must skip the request and the setup, configuration and retry actions.
+    if (env.installed) {
+        return [{ kind: "installed" }, 0];
+    }
     const paths = READ_PATHS[service];
     let path = paths[directory];
     if (path == null) {
@@ -809,9 +814,11 @@ function footer(env, view, service, empty, directory, placement) {
     );
 }
 
-// A list's body (`ServiceBody`): Loading, Request failed with Retry, the empty state, or its rows.
+// An installation notice, loading, retry, empty state or the list's rows.
 function body(env, view, service, load, directory, placement) {
-    if (load.kind === "loading") {
+    if (load.kind === "installed") {
+        return [message(env.I18n.T(`${service}.installed`))];
+    } else if (load.kind === "loading") {
         return [message(env.I18n.T("loading"))];
     } else if (load.kind === "failed") {
         // `session-service-message` holds the words and the Retry row (`session-summary-row`, 36
