@@ -46,6 +46,8 @@ LINUX = sys.platform.startswith("linux")
 HERE = Path(__file__).resolve().parent
 APP = re.compile(r"opencode|opendiligence", re.I)
 ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
+# Chromium checks for IPv6 by connecting a UDP socket here, which sends nothing. Anything sent on it counts.
+IPV6_PROBE = ("2001:4860:4860::8888", "443")
 SHELL_ENV = "packages/desktop/apps/desktop/src/workspace/servers/sidecar/shell_env.rs"
 PAGE_TITLE = "ODMARK-EGRESS-PAGE"
 ENGINE_SECONDS = 60
@@ -440,7 +442,7 @@ def linux_events(d):
                 result = re.search(r"= (-?\d+)(?: \S+.*)?$", match[5])
                 lines.append((int(match[1]), float(match[2]), match[4], match[3] or match[4], match[5],
                               int(result[1]) if result else None))
-        parent, exe, pending, group, opening, dns_fds, udp_fds = {}, {}, {}, {}, {}, set(), set()
+        parent, exe, pending, group, opening, dns_fds, udp_fds, probe_fds = {}, {}, {}, {}, {}, set(), set(), set()
         # Parents first: a child can act before the line that records its parent's clone.
         for pid, _, call, name, rest, result in lines:
             if name in ("clone", "clone3", "fork", "vfork"):
@@ -461,17 +463,23 @@ def linux_events(d):
                 if call:
                     opening[pid] = "SOCK_DGRAM" in rest
                 if result is not None:
-                    (udp_fds.add if opening.pop(pid, False) else udp_fds.discard)((group.get(pid, pid), result))
+                    fd = (group.get(pid, pid), result)
+                    (udp_fds.add if opening.pop(pid, False) else udp_fds.discard)(fd)
+                    probe_fds.discard(fd)
             elif call in ("connect", "sendto", "sendmmsg"):
                 fd = (group.get(pid, pid), int(re.match(r"(-?\d+)", rest)[1]))
                 address = inet.search(rest)
                 if call == "connect" and address:
                     # A closed socket's number is reused, so the latest connect decides.
                     (dns_fds.add if address[1] == "53" else dns_fds.discard)(fd)
+                probe = call != "connect" and not address and fd in probe_fds
                 lookup = (address and address[1] == "53") or (call != "connect" and fd in dns_fds)
-                if not (address or lookup):
+                if not (address or lookup or probe):
                     continue
                 process, app = linux_process(pid, parent, exe)
+                if probe:
+                    flows.append({"time": stamp, "process": process, "app": app, "proto": "udp",
+                                  "remote": IPV6_PROBE[0], "port": int(IPV6_PROBE[1])})
                 if lookup:
                     # The local stub resolver (127.0.0.53) makes a lookup look like loopback traffic, so a
                     # connect or send to port 53 counts as a lookup; a send also names what was looked up.
@@ -485,8 +493,8 @@ def linux_events(d):
                     if app and call == "connect":
                         local.append((stamp, process))
                     continue
-                # Chromium checks for IPv6 by connecting a UDP socket to this address, which sends nothing.
-                if call == "connect" and fd in udp_fds and (remote, address[1]) == ("2001:4860:4860::8888", "443"):
+                if call == "connect" and fd in udp_fds and (remote, address[1]) == IPV6_PROBE:
+                    probe_fds.add(fd)
                     continue
                 flows.append({"time": stamp, "process": process, "app": app, "remote": remote, "port": int(address[1]),
                               "proto": "udp" if fd in udp_fds else "tcp"})
