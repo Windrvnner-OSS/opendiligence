@@ -265,6 +265,10 @@ impl ProjectsHost for App {
         if dir.is_empty() {
             return;
         }
+        if !self.settings_open() {
+            self.edit_project(&dir, tx);
+            return;
+        }
         self.open_settings_page(
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
             tx,
@@ -442,7 +446,11 @@ impl App {
     }
 
     pub fn open_project_dialog(&mut self, tx: &mut Tx) {
-        open_project_dialog(self, tx);
+        if crate::view::home::needs_deal(self) {
+            open_project_dialog_in_settings(self, tx);
+        } else {
+            open_project_dialog(self, tx);
+        }
     }
 
     pub fn open_project_dir(&mut self, raw_dir: &str, start_session: bool, tx: &mut Tx) {

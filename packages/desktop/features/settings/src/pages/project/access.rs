@@ -273,7 +273,29 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             .child(text(name).font(COPY).color(p.text).grow(1.0).truncate())
             .child(control)
     }));
-    col().w_full().child(log).child(access)
+    if cfg!(target_arch = "wasm32") || !s.is_live() {
+        return col().w_full().child(log).child(access);
+    }
+    let status = if matches!(state, Access::Saving(_)) {
+        "Saving access…"
+    } else if settings.failed.contains(&Field::Access) {
+        "Could not save file access. Retry before continuing."
+    } else if selection.files.is_empty() && selection.folders.is_empty() {
+        "No files shared. Turn on a file or folder to let the agent read it."
+    } else {
+        "Access saved. You can change it here at any time."
+    };
+    let done = (!s.is_settings_window()).then(|| {
+        button("Done", ButtonVariant::Neutral)
+            .disabled(!enabled || settings.failed.contains(&Field::Access))
+            .on_press(|s: &mut H, tx: &mut Tx| crate::toggle_settings(s, tx))
+            .build(&kit(p))
+            .key("project-access-done")
+    });
+    let footer = row().w_full().center_y().gap(12.0)
+        .child(text(status).font(COPY).color(p.muted).grow(1.0).wrap())
+        .children(done);
+    col().w_full().child(access.child(footer)).child(log)
 }
 
 fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {
