@@ -47,7 +47,7 @@ pub use local_path::{
 pub use osc8_display::{Osc8Display, format_osc8_target, osc8_needs_confirm};
 pub use shares::{NetworkShares, network_shares_enabled, register_project_root};
 pub use workspace_root::{
-    LocalWorkspaceRoot, WorkspaceRootSafety, classify_workspace_root,
+    LocalWorkspaceRoot, WorkspaceRootSafety, classify_local_workspace_root, classify_workspace_root,
     is_safe_local_workspace_root, is_safe_workspace_root, path_within_root_lex,
     resolve_local_home, resolve_local_media_workspace_root, resolve_local_workspace_root_status,
 };

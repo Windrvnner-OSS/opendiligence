@@ -78,9 +78,8 @@ pub(super) fn is_safe_fixed_drive(path: &str, depth: u8) -> bool {
     if nt_target.is_empty() {
         return false;
     }
-    // A mapped drive is already connected to its server.
     if is_network_nt_device(&nt_target) {
-        return crate::shares::network_shares_enabled();
+        return is_connected_target(&nt_target);
     }
     // `subst X: C:\dir` reports `\??\C:\dir`. Verify the underlying target recursively so
     // `subst X: C:\junction_to_unc` is refused before touching anything on `X:`.
@@ -96,8 +95,37 @@ pub(super) fn is_safe_fixed_drive(path: &str, depth: u8) -> bool {
     drive_type == DRIVE_FIXED || (drive_type == DRIVE_REMOTE && crate::shares::network_shares_enabled())
 }
 
-/// Servers that a drive letter maps to (`net use Z: \\server\share`), read from the drive-letter
-/// table without contacting any of them.
+/// Whether a drive letter's network target is one this machine is connected to, while network shares
+/// are enabled. A redirector drive (`net use Z:`) exists only while connected. `subst X: \\server\share`
+/// proves nothing about the server, so it counts only when that server is connected otherwise.
+fn is_connected_target(nt_target: &str) -> bool {
+    match nt_target.get(..8) {
+        Some(prefix) if prefix.eq_ignore_ascii_case(r"\??\UNC\") => {
+            crate::shares::is_connected_unc(&format!(r"\\{}", &nt_target[8..]))
+        }
+        _ => crate::shares::network_shares_enabled(),
+    }
+}
+
+/// Whether `letter` is a drive on a share this machine is connected to, while network shares are
+/// enabled. Reads only the drive-letter table and the drive's type.
+pub(crate) fn is_connected_drive(letter: char) -> bool {
+    let Some(target) = query_dos_device(letter) else {
+        return false;
+    };
+    if is_network_nt_device(&target) {
+        return is_connected_target(&target);
+    }
+    // A `subst` onto a local folder reports `\??\C:\dir`.
+    let root = wide_nul(&format!("{letter}:\\"));
+    // SAFETY: `root` is a valid NUL-terminated UTF-16 drive root string.
+    !target.starts_with(r"\??\")
+        && crate::shares::network_shares_enabled()
+        && unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE
+}
+
+/// Servers that a drive letter is connected to (`net use Z: \\server\share`), read from the
+/// drive-letter table without contacting any of them.
 pub(crate) fn mapped_servers() -> Vec<String> {
     ('A'..='Z')
         .filter_map(query_dos_device)
@@ -105,17 +133,15 @@ pub(crate) fn mapped_servers() -> Vec<String> {
         .collect()
 }
 
-/// The server in a redirector target such as `\Device\LanmanRedirector\;Z:0000000000012345\nas\deals`,
-/// `\Device\Mup\;LanmanRedirector\;Z:0000000000012345\nas\deals` or `\??\UNC\nas\deals`.
+/// The server in a redirector target such as `\Device\LanmanRedirector\;Z:0000000000012345\nas\deals` or
+/// `\Device\Mup\;LanmanRedirector\;Z:0000000000012345\nas\deals`. None for a `subst`
+/// (`\??\UNC\nas\deals`), which anyone can make without connecting to the server.
 fn network_target_host(target: &str) -> Option<String> {
     if !is_network_nt_device(target) {
         return None;
     }
     let lower = target.to_ascii_lowercase();
-    let rest = match lower.strip_prefix(r"\??\unc\") {
-        Some(rest) => rest,
-        None => lower.strip_prefix(r"\device\")?.split_once('\\')?.1,
-    };
+    let rest = lower.strip_prefix(r"\device\")?.split_once('\\')?.1;
     let host = rest.split('\\').find(|part| !part.is_empty() && !part.starts_with(';'))?;
     (!host.is_empty()).then(|| host.to_owned())
 }
@@ -150,9 +176,10 @@ fn final_dos_path(handle: HANDLE) -> Option<String> {
         return None;
     }
     let raw = String::from_utf16(&buf[..len]).ok()?;
-    // Files on a mapped drive or connected server resolve to `\\?\UNC\server\share\...`.
+    // Files on a mapped drive or connected server resolve to `\\?\UNC\server\share\...`. The top of
+    // a share drops its final backslash, like any other folder.
     if raw.len() > 8 && raw.as_bytes()[..8].eq_ignore_ascii_case(br"\\?\UNC\") {
-        return crate::shares::network_shares_enabled().then(|| format!(r"\\{}", &raw[8..]));
+        return crate::shares::network_shares_enabled().then(|| format!(r"\\{}", raw[8..].trim_end_matches('\\')));
     }
     let dos = raw.strip_prefix(r"\\?\")?;
     let b = dos.as_bytes();
@@ -400,7 +427,7 @@ fn is_safe_local_media_drive(path: &str, depth: u8) -> bool {
         return false;
     }
     if is_network_nt_device(&nt_target) {
-        return crate::shares::network_shares_enabled();
+        return is_connected_target(&nt_target);
     }
     if let Some(subst_target) = nt_target.strip_prefix(r"\??\") {
         let Some(clean_subst) = safe_local_reveal_path(subst_target) else {

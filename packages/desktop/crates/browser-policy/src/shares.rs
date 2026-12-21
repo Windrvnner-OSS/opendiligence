@@ -101,6 +101,33 @@ pub(crate) fn is_connected_unc(raw: &str) -> bool {
     known || mapped_server(host)
 }
 
+/// Whether the broad root `lex` (`//server/share` or `z:`) is the top of a share this machine is
+/// connected to, while network shares are enabled (Windows only; other systems mount a share in an
+/// ordinary folder). Never a server's own drive (`C$`) or Windows folder (`ADMIN$`).
+pub(crate) fn is_connected_share_root(lex: &str) -> bool {
+    if let Some(rest) = lex.strip_prefix("//") {
+        return rest.split('/').nth(1).is_some_and(|share| !is_admin_share(share)) && is_connected_unc(lex);
+    }
+    #[cfg(windows)]
+    {
+        lex.len() == 2 && lex.chars().next().is_some_and(crate::local_fs::is_connected_drive)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// The letter of the server's own drive that `share` (`C$`) names.
+pub(crate) fn admin_share_drive(share: &str) -> Option<char> {
+    let mut chars = share.strip_suffix('$')?.chars();
+    chars.next().filter(|c| c.is_ascii_alphabetic() && chars.next().is_none())
+}
+
+fn is_admin_share(share: &str) -> bool {
+    share.eq_ignore_ascii_case("admin$") || admin_share_drive(share).is_some()
+}
+
 #[cfg(windows)]
 fn mapped_server(host: &str) -> bool {
     crate::local_fs::mapped_servers()

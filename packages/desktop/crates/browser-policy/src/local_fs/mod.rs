@@ -31,7 +31,7 @@ pub use unix::{final_path_of, fstat_of};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::mapped_servers;
+pub(crate) use windows::{is_connected_drive, mapped_servers};
 
 use std::fmt;
 
