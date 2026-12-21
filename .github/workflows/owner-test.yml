@@ -100,14 +100,14 @@ jobs:
     needs: build
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64 }
-          - { os: windows-2025, target: windows-x64 }
-          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: macos-15, target: macos-arm64, py: python3 }
+          - { os: windows-2025, target: windows-x64, py: python }
+          - { os: ubuntu-24.04, target: linux-x64, py: python3 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -132,6 +132,7 @@ jobs:
           git merge-base --is-ancestor "$sha" HEAD
           git diff --exit-code --quiet "$sha" HEAD -- . ':(exclude).github/workflows/owner-test.yml' \
             ':(exclude)script/owner-test/connection.py' ':(exclude)script/owner-test/verify.py' ':(exclude)script/owner-test/macos-window.m' \
+            ':(exclude)script/owner-test/egress.py' ':(exclude)script/owner-test/egress-engine.ps1' \
             ':(exclude)packages/cli/script/service-smoke.ts'
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "run=$prior" >> "$GITHUB_OUTPUT"
@@ -142,6 +143,11 @@ jobs:
           github-token: ${{ steps.prior.outputs.run && github.token || '' }}
           run-id: ${{ steps.prior.outputs.run || github.run_id }}
       - uses: ./.github/actions/setup-bun
+      # Issue #51: the checks below talk only to local stand-ins, so an installed process that reaches
+      # any other address fails the job.
+      - name: Start recording where installed processes connect
+        shell: pwsh
+        run: ${{ matrix.py }} script/owner-test/egress.py start "${{ runner.temp }}/egress"
       - name: Install and verify the exact downloaded package
         env:
           OD_TEST_RUNNER: ${{ runner.environment }}
@@ -153,10 +159,23 @@ jobs:
           if ($IsLinux) {
             bash script/owner-test/linux.sh setup
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            bash script/owner-test/linux.sh run python3 script/owner-test/verify.py
-          } elseif ($IsMacOS) { python3 script/owner-test/verify.py }
-          else { python script/owner-test/verify.py }
+            python3 script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify bash script/owner-test/linux.sh run python3 script/owner-test/verify.py
+          } else { ${{ matrix.py }} script/owner-test/egress.py wrap "${{ runner.temp }}/egress" verify ${{ matrix.py }} script/owner-test/verify.py }
           exit $LASTEXITCODE
+      - name: Crash the backend, and load a page in the browser engine with DNS at 8.8.8.8
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          ${{ matrix.py }} script/owner-test/egress.py install "${{ runner.temp }}/egress" "${{ runner.temp }}/packages"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ${{ matrix.py }} script/owner-test/egress.py crash "${{ runner.temp }}/egress"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ${{ matrix.py }} script/owner-test/egress.py doh "${{ runner.temp }}/egress"
+          exit $LASTEXITCODE
+      - name: Fail if an installed process left the machine
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ${{ matrix.py }} script/owner-test/egress.py check "${{ runner.temp }}/egress"
       - name: Prepare pinned ripgrep for offline Q&A evidence tests
         if: ${{ !cancelled() }}
         shell: bash
@@ -182,6 +201,15 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 7
+      # Processes, names, addresses and counts only; never the capture itself.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: egress-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/egress/summary.json
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 30
 
   checks:
     name: Check ${{ matrix.package }}
