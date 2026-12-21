@@ -183,13 +183,14 @@ thread_local! {
 }
 
 /// Settings › Preferences › Timeline width (`timelineWidth`), as `--container-session` less its
-/// 24 px sides: Focused 488, Comfortable 744 and Wide 1000.
+/// 24 px sides. The caps grow by 256 px from Focused (488) to Ultrawide (1256).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Width {
     Focused,
     #[default]
     Comfortable,
     Wide,
+    Ultrawide,
 }
 
 impl Width {
@@ -198,6 +199,7 @@ impl Width {
             Width::Focused => 488.0 - 48.0,
             Width::Comfortable => CONTENT_W,
             Width::Wide => 1000.0 - 48.0,
+            Width::Ultrawide => 1256.0 - 48.0,
         }
     }
 }
