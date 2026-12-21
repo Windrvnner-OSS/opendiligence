@@ -7,6 +7,7 @@ use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration,
 use opencode_kit::integration::{InstallationState, Integration};
 use rune::Tx;
 use serde_json::Value;
+use url::Url;
 
 use crate::App;
 use crate::jobs::Apply;
@@ -103,6 +104,131 @@ impl ConnectHost for App {
         #[cfg(target_arch = "wasm32")]
         {
             false
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_north_browser(&mut self, base_url: &str, _tx: &mut Tx) -> Result<(), String> {
+        let (login_url, _) = north_browser_target(base_url)?;
+        let status = self.workspace_panes.browser.host.status();
+        if matches!(
+            status,
+            browser_pane::EngineStatus::Unsupported | browser_pane::EngineStatus::Failed(_)
+        ) {
+            return Err(
+                "The integrated browser is unavailable. Paste a North API token instead."
+                    .to_owned(),
+            );
+        }
+        let tab_id = self.open_new_browser_tab_with_context(
+            None,
+            &login_url,
+            None,
+            true,
+            false,
+            browser_pane::ContextKind::Default,
+            None,
+        );
+        if tab_id == 0 {
+            return Err(
+                "The integrated browser could not open North. Paste a North API token instead."
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn north_browser_cookie(&mut self, base_url: &str) -> Result<Option<String>, String> {
+        const NORTH_AUTH_COOKIE: &str = "authToken";
+        let (_, host) = north_browser_target(base_url)?;
+        let request_id = self
+            .connect()
+            .dialog()
+            .and_then(|open| open.north_browser_cookie_request);
+        if let Some(request_id) = request_id {
+            let result = self
+                .workspace_panes
+                .browser
+                .host
+                .take_profile_events_matching(|event| {
+                    matches!(event, browser_pane::cookies::ProfileEvent::CookiesListed { request_id: id, .. } if *id == request_id)
+                })
+                .into_iter()
+                .next();
+            let Some(browser_pane::cookies::ProfileEvent::CookiesListed { cookies, error, .. }) =
+                result
+            else {
+                return Ok(None);
+            };
+            if let Some(open) = self.connect_mut().dialog_mut() {
+                open.north_browser_cookie_request = None;
+            }
+            if error.is_some() {
+                return Err("Could not read the North sign-in from the integrated browser. Paste a North API token instead.".to_owned());
+            }
+            let now = crate::wall_ms() as f64 / 1000.0;
+            let token = cookies
+                .into_iter()
+                .find(|cookie| {
+                    let domain = cookie
+                        .host
+                        .trim_start_matches('.')
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase();
+                    let host = host.to_ascii_lowercase();
+                    (host == domain || host.ends_with(&format!(".{domain}")))
+                        && cookie.name == NORTH_AUTH_COOKIE
+                        && cookie.secure
+                        && cookie.expires.is_none_or(|expires| expires > now)
+                })
+                .map(|cookie| cookie.value);
+            return Ok(token);
+        }
+
+        let status = self.workspace_panes.browser.host.status();
+        if matches!(
+            status,
+            browser_pane::EngineStatus::Unsupported | browser_pane::EngineStatus::Failed(_)
+        ) {
+            return Err(
+                "The integrated browser is unavailable. Paste a North API token instead."
+                    .to_owned(),
+            );
+        }
+        if status != browser_pane::EngineStatus::Ready {
+            return Ok(None);
+        }
+        if !self.workspace_panes.browser.host.engine_cookies() {
+            return Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned());
+        }
+        let Some(request_id) = self
+            .workspace_panes
+            .browser
+            .host
+            .request_profile_cookies_for_host(host)
+        else {
+            return Err("The integrated browser could not read the North sign-in. Paste a North API token instead.".to_owned());
+        };
+        if let Some(open) = self.connect_mut().dialog_mut() {
+            open.north_browser_cookie_request = Some(request_id);
+        }
+        Ok(None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn stop_north_browser_cookie_read(&mut self) {
+        let request_id = self
+            .connect()
+            .dialog()
+            .and_then(|open| open.north_browser_cookie_request);
+        let Some(request_id) = request_id else { return };
+        self.workspace_panes
+            .browser
+            .host
+            .cancel_profile_cookie_request(request_id);
+        if let Some(open) = self.connect_mut().dialog_mut() {
+            open.north_browser_cookie_request = None;
         }
     }
 
@@ -299,6 +425,34 @@ impl ConnectHost for App {
             ConnectJob::Defer { reply } => self.later(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply),
         }
     }
+}
+
+fn north_browser_target(base_url: &str) -> Result<(String, String), String> {
+    let mut url = Url::parse(base_url.trim())
+        .map_err(|_| "Enter a valid North HTTPS deployment URL.".to_owned())?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("North browser sign-in requires an HTTPS deployment URL without credentials or query parameters.".to_owned());
+    }
+    let host = url.host_str().expect("validated North URL host").to_owned();
+    let path = url.path().trim_end_matches('/');
+    let prefix = if path.to_ascii_lowercase().ends_with("/api") {
+        &path[..path.len() - "/api".len()]
+    } else {
+        path
+    };
+    let login_path = if prefix.is_empty() {
+        "/login".to_owned()
+    } else {
+        format!("{}/login", prefix.trim_end_matches('/'))
+    };
+    url.set_path(&login_path);
+    Ok((url.to_string(), host))
 }
 
 impl App {

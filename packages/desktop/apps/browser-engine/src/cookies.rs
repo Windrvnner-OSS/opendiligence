@@ -54,6 +54,17 @@ struct CookieKey {
     name: String,
 }
 
+fn cookie_domain_matches(cookie_host: &str, target_host: &str) -> bool {
+    let domain = cookie_host.trim_start_matches('.').trim_end_matches('.');
+    let target = target_host.trim_end_matches('.');
+    target.eq_ignore_ascii_case(domain)
+        || target
+            .get(target.len().saturating_sub(domain.len() + 1)..)
+            .is_some_and(|suffix| {
+                suffix.starts_with('.') && suffix[1..].eq_ignore_ascii_case(domain)
+            })
+}
+
 impl CookieKey {
     fn from_cookie(c: &WireCookie) -> Self {
         Self {
@@ -630,6 +641,7 @@ impl CookieController {
         &self,
         contexts: &ContextPool,
         partition: Option<&str>,
+        host: Option<&str>,
         request_id: u64,
         out_tx: Output,
     ) {
@@ -641,11 +653,18 @@ impl CookieController {
             });
             return;
         };
+        let host = host.map(str::to_ascii_lowercase);
         visit_all(&mgr, false, move |res| {
             let msg = match res {
                 Ok(cookies) => EngineMsg::ProfileCookies {
                     request_id,
-                    cookies,
+                    cookies: cookies
+                        .into_iter()
+                        .filter(|cookie| {
+                            host.as_deref()
+                                .is_none_or(|host| cookie_domain_matches(&cookie.host, host))
+                        })
+                        .collect(),
                     error: None,
                 },
                 Err(err) => EngineMsg::ProfileCookies {

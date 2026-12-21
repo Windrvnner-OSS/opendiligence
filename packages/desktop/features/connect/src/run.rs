@@ -184,6 +184,11 @@ pub enum ConnectReply {
         session: u32,
         check: u32,
     },
+    /// Checks the embedded North browser profile for its host-scoped auth cookie.
+    NorthBrowserPoll {
+        session: u32,
+        attempt: u32,
+    },
     RetryConsoleRefresh {
         dir: Option<String>,
         provider: String,
@@ -371,6 +376,30 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
         ConnectReply::ClaudeTimedOut { session, check } => {
             crate::connect_event(host, Event::ClaudeTimedOut { session, check }, tx);
         }
+        ConnectReply::NorthBrowserPoll { session, attempt } => {
+            let base_url = host
+                .connect()
+                .dialog()
+                .filter(|open| open.dialog.session == session)
+                .and_then(|open| open.dialog.provider.as_ref())
+                .filter(|provider| provider.id == "cohere-north")
+                .and_then(|provider| provider.step.connect())
+                .filter(|state| machine::north_browser_waiting(state))
+                .and_then(machine::sel)
+                .filter(|selected| selected.attempt == attempt && selected.north_browser())
+                .and_then(|selected| selected.answer.as_ref())
+                .and_then(|answer| answer.get("baseURL"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(base_url) = base_url {
+                let result = host.north_browser_cookie(&base_url);
+                crate::connect_event(
+                    host,
+                    crate::dialog::Event::Input(Answer::NorthBrowserPoll { attempt, result }),
+                    tx,
+                );
+            }
+        }
         ConnectReply::RetryConsoleRefresh { dir, provider, session, attempt, tries } => {
             refresh_connection(host, dir, provider, session, attempt, Some(tries));
         }
@@ -530,6 +559,25 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
             }
             spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model })));
         }
+        SignIn::NorthBrowserOpen { attempt, base_url } => {
+            let result = if host.can_write() {
+                host.open_north_browser(&base_url, tx)
+            } else {
+                Err(read_only())
+            };
+            crate::connect_event(
+                host,
+                crate::dialog::Event::Input(Answer::NorthBrowserStarted { attempt, result }),
+                tx,
+            );
+        }
+        SignIn::NorthBrowserPoll { attempt } => {
+            host.spawn_job(ConnectJob::Timer {
+                delay: Duration::from_secs(1),
+                reply: ConnectReply::NorthBrowserPoll { session, attempt },
+            });
+        }
+        SignIn::NorthBrowserStop => host.stop_north_browser_cookie_read(),
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;
             refresh_connection(host, dir, provider, session, attempt, wait.then_some(CONSOLE_SETTLE_TRIES));

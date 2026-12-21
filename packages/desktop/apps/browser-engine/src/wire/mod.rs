@@ -282,6 +282,8 @@ pub enum HostMsg {
         request_id: u64,
         #[serde(default)]
         partition: Option<String>,
+        #[serde(default)]
+        host: Option<String>,
     },
     /// Imports/writes cookies into the default profile (or a `RemoteServer` partition) and flushes.
     ProfileCookiesSet {

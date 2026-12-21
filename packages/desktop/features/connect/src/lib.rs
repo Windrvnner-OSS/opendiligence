@@ -88,6 +88,8 @@ pub struct Open {
     /// The account whose options are open.
     pub menu: Option<AccountMenu>,
     pub rename: TextEdit,
+    /// In-flight host-scoped request for North's auth cookie from the embedded browser profile.
+    pub north_browser_cookie_request: Option<u64>,
 }
 
 /// Copy-request status inside the ChatGPT Business workspace usage limit dialog (`#64926`).
@@ -355,6 +357,17 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
         false
     }
 
+    /// Opens North's login page in the embedded browser's default profile.
+    fn open_north_browser(&mut self, _base_url: &str, _tx: &mut Tx) -> Result<(), String> {
+        Err("The integrated browser is unavailable. Paste a North API token instead.".to_owned())
+    }
+    /// Returns a valid North auth cookie from the profile, if the user has signed in.
+    fn north_browser_cookie(&mut self, _base_url: &str) -> Result<Option<String>, String> {
+        Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
+    }
+    /// Drops a pending host-scoped cookie read when the sign-in step ends.
+    fn stop_north_browser_cookie_read(&mut self) {}
+
     /// Whether this window may mutate server state (defaults to [`opencode_kernel::AppEnv::is_live`]).
     fn can_write(&self) -> bool {
         self.is_live()
@@ -511,6 +524,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
             field: TextEdit::new(""),
             menu: None,
             rename: TextEdit::new(""),
+            north_browser_cookie_request: None,
         })),
         tx,
     );
