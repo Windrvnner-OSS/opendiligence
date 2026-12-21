@@ -3,6 +3,8 @@
 //! via [`apply_reply`]. A window that can't write answers a write with the read-only message
 //! instead.
 
+mod north_browser;
+
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -377,28 +379,7 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
             crate::connect_event(host, Event::ClaudeTimedOut { session, check }, tx);
         }
         ConnectReply::NorthBrowserPoll { session, attempt } => {
-            let base_url = host
-                .connect()
-                .dialog()
-                .filter(|open| open.dialog.session == session)
-                .and_then(|open| open.dialog.provider.as_ref())
-                .filter(|provider| provider.id == "cohere-north")
-                .and_then(|provider| provider.step.connect())
-                .filter(|state| machine::north_browser_waiting(state))
-                .and_then(machine::sel)
-                .filter(|selected| selected.attempt == attempt && selected.north_browser())
-                .and_then(|selected| selected.answer.as_ref())
-                .and_then(|answer| answer.get("baseURL"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(base_url) = base_url {
-                let result = host.north_browser_cookie(&base_url);
-                crate::connect_event(
-                    host,
-                    crate::dialog::Event::Input(Answer::NorthBrowserPoll { attempt, result }),
-                    tx,
-                );
-            }
+            north_browser::poll(host, session, attempt, tx);
         }
         ConnectReply::RetryConsoleRefresh { dir, provider, session, attempt, tries } => {
             refresh_connection(host, dir, provider, session, attempt, Some(tries));
