@@ -30,19 +30,19 @@ function shown(doc: { readonly lines: ReadonlyArray<readonly [string, string]> }
 }
 
 // Writes a generated workbook into a memory file system and extracts it.
-function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>) {
+function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>, names?: string) {
   return Effect.gen(function* () {
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make(`/${name}`)
-    yield* files.write(file, workbook(sheets))
+    yield* files.write(file, workbook(sheets, names))
     return yield* Documents.extract(proc, files, file, name)
   })
 }
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
-function workbook(sheets: ReadonlyArray<readonly [string, string]>) {
+function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "") {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
   const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -59,7 +59,7 @@ function workbook(sheets: ReadonlyArray<readonly [string, string]>) {
     ],
     [
       "xl/workbook.xml",
-      `<workbook xmlns="${main}" xmlns:r="${office}"><sheets>${each((i, name) => `<sheet name="${name}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets></workbook>`,
+      `<workbook xmlns="${main}" xmlns:r="${office}"><sheets>${each((i, name) => `<sheet name="${name}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${names && `<definedNames>${names}</definedNames>`}</workbook>`,
     ],
     [
       "xl/_rels/workbook.xml.rels",
@@ -577,6 +577,21 @@ office("leaves out formula text of a binary workbook that is wrong and marks the
   }),
 )
 
+office("shows a negative date or duration as its number, and reads around a stray far-away cell", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "edges.xlsb")
+    expect(doc.lines).toEqual([
+      ["Dates!A1", "2024-01-01"],
+      ["Dates!B1", "-1"],
+      ["Dates!C1", "36:00:00"],
+      ["Dates!D1", "-0.0625"],
+      ["Data!A1", "Revenue"],
+      ["Data!B1", "5000"],
+      ["Data!GS1048576", "1"],
+    ])
+  }),
+)
+
 office("names every sheet of a binary workbook it could not read, however many", () =>
   Effect.gen(function* () {
     const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "lost-sheets.xlsb")
@@ -767,6 +782,41 @@ office("reads every sheet of a many-tab model in order", () =>
         [`${tab}!B1`, String(i + 1)],
       ]),
     )
+  }),
+)
+
+office("names a sheet that passes an export limit and reads the sheets after it", () =>
+  Effect.gen(function* () {
+    // One export lists at most 100,000 runs of hidden rows and other records besides cells.
+    const doc = yield* extractWorkbook("hidden.xlsx", [
+      ["First", '<row r="1"><c r="A1"><v>1</v></c></row>'],
+      [
+        "Ledger",
+        '<row r="1" hidden="1"><c r="A1"><v>2</v></c></row>' +
+          Array.from({ length: 100_000 }, (_, i) => `<row r="${2 * i + 3}" hidden="1"/>`).join("") +
+          '<row r="200003"><c r="A200003"><v>2</v></c></row>',
+      ],
+      ["Last", '<row r="1"><c r="A1"><v>3</v></c></row>'],
+    ])
+    expect(doc.lines).toEqual([
+      ["First!A1", "1"],
+      ["Last!A1", "3"],
+    ])
+    expect(doc.notice).toStartWith(
+      "Partial review of hidden.xlsx: Sheets that could not be read, or only in part: Ledger",
+    )
+  }),
+)
+
+office("reads a workbook with more defined names than one export lists", () =>
+  Effect.gen(function* () {
+    const names = Array.from({ length: 100_001 }, (_, i) => `<definedName name="old_${i}">#REF!</definedName>`)
+    const doc = yield* extractWorkbook(
+      "names.xlsx",
+      [["Model", '<row r="1"><c r="A1"><v>1</v></c></row>']],
+      names.join(""),
+    )
+    expect(doc.lines).toEqual([["Model!A1", "1"]])
   }),
 )
 

@@ -114,29 +114,36 @@ impl<'a> Unsettled<'a> {
 
 // BetterOffice stops one export at 1,000,000 cells or 16 MiB of its JSON, which a large model passes. Export one sheet
 // at a time and, where an export stops inside a sheet, drop the row it stopped in and continue from that row, so the
-// text keeps sheet and row order. An export that cannot take one whole row keeps its own stop note and ends the walk,
-// as does `chunk` returning false.
+// text keeps sheet and row order. An export that cannot take one whole row, or passes another limit, stays marked
+// truncated and the walk goes on with the next sheet. `chunk` returning false ends it.
 fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent) -> bool) -> Result<()> {
+    // Every export first lists the workbook's defined names, which this text does not use. Leave them out once they alone
+    // pass a limit.
+    let mut names = true;
     for sheet in 0..workbook.sheet_count() as u32 {
         let mut range = None;
         loop {
             // A selected workbook includes its hidden assumptions and instructions.
             let options = XlsxExportOptions {
-                scope: Some(vec![XlsxExportScope { sheet, range }]),
+                scope: Some(vec![XlsxExportScope { sheet, range: range.clone() }]),
                 include_hidden_sheets: Some(true),
                 include_hidden_rows: Some(true),
                 include_hidden_columns: Some(true),
+                include_defined_names: Some(names),
                 max_cells: Some(MAX_EXPORT_CELLS),
                 max_bytes: Some(MAX_EXPORT_BYTES),
                 ..Default::default()
             };
             let mut content = workbook.export_structured(&options)?.map_err(|e| anyhow::anyhow!("{e:?}"))?.content;
+            if names && content.truncated && content.sheets.is_empty() {
+                names = false;
+                continue;
+            }
             range = content.truncated.then(|| rest(&mut content)).flatten();
             if range.is_some() {
                 content.diagnostics.retain(|diagnostic| diagnostic.code != XlsxExportDiagnosticCode::Truncated);
             }
-            let stopped = content.truncated && range.is_none();
-            if !chunk(content) || stopped {
+            if !chunk(content) {
                 return Ok(());
             }
             if range.is_none() {
@@ -242,6 +249,12 @@ impl Text {
             use XlsxExportDiagnosticCode::*;
             match diagnostic.code {
                 Truncated | HiddenContentExcluded | UnsupportedSheet | VisibilityUnknown => {
+                    if diagnostic.code == Truncated
+                        && let Some(XlsxAnchor::Sheet { sheet }) = diagnostic.anchor
+                    {
+                        self.incomplete(sheet.name);
+                        continue;
+                    }
                     let location = match &diagnostic.anchor {
                         Some(XlsxAnchor::Sheet { sheet }) => format!("{}: ", sheet.name),
                         Some(XlsxAnchor::Cell { sheet, a1 } | XlsxAnchor::Range { sheet, a1 }) => {

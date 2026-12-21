@@ -7,8 +7,12 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use anyhow::Result;
-use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, Xlsb, XlsbError};
+use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb, XlsbError};
 use office_preview::extract::{Numbers, Text};
+
+/// calamine holds every .xls sheet as full rectangles of values and formulas, about 30 bytes a cell, blank ones included.
+/// It refuses a workbook that passes this before allocating them.
+const MAX_XLS_CELLS: usize = 40_000_000;
 
 /// A cell's saved value, and its formula: empty when the cell has one that calamine reads wrongly or not at all. A formula can come
 /// without a saved value.
@@ -47,7 +51,9 @@ pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write
     let input = Cursor::new(bytes);
     match format {
         Format::Xls => {
-            let mut workbook = Xls::new(input)?;
+            let mut options = XlsOptions::default();
+            options.max_cells = MAX_XLS_CELLS;
+            let mut workbook = Xls::new_with_options(input, options)?;
             let sheets = workbook.sheets_metadata().to_vec();
             export(sheets, |name| xls(&mut workbook, name), numbers, out)
         }
@@ -239,15 +245,11 @@ fn each<T>(mut next: impl FnMut() -> Result<Option<T>, XlsbError>, mut found: im
 fn saved(value: &Data, numbers: Numbers) -> String {
     match value {
         Data::Int(value) => value.to_string(),
-        Data::Float(value) => match numbers {
-            Numbers::FullPrecision => value.to_string(),
-            // Excel shows at most 15 significant digits.
-            Numbers::Display => format!("{value:.14e}")
-                .parse::<f64>()
-                .map_or_else(|_| value.to_string(), |v| v.to_string()),
-        },
+        Data::Float(value) => number(*value, numbers),
         Data::String(text) | Data::DateTimeIso(text) | Data::DurationIso(text) => text.clone(),
         Data::Bool(value) => if *value { "TRUE" } else { "FALSE" }.into(),
+        // Excel shows a negative date or duration as ####.
+        Data::DateTime(date) if date.as_f64() < 0.0 => number(date.as_f64(), numbers),
         Data::DateTime(date) => {
             let (year, month, day, hour, minute, second, _) = date.to_ymd_hms_milli();
             let shown = if date.is_duration() {
@@ -270,6 +272,14 @@ fn saved(value: &Data, numbers: Numbers) -> String {
         }
         Data::Error(error) => error.to_string(),
         Data::Empty => String::new(),
+    }
+}
+
+fn number(value: f64, numbers: Numbers) -> String {
+    match numbers {
+        Numbers::FullPrecision => value.to_string(),
+        // Excel shows at most 15 significant digits.
+        Numbers::Display => format!("{value:.14e}").parse::<f64>().map_or_else(|_| value.to_string(), |v| v.to_string()),
     }
 }
 
