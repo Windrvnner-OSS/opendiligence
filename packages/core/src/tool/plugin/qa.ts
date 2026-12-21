@@ -234,7 +234,7 @@ export const Plugin = {
       const resource = create ? path.dirname(absolute) : absolute
       yield* Effect.tryPromise({
         try: () => Diligence.resolveRead(scope, resource, create ? undefined : "file"),
-        catch: () => failure(create ? "Choose a new XLSX filename inside a selected folder." : reason),
+        catch: () => failure(reason),
       })
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
@@ -246,8 +246,11 @@ export const Plugin = {
       file: string,
       create = false,
     ) {
-      const missing = `Choose a workbook in the current selection. ${file} is missing or not selected.`
-      yield* authorize(scope, call, file, create, missing)
+      const reason = `${create ? `The folder for ${file}` : file} is missing or not selected.`
+      const otherwise = create
+        ? "Choose a new XLSX filename inside a selected folder."
+        : "Choose a workbook in the current selection."
+      yield* authorize(scope, call, file, create, `${reason} ${WorkbookFiles.advice(scope, file, otherwise)}`)
       const { pin, bytes } = yield* validate(() => WorkbookFiles.read(scope, file, create))
       if (create) return { pin, sheets: [] }
       const result = yield* WorkbookEngine.run(proc, bytes)

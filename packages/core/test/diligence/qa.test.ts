@@ -296,7 +296,7 @@ if (Diligence.desktop) {
       yield* Effect.promise(() => Bun.write(path.join(room.path, log.file), JSON.stringify(sheets)))
       const both = ["Room", "Notes"]
       type Mapped = typeof log & { columns: Columns }
-      const save = (qa: Mapped | null, folders: string[]) =>
+      const save = (qa: Mapped | typeof log | null, folders: string[]) =>
         projects.update({ projectID: project.id, selection: { files: [], folders, experimental: { qa } } })
       const selection = projects
         .list()
@@ -427,7 +427,9 @@ if (Diligence.desktop) {
 
       yield* save(null, both)
       const blocked = yield* open
-      const missing = "Choose a workbook in the current selection. "
+      const missing = " is missing or not selected."
+      const choice = missing + " Choose a workbook in the current selection."
+      const naming = "The name of a new log must end in .xlsx and can't contain : or \\."
       for (const [name, input, message] of [
         [
           "qa_select",
@@ -435,13 +437,33 @@ if (Diligence.desktop) {
           'The "Reply" heading is missing. Use the exact text from qa_inspect with candidate.',
         ],
         ["qa_select", { ...ledger, sheet: "Requests\nStatus" }, unnamed],
-        ["qa_select", { ...ledger, file: "Room/Gone.xlsx" }, missing + "Room/Gone.xlsx is missing or not selected."],
-        ["qa_select", { ...ledger, file: "Fees/Log.xlsx" }, missing + "Fees/Log.xlsx is missing or not selected."],
-        ["qa_inspect", { create: "Room/New" }, "The name of a new log must end in .xlsx."],
+        ["qa_select", { ...ledger, file: "Room/Gone.xlsx" }, "Room/Gone.xlsx" + choice],
+        ["qa_select", { ...ledger, file: "Fees/Log.xlsx" }, "Fees/Log.xlsx" + choice],
+        ["qa_inspect", { create: "Room/New" }, naming],
+        ["qa_inspect", { create: "Room/Q:A.xlsx" }, naming],
+        ["qa_inspect", { create: "Room/Q\\A.xlsx" }, naming],
         ["qa_inspect", { create: log.file }, create.changed],
       ] as const)
         expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({ message })
       expect(prompts).toEqual([])
+
+      // The model can't replace a log that is set, so the advice is for the banker.
+      const later = { ...log, file: "Room/Later/New.xlsx", create: true }
+      const first = path.join(room.path, later.file)
+      const moved = path.join(room.path, log.file)
+      yield* Effect.promise(() => fs.mkdir(path.dirname(first)))
+      for (const [qa, change, reason] of [
+        [later, () => fs.writeFile(first, ""), "A file with this name already exists."],
+        [later, () => fs.rm(path.dirname(first), { recursive: true }), `The folder for ${later.file}${missing}`],
+        [choose.saved, () => fs.rename(moved, moved + ".old"), log.file + missing],
+      ] as const) {
+        yield* save(qa, both)
+        yield* Effect.promise(change)
+        const message = `${reason} The banker can change the Q&A log in Project Settings.`
+        expect(yield* blocked("qa_inspect", {}).pipe(Effect.flip)).toMatchObject({ message })
+      }
+      yield* Effect.promise(() => fs.rename(moved + ".old", moved))
+      yield* save(null, both)
 
       // The file is created, but the database refuses the setting until the next start.
       const { db } = yield* Database.Service

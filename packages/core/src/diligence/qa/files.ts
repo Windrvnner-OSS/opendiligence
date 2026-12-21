@@ -14,11 +14,16 @@ const changed = "The workbook or selection changed. Compare the current files ag
 const exists = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined
 const maxNameBytes = 255
 
+// The model can't replace a log that is set.
+export const advice = (scope: Diligence.Scope, file: string, otherwise: string) =>
+  scope.qa?.file === file ? "The banker can change the Q&A log in Project Settings." : otherwise
+
 // Re-check the grant at the final synchronous commit point as well as using
 // resolveRead and FileAccess for the initial banker-selected sources.
 export function read(scope: Diligence.Scope, file: string, create = false) {
   const parts = file.split("/")
-  if (create && !/\.xlsx$/i.test(file)) throw new Error("The name of a new log must end in .xlsx.")
+  if (create && (!/\.xlsx$/i.test(file) || /[\\:\x00-\x1f]/.test(file)))
+    throw new Error("The name of a new log must end in .xlsx and can't contain : or \\.")
   if (
     !/\.xlsx$/i.test(file) ||
     parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)) ||
@@ -31,7 +36,8 @@ export function read(scope: Diligence.Scope, file: string, create = false) {
   if (!parent.isDirectory() || fs.realpathSync(dir) !== dir) throw new Error(changed)
   const base = { file, absolute, create, parent: identity(parent) }
   if (create) {
-    if (exists(absolute)) throw new Error("A file with this name already exists. Choose a new name.")
+    if (exists(absolute))
+      throw new Error(`A file with this name already exists. ${advice(scope, file, "Choose a new name.")}`)
     return { pin: { ...base, stamp: "missing" }, bytes: Buffer.alloc(0) }
   }
   const { stamp, bytes } = readFile(absolute)
