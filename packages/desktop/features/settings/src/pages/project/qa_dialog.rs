@@ -162,11 +162,12 @@ fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
         (found.collect::<LogColumns>(), row)
     });
     if let Some((columns, row)) = rows.max_by_key(|(columns, row)| (columns.len(), Some(row.row) == header)) {
+        let held = columns.values().any(Option::is_some);
         sheet.header = Some(row.row);
         row.columns = columns;
-    }
-    if two_rows(sheet) && has_question(sheet) {
-        sheet.reason = None;
+        if held && two_rows(sheet) {
+            sheet.reason = None;
+        }
     }
 }
 
