@@ -1,0 +1,28 @@
+name: egress debug (temporary)
+on:
+  push:
+    branches: [claude/zealous-brahmagupta-50c0r1]
+    paths: [.github/workflows/egress-debug.yml]
+permissions:
+  contents: read
+jobs:
+  packets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [idle, scenarios]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-bun
+        if: matrix.what == 'scenarios'
+      - name: Show every packet that leaves
+        working-directory: packages/core
+        run: |
+          command -v tcpdump || sudo apt-get install -y tcpdump
+          sed 's|^sudo ip netns exec "$ns" nft reset counters.*|&\nsudo ip netns exec "$ns" tcpdump -n -l -tt -v -i out > /tmp/cap.txt 2>/tmp/cap.err \&\nsleep 1|' ../../script/no-network.sh > /tmp/debug.sh
+          if [ "${{ matrix.what }}" = idle ]; then bash /tmp/debug.sh sleep 65 || true
+          else bash /tmp/debug.sh bun run script/test.ts test/plugin/provider-selection.test.ts || true; fi
+          echo "--- packets on out"; cat /tmp/cap.txt; tail -3 /tmp/cap.err
