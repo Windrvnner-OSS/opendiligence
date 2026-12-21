@@ -14,11 +14,13 @@ export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFoun
 /** What a person sees when a file is held open by another app or its network share is unavailable. */
 export const unavailableMessage = "The file is locked or the network share is unavailable. Retry."
 
-// Windows reports a file another app holds open as EBUSY and a removed share as EUNKNOWN. The rest are
-// what a network mount reports when its server stops answering or drops the connection.
+// Windows reports a file another app holds open as EBUSY and a removed share as EUNKNOWN from Bun or
+// UNKNOWN from Node. The rest are what a network mount reports when its server stops answering or
+// drops the connection.
 const unavailableCodes = new Set([
   "EBUSY",
   "EUNKNOWN",
+  "UNKNOWN",
   "EIO",
   "ESTALE",
   "ETIMEDOUT",
