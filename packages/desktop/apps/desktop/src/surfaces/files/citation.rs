@@ -53,7 +53,7 @@ impl Destination {
                 .filter(|n| *n > 0);
             return Some(page.map_or(Self::Invalid, Self::Page));
         }
-        if workbook(file) {
+        if workbook(file) || binary_workbook(file) {
             #[cfg(feature = "office")]
             {
                 let pair = fragment
@@ -101,13 +101,19 @@ impl Destination {
     }
 }
 
-// Workbooks the Excel viewer opens. Binary .xls and .xlsb have no in-app preview.
+// Workbooks the Excel viewer opens.
 fn workbook(file: &str) -> bool {
-    file.rsplit_once('.').is_some_and(|(_, ext)| {
-        ["xlsx", "xlsm", "xltx", "xltm"]
-            .iter()
-            .any(|x| ext.eq_ignore_ascii_case(x))
-    })
+    has_extension(file, &["xlsx", "xlsm", "xltx", "xltm"])
+}
+
+// Core reads and checks cells of these too, but they have no in-app preview: a citation opens the file.
+fn binary_workbook(file: &str) -> bool {
+    has_extension(file, &["xls", "xlsb"])
+}
+
+fn has_extension(file: &str, extensions: &[&str]) -> bool {
+    file.rsplit_once('.')
+        .is_some_and(|(_, ext)| extensions.iter().any(|x| ext.eq_ignore_ascii_case(x)))
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
