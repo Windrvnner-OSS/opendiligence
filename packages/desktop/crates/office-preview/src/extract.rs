@@ -87,8 +87,8 @@ struct Unsettled<'a> {
 impl<'a> Unsettled<'a> {
     fn of(calculated: &'a Workbook) -> Option<Self> {
         let result = calculated.last_calculation();
-        let cells: HashSet<_> = result.cycle_cells.iter().chain(&result.limited_cells).copied().collect();
-        (result.budget_exhausted || !cells.is_empty()).then_some(Self { calculated, cells })
+        let cells = || result.cycle_cells.iter().chain(&result.limited_cells).copied().collect();
+        (!xlsx::settled(calculated)).then(|| Self { calculated, cells: cells() })
     }
 
     // Whether the calculation gives the saved result too, apart from rounding.
