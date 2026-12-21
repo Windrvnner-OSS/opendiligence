@@ -193,62 +193,68 @@ fn inspect(book: &Workbook) -> Result<()> {
     Ok(())
 }
 
-/// The workbook with the `dd mmm yyyy` style set on each date cell that would not already
-/// show a date, or `None`. A style the writer derives while editing does not survive a
-/// reopen unchanged, so give the cells theirs first; the edit then keeps it.
-fn with_date_formats(book: &Workbook, batch: &Batch) -> Result<Option<WorkbookModel>> {
-    let mut model = book.model().clone();
-    let (id, sheet) = model
-        .sheet_by_name(&batch.sheet)
-        .context("Confirm the sheet name")?;
-    let targets = batch
-        .changes
-        .iter()
-        .filter(|c| c.date)
-        .map(|c| CellRef::parse_a1(&c.cell).ok().context("Invalid address"))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|&at| !date_format(&model, sheet, at))
-        .map(|at| (at, sheet.effective_style(at)))
-        .collect::<Vec<_>>();
-    for &(at, base) in &targets {
-        let mut format = model.styles.cell_format(base);
-        format.number_format =
-            serde_json::from_value(json!({"kind":"custom","pattern":"dd mmm yyyy"}))?;
-        let style = model
-            .styles
-            .intern_cell_format(&format)
-            .ok()
-            .context("Too many number formats")?;
-        // Keep the value a new cell would hold; a cell that has content is refused later.
-        let mut cell = model.sheets[id.0 as usize]
-            .cell(at)
-            .cloned()
-            .unwrap_or_default();
-        cell.style = style;
-        model.sheets[id.0 as usize].set_cell(at, cell);
-    }
-    Ok((!targets.is_empty()).then_some(model))
+/// The number format a cell must be given, if any. A date goes in as a date format: its
+/// column's, else `dd mmm yyyy`. A number into a General cell takes its column's format,
+/// because a cell the file already holds keeps its own style over the column's.
+fn wanted_pattern(model: &WorkbookModel, sheet: &Sheet, change: &Change) -> Result<Option<String>> {
+    let at = CellRef::parse_a1(&change.cell)
+        .ok()
+        .context("Invalid address")?;
+    let own = format_of(model, sheet.effective_style(at));
+    let column = format_of(model, sheet.col_style(at.col));
+    let custom = |f: &Value| f["pattern"].as_str().map(str::to_owned);
+    Ok(if change.date {
+        (!is_date(&own)).then(|| {
+            custom(&column)
+                .filter(|_| is_date(&column))
+                .unwrap_or_else(|| "dd mmm yyyy".into())
+        })
+    } else if change.value.is_number() && own["id"] == json!(0) {
+        custom(&column)
+    } else {
+        None
+    })
 }
 
-/// Whether a cell's own or inherited number format already shows dates.
-fn date_format(model: &WorkbookModel, sheet: &Sheet, at: CellRef) -> bool {
-    let format = serde_json::to_value(
-        model
-            .styles
-            .cell_format(sheet.effective_style(at))
-            .number_format,
-    );
-    match format {
-        Ok(f) => match f["kind"].as_str() {
-            Some("builtin") => matches!(f["id"].as_u64(), Some(14..=17 | 22)),
-            _ => f["pattern"].as_str().is_some_and(|p| {
-                let p = p.to_ascii_lowercase();
-                p.contains('y') && p.contains('d')
-            }),
-        },
-        Err(_) => false,
+fn format_of(model: &WorkbookModel, style: Option<u32>) -> Value {
+    serde_json::to_value(model.styles.cell_format(style).number_format).unwrap_or_default()
+}
+
+fn is_date(format: &Value) -> bool {
+    match format["kind"].as_str() {
+        Some("builtin") => matches!(format["id"].as_u64(), Some(14..=17 | 22)),
+        _ => format["pattern"].as_str().is_some_and(|p| {
+            let p = p.to_ascii_lowercase();
+            p.contains('y') && p.contains('d')
+        }),
     }
+}
+
+/// The package part holding a worksheet's XML.
+fn sheet_part(book: &Workbook, name: &str) -> Result<String> {
+    let (id, _) = book
+        .model()
+        .sheet_by_name(name)
+        .context("Confirm the sheet name")?;
+    let view = book
+        .export_structured(&XlsxExportOptions {
+            scope: Some(vec![XlsxExportScope {
+                sheet: id.0,
+                range: Some("A1".into()),
+            }]),
+            include_hidden_sheets: Some(true),
+            include_defined_names: Some(false),
+            ..Default::default()
+        })?
+        .ok()
+        .context("Missing sheet source")?;
+    let source = view
+        .content
+        .sheets
+        .first()
+        .and_then(|sheet| sheet.source.as_ref())
+        .context("Missing sheet source")?;
+    Ok(source.part.trim_start_matches('/').to_owned())
 }
 
 fn main() -> Result<()> {
@@ -320,11 +326,45 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
     } else {
         bytes
     };
-    let formatted;
-    if let Some(model) = with_date_formats(&book, batch)? {
-        formatted = Workbook::from_model(model)?.save()?;
-        book = Workbook::open(&formatted)?;
-    }
+    // Add the formats first as real styles: one the writer derives mid-edit does not
+    // survive a reopen unchanged.
+    let sheet = &book
+        .model()
+        .sheet_by_name(&batch.sheet)
+        .context("Confirm the sheet name")?
+        .1;
+    let patterns = batch
+        .changes
+        .iter()
+        .map(|c| wanted_pattern(book.model(), sheet, c))
+        .collect::<Result<Vec<_>>>()?;
+    let wants = batch
+        .changes
+        .iter()
+        .zip(&patterns)
+        .filter_map(|(c, pattern)| {
+            let at = CellRef::parse_a1(&c.cell).ok()?;
+            Some(package::Format {
+                at,
+                base: sheet.effective_style(at),
+                pattern: pattern.clone()?,
+            })
+        })
+        .collect::<Vec<_>>();
+    let styled;
+    let bytes = if wants.is_empty() {
+        bytes
+    } else {
+        let part = sheet_part(&book, &batch.sheet)?;
+        styled = package::format_cells(bytes, &part, &wants)?;
+        book = Workbook::open(&styled)?;
+        // The styled file is the new baseline, with the table ranges grow already adjusted.
+        let tables = std::mem::take(&mut original.tables);
+        original = book.model().clone();
+        original.tables = tables;
+        &styled
+    };
+    let batch = &resolved;
     let (id, sheet) = book
         .model()
         .sheet_by_name(&batch.sheet)
@@ -469,7 +509,7 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
         }
         package::replace_text(bytes, patches)?
     } else {
-        package::preserve(bytes, book.save()?, book.model().styles != original.styles)?
+        package::preserve(bytes, book.save()?)?
     };
     verify(original, batch, &book, &staged, seed)?;
     Ok(staged)
@@ -522,23 +562,6 @@ fn verify(
             }
         }
     }
-    // Formatting a date cell may append styles. Existing ones must stay as they were.
-    if batch.changes.iter().any(|c| c.date) {
-        let styles = &reopened.model().styles;
-        let old = &expected.styles;
-        ensure!(
-            styles.fonts.starts_with(&old.fonts)
-                && styles.fills.starts_with(&old.fills)
-                && styles.borders.starts_with(&old.borders)
-                && styles.cell_xfs.starts_with(&old.cell_xfs)
-                && styles.num_fmts.starts_with(&old.num_fmts)
-                && styles.theme == old.theme
-                && styles.indexed_colors == old.indexed_colors
-                && styles.dxfs == old.dxfs,
-            "Unexpected change in the cell styles"
-        );
-        expected.styles = styles.clone();
-    }
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -554,15 +577,6 @@ fn verify(
             "Changed or formula target"
         );
         cell.style = sheet.effective_style(at);
-        if change.date {
-            // The cell took a date format; the check below rejects anything else.
-            let saved = reopened.sheet(id)?;
-            ensure!(
-                date_format(reopened.model(), saved, at),
-                "Date cell lost its format"
-            );
-            cell.style = saved.cell(at).and_then(|c| c.style);
-        }
         cell.value = literal(&change.value)?;
         sheet.set_cell(at, cell);
         seeds.push((id, at));

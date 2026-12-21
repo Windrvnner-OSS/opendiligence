@@ -1,6 +1,7 @@
 use super::*;
 use betteroffice_xlsx::{
-    Cell, CellRange, ColStyle, FreezePane, NumberFormatMutation, StylePatch, TextWrapping,
+    Cell, CellRange, CellValue, ColStyle, FreezePane, NumberFormatMutation, StylePatch,
+    TextWrapping,
 };
 use ooxml_opc::{rezip_parts, unzip_parts};
 
@@ -318,4 +319,65 @@ fn new_cells_take_their_column_style_and_frozen_rows_survive() {
     let k6 = sheet.cell(CellRef::parse_a1("K6").unwrap()).unwrap();
     assert_eq!(k6.style, Some(wrapped));
     assert_eq!(sheet.freeze_pane.map(|p| p.rows), Some(5));
+}
+
+/// Made by openpyxl: row 6 holds styled empty cells, columns F and L carry a
+/// `yyyy-mm-dd` column style, and the columns from P on are hidden.
+const OPENPYXL_LOG: &[u8] = include_bytes!("fixtures/openpyxl-log.xlsx");
+
+fn append(changes: Vec<(&str, Value)>) -> Workbook {
+    let batch = Batch {
+        sheet: "Q&A".into(),
+        header: 5,
+        append: 1,
+        changes: changes
+            .into_iter()
+            .map(|(cell, value)| Change {
+                cell: cell.into(),
+                before: json!(""),
+                value,
+                ..Default::default()
+            })
+            .collect(),
+    };
+    Workbook::open(&edit(OPENPYXL_LOG, &batch, false).unwrap()).unwrap()
+}
+
+fn read(book: &Workbook, a1: &str) -> (CellValue, String) {
+    let at = CellRef::parse_a1(a1).unwrap();
+    let value = book.model().sheets[0].cell(at).unwrap().value.clone();
+    (value, number_format(book, a1))
+}
+
+#[test]
+fn openpyxl_log_numbers_and_dates_take_the_column_format() {
+    let serial = literal(&json!(46377)).unwrap();
+    // A plain serial number into a date column shows as that column's date.
+    let book = append(vec![
+        ("E6", json!(1)),
+        ("F6", json!(46377)),
+        ("K6", json!("Q")),
+    ]);
+    assert_eq!(read(&book, "F6"), (serial.clone(), "yyyy-mm-dd".into()));
+    assert_eq!(read(&book, "E6").1, "General");
+    assert_eq!(read(&book, "K6").0, literal(&json!("Q")).unwrap());
+    // A date keeps the column's format in a date column and gets dd mmm yyyy elsewhere.
+    let book = append(vec![
+        ("F6", json!({"date": "2026-12-21"})),
+        ("G6", json!({"date": "2026-12-21"})),
+        ("L6", json!({"date": "2026-12-21"})),
+    ]);
+    assert_eq!(read(&book, "F6"), (serial.clone(), "yyyy-mm-dd".into()));
+    assert_eq!(read(&book, "G6"), (serial.clone(), "dd mmm yyyy".into()));
+    assert_eq!(read(&book, "L6"), (serial, "yyyy-mm-dd".into()));
+    // Everything else in the file is as it was: frozen header, hidden columns.
+    let sheet = &book.model().sheets[0];
+    assert_eq!(sheet.freeze_pane.map(|p| p.rows), Some(5));
+    assert!(sheet.col_hidden(15) && !sheet.col_hidden(14));
+}
+
+#[test]
+fn rows_and_cells_missing_from_the_sheet_are_styled_too() {
+    let book = append(vec![("G7", json!({"date": "2026-12-21"}))]);
+    assert_eq!(read(&book, "G7").1, "dd mmm yyyy");
 }
