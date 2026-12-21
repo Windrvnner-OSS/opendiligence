@@ -690,7 +690,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         p.console_expanded = false;
     }
     pages::go_usage::close(host);
-    pages::project::qa_dialog::leave(host);
+    pages::project::qa_dialog::close(host);
     if was_open {
         match host.settings_pages().page {
             pages::Page::Appearance => pages::appearance::commit_terminal_font_on_leave(host),

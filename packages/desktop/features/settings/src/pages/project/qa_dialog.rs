@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
-use opencode_kit::project::{HeadingCell, HeadingRow, LogColumns, SelectedSheet, SheetCandidate};
+use opencode_kit::project::{HeadingRow, LogColumns, SelectedSheet, SheetCandidate};
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::popup::PopupHost;
 use opencode_ui::scroller::scroller;
@@ -36,24 +36,16 @@ const FIELDS: [(&str, &str); 10] = [
 pub(super) enum Dialog {
     #[default]
     Closed,
-    Loading {
-        file: String,
-        attempt: u64,
-    },
-    Failed {
-        file: String,
-        message: String,
-    },
-    Choosing {
-        choice: Choice,
-        error: Option<String>,
-    },
+    Loading { file: String, attempt: u64 },
+    Failed { file: String, message: String },
+    Choosing { choice: Choice, error: Option<String> },
     Saving(Choice),
 }
 
-/// The workbook's sheets, each with the heading row and columns chosen for it so far.
+/// The workbook's sheets. Each keeps its heading row, and each row the columns chosen in it.
 pub(super) struct Choice {
     file: String,
+    attempt: u64,
     sheets: Vec<SheetCandidate>,
     current: usize,
 }
@@ -67,38 +59,23 @@ enum Pick {
 }
 
 enum Event<'a> {
-    Open {
-        file: String,
-        attempt: u64,
-    },
-    Loaded {
-        attempt: u64,
-        result: Result<Vec<SheetCandidate>, String>,
-        saved: Option<&'a SelectedSheet>,
-    },
+    Open { file: String, attempt: u64 },
+    Loaded { attempt: u64, result: Result<Vec<SheetCandidate>, String>, saved: Option<&'a SelectedSheet> },
     Pick(Pick),
     Submit,
-    Saved,
-    SaveFailed(String),
-    Cancel,
-    /// Settings left the page.
-    Leave,
+    /// The save came back, with why it failed.
+    Settled(Option<String>),
+    Close,
 }
 
 impl Dialog {
-    /// Moves the dialog on. A submitted choice comes back as the log to save.
-    fn step(&mut self, event: Event<'_>) -> Option<Value> {
+    /// Moves the dialog on. A submitted choice comes back as the log to save, with its attempt.
+    fn step(&mut self, event: Event<'_>) -> Option<(u64, Value)> {
         let mut save = None;
         *self = match (std::mem::take(self), event) {
             (_, Event::Open { file, attempt }) => Self::Loading { file, attempt },
-            (
-                Self::Loading { file, attempt: asked },
-                Event::Loaded { attempt, result, saved },
-            ) if asked == attempt => match result {
-                Ok(sheets) => Self::Choosing {
-                    choice: Choice::new(file, sheets, saved),
-                    error: None,
-                },
+            (Self::Loading { file, attempt: asked }, Event::Loaded { attempt, result, saved }) if asked == attempt => match result {
+                Ok(sheets) => Self::Choosing { choice: Choice::new(file, attempt, sheets, saved), error: None },
                 Err(message) => Self::Failed { file, message },
             },
             (Self::Choosing { mut choice, .. }, Event::Pick(pick)) => {
@@ -107,21 +84,17 @@ impl Dialog {
             }
             (Self::Choosing { choice, .. }, Event::Submit) if ready(choice.sheet()) => {
                 let sheet = choice.sheet();
-                save = Some(json!({
+                let log = json!({
                     "file": choice.file,
                     "sheet": sheet.name,
                     "create": false,
-                    "columns": sheet.columns,
-                }));
+                    "columns": heading_row(sheet).map(|row| &row.columns),
+                });
+                save = Some((choice.attempt, log));
                 Self::Saving(choice)
             }
-            (Self::Saving(choice), Event::SaveFailed(message)) => Self::Choosing {
-                choice,
-                error: Some(message),
-            },
-            // The save is already with the server, so closing now could not undo it.
-            (state @ Self::Saving(_), Event::Cancel) => state,
-            (Self::Saving(_), Event::Saved) | (_, Event::Cancel | Event::Leave) => Self::Closed,
+            (Self::Saving(choice), Event::Settled(Some(message))) => Self::Choosing { choice, error: Some(message) },
+            (Self::Saving(_), Event::Settled(None)) | (_, Event::Close) => Self::Closed,
             (state, _) => state,
         };
         save
@@ -129,23 +102,25 @@ impl Dialog {
 }
 
 impl Choice {
-    /// Starts on the saved sheet of the same file, else on the one that looks most like a log.
-    fn new(file: String, mut sheets: Vec<SheetCandidate>, saved: Option<&SelectedSheet>) -> Self {
+    /// Starts on the saved sheet of the same file, else on the first the app can read as a log.
+    fn new(file: String, attempt: u64, mut sheets: Vec<SheetCandidate>, saved: Option<&SelectedSheet>) -> Self {
         let saved = saved.filter(|log| log.file == file);
+        for sheet in &mut sheets {
+            sheet.header = sheet.header.or(sheet.rows.first().map(|row| row.row));
+        }
         let current = (0..sheets.len())
             .min_by_key(|&i| {
                 let sheet = &sheets[i];
                 let other = saved.is_none_or(|log| log.sheet != sheet.name);
-                (other, !sheet.usable, sheet.reason.is_some(), sheet.header.is_none())
+                (other, !sheet.usable, sheet.reason.is_some())
             })
             .unwrap_or_default();
-        if let Some(log) = saved
-            && let Some(columns) = &log.columns
-            && sheets[current].name == log.sheet
-        {
-            restore(&mut sheets[current], columns);
+        let sheet = &mut sheets[current];
+        let columns = saved.filter(|log| log.sheet == sheet.name).and_then(|log| log.columns.as_ref());
+        if let Some(columns) = columns && sheet.usable {
+            restore(sheet, columns);
         }
-        Self { file, sheets, current }
+        Self { file, attempt, sheets, current }
     }
 
     fn sheet(&self) -> &SheetCandidate {
@@ -158,54 +133,70 @@ impl Choice {
             Pick::Sheet(index) => self.current = index,
             Pick::Row(row) => {
                 sheet.header = Some(row);
-                sheet.reason = None;
+                settle_rows(sheet);
             }
             Pick::Column(field, heading) => {
-                sheet.columns.insert(field.to_owned(), heading);
-                if field == "question" {
-                    sheet.reason = None;
+                if let Some(row) = sheet.rows.iter_mut().find(|row| Some(row.row) == sheet.header) {
+                    row.columns.insert(field.to_owned(), heading);
                 }
             }
         }
     }
 }
 
-/// Starts `sheet` from the saved columns, on the row that still has the most of their headings.
-fn restore(sheet: &mut SheetCandidate, columns: &LogColumns) {
-    let found = |row: &HeadingRow| {
-        let headings = columns.values().flatten();
-        headings.filter(|heading| row.cells.iter().any(|cell| cell.text == **heading)).count()
-    };
-    if let Some(row) = sheet.rows.iter().rev().max_by_key(|row| found(row)).filter(|row| found(row) > 0) {
+/// Fills in the saved columns on the row that still has the most of their headings.
+fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
+    // The server ignores case, spaces and line breaks in headings too.
+    let same = |a: &str, b: &str| one_line(a).to_lowercase() == one_line(b).to_lowercase();
+    let rows = sheet.rows.iter_mut().rev().map(|row| {
+        let found = saved.iter().filter_map(|(field, heading)| {
+            let Some(heading) = heading else { return Some((field.clone(), None)) };
+            let cell = row.cells.iter().find(|cell| same(&cell.text, heading))?;
+            Some((field.clone(), Some(cell.text.clone())))
+        });
+        (found.collect::<LogColumns>(), row)
+    });
+    if let Some((columns, row)) = rows.max_by_key(|(columns, _)| columns.len()) && columns.values().any(Option::is_some) {
         sheet.header = Some(row.row);
+        row.columns.extend(columns);
+        settle_rows(sheet);
     }
-    // The saved Question column answers a reason that none was recognized.
-    if sheet.usable && !sheet.columns.contains_key("question") {
+}
+
+/// Two rows look like heading rows. A chosen column doesn't settle that, a chosen row does.
+fn two_rows(sheet: &SheetCandidate) -> bool {
+    sheet.reason.as_deref().is_some_and(|reason| reason.starts_with("Rows "))
+}
+
+fn settle_rows(sheet: &mut SheetCandidate) {
+    if two_rows(sheet) && has_question(sheet) {
         sheet.reason = None;
     }
-    sheet.columns = columns.clone();
 }
 
-fn cells(sheet: &SheetCandidate) -> &[HeadingCell] {
-    let row = sheet.rows.iter().find(|row| Some(row.row) == sheet.header);
-    row.map_or(&[], |row| &row.cells)
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What `field` is set to. A heading that isn't in the heading row leaves it unset.
+fn heading_row(sheet: &SheetCandidate) -> Option<&HeadingRow> {
+    sheet.rows.iter().find(|row| Some(row.row) == sheet.header)
+}
+
+/// What `field` is set to, if anything yet.
 fn chosen<'a>(sheet: &'a SheetCandidate, field: &str) -> Option<&'a Option<String>> {
-    let heading = sheet.columns.get(field)?;
-    let found = heading.as_ref().is_none_or(|text| cells(sheet).iter().any(|cell| cell.text == *text));
-    found.then_some(heading)
+    heading_row(sheet)?.columns.get(field)
+}
+
+fn has_question(sheet: &SheetCandidate) -> bool {
+    matches!(chosen(sheet, "question"), Some(Some(_)))
 }
 
 fn ready(sheet: &SheetCandidate) -> bool {
-    sheet.usable
-        && FIELDS.iter().all(|(field, _)| chosen(sheet, field).is_some())
-        && matches!(chosen(sheet, "question"), Some(Some(_)))
+    sheet.usable && has_question(sheet) && FIELDS.iter().all(|(field, _)| chosen(sheet, field).is_some())
 }
 
 /// Runs `event` and keeps the overlay stack in step with the dialog.
-fn dispatch(s: &mut dyn SettingsHost, event: Event<'_>) -> Option<Value> {
+fn dispatch(s: &mut dyn SettingsHost, event: Event<'_>) -> Option<(u64, Value)> {
     let dialog = &mut s.settings_pages_mut().project.qa_dialog;
     let was_open = !matches!(dialog, Dialog::Closed);
     let save = dialog.step(event);
@@ -244,26 +235,25 @@ pub(crate) fn sheets_loaded(
     dispatch(s, Event::Loaded { attempt, result, saved });
 }
 
-pub(crate) fn saved(s: &mut dyn SettingsHost) {
-    dispatch(s, Event::Saved);
-}
-
-/// Save As and Clear selection save without the dialog, so their errors are a toast.
-pub(crate) fn save_failed(s: &mut dyn SettingsHost, message: String) {
-    if matches!(s.settings_pages().project.qa_dialog, Dialog::Saving(_)) {
-        dispatch(s, Event::SaveFailed(message));
+/// A failed save shows in the dialog that asked for it, else as a toast.
+pub(crate) fn save_settled(s: &mut dyn SettingsHost, attempt: Option<u64>, error: Option<String>) {
+    let dialog = &s.settings_pages().project.qa_dialog;
+    if matches!(dialog, Dialog::Saving(choice) if Some(choice.attempt) == attempt) {
+        dispatch(s, Event::Settled(error));
         return;
     }
-    s.toast_say("Could not save the Q&A log selection".into(), message);
+    if let Some(message) = error {
+        s.toast_say("Could not save the Q&A log selection".into(), message);
+    }
+}
+
+pub(crate) fn close(s: &mut dyn SettingsHost) {
+    dispatch(s, Event::Close);
 }
 
 pub fn cancel(s: &mut dyn SettingsHost, tx: &mut Tx) {
     tx.instant();
-    dispatch(s, Event::Cancel);
-}
-
-pub(crate) fn leave(s: &mut dyn SettingsHost) {
-    dispatch(s, Event::Leave);
+    close(s);
 }
 
 fn retry(s: &mut dyn SettingsHost, tx: &mut Tx) {
@@ -276,24 +266,24 @@ fn retry(s: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn submit(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let Some((id, selection)) = workbook::target(s) else { return };
-    let Some(qa) = dispatch(s, Event::Submit) else { return };
+    let Some((attempt, qa)) = dispatch(s, Event::Submit) else { return };
     tx.instant();
-    workbook::bind(s, &id, &selection, qa, tx);
+    workbook::bind(s, &id, &selection, qa, Some(attempt), tx);
 }
 
-/// A labelled select that shows `unset` until one of its `options` is `current`.
+/// A labelled select that shows "Choose a column" until one of its `options` is `current`.
 fn select<H: SettingsHost + PopupHost + 'static>(
     s: &H,
     p: &Pal,
     label: &str,
-    unset: &str,
-    options: Vec<(Pick, String, bool)>,
+    options: Vec<(Pick, String)>,
     current: Option<Pick>,
+    on: bool,
 ) -> El {
-    let at = options.iter().position(|(pick, ..)| Some(pick) == current.as_ref());
-    let placeholder = at.is_none().then(|| (String::new(), unset.to_owned(), false));
+    let at = options.iter().position(|(pick, _)| Some(pick) == current.as_ref());
+    let placeholder = at.is_none().then(|| (String::new(), "Choose a column".to_owned(), false));
     let (picks, rows): (Vec<_>, Vec<_>) =
-        options.into_iter().enumerate().map(|(i, (pick, title, on))| (pick, (i.to_string(), title, on))).unzip();
+        options.into_iter().enumerate().map(|(i, (pick, title))| (pick, (i.to_string(), title, on))).unzip();
     let at = at.map_or_else(String::new, |i| i.to_string());
     let control = select_with_highlight(
         s,
@@ -313,6 +303,7 @@ fn select<H: SettingsHost + PopupHost + 'static>(
         },
     );
     row()
+        .key(format!("qa-log-{label}-row"))
         .w_full()
         .center_y()
         .gap(8.0)
@@ -324,29 +315,29 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
     let note = |words: &str| text(words.to_owned()).font(COPY).color(p.muted).wrap();
     let sheet = choice.sheet();
     let sheets = choice.sheets.iter().enumerate().map(|(i, sheet)| {
-        let title = match &sheet.reason {
-            _ if sheet.usable => sheet.name.clone(),
-            Some(reason) if reason.starts_with("This sheet is hidden") => format!("{} (hidden)", sheet.name),
-            _ => format!("{} (protected)", sheet.name),
+        let title = match sheet.reason.as_deref().filter(|_| !sheet.usable) {
+            None => sheet.name.clone(),
+            Some(reason) => {
+                let mark = ["hidden", "no headings"].into_iter().find(|mark| reason.contains(mark));
+                format!("{} ({})", sheet.name, mark.unwrap_or("protected"))
+            }
         };
-        (Pick::Sheet(i), title, on)
+        (Pick::Sheet(i), title)
     });
-    let mut out = vec![select(s, p, "Worksheet", "", sheets.collect(), Some(Pick::Sheet(choice.current)))];
-    out.extend(sheet.reason.as_deref().map(note));
+    let mut out = vec![select(s, p, "Worksheet", sheets.collect(), Some(Pick::Sheet(choice.current)), on)];
+    let open = !sheet.usable || two_rows(sheet) || !has_question(sheet);
+    out.extend(sheet.reason.as_deref().filter(|_| open).map(note));
     if !sheet.usable {
         return out;
     }
-    let rows = sheet.rows.iter().map(|row| (Pick::Row(row.row), format!("Row {}", row.row), on));
-    out.push(select(s, p, "Heading row", "Choose a row", rows.collect(), sheet.header.map(Pick::Row)));
+    let rows = sheet.rows.iter().map(|row| (Pick::Row(row.row), format!("Row {}", row.row)));
+    out.push(select(s, p, "Heading row", rows.collect(), sheet.header.map(Pick::Row), on));
+    let cells = heading_row(sheet).map_or(&[][..], |row| &row.cells);
     out.extend(FIELDS.iter().map(|&(field, label)| {
-        let headings = cells(sheet).iter().map(|cell| {
-            // Headings often have line breaks.
-            let title = cell.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            (Pick::Column(field, Some(cell.text.clone())), title, on)
-        });
-        let options = std::iter::once((Pick::Column(field, None), "Not in this sheet".to_owned(), on)).chain(headings);
+        let headings = cells.iter().map(|cell| (Pick::Column(field, Some(cell.text.clone())), one_line(&cell.text)));
+        let options = std::iter::once((Pick::Column(field, None), "Not in this sheet".to_owned())).chain(headings);
         let current = chosen(sheet, field).map(|heading| Pick::Column(field, heading.clone()));
-        select(s, p, label, "Choose a column", options.collect(), current)
+        select(s, p, label, options.collect(), current, on)
     }));
     if ["number", "status"].iter().any(|field| matches!(chosen(sheet, field), Some(None))) {
         out.push(note("Adding questions needs Number and Status columns. The model can add them."));
@@ -412,8 +403,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -
         .clip_rounded(12.0)
         .child(header)
         .child(body)
-        .children(status.map(|status| col().w_full().px(16.0).pb(16.0).child(status)))
-        .child(row().w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel_button).children(again).child(submit_button));
+        .children(status.map(|status| col().key("qa-log-status").w_full().px(16.0).pb(16.0).child(status)))
+        .child(row().key("qa-log-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel_button).children(again).child(submit_button));
     let card = col()
         .key("qa-log-card")
         .role("dialog")

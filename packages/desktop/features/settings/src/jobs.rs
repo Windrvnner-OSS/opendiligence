@@ -641,24 +641,27 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
         }
         SettingsReply::ProjectPatched { field, result, id } => {
-            if matches!(field, ProjectField::Access | ProjectField::Workbook) {
+            if matches!(field, ProjectField::Access | ProjectField::Workbook(_)) {
                 let st = &host.settings_pages().project;
                 if st.server.as_ref() != Some(&host.active_server_key()) || host.project_at(&st.dir).is_none_or(|p| p.id != id) { return; }
                 host.settings_pages_mut().project.access.step(access::Event::Saved);
             }
             tx.instant();
-            match result {
-                Ok(Some(project)) => {
-                    host.apply_project(project);
-                    if field == ProjectField::Workbook {
-                        qa_dialog::saved(host);
-                    }
-                }
-                result if field == ProjectField::Workbook => {
+            match (field, result) {
+                (ProjectField::Workbook(attempt), result) => {
                     let fallback = "Check the workbook and choose the sheet again.";
-                    qa_dialog::save_failed(host, result.err().map_or_else(|| fallback.to_owned(), |error| workbook_error(&error, fallback)));
+                    let error = match result {
+                        Ok(Some(project)) => {
+                            host.apply_project(project);
+                            None
+                        }
+                        Ok(None) => Some(fallback.to_owned()),
+                        Err(error) => Some(workbook_error(&error, fallback)),
+                    };
+                    qa_dialog::save_settled(host, attempt, error);
                 }
-                Ok(None) | Err(_) => {
+                (_, Ok(Some(project))) => host.apply_project(project),
+                (_, Ok(None) | Err(_)) => {
                     host.settings_pages_mut().project.failed.push(field);
                     host.toast_say(t!("common.requestFailed").into(), t!("rune.settings.project.saveFailed").into());
                 }

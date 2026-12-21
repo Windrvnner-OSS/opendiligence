@@ -99,7 +99,7 @@ pub(crate) enum Event<'a> {
     Toggle { index: usize, selection: Arc<ProjectSelection> },
     ConfirmRemoval(Arc<ProjectSelection>),
     CancelRemoval,
-    SaveWorkbook(Value),
+    SaveWorkbook { body: Value, attempt: Option<u64> },
     Saved,
 }
 
@@ -135,10 +135,10 @@ impl Access {
                 }
                 return Effect::None;
             }
-            Event::SaveWorkbook(body) => {
+            Event::SaveWorkbook { body, attempt } => {
                 let Self::Ready(items) = self else { return Effect::None };
                 *self = Self::Saving(std::mem::take(items));
-                return Effect::Save { field: Field::Workbook, body };
+                return Effect::Save { field: Field::Workbook(attempt), body };
             }
             Event::Saved => {
                 if let Self::Saving(items) = self {

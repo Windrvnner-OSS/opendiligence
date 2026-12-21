@@ -151,22 +151,23 @@ fn save(s: &mut dyn SettingsHost, tx: &mut Tx) {
         Draft::New(_) => return,
     };
     project.workbook = Draft::Saved;
-    bind(s, &id, &selection, qa, tx);
+    bind(s, &id, &selection, qa, None, tx);
 }
 
-/// Saves `qa` as the project's log.
+/// Saves `qa` as the project's log, for the dialog numbered `attempt` if it asked.
 pub(super) fn bind(
     s: &mut dyn SettingsHost,
     id: &str,
     selection: &ProjectSelection,
     qa: Value,
+    attempt: Option<u64>,
     tx: &mut Tx,
 ) {
     let body = json!({
         "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "qa": qa } },
     });
     let access = &mut s.settings_pages_mut().project.access;
-    if let access::Effect::Save { field, body } = access.step(access::Event::SaveWorkbook(body)) {
+    if let access::Effect::Save { field, body } = access.step(access::Event::SaveWorkbook { body, attempt }) {
         patch(s, id, field, body, tx);
     }
 }

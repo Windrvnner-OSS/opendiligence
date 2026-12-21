@@ -150,7 +150,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if was_confirm {
         host.on_overlay_closed(crate::PROVIDER_REMOVAL_OVERLAY_ID);
     }
-    project::qa_dialog::leave(host);
+    project::qa_dialog::close(host);
     // Leaving the page stops a recording (`page.synced`); the row just saved keeps its +.
     let _ = host.settings_pages_mut().shortcuts.capture.step(shortcuts::Event::Cancelled);
     host.settings_pages_mut().blur_fields();

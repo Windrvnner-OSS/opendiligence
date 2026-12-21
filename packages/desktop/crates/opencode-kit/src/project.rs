@@ -382,14 +382,14 @@ pub struct SheetCandidate {
     pub reason: Option<String>,
     pub header: Option<u32>,
     pub rows: Vec<HeadingRow>,
-    pub columns: LogColumns,
 }
 
-/// A row the headings can be taken from.
+/// A row the headings can be taken from, with the columns recognized in it.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct HeadingRow {
     pub row: u32,
     pub cells: Vec<HeadingCell>,
+    pub columns: LogColumns,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
