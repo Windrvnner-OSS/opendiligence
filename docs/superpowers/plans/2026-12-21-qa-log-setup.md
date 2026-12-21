@@ -207,7 +207,7 @@ Reasons, exactly:
 - `SelectedSheet` gains the ten optional columns. `SheetCandidate` mirrors one `describe` entry.
 - One explicit state machine for the dialog: loading, failed, choosing, saving. It replaces the page's inline sheet picking in `Draft`; delete what becomes unused.
 - The page keeps its one-line Q&A log row. "Change workbook…" opens the file picker, then the dialog (`DialogSize::Normal`, `Fit::Content`, close button, Cancel and "Use this log"). Follow `apps/desktop/src/workspace/servers/dialog.rs`.
-- The dialog shows, top to bottom: the file; Worksheet; Heading row; and the ten columns. Unusable sheets are disabled and show their reason. A usable sheet's reason shows under the Worksheet select.
+- The dialog shows, top to bottom: the file; Worksheet; Heading row; and the ten columns. Unusable sheets are listed as `Internal notes (hidden)` or `Model (protected)` and can be selected: their full reason then shows under the Worksheet select in place of the columns, and "Use this log" is disabled. A usable sheet's reason shows in the same place, above its columns.
 - Each column select offers the heading row's texts and "Not in this sheet". An unset field shows "Choose a column". "Use this log" is enabled only when Question has a column and nothing is unset. When Number or Status isn't in the sheet, show `Adding questions needs Number and Status columns. The model can add them.`
 - Save errors from the server show in the dialog. Cancel or close changes nothing. Save As is unchanged.
 
