@@ -40,9 +40,10 @@ pub(crate) const VISIBLE: usize = 30;
 /// while ignoring pure `SessionInfo.cost` and `recent_page` writes (structural session and recency
 /// changes enter via `sidebar_sessions_stamp` in `sidebar::region_inputs`).
 fn stamp_key(s: &App) -> StampKey {
-    let _ = &s.project_state.recent;
+    let _ = (&s.project_state.recent, &*s.project_state.closed);
     (crate::session_cost::sessions_structural_version(s), (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
-        (s.project_state.state_id(), s.project_state.state_version()), preferences::current_generation(), s.now_minute_ms())
+        (s.project_state.state_id(), s.project_state.state_version()), preferences::current_generation(), s.now_minute_ms(),
+        (rune::Tracked::id(&s.project_state.closed), rune::Tracked::version(&s.project_state.closed)))
 }
 
 fn sort_and_window(s: &App, sessions: &[SessionInfo], indices: &mut [usize], now_min: i64) -> (usize, bool) {

@@ -13,7 +13,7 @@ const MAX_SERVERS: usize = 8;
 const MAX_CACHE_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) type CellVer = (u64, u64);
-pub(super) type StampKey = (CellVer, CellVer, CellVer, u64, i64);
+pub(super) type StampKey = (CellVer, CellVer, CellVer, u64, i64, CellVer);
 
 pub(super) struct PartitionCached {
     pub(super) server: ServerKey,

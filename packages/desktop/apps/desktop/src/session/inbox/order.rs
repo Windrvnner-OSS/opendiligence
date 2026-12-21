@@ -545,6 +545,7 @@ impl App {
             self.kernel.slots.version(&crate::permission::PERMISSION_SENT),
             Tracked::version(&self.inboxes),
             Tracked::version(&self.projects),
+            Tracked::version(&self.project_state.closed),
             Tracked::version(&self.settings),
             self.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
             self.kernel.slots.version(&crate::session_menu::MENUS),

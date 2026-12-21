@@ -105,6 +105,15 @@ pub fn working_since(s: &SessionInfo) -> Option<i64> {
 }
 
 impl App {
+    /// Both the live list and parked-server snapshots use their own server's removed projects.
+    pub(super) fn inbox_roots(&self) -> impl Iterator<Item = &SessionInfo> {
+        rune::Tracked::untracked(&self.sessions)
+            .iter()
+            .filter(|s| s.parent.is_none())
+            .chain(self.inbox_archived().iter().filter(|a| self.session_untracked(&a.id).is_none()))
+            .filter(|s| !self.session_in_removed_project(s))
+    }
+
     /// The inbox's rows across every listed server, newest first (`createSessionInbox().entries`).
     /// A server that refused our credentials lists nothing until it signs in again.
     pub fn inbox_entries(&self) -> Vec<Entry<'_>> {
@@ -114,10 +123,7 @@ impl App {
         } else {
             let mut resolver = super::snap::ProjectResolver::new(self);
             let marks = self.marks_snapshot();
-            rune::Tracked::untracked(&self.sessions)
-                .iter()
-                .filter(|s| s.parent.is_none())
-                .chain(self.inbox_archived().iter().filter(|a| self.session_untracked(&a.id).is_none()))
+            self.inbox_roots()
                 .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s), Some(&marks)))
                 .collect()
         };
@@ -143,6 +149,7 @@ impl App {
         if server == here {
             return self.session_untracked(id)
                 .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
+                .filter(|s| !self.session_in_removed_project(s))
                 .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s), None));
         }
         let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
@@ -247,6 +254,9 @@ impl App {
 
     pub(crate) fn open_inbox_session_mode(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, tx: &mut Tx) {
         let (server, id) = self.inbox_target(key);
+        if crate::servers::runtime::with_server_no_snap(self, &server, |s| s.session_id_in_removed_project(&id)) == Some(true) {
+            return;
+        }
         let (title, dir) = self.sidebar_inbox.servers.iter().find(|(k, _)| *k == server).and_then(|(_, rows)| rows.iter().find(|r| r.session.id == id)).map(|r| (r.session.title.clone(), r.session.directory.clone())).unwrap_or_default();
         crate::servers::runtime::switch(self, &server);
         if self.tab_layout() != crate::layout_state::TabLayout::Inbox && !self.tabs.iter().any(|t| t.is(&server, &id) && !t.is_draft()) {

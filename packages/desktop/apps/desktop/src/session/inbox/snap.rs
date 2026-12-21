@@ -165,10 +165,7 @@ pub fn snap(s: &mut App) {
         let app: &App = s;
         let mut resolver = ProjectResolver::new(app);
         let mut shared_projects: HashMap<usize, Arc<Project>> = HashMap::new();
-        app.sessions
-            .iter()
-            .filter(|i| i.parent.is_none())
-            .chain(app.inbox_archived().iter().filter(|a| app.session(&a.id).is_none()))
+        app.inbox_roots()
             .map(|i| {
                 let (status, since) = app.inbox_status(i);
                 let project = resolver.resolve(app, i);

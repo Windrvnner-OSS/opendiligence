@@ -391,6 +391,18 @@ impl App {
         self.project_for_session(session).is_some_and(|p| self.is_project_closed(&p.id))
     }
 
+    /// Inbox can show a subagent or an archived chat without an open tab.
+    pub(crate) fn session_id_in_removed_project(&self, id: &str) -> bool {
+        if self.project_state.closed.is_empty() {
+            return false;
+        }
+        let root = self.root_of(id);
+        self.session_untracked(root)
+            .or_else(|| self.inbox_archived().iter().find(|s| s.id == root))
+            .or_else(|| self.session_untracked(id))
+            .is_some_and(|s| self.session_in_removed_project(s))
+    }
+
     pub fn hide_project(&mut self, id: &str, tx: &mut Tx) {
         let removed_dir = self.project(id).map(|p| p.directory.clone());
         let server = crate::plugin_host::services::session::server_id(crate::servers::runtime::active(self));
@@ -409,9 +421,10 @@ impl App {
             let project = s.project(id)?;
             // Hiding a tab does not interrupt work or answer a pending approval.
             let busy = installed && (s.project_state.registering(server, &project.directory)
-                || s.sessions.iter().any(|session| {
+                || s.sessions.iter().chain(s.inbox_archived()).any(|session| {
                     (session.project == id || s.project_for_session(session).is_some_and(|p| p.directory == project.directory))
-                        && (s.subtree_busy(&session.id) || s.stops.pending(&session.id))
+                        && (s.subtree_busy(&session.id) || s.stops.pending(&session.id)
+                            || s.family_requests(s.root_of(&session.id)) != (None, None))
                 }));
             Some((project.directory.clone(), busy))
         }).flatten() else {
@@ -435,7 +448,28 @@ impl App {
             .collect();
         // Navigate once, without activating another tab in the same deal mid-removal.
         self.close_tabs_bulk(&matching_uids, tx);
-        crate::servers::runtime::with_server(self, server, |s| s.hide_project(id, tx));
+        crate::servers::runtime::with_server(self, server, |s| {
+            s.hide_project(id, tx);
+            if !installed {
+                return;
+            }
+            // Customize can otherwise start its next draft in the last visited folder.
+            if let Some((key, dir)) = &s.home_state().last_project
+                && key == server && s.project_at(dir).is_some_and(|p| s.is_project_closed(&p.id))
+            {
+                s.home_state_mut().last_project = None;
+            }
+            // Inbox opens chats without tabs. Leaving Inbox would create a tab for a
+            // removed chat, and Back could silently add its project again.
+            if let Route::Session { server: on, id } = &*s.route
+                && on == server && s.session_id_in_removed_project(id)
+            {
+                s.close_picker(false);
+                s.go_home(tx);
+                tx.blur();
+            }
+            s.forget_history(App::session_id_in_removed_project);
+        });
         if installed {
             crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.");
         }
