@@ -334,13 +334,11 @@ fn check(app: &mut App, source: Source, destination: Destination) {
                 Some("available") if valid => open(app, source, destination, tx),
                 Some("stale" | "available") => {
                     let reason = match destination {
-                        Destination::Lines(..) => {
-                            "The cited lines are missing from the current file."
-                        }
-                        Destination::Page(_) => "The cited PDF page is unavailable.",
+                        Destination::Lines(..) => "Cited lines missing",
+                        Destination::Page(_) => "Cited page missing",
                         #[cfg(feature = "office")]
-                        Destination::Cell { .. } => "The cited sheet or cell is unavailable.",
-                        _ => "This citation has an invalid location.",
+                        Destination::Cell { .. } => "Sheet or cell missing",
+                        _ => "Invalid citation location",
                     };
                     let entry = status_toast::Entry {
                         action: Some(status_toast::ToastAction::Custom(
@@ -371,9 +369,13 @@ fn open(app: &mut App, source: Source, dest: Destination, tx: &mut Tx) {
     let files = app.files_mut();
     files.reads.clear(sid, file);
     if let Some(ws) = files.sessions.get_mut(sid) {
-        ws.invalidate_document(file);
         ws.link_opens.remove(file);
         ws.pending_jump.remove(file);
+        // Detach the old private renderer before replacing the URL. A late
+        // navigation event for its revoked token isn't a user-clicked PDF link.
+        if ws.invalidate_document(file) {
+            app.close_pdf_preview(sid, file);
+        }
     }
     if let Destination::Lines(first, last) = dest {
         return app.open_workspace_file_source(sid, file, false, Some((first, last)), false, tx);

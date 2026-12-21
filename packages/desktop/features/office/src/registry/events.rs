@@ -10,7 +10,7 @@ use super::{
 };
 use crate::engine::{self, EngineEvent, EngineStatus};
 use crate::sheet::select::Selection;
-use crate::sheet::state::{Ask, UiEffect};
+use crate::sheet::state::UiEffect;
 
 /// Polls engine status changes and sidecar replies; returns true when any view should redraw.
 pub fn poll() -> bool {
@@ -186,11 +186,11 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
         }
         (State::Open(open), Response::Layout { sheet, layout, .. }) if sheet == open.sheet.index => {
             open.sheet.layout = layout.ok().map(Arc::new);
-            let asks: Vec<Ask> = match (open.sheet.target.take(), &open.sheet.layout) {
-                (Some(cell), Some(layout)) => open.sheet.grid.go_to(cell, layout),
-                _ => open.sheet.grid.select(Selection::default()).into_iter().collect(),
-            };
-            send_asks(id, sheet, asks);
+            if open.sheet.target.is_none()
+                && let Some(ask) = open.sheet.grid.select(Selection::default())
+            {
+                send_asks(id, sheet, vec![ask]);
+            }
             true
         }
         (State::Open(open), Response::Cells { sheet, range, ticket, cells, .. }) if sheet == open.sheet.index => {
