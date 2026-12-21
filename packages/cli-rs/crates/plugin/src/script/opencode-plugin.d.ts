@@ -5505,6 +5505,7 @@ declare module "opencode:plugin" {
         }) => Promise<{
           status: "available" | "stale" | "unavailable"
           directory?: string
+          visibility?: "hidden" | "unknown"
         }>
         contextRaw: (input: {
           sessionID: string
