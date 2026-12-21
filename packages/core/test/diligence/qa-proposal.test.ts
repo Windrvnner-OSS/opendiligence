@@ -6,6 +6,7 @@ import { Template } from "@opencode/core/diligence/qa/template"
 type Prepare = Parameters<typeof Workbook.prepare>
 const today = "2026-12-22"
 const prepare = (logs: Prepare[0], input: Prepare[1]) => Workbook.prepare(logs, input, today)
+const question = "Please provide the audited accounts."
 const sheet = {
   name: "Requests",
   visibility: "visible" as const,
@@ -47,7 +48,6 @@ test("append uses the mapped headings under a title, takes the next number and p
 
 test("a new log names the project and appends to the template", () => {
   const create = { working: Workbook.blank(), create: true }
-  const question = "Please provide the audited accounts."
   const changes = (date: string) => [
     { cell: "E3", before: "Project []", value: "Project Alder" },
     { cell: "E6", before: "", value: 1 },
@@ -66,6 +66,71 @@ test("a new log names the project and appends to the template", () => {
   expect(prepare(other, { append: [{ question }] }).changes.map((change) => change.cell)).toEqual(["A5", "D5", "B5"])
   expect(() => prepare(other, { project: "Alder", append: [{ question }] })).toThrow("Leave out project")
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
+})
+
+const added = (cells: Record<string, string | number | null>, input: Omit<Prepare[1], "append">) =>
+  prepare(
+    { working: Workbook.log([{ ...sheet, cells: { ...sheet.cells, ...cells } }]) },
+    { ...input, append: [{ question }] },
+  ).changes.map((change) => [change.cell, change.value])
+
+test("a missing Status heading is added first and used by the same batch", () => {
+  const status = { headings: ["status" as const] }
+  expect(added({ D2: "" }, status)).toEqual([
+    ["G2", "Status"],
+    ["A5", 8],
+    ["G5", "Open"],
+    ["B5", question],
+  ])
+  // Only new questions are dated.
+  expect(added({ D2: "" }, { headings: ["raised", "status"] })).toEqual([
+    ["G2", "Date of Question"],
+    ["H2", "Status"],
+    ["A5", 8],
+    ["H5", "Open"],
+    ["B5", question],
+    ["G5", { date: today }],
+  ])
+  // The helper reads a merged cell without a value as null.
+  for (const [cells, cell] of [
+    [{ G2: null }, "H2"],
+    [{ Z2: "Notes" }, "AA2"],
+    [{ AZ2: "Notes" }, "BA2"],
+  ] as const)
+    expect(added({ D2: "", ...cells }, status)[0]).toEqual([cell, "Status"])
+})
+
+test("a heading the log already has is refused, even if the banker marked it not in this sheet", () => {
+  expect(() => added({}, { headings: ["answer"] })).toThrow("Requests!C2 is already the Answer heading.")
+  expect(() => added({ D2: "" }, { headings: ["status", "status"] })).toThrow("Requests!G2 is already the Status")
+  const none = { raised: null, party: null, category: null, status: null, priority: null, reference: null }
+  const chosen = { ...none, number: "Number", question: "Question", answer: "Answer", date: null }
+  const working = Workbook.log([sheet], sheet.name, chosen)
+  expect(() => prepare({ working }, { headings: ["status"] })).toThrow("Requests!D2 is already the Status heading.")
+  expect(prepare({ working }, { headings: ["raised"] }).changes).toMatchObject([{ cell: "G2" }])
+})
+
+test.each([
+  ["blank", {}, {}, "A", []],
+  ["missing with its heading", { A2: "" }, { headings: ["number" as const] }, "G", [["G2", "Number"]]],
+])("blank numbers are filled in row order and new questions continue (%s)", (_, cells, input, column, headings) => {
+  expect(added({ A3: "", A4: "  ", ...cells }, input)).toEqual([
+    ...headings,
+    [column + 3, 1],
+    [column + 4, 2],
+    [column + 5, 3],
+    ["D5", "Open"],
+    ["B5", question],
+  ])
+})
+
+test.each([
+  [{ A4: "" }, "Row 4 isn't numbered."],
+  [{ A3: "Q12", A4: 1.01 }, "Rows 3 and 4 aren't numbered."],
+  [{ A3: "", B5: "Supply the lease.", A5: 0 }, "Rows 3 and 5 aren't numbered."],
+  [{ A3: "", A4: "", B5: "Supply the lease.", A5: "1a" }, "Rows 3, 4 and 5 aren't numbered."],
+])("partly numbered logs name the rows to fix (%#)", (cells, rows) => {
+  expect(() => added(cells, {})).toThrow("Adding questions needs whole numbers in the Number column. " + rows)
 })
 
 const answer = { cell: "C3", value: "Included." }
@@ -147,6 +212,7 @@ test("a valid returned reply cannot carry an unrelated edit, append or new-log h
   expect(prepare({ working }, { edits }).changes).toMatchObject(edits)
   expect(() => prepare({ working, returned }, { transfers, edits })).toThrow("transfers")
   expect(() => prepare({ working, returned }, { transfers, append })).toThrow("transfers")
+  expect(() => prepare({ working, returned }, { transfers, headings: ["raised"] })).toThrow("transfers")
   const blank = Workbook.blank()
   const reply = Workbook.log([replies])
   expect(() => prepare({ working: blank, returned: reply, create: true }, { transfers: [] })).toThrow("transfers")

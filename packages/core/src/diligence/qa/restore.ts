@@ -22,6 +22,7 @@ import { Diligence } from "../scope.js"
 import { Installation } from "../installation.js"
 import { WorkbookEngine } from "./engine.js"
 import { WorkbookFiles } from "./files.js"
+import { Workbook } from "./log.js"
 import { Template } from "./template.js"
 
 const Saved = Schema.Struct({
@@ -39,6 +40,7 @@ const Saved = Schema.Struct({
   before: Schema.optionalKey(Schema.String),
   previous: Schema.optionalKey(Schema.Json),
   created: Schema.optionalKey(Schema.Boolean),
+  headings: Workbook.Proposal.fields.headings,
 })
 const decode = Schema.decodeUnknownOption(Saved)
 
@@ -49,6 +51,7 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
   scope: Diligence.Scope,
   call: { sessionID: Session.ID; messageID: string; id: string },
   staged: WorkbookFiles.Prepared,
+  headings?: typeof Saved.Type.headings,
 ) {
   const key = WorkbookFiles.backupKey(scope)
   const previous = yield* kv.get(key)
@@ -60,9 +63,23 @@ export const begin = Effect.fn("WorkbookRestore.begin")(function* (
     callID: call.id,
     ...(scope.qa && { binding: scope.qa.revision }),
     ...(previous !== undefined && { previous }),
+    ...(headings && { headings }),
   }
   yield* kv.set(key, pending)
   return pending
+})
+
+// The saved column map gains the headings a save adds, and Restore marks them as not in the sheet again.
+const mapHeadings = Effect.fnUntraced(function* (
+  kv: KV.Interface,
+  scope: Diligence.Scope,
+  { headings }: typeof Saved.Type,
+  added: boolean,
+) {
+  if (!scope.qa?.columns || !headings?.length) return
+  const names = Object.fromEntries(headings.map((key) => [key, added ? Template.columns[key] : null]))
+  yield* Diligence.saveLog(kv, scope, { ...scope.qa, columns: { ...scope.qa.columns, ...names } })
+  return scope.projectId
 })
 
 export const finish = Effect.fn("WorkbookRestore.finish")(function* (
@@ -89,7 +106,7 @@ export const finish = Effect.fn("WorkbookRestore.finish")(function* (
     ...saved,
     ...(prior && !prior.created && { previous: { backup: prior.backup, hash: prior.hash } }),
   })
-  return { ...saved, previous, status: "saved" as const }
+  return { ...saved, previous, projectID: yield* mapHeadings(kv, scope, saved, true), status: "saved" as const }
 })
 
 // Under the same immediate transaction as the grant check. Only observe
@@ -121,7 +138,7 @@ export const retire = Effect.fn("WorkbookRestore.retire")(function* (data: strin
     yield* Effect.logWarning("Could not discard retired workbook backup")
 })
 
-// Only announce a committed new log. Read the current selection so a later
+// Only announce a committed new log or column map. Read the current selection so a later
 // access change cannot be replaced by an older snapshot from the proposal.
 export const afterCommit = Effect.gen(function* () {
   const { db } = yield* Database.Service
@@ -215,6 +232,7 @@ export const make = Effect.gen(function* () {
   const db = (yield* Database.Service).db
   const kv = yield* KV.Service
   const global = yield* Global.Service
+  const committed = yield* afterCommit
   return Effect.fn("WorkbookRestore.run")(function* (session: Session.ID, id: string) {
     if (!Diligence.desktop || !WorkbookEngine.enabled) return "unavailable" as const
     const mutations = yield* FileMutation.Service
@@ -265,11 +283,11 @@ export const make = Effect.gen(function* () {
             if (status !== "restored") return { status }
             restored = true
             yield* kv.remove(WorkbookFiles.backupKey(scope))
-            return { status, previous: saved }
+            return { status, previous: saved, projectID: yield* mapHeadings(kv, scope, saved, false) }
           }),
         { behavior: "immediate" },
       )
-      yield* retire(global.data, outcome.previous)
+      yield* committed(outcome)
       return outcome.status
     }).pipe(
       mutations.withLock([file]),

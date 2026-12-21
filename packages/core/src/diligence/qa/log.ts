@@ -6,9 +6,12 @@ import { Template } from "./template.js"
 
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
 const row = Schema.Int.check(Schema.isGreaterThan(0))
+type Field = keyof typeof Template.columns
+const fields = Object.keys(Template.columns) as Field[]
 export const Proposal = Schema.Struct({
   project: Schema.optional(text),
   undated: Schema.optional(Schema.Boolean),
+  headings: Schema.optional(Schema.Array(Schema.Literals(fields))),
   edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: text }))),
   append: Schema.optional(
     Schema.Array(
@@ -34,8 +37,6 @@ export const Sheet = Schema.Struct({
   cells: Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
 })
 type Sheet = typeof Sheet.Type
-type Field = keyof typeof Template.columns
-const fields = Object.keys(Template.columns) as Field[]
 const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
 const aliases = new Map<string, Field>([
   ["request id", "number"],
@@ -67,14 +68,22 @@ const split = (cell: string) => {
   if (!match) throw new Error("Use one exact A1 cell.")
   return { col: match[1]!, row: Number(match[2]) }
 }
+// The column to the right: Z → AA, AZ → BA.
+const nextColumn = (col: string): string => {
+  if (!col) return "A"
+  if (col.endsWith("Z")) return nextColumn(col.slice(0, -1)) + "A"
+  return col.slice(0, -1) + String.fromCharCode(col.charCodeAt(col.length - 1) + 1)
+}
 // Each row's text cells and the fields they head, by the banker's chosen headings or else the names above.
 function read(sheet: Sheet, chosen?: Project.Columns) {
   const names = chosen ? fields.map((key) => [normalize(chosen[key] ?? ""), key] as const) : [...aliases]
-  const cells = Object.entries(sheet.cells).map(([address, value]) => ({ ...split(address), value }))
+  const cells = Object.entries(sheet.cells)
+    .map(([address, value]) => ({ ...split(address), value }))
+    .sort((a, b) => a.col.length - b.col.length || a.col.localeCompare(b.col))
   return Object.entries(Object.groupBy(cells, (c) => c.row)).map(([row, items]) => {
-    const texts = items!
-      .flatMap(({ col, value }) => (typeof value === "string" && value.trim() ? [{ column: col, text: value }] : []))
-      .sort((a, b) => a.column.length - b.column.length || a.column.localeCompare(b.column))
+    const texts = items!.flatMap(({ col, value }) =>
+      typeof value === "string" && value.trim() ? [{ column: col, text: value }] : [],
+    )
     const pairs = texts.flatMap((cell) => {
       const text = normalize(cell.text)
       return names.flatMap(([name, key]) => (name === text ? [{ ...cell, key }] : []))
@@ -117,18 +126,21 @@ const hidden = {
   veryHidden:
     "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.",
 }
+const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
+  const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
+  // Only spaces look blank in Excel.
+  const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
+  return { columns, at, get }
+}
 export function log(book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
   const found = book.flatMap((sheet) => {
     if (name && sheet.name !== name) return []
     if (chosen && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
     const rows = read(sheet, chosen)
     const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen)] : []
-    return matches.map(({ row: header, pairs }) => {
-      const columns: Partial<Record<Field, string>> = Object.fromEntries(pairs.map((pair) => [pair.key, pair.column]))
+    return matches.map(({ row: header, pairs, items: headings }) => {
+      const { columns, at, get } = access(sheet, Object.fromEntries(pairs.map((pair) => [pair.key, pair.column])))
       if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
-      const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
-      // Only spaces look blank in Excel.
-      const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
       const data = rows
         .filter(({ items }) => items.some((c) => c.value === null || String(c.value).trim()))
         .map(({ row }) => row)
@@ -145,9 +157,7 @@ export function log(book: readonly Sheet[], name?: string, chosen?: Project.Colu
                 /^(project)\s+(?!name\s*$)(.+)$/i.exec(value.trim())
               const field = normalize(label?.[1] ?? value).split(" ")[0]
               if (field !== "project" && field !== "target") return []
-              const adjacent = /^[A-Y]$/.test(location.col)
-                ? source.cells[String.fromCharCode(location.col.charCodeAt(0) + 1) + location.row]
-                : undefined
+              const adjacent = source.cells[nextColumn(location.col) + location.row]
               const identity =
                 label?.[2] ??
                 (/^(project(?: name)?|target(?: company)?)\s*:?$/i.test(value.trim()) ? adjacent : undefined)
@@ -156,7 +166,7 @@ export function log(book: readonly Sheet[], name?: string, chosen?: Project.Colu
           ),
         ),
       ].sort()
-      return { sheet, header, columns, at, get, data, questions, cover }
+      return { sheet, header, headings, columns, at, get, data, questions, cover }
     })
   })
   if (found.length !== 1) throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
@@ -284,9 +294,26 @@ export function prepare(
   input: typeof Proposal.Type,
   today: string,
 ) {
-  const w = working
+  const changes: Change[] = []
+  const columns = { ...working.columns }
+  let end = working.headings.at(-1)!.col
+  for (const key of input.headings ?? []) {
+    const value = Template.columns[key]
+    const used = columns[key] ?? working.headings.find((cell) => normalize(`${cell.value}`) === normalize(value))?.col
+    if (used)
+      throw new Error(
+        `${working.sheet.name}!${used}${working.header} is already the ${value} heading. The banker can check the Q&A log columns in Project Settings.`,
+      )
+    end = columns[key] = nextColumn(end)
+    changes.push({ cell: end + working.header, value, before: "" })
+  }
+  // The rest of the batch can use the new columns.
+  const w = { ...working, ...access(working.sheet, columns) }
   if (!w.sheet.editable) throw new Error("Protected or unavailable worksheet.")
-  if ((returned && (create || input.edits || input.append)) || (!returned && (input.transfers || sent)))
+  if (
+    (returned && (create || input.edits || input.append || input.headings)) ||
+    (!returned && (input.transfers || sent))
+  )
     throw new Error("Use only inspected transfers for a return.")
   if (
     [returned, sent].some(
@@ -296,7 +323,6 @@ export function prepare(
     throw new Error(
       `Hold the entire return${input.transfers?.[0] ? ` from returned row ${input.transfers[0].from}` : ""}. The deal or target evidence is missing or differs. Compare the cover details and select the correct working, returned and sent copies.`,
     )
-  const changes: Change[] = []
   const targets = new Set<string>()
   const dates = [w.columns.raised, w.columns.date]
   const fallback = input.undated ? undefined : today
@@ -369,9 +395,7 @@ export function prepare(
   for (const [row, question] of revised) checkQuestion(question, row)
   if (input.append?.length) {
     if (!w.columns.number || !w.columns.status)
-      throw new Error(
-        `Append row ${last + 1} needs Number and Status headings. Confirm the worksheet in Project Settings.`,
-      )
+      throw new Error(`Append row ${last + 1} needs Number and Status headings. Propose the missing ones in headings.`)
     const blocked = w.data.find((n) => !w.questions.includes(n))
     if (blocked !== undefined)
       throw new Error(
@@ -382,14 +406,23 @@ export function prepare(
       throw new Error(
         `Workbook row ${w.header + gap + 1} is a gap. Confirm the exact append rows after row ${last} and the unused request numbers.`,
       )
-    for (const row of w.questions) {
-      const number = Number(w.get("number", row))
-      if (!Number.isSafeInteger(number) || number <= 0 || numbers.has(number))
+    const blank = w.questions.every((row) => !w.get("number", row))
+    const numbered = w.questions.map((row, i) => ({ row, number: blank ? i + 1 : Number(w.get("number", row)) }))
+    const other = numbered.filter(({ number }) => !Number.isSafeInteger(number) || number <= 0)
+    if (other.length) {
+      const rows = new Intl.ListFormat("en-GB").format(other.map(({ row }) => String(row)))
+      throw new Error(
+        `Adding questions needs whole numbers in the Number column. ${other.length > 1 ? `Rows ${rows} aren't` : `Row ${rows} isn't`} numbered.`,
+      )
+    }
+    for (const { row, number } of numbered) {
+      if (numbers.has(number))
         throw new Error(
-          `Request row ${row} has a missing, invalid or duplicate number. Resolve the numbering in the workbook and compare again.`,
+          `Request row ${row} repeats number ${number}. Resolve the numbering in the workbook and compare again.`,
         )
       numbers.add(number)
       largest = Math.max(largest, number)
+      if (blank) add(w.at("number", row), number)
     }
   }
   for (const [i, entry] of (input.append ?? []).entries()) {

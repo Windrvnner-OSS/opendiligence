@@ -403,6 +403,15 @@ if (Diligence.desktop) {
         expect(yield* text).toBe(before)
         expect(prompts.splice(0)).toEqual(Array(6).fill(prompt))
       }
+
+      // An approved heading joins the saved columns, even if the banker had marked it "Not in this sheet".
+      yield* save(choose.saved, both)
+      const call = yield* open
+      const { inspection } = yield* call("qa_inspect", {})
+      const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
+      yield* call("qa_write", { proposal })
+      expect(prompts).toEqual([["qa_write", log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"']])
+      expect((yield* selection)?.experimental?.qa?.columns).toEqual({ ...columns, raised: "Date of Question" })
     }),
   )
 } else

@@ -64,7 +64,14 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
       roles: typeof Inspect.Type
       logs: Logs
     }
-  | { kind: "proposed"; proposal: string; sheet: string; changes: WorkbookEngine.Batch["changes"]; staged: Buffer }
+  | {
+      kind: "proposed"
+      proposal: string
+      sheet: string
+      changes: WorkbookEngine.Batch["changes"]
+      headings: typeof Workbook.Proposal.Type.headings
+      staged: Buffer
+    }
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
 const bound = "This project already has a Q&A log. The banker can change it in Project Settings."
@@ -411,7 +418,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Schema.Struct({ inspection: Schema.NonEmptyString, ...Workbook.Proposal.fields }),
           description:
-            "Prepare a private batch without saving. For confirmed returned replies and dates supply transfers only, with exact sheet row numbers from (returned), to (working) and sent (if applicable). For direct requests use edits at exact A1 cells or append questions. For an ambiguous append, ask the banker to confirm the exact append row and unused number before supplying row and number. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. A new log also needs project, the name for its title. Preserve all existing answers.",
+            "Prepare a private batch without saving. For confirmed returned replies and dates supply transfers only, with exact sheet row numbers from (returned), to (working) and sent (if applicable). For direct requests use edits at exact A1 cells or append questions. For an ambiguous append, ask the banker to confirm the exact append row and unused number before supplying row and number. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. A new log also needs project, the name for its title. New questions need Number and Status columns. If the log lacks a column the batch needs, name its field in headings (raised is Date of Question, date is Response Date). The app adds the standard heading right of the last one. If all existing questions lack a number, new questions also number them. Preserve all existing answers.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
@@ -447,6 +454,7 @@ export const Plugin = {
                 pins,
                 sheet: batch.sheet,
                 changes: batch.changes,
+                headings: input.headings,
                 staged,
               })
               return response({ proposal, file: pins[0]!.file, sheet: batch.sheet, changes: batch.changes })
@@ -493,7 +501,7 @@ export const Plugin = {
                 const prepared = yield* validate(() => WorkbookFiles.prepare(scope, pins, staged))
                 const restore = yield* Effect.gen(function* () {
                   const pending = yield* db.transaction(
-                    () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared))),
+                    () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared, state.headings))),
                     transaction,
                   )
                   let replaced = false
