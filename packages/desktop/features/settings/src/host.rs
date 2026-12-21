@@ -223,12 +223,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn about_info(&self) -> AboutInfo {
         AboutInfo::default()
     }
-    /// Optional host-provided random value in `[0, 1)` so About's wordmark can share a seeded
-    /// proof-run RNG stream; `None` uses the crate's local xorshift64* stream.
-    fn about_random_unit(&self, _seed: u64) -> Option<f64> {
-        None
-    }
-    fn on_wordmark_tick(&mut self, _now: f64, _letters: &str) {}
     fn is_copied(&self, _key: &str) -> bool {
         false
     }
