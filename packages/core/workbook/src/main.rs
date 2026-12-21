@@ -3,9 +3,9 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
-    CellRef, CellValue, EditOperation, EditRequest, EditStep, RangeAddress, RangeTarget,
-    ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions, XlsxExportScope,
-    XlsxExportValue, XlsxSheetVisibility,
+    CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
+    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
+    XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,11 +26,61 @@ struct Batch {
     append: u32,
     changes: Vec<Change>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Change {
     cell: String,
     before: Value,
     value: Value,
+    /// Set by `edit` once a `{"date"}` value has become a serial number.
+    #[serde(skip)]
+    date: bool,
+}
+
+/// A `{"date":"YYYY-MM-DD"}` value, as its serial number in the workbook's date system.
+fn date_serial(value: &Value, system: DateSystem) -> Result<Option<f64>> {
+    let Some(text) = value.get("date") else {
+        return Ok(None);
+    };
+    let text = text.as_str().context("Expected a YYYY-MM-DD date")?;
+    let parts = text
+        .split('-')
+        .map(|part| part.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()
+        .filter(|p| p.len() == 3 && text.len() == 10);
+    let [year, month, day] = parts.context("Expected a YYYY-MM-DD date")?[..] else {
+        bail!("Expected a YYYY-MM-DD date")
+    };
+    // Days since 1970-01-01 in the proleptic Gregorian calendar.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let serial = match system {
+        DateSystem::V1900 => match days + 25_568 {
+            s if s > 59 => s + 1,
+            s => s,
+        },
+        DateSystem::V1904 => days + 24_107,
+    };
+    ensure!(
+        serial >= 1 && civil_date(days) == (year, month, day),
+        "Expected a YYYY-MM-DD date"
+    );
+    Ok(Some(serial as f64))
+}
+
+/// The calendar date for days since 1970-01-01, used to reject dates like 2026-02-31.
+fn civil_date(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 fn literal(value: &Value) -> Result<CellValue> {
@@ -44,8 +94,8 @@ fn literal(value: &Value) -> Result<CellValue> {
     }
 }
 
-fn inspect(book: &Workbook) -> Result<()> {
-    let catalog = book
+fn catalog(book: &Workbook) -> Result<Value> {
+    let read = book
         .read_cells(&ReadRequest::default())?
         .ok()
         .context("Cannot read catalog")?;
@@ -58,44 +108,147 @@ fn inspect(book: &Workbook) -> Result<()> {
         !view.truncated,
         "Incomplete inspection. Narrow the workbook."
     );
+    let internal = read
+        .sheets
+        .iter()
+        .any(|s| s.visibility != XlsxSheetVisibility::Visible);
     let mut sheets = Vec::new();
-    for sheet in view.sheets {
-        let XlsxAnchor::Sheet { sheet: id } = sheet.anchor else {
-            bail!("Unknown sheet")
+    // Hidden sheets are absent from the export; list them by name only.
+    for entry in &read.sheets {
+        let shown = view.sheets.iter().find(|sheet| {
+            matches!(&sheet.anchor, XlsxAnchor::Sheet { sheet: id } if id.name == entry.name)
+        });
+        let (Some(sheet), XlsxSheetVisibility::Visible) = (shown, entry.visibility) else {
+            sheets.push(json!({
+                "name": entry.name,
+                "editable": false,
+                "internal": internal,
+                "hidden": true,
+                "locked": [],
+                "cells": {},
+            }));
+            continue;
         };
+        let model = book
+            .model()
+            .sheet_by_name(&entry.name)
+            .context("Unknown sheet")?
+            .1;
         let mut cells = serde_json::Map::new();
-        for cell in sheet.cells {
-            let XlsxAnchor::Cell { a1, .. } = cell.anchor else {
+        let mut locked = Vec::<CellRef>::new();
+        for cell in &sheet.cells {
+            let XlsxAnchor::Cell { a1, .. } = &cell.anchor else {
                 bail!("Unknown cell")
             };
-            let value = match cell.value {
-                _ if cell.formula.is_some() || cell.merge.is_some() => Value::Null,
+            let at = CellRef::parse_a1(a1).ok().context("Unknown cell")?;
+            let merged = cell.merge.as_ref();
+            if cell.formula.is_some() || merged.is_some() {
+                locked.push(at);
+            }
+            // A merged area reads as its top-left text only.
+            let value = match &cell.value {
+                _ if merged.is_some_and(|m| !m.origin) => Value::Null,
+                XlsxExportValue::Empty if cell.formula.is_some() || merged.is_some() => Value::Null,
                 XlsxExportValue::Empty => continue,
                 XlsxExportValue::Text { value } => json!(value),
                 XlsxExportValue::Number { value } => {
                     let format = cell.number_format.to_ascii_lowercase();
                     if format.contains('y') && format.contains('d') && value.fract() == 0.0 {
-                        json!({"days":book.model().date_system.serial_to_unix_days(value)})
+                        json!({"days":book.model().date_system.serial_to_unix_days(*value)})
                     } else {
                         json!(value)
                     }
                 }
                 _ => Value::Null,
             };
-            cells.insert(a1, value);
+            cells.insert(a1.clone(), value);
         }
-        let internal = !sheet.hidden_columns.is_empty()
-            || !sheet.hidden_rows.is_empty()
-            || catalog
-                .sheets
-                .iter()
-                .any(|s| s.visibility != XlsxSheetVisibility::Visible);
-        let entry = &catalog.sheets[id.index as usize];
-        let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
-        sheets.push(json!({"name":id.name,"editable":editable,"internal":internal,"cells":cells}));
+        // The export omits empty merged cells, but they are still not writable.
+        for range in &model.merges {
+            for row in range.start.row..=range.end.row {
+                for col in range.start.col..=range.end.col {
+                    let at = CellRef::new(row, col);
+                    cells.entry(at.to_a1()).or_insert(Value::Null);
+                    locked.push(at);
+                }
+            }
+        }
+        locked.sort_by_key(|at| (at.row, at.col));
+        locked.dedup();
+        let hidden_inside = !sheet.hidden_columns.is_empty() || !sheet.hidden_rows.is_empty();
+        sheets.push(json!({
+            "name": entry.name,
+            "editable": entry.editable,
+            "internal": hidden_inside || internal,
+            "hidden": false,
+            "locked": locked.iter().map(CellRef::to_a1).collect::<Vec<_>>(),
+            "cells": cells,
+        }));
     }
-    serde_json::to_writer(std::io::stdout().lock(), &sheets)?;
+    Ok(Value::Array(sheets))
+}
+
+fn inspect(book: &Workbook) -> Result<()> {
+    serde_json::to_writer(std::io::stdout().lock(), &catalog(book)?)?;
     Ok(())
+}
+
+/// The workbook with the `dd mmm yyyy` style set on each date cell that would not already
+/// show a date, or `None`. A style the writer derives while editing does not survive a
+/// reopen unchanged, so give the cells theirs first; the edit then keeps it.
+fn with_date_formats(book: &Workbook, batch: &Batch) -> Result<Option<WorkbookModel>> {
+    let mut model = book.model().clone();
+    let (id, sheet) = model
+        .sheet_by_name(&batch.sheet)
+        .context("Confirm the sheet name")?;
+    let targets = batch
+        .changes
+        .iter()
+        .filter(|c| c.date)
+        .map(|c| CellRef::parse_a1(&c.cell).ok().context("Invalid address"))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|&at| !date_format(&model, sheet, at))
+        .map(|at| (at, sheet.effective_style(at)))
+        .collect::<Vec<_>>();
+    for &(at, base) in &targets {
+        let mut format = model.styles.cell_format(base);
+        format.number_format =
+            serde_json::from_value(json!({"kind":"custom","pattern":"dd mmm yyyy"}))?;
+        let style = model
+            .styles
+            .intern_cell_format(&format)
+            .ok()
+            .context("Too many number formats")?;
+        // Keep the value a new cell would hold; a cell that has content is refused later.
+        let mut cell = model.sheets[id.0 as usize]
+            .cell(at)
+            .cloned()
+            .unwrap_or_default();
+        cell.style = style;
+        model.sheets[id.0 as usize].set_cell(at, cell);
+    }
+    Ok((!targets.is_empty()).then_some(model))
+}
+
+/// Whether a cell's own or inherited number format already shows dates.
+fn date_format(model: &WorkbookModel, sheet: &Sheet, at: CellRef) -> bool {
+    let format = serde_json::to_value(
+        model
+            .styles
+            .cell_format(sheet.effective_style(at))
+            .number_format,
+    );
+    match format {
+        Ok(f) => match f["kind"].as_str() {
+            Some("builtin") => matches!(f["id"].as_u64(), Some(14..=17 | 22)),
+            _ => f["pattern"].as_str().is_some_and(|p| {
+                let p = p.to_ascii_lowercase();
+                p.contains('y') && p.contains('d')
+            }),
+        },
+        Err(_) => false,
+    }
 }
 
 fn main() -> Result<()> {
@@ -134,6 +287,29 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
     let mut book = Workbook::open(bytes)?;
     let mut original = book.model().clone();
+    // Dates become plain serial numbers; the cells are formatted as dates below.
+    let dated = batch
+        .changes
+        .iter()
+        .map(|c| date_serial(&c.value, book.model().date_system))
+        .collect::<Result<Vec<_>>>()?;
+    let resolved = Batch {
+        sheet: batch.sheet.clone(),
+        header: batch.header,
+        append: batch.append,
+        changes: batch
+            .changes
+            .iter()
+            .zip(&dated)
+            .map(|(c, serial)| Change {
+                cell: c.cell.clone(),
+                before: c.before.clone(),
+                value: serial.map_or_else(|| c.value.clone(), |n| json!(n)),
+                date: serial.is_some(),
+            })
+            .collect(),
+    };
+    let batch = &resolved;
     let grown;
     let bytes = if batch.append > 0
         && let Some(data) = package::grow(bytes, batch, &book, &mut original)?
@@ -144,6 +320,11 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
     } else {
         bytes
     };
+    let formatted;
+    if let Some(model) = with_date_formats(&book, batch)? {
+        formatted = Workbook::from_model(model)?.save()?;
+        book = Workbook::open(&formatted)?;
+    }
     let (id, sheet) = book
         .model()
         .sheet_by_name(&batch.sheet)
@@ -288,7 +469,7 @@ fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
         }
         package::replace_text(bytes, patches)?
     } else {
-        package::preserve(bytes, book.save()?)?
+        package::preserve(bytes, book.save()?, book.model().styles != original.styles)?
     };
     verify(original, batch, &book, &staged, seed)?;
     Ok(staged)
@@ -341,6 +522,23 @@ fn verify(
             }
         }
     }
+    // Formatting a date cell may append styles. Existing ones must stay as they were.
+    if batch.changes.iter().any(|c| c.date) {
+        let styles = &reopened.model().styles;
+        let old = &expected.styles;
+        ensure!(
+            styles.fonts.starts_with(&old.fonts)
+                && styles.fills.starts_with(&old.fills)
+                && styles.borders.starts_with(&old.borders)
+                && styles.cell_xfs.starts_with(&old.cell_xfs)
+                && styles.num_fmts.starts_with(&old.num_fmts)
+                && styles.theme == old.theme
+                && styles.indexed_colors == old.indexed_colors
+                && styles.dxfs == old.dxfs,
+            "Unexpected change in the cell styles"
+        );
+        expected.styles = styles.clone();
+    }
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -356,6 +554,15 @@ fn verify(
             "Changed or formula target"
         );
         cell.style = sheet.effective_style(at);
+        if change.date {
+            // The cell took a date format; the check below rejects anything else.
+            let saved = reopened.sheet(id)?;
+            ensure!(
+                date_format(reopened.model(), saved, at),
+                "Date cell lost its format"
+            );
+            cell.style = saved.cell(at).and_then(|c| c.style);
+        }
         cell.value = literal(&change.value)?;
         sheet.set_cell(at, cell);
         seeds.push((id, at));

@@ -1,5 +1,7 @@
 use super::*;
-use betteroffice_xlsx::Cell;
+use betteroffice_xlsx::{
+    Cell, CellRange, ColStyle, FreezePane, NumberFormatMutation, StylePatch, TextWrapping,
+};
 use ooxml_opc::{rezip_parts, unzip_parts};
 
 fn batch() -> Batch {
@@ -11,6 +13,7 @@ fn batch() -> Batch {
             cell: "A1".into(),
             before: json!(1),
             value: json!(2),
+            ..Default::default()
         }],
     }
 }
@@ -116,4 +119,203 @@ fn only_dependent_volatile_results_may_change() {
     );
     model.sheets[0].cell_mut(at).unwrap().formula = Some("RAND()".into());
     assert!(edit(&package(model), &batch(), false).is_err());
+}
+
+fn merged_source() -> Workbook {
+    let mut model = source().model().clone();
+    model.sheets[0].set_calculated_value(CellRef::new(0, 2), literal(&json!("Answer")).unwrap());
+    model.sheets[0]
+        .merges
+        .push(CellRange::parse_a1("C1:D1").unwrap());
+    Workbook::open(&package(model)).unwrap()
+}
+
+fn date_batch(cell: &str, value: Value) -> Batch {
+    Batch {
+        sheet: "Log".into(),
+        header: 1,
+        append: 0,
+        changes: vec![Change {
+            cell: cell.into(),
+            before: json!(""),
+            value,
+            ..Default::default()
+        }],
+    }
+}
+
+fn number_format(book: &Workbook, a1: &str) -> String {
+    let view = book
+        .export_structured(&Default::default())
+        .unwrap()
+        .ok()
+        .unwrap()
+        .content;
+    view.sheets[0]
+        .cells
+        .iter()
+        .find(|cell| matches!(&cell.anchor, XlsxAnchor::Cell { a1: at, .. } if at == a1))
+        .unwrap()
+        .number_format
+        .clone()
+}
+
+/// Column F takes `pattern` (when given) and column K wraps text; the pane is frozen at row 5.
+/// Returns the workbook bytes and column K's style.
+fn log_with_columns(pattern: Option<&str>) -> (Vec<u8>, u32) {
+    let mut book = Workbook::from_model(WorkbookModel {
+        sheets: vec![Sheet::new("Log")],
+        ..Default::default()
+    })
+    .unwrap();
+    let target = |a1: &str| RangeTarget {
+        sheet_id: "sheet:0".into(),
+        range: RangeAddress::A1 { a1: a1.into() },
+    };
+    let mut steps = vec![EditStep::new(EditOperation::PatchStyle {
+        target: target("K1"),
+        patch: StylePatch {
+            text_wrapping: Some(TextWrapping::Wrap),
+            ..Default::default()
+        },
+    })];
+    if let Some(pattern) = pattern {
+        steps.push(EditStep::new(EditOperation::SetNumberFormat {
+            target: target("F1"),
+            format: NumberFormatMutation::Custom {
+                pattern: pattern.into(),
+            },
+        }));
+    }
+    let version = book
+        .read_cells(&ReadRequest::default())
+        .unwrap()
+        .ok()
+        .unwrap()
+        .version;
+    book.apply_edits(&EditRequest {
+        expect_version: version,
+        steps,
+        source: Default::default(),
+        history: Default::default(),
+        calculation: Default::default(),
+    })
+    .unwrap()
+    .ok()
+    .unwrap();
+    let mut model = book.model().clone();
+    let sheet = &mut model.sheets[0];
+    let style = |col| sheet.cell(CellRef::new(0, col)).and_then(|c| c.style);
+    let (date, wrapped) = (style(5), style(10).unwrap());
+    // Only the column defaults carry the formats, as in a log with no rows yet.
+    for col in [5, 10] {
+        sheet.set_cell(CellRef::new(0, col), Cell::default());
+    }
+    sheet.col_styles.extend(date.map(|xf| ColStyle {
+        first: 5,
+        last: 5,
+        xf,
+    }));
+    sheet.col_styles.push(ColStyle {
+        first: 10,
+        last: 10,
+        xf: wrapped,
+    });
+    for col in 0..11 {
+        sheet.set_calculated_value(CellRef::new(4, col), literal(&json!("heading")).unwrap());
+    }
+    sheet.freeze_pane = Some(FreezePane::new(5, 0, CellRef::new(5, 0)));
+    (
+        Workbook::from_model(model).unwrap().save().unwrap(),
+        wrapped,
+    )
+}
+
+#[test]
+fn lists_hidden_sheets_without_cells() {
+    let sheets = catalog(&source()).unwrap();
+    for name in ["Hidden", "Internal"] {
+        let hidden = sheets
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap();
+        assert_eq!(hidden["hidden"], json!(true));
+        assert_eq!(hidden["editable"], json!(false));
+        assert_eq!(hidden["locked"], json!([]));
+        assert_eq!(hidden["cells"], json!({}));
+    }
+    assert_eq!(catalog(&source()).unwrap()[0]["hidden"], json!(false));
+}
+
+#[test]
+fn reads_formula_results_and_merged_heading_text_as_locked() {
+    let log = &catalog(&merged_source()).unwrap()[0];
+    assert_eq!(log["cells"]["B1"], json!(2.0));
+    assert_eq!(log["cells"]["C1"], json!("Answer"));
+    assert_eq!(log["cells"]["D1"], json!(null));
+    assert_eq!(log["locked"], json!(["B1", "C1", "D1"]));
+}
+
+#[test]
+fn dates_are_real_dates_in_the_column_format_or_dd_mmm_yyyy() {
+    let date = json!({"date": "2026-12-21"});
+    let (plain, _) = log_with_columns(None);
+    let book =
+        Workbook::open(&edit(&plain, &date_batch("A7", date.clone()), false).unwrap()).unwrap();
+    let at = CellRef::parse_a1("A7").unwrap();
+    assert_eq!(
+        book.model().sheets[0].cell(at).unwrap().value,
+        literal(&json!(46377)).unwrap()
+    );
+    assert_eq!(number_format(&book, "A7"), "dd mmm yyyy");
+
+    for bad in ["2026-02-31", "2026-1-05", "21 Dec 2026", "1899-12-31"] {
+        assert!(edit(&plain, &date_batch("A7", json!({"date": bad})), false).is_err());
+    }
+
+    let (styled, _) = log_with_columns(Some("yyyy-mm-dd"));
+    let book = Workbook::open(&edit(&styled, &date_batch("F7", date), false).unwrap()).unwrap();
+    let at = CellRef::parse_a1("F7").unwrap();
+    assert_eq!(
+        book.model().sheets[0].cell(at).unwrap().value,
+        literal(&json!(46377)).unwrap()
+    );
+    assert_eq!(number_format(&book, "F7"), "yyyy-mm-dd");
+}
+
+#[test]
+fn new_cells_take_their_column_style_and_frozen_rows_survive() {
+    let (template, wrapped) = log_with_columns(Some("dd mmm yyyy"));
+    let batch = Batch {
+        sheet: "Log".into(),
+        header: 5,
+        append: 1,
+        changes: vec![
+            Change {
+                cell: "F6".into(),
+                before: json!(""),
+                value: json!({"date": "2026-12-21"}),
+                ..Default::default()
+            },
+            Change {
+                cell: "K6".into(),
+                before: json!(""),
+                value: json!("Test question"),
+                ..Default::default()
+            },
+        ],
+    };
+    let book = Workbook::open(&edit(&template, &batch, false).unwrap()).unwrap();
+    let sheet = &book.model().sheets[0];
+    let f6 = CellRef::parse_a1("F6").unwrap();
+    assert_eq!(
+        sheet.cell(f6).unwrap().value,
+        literal(&json!(46377)).unwrap()
+    );
+    assert_eq!(number_format(&book, "F6"), "dd mmm yyyy");
+    let k6 = sheet.cell(CellRef::parse_a1("K6").unwrap()).unwrap();
+    assert_eq!(k6.style, Some(wrapped));
+    assert_eq!(sheet.freeze_pane.map(|p| p.rows), Some(5));
 }

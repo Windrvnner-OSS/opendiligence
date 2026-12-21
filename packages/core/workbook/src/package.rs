@@ -185,7 +185,8 @@ fn update_ref(data: &mut Vec<u8>, before: CellRange, after: CellRange, table: bo
 
 // Reuse only changed worksheets. Preserve unrelated package parts byte-for-byte.
 // Model equality after reopening also covers formulas, styles and hidden sheets.
-pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
+// A save that appended styles also replaces the style table.
+pub fn preserve(source: &[u8], saved: Vec<u8>, styles: bool) -> Result<Vec<u8>> {
     let mut original = unpack(source)?;
     let mut updates = BTreeMap::from_iter(unpack(&saved)?);
     for (key, data) in &mut original {
@@ -193,6 +194,10 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
             !key.starts_with("_xmlsignatures/") && !key.ends_with("vbaProject.bin"),
             "Signed or macro-enabled file"
         );
+        if styles && key == "xl/styles.xml" {
+            *data = updates.remove(key).context("Lost style table")?;
+            continue;
+        }
         if !key.starts_with("xl/worksheets/") || !key.ends_with(".xml") {
             continue;
         }
