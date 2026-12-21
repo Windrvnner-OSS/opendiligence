@@ -47,13 +47,14 @@ impl BrowserHost {
     /// Requests a listing of all cookies in the default profile (or `Some(partition)` for a
     /// `RemoteServer` partition), excluding the internal persistence probe cookie.
     pub fn request_profile_cookies(&mut self, partition: Option<String>) -> Option<u64> {
-        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesList { request_id, partition, host: None })
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesList { request_id, partition, host: None, path: None })
     }
 
-    /// Requests cookies for one host from the default profile. The engine filters the values before sending them to
-    /// the app, so a credential flow never receives unrelated sites' cookies.
-    pub fn request_profile_cookies_for_host(&mut self, host: String) -> Option<u64> {
-        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesList { request_id, partition: None, host: Some(host) })
+    /// The engine excludes unrelated hosts and deployment paths before any values leave the profile.
+    pub fn request_profile_cookies_for_host(&mut self, host: String, path: String) -> Option<u64> {
+        self.send_cookie_request(|request_id| HostMsg::ProfileCookiesList {
+            request_id, partition: None, host: Some(host), path: Some(path),
+        })
     }
 
     /// Drops a queued profile-cookie result, or discards the engine's late reply if it has not arrived yet.

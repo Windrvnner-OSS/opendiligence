@@ -88,8 +88,6 @@ pub struct Open {
     /// The account whose options are open.
     pub menu: Option<AccountMenu>,
     pub rename: TextEdit,
-    /// In-flight host-scoped request for North's auth cookie from the embedded browser profile.
-    pub north_browser_cookie_request: Option<u64>,
 }
 
 /// Copy-request status inside the ChatGPT Business workspace usage limit dialog (`#64926`).
@@ -365,11 +363,15 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn north_browser_view(&self, _base_url: &str, _p: &opencode_ui::palette::Pal) -> Option<(rune::El, bool)> {
         None
     }
-    /// Completes a user-confirmed sign-in from this attempt's browser only.
-    fn north_browser_cookie(&mut self, _base_url: &str) -> Result<Option<String>, String> {
+    /// Starts a user-confirmed sign-in read from this attempt's browser only.
+    fn request_north_browser_cookie(&mut self, _base_url: &str) -> Result<u64, String> {
         Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
     }
-    /// Releases the temporary browser and any pending request.
+    fn north_browser_cookie(&mut self, _base_url: &str, _request_id: u64) -> Result<std::task::Poll<Option<String>>, String> {
+        Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned())
+    }
+    fn cancel_north_browser_request(&mut self, _request_id: u64) {}
+    /// Releases the temporary browser.
     fn close_north_browser(&mut self) {}
 
     /// Whether this window may mutate server state (defaults to [`opencode_kernel::AppEnv::is_live`]).
@@ -528,7 +530,6 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
             field: TextEdit::new(""),
             menu: None,
             rename: TextEdit::new(""),
-            north_browser_cookie_request: None,
         })),
         tx,
     );
