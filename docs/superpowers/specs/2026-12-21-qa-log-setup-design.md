@@ -105,7 +105,7 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 - When the banker asks for a Q&A log, the model searches the selected files for one (glob, then `qa_inspect`, as the diligence skill already says, `packages/core/src/plugin/skill/diligence.md:25`).
 - Found: the model proposes it as the log. The approval prompt shows the file, the sheet and all ten columns as it matched them. Approval saves the log setting, as Settings does.
 - Not found, or the banker declines: the model offers to create one. `qa_propose` accepts a create request: a new file name in a folder the banker has given access to (`packages/core/src/diligence/qa/files.ts:24, 33`), the project name for E3, and optionally the first questions. The `qa_write` prompt shows the file, "Q&A · Create", a line saying it starts from the standard template, and every cell change. Approval creates the file and saves it as the log, as `Scope.created` does for Save As.
-- Only when no log is set. If one is set, the model doesn't change it and tells the banker to change it in Settings. If a log is set while a proposal waits, the proposal is stale and refused.
+- The model sets up a log only when none is set. If one is set, it doesn't change it and tells the banker to change it in Settings. If a log is set while a proposal waits, the proposal is stale and refused.
 
 ### 5. Adding missing headings, and numbering
 
