@@ -3,9 +3,9 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
-    CellRef, CellValue, EditOperation, EditRequest, EditStep, RangeAddress, RangeTarget,
-    ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions, XlsxExportScope,
-    XlsxExportValue, XlsxSheetVisibility,
+    CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
+    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
+    XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +15,10 @@ use std::{
     io::{Read, Write},
 };
 use xlsx_calc::{graph::DepGraph, recalc_after_with_seed};
+use xlsx_model::{
+    FormatCode,
+    numfmt::{builtin_format_code, format_value},
+};
 mod package;
 #[cfg(test)]
 mod tests;
@@ -44,8 +48,67 @@ fn literal(value: &Value) -> Result<CellValue> {
     }
 }
 
+// Reading and writing share this test, so a date written here reads back as one.
+fn is_date(format: &str) -> bool {
+    let format = format.to_ascii_lowercase();
+    format.contains('y') && format.contains('d')
+}
+
+// The Excel serial of a YYYY-MM-DD date.
+fn serial(date: &str, system: DateSystem) -> Option<i64> {
+    let mut parts = date
+        .split('-')
+        .map_while(|part| part.parse::<u16>().ok().map(i64::from));
+    let (year, month, day) = (parts.next()?, parts.next()?, parts.next()?);
+    // Start each year in March, so a leap day comes last.
+    let (y, m) = (year - i64::from(month < 3), (month + 9) % 12);
+    let unix_days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719_469;
+    let serial = unix_days
+        + match system {
+            DateSystem::V1900 => 25_569,
+            DateSystem::V1904 => 24_107,
+        };
+    // Excel must show the same date. An impossible one such as 02-31 would show as 03-03.
+    let value = CellValue::Number {
+        value: serial as f64,
+    };
+    (format_value(&value, "yyyy-mm-dd", system).text == date).then_some(serial)
+}
+
+// Only a cell that already shows dates gets a real one. Others get the text.
+fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
+    let (_, sheet) = book
+        .sheet_by_name(&batch.sheet)
+        .context("Confirm the sheet name")?;
+    for change in &mut batch.changes {
+        let Some(date) = change.value.get("date").and_then(Value::as_str) else {
+            continue;
+        };
+        let serial = serial(date, book.date_system).context("Invalid date")?;
+        let at = CellRef::parse_a1(&change.cell)
+            .ok()
+            .context("Invalid address")?;
+        let style = sheet.effective_style(at).unwrap_or(0);
+        let format = match book.styles.format_code_for(style) {
+            FormatCode::Custom(code) => code,
+            FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
+        };
+        change.value = if is_date(format) {
+            json!(serial)
+        } else {
+            json!(date)
+        };
+    }
+    Ok(())
+}
+
 fn inspect(book: &Workbook) -> Result<()> {
-    let catalog = book
+    serde_json::to_writer(std::io::stdout().lock(), &catalog(book)?)?;
+    Ok(())
+}
+
+fn catalog(book: &Workbook) -> Result<Value> {
+    let read = book
         .read_cells(&ReadRequest::default())?
         .ok()
         .context("Cannot read catalog")?;
@@ -69,13 +132,17 @@ fn inspect(book: &Workbook) -> Result<()> {
                 bail!("Unknown cell")
             };
             let value = match cell.value {
-                _ if cell.formula.is_some() || cell.merge.is_some() => Value::Null,
-                XlsxExportValue::Empty => continue,
+                _ if cell.merge.as_ref().is_some_and(|merge| !merge.origin) => Value::Null,
+                XlsxExportValue::Empty if cell.formula.is_none() && cell.merge.is_none() => {
+                    continue;
+                }
                 XlsxExportValue::Text { value } => json!(value),
                 XlsxExportValue::Number { value } => {
-                    let format = cell.number_format.to_ascii_lowercase();
-                    if format.contains('y') && format.contains('d') && value.fract() == 0.0 {
-                        json!({"days":book.model().date_system.serial_to_unix_days(value)})
+                    if is_date(&cell.number_format)
+                        && value.fract() == 0.0
+                        && let Some(days) = book.model().date_system.serial_to_unix_days(value)
+                    {
+                        json!({"days":days})
                     } else {
                         json!(value)
                     }
@@ -86,16 +153,21 @@ fn inspect(book: &Workbook) -> Result<()> {
         }
         let internal = !sheet.hidden_columns.is_empty()
             || !sheet.hidden_rows.is_empty()
-            || catalog
+            || read
                 .sheets
                 .iter()
                 .any(|s| s.visibility != XlsxSheetVisibility::Visible);
-        let entry = &catalog.sheets[id.index as usize];
+        let entry = &read.sheets[id.index as usize];
         let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
-        sheets.push(json!({"name":id.name,"editable":editable,"internal":internal,"cells":cells}));
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"cells":cells}));
     }
-    serde_json::to_writer(std::io::stdout().lock(), &sheets)?;
-    Ok(())
+    // The export leaves out hidden sheets. Put them back in workbook order.
+    for (i, sheet) in read.sheets.iter().enumerate() {
+        if sheet.visibility != XlsxSheetVisibility::Visible {
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"cells":{}}));
+        }
+    }
+    Ok(sheets.into())
 }
 
 fn main() -> Result<()> {
@@ -104,7 +176,7 @@ fn main() -> Result<()> {
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let batch: Option<Batch> = serde_json::from_slice(parts.next().context("Missing batch")?)?;
     let raw = parts.next().context("Missing workbook")?;
-    let Some(batch) = batch else {
+    let Some(mut batch) = batch else {
         return inspect(&Workbook::open(raw)?);
     };
     let empty;
@@ -125,14 +197,15 @@ fn main() -> Result<()> {
             change.before.as_str().is_some_and(|s| !s.is_empty())
                 && change.value.as_str().is_some_and(|s| !s.is_empty())
         });
-    let staged = edit(bytes, &batch, text_only)?;
+    let staged = edit(bytes, &mut batch, text_only)?;
     std::io::stdout().lock().write_all(&staged)?;
     Ok(())
 }
 
-fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
+fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
     let mut book = Workbook::open(bytes)?;
+    resolve_dates(book.model(), batch)?;
     let mut original = book.model().clone();
     let grown;
     let bytes = if batch.append > 0
