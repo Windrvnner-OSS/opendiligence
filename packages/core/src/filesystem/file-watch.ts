@@ -114,6 +114,8 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               const current = yield* stamp(input.file)
               const reported = current === seen && (!alert || timed)
+              // One alert is the edit the timer reported. The next is another edit, even with the same size and time.
+              if (alert) timed = false
               if (current === undefined ? !alert : reported) return
               if (current !== undefined) seen = current
               timed = !alert

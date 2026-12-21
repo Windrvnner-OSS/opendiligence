@@ -206,6 +206,19 @@ describe("FileWatch on a network share", () => {
     }),
   )
 
+  // A sync tool can replace a file and keep its size and time, so only the alert tells.
+  share.effect("the alert for an edit the timer reported hides only that edit", () =>
+    Effect.gen(function* () {
+      const { events, alert, timer } = yield* watched
+      answers.set(input.file, 2)
+      yield* timer
+      yield* alert
+      expect(events).toEqual(["change"])
+      yield* alert
+      expect(events).toEqual(["change", "change"])
+    }),
+  )
+
   share.effect("a share that does not answer is not a deleted file", () =>
     Effect.gen(function* () {
       const { events, timer } = yield* watched
