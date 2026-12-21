@@ -448,8 +448,9 @@ export const Plugin = {
                   // Copy the original and read every workbook again in full before the final
                   // transaction, so a slow share never holds the database lock. Inside it, only
                   // the stat checks and the rename remain.
-                  const result = yield* attempt(() => WorkbookFiles.settle(scope, pins, prepared, global.data)).pipe(
-                    Effect.andThen(
+                  const result = yield* Effect.acquireUseRelease(
+                    attempt(() => WorkbookFiles.settle(scope, pins, prepared, global.data)),
+                    () =>
                       db.transaction(
                         () =>
                           Effect.gen(function* () {
@@ -460,9 +461,8 @@ export const Plugin = {
                           }),
                         transaction,
                       ),
-                    ),
-                    Effect.exit,
-                  )
+                    (lock) => Effect.promise(async () => lock?.close()),
+                  ).pipe(Effect.exit)
                   if (Exit.isSuccess(result)) {
                     yield* committed(result.value)
                     return target.create ? undefined : pending

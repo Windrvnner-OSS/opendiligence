@@ -300,9 +300,7 @@ export const make = Effect.gen(function* () {
             }),
           { behavior: "immediate" },
         )
-        .pipe(
-          Effect.ensuring(Effect.promise(() => WorkbookFiles.unstage(file, staged.prepared).catch(() => undefined))),
-        )
+        .pipe(Effect.ensuring(Effect.promise(() => WorkbookFiles.releaseRestore(staged))))
       yield* retire(global.data, outcome.previous)
       return outcome.status
     }).pipe(

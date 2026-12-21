@@ -125,7 +125,7 @@ await Effect.runPromise(
         const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + name), id: "call_" + name }
         const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged), behavior)
         if (name === "pending" && scenario === "before-replace") process.exit(42)
-        yield* Effect.promise(() => WorkbookFiles.settle(scope, pins, staged, data))
+        const lock = yield* Effect.promise(() => WorkbookFiles.settle(scope, pins, staged, data))
         const saved = yield* db.transaction(
           () =>
             Effect.gen(function* () {
@@ -138,6 +138,7 @@ await Effect.runPromise(
           behavior,
         )
         if (name === "pending" && scenario === "after-commit") process.exit(42)
+        yield* Effect.promise(async () => lock?.close())
         yield* WorkbookRestore.retire(data, saved.previous)
         return saved.id
       })

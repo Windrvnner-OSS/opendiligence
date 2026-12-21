@@ -12,7 +12,7 @@ import type { Diligence } from "../scope.js"
 // Every function here is async so a slow or stalled share never blocks the server's event loop.
 // Saves and restores read every pinned workbook and the staged copy again in full, hashes
 // included, outside any database transaction (see settle). Inside the final transaction, commit
-// only compares their stat with the pins and renames, to cover the short gap since.
+// only compares each file's current stat with its pin and renames, to cover the short gap since.
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino].join("/")
 const stampOf = (stat: fs.BigIntStats, hash: string) =>
@@ -34,16 +34,20 @@ const exists = async (file: string) => (await lstat(file)) !== undefined
 // realpath may not, so compare the way Diligence.resolveRead does.
 const canonical = async (file: string) =>
   comparablePathKey(await fs.promises.realpath(file)) === comparablePathKey(file)
-const readOnly = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+// Every read, and every last look at a file before one is replaced, opens it here. A share's client
+// may answer path lookups from memory, but opening a file usually makes it ask the server. Known gap:
+// a Mac's NFS client can keep returning an edited file's old times and content for about 5 s.
+const openCurrent = (file: string) =>
+  fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
 const maxNameBytes = 255
 
-export async function read(scope: Diligence.Scope, file: string, create = false) {
+export async function read(scope: Diligence.Scope, file: string, create = false, held?: fs.promises.FileHandle) {
   const base = await locate(scope, file, create)
   if (create) {
     if (await exists(base.absolute)) throw new Error("Save As requires a new filename.")
     return { pin: { ...base, stamp: "missing" }, bytes: Buffer.alloc(0) }
   }
-  const { stamp, bytes } = await readFile(base.absolute)
+  const { stamp, bytes } = await readFile(base.absolute, held)
   return { pin: { ...base, stamp }, bytes }
 }
 
@@ -77,9 +81,9 @@ async function regularFile(absolute: string) {
   return stat
 }
 
-async function readFile(absolute: string) {
+async function readFile(absolute: string, held?: fs.promises.FileHandle) {
   const stat = await regularFile(absolute)
-  const handle = await fs.promises.open(absolute, readOnly)
+  const handle = held ?? (await openCurrent(absolute))
   try {
     const actual = await handle.stat({ bigint: true })
     if (!actual.isFile() || identity(actual) !== identity(stat) || actual.size !== stat.size) throw new Error(changed)
@@ -95,7 +99,7 @@ async function readFile(absolute: string) {
       throw new Error(changed)
     return { stamp, bytes, mode: Number(actual.mode & 0o777n), uid: Number(actual.uid) }
   } finally {
-    await handle.close()
+    if (!held) await handle.close()
   }
 }
 export type Pin = Awaited<ReturnType<typeof read>>["pin"]
@@ -103,31 +107,36 @@ export type Pin = Awaited<ReturnType<typeof read>>["pin"]
 class Locked extends Error {}
 const closeFirst = "Close the open workbook and compare again."
 
+// Reads a pin again in full, through `held` when its file is already open, and returns its bytes.
+async function verifyPin(scope: Diligence.Scope, pin: Pin, held?: fs.promises.FileHandle) {
+  const current = await read(scope, pin.file, pin.create, held)
+  if (!isDeepStrictEqual(current.pin, pin)) throw new Error(changed)
+  return current.bytes
+}
+
 // Reads every pin again in full and returns the target's bytes.
 export async function verifyInputs(scope: Diligence.Scope, pins: readonly Pin[]) {
-  const [original] = await Promise.all(
-    pins.map(async (pin) => {
-      const current = await read(scope, pin.file, pin.create)
-      if (!isDeepStrictEqual(current.pin, pin)) throw new Error(changed)
-      return current.bytes
-    }),
-  )
+  const [original] = await Promise.all(pins.map((pin) => verifyPin(scope, pin)))
   return original!
 }
 
-// The stat-only check for inside the final transaction, after settle has read everything in full.
-async function sameStat(scope: Diligence.Scope, pins: readonly Pin[]) {
-  await Promise.all(
-    pins.map(async (pin) => {
-      const base = await locate(scope, pin.file, pin.create)
-      if (base.absolute !== pin.absolute || base.parent !== pin.parent) throw new Error(changed)
-      if (pin.create) {
-        if (await exists(pin.absolute)) throw new Error("Save As requires a new filename.")
-        return
-      }
-      if (metadata(stampOf(await regularFile(pin.absolute), "")) !== metadata(pin.stamp)) throw new Error(changed)
-    }),
-  )
+// The checks for inside the final transaction, after settle has read everything in full.
+async function sameFile(absolute: string, stamp: string) {
+  await regularFile(absolute)
+  const handle = await openCurrent(absolute)
+  try {
+    const stat = await handle.stat({ bigint: true })
+    if (!stat.isFile() || stat.nlink !== 1n || metadata(stampOf(stat, "")) !== metadata(stamp)) throw new Error(changed)
+  } finally {
+    await handle.close()
+  }
+}
+
+async function samePin(scope: Diligence.Scope, pin: Pin) {
+  const base = await locate(scope, pin.file, pin.create)
+  if (base.absolute !== pin.absolute || base.parent !== pin.parent) throw new Error(changed)
+  if (!pin.create) return sameFile(pin.absolute, pin.stamp)
+  if (await exists(pin.absolute)) throw new Error("Save As requires a new filename.")
 }
 
 export async function checkWritable(target: Pin) {
@@ -275,7 +284,7 @@ try {
 async function lockTarget(target: Pin) {
   // Windows refuses replacement of a workbook opened without delete sharing.
   if (target.create || process.platform === "win32") return
-  const handle = await fs.promises.open(target.absolute, readOnly)
+  const handle = await openCurrent(target.absolute)
   // The child locks the same open file description. Closing our handle
   // releases it only after the final verification and replacement.
   const options = { stdio: ["ignore", "ignore", "ignore", handle.fd] } satisfies SpawnOptions
@@ -411,43 +420,47 @@ export async function unstage(absolute: string, saved: Saved) {
 // backup and Archive copies of the original as read now, then every pin and the staged copy read
 // again in full and compared on their whole stamp, hash included. A share can keep a file's size
 // and times through an edit, so only the content proves nobody changed it since it was pinned.
+// The workbook itself comes last, read under the lock this returns. Hold it until after commit.
 export async function settle(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared, data?: string) {
   const target = pins[0]!
   if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
   if (data !== undefined && !target.create) {
-    const original = await verifyInputs(scope, pins)
+    const original = await verify(scope, pins)
     await exclusive(await backupFile(data, saved.backup, true), original)
     if (scope.qa?.file === target.file && !scope.qa.create) await archive(target, saved.backup, original)
   }
-  await verifyInputs(scope, pins)
+  await Promise.all(pins.slice(1).map((pin) => verifyPin(scope, pin)))
   if ((await readFile(temporary(target.absolute, saved.backup))).stamp !== saved.stamp) throw new Error(changed)
+  const lock = await lockTarget(target)
+  try {
+    await verifyPin(scope, target, lock)
+    await checkWritable(target)
+    return lock
+  } catch (error) {
+    await lock?.close()
+    throw error
+  }
 }
 
-// Only stat checks and the rename, so the caller can run this inside its database
+// Only current stats and the rename, so the caller can run this inside its database
 // transaction without holding the lock across a long read or copy on a share.
 export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared) {
   const target = pins[0]!
   const temp = temporary(target.absolute, saved.backup)
-  const lock = await lockTarget(target)
-  try {
-    if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
-    await sameStat(scope, pins)
-    await checkWritable(target)
-    const staged = await fs.promises.lstat(temp, { bigint: true })
-    if (!staged.isFile() || metadata(stampOf(staged, "")) !== metadata(saved.stamp)) throw new Error(changed)
-    if (target.create) {
-      await fs.promises.link(temp, target.absolute)
-      await fs.promises.unlink(temp)
-      return
-    }
-    await fs.promises.rename(temp, target.absolute).catch((error: NodeJS.ErrnoException) => {
-      if (process.platform === "win32" && error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
-      throw error
-    })
-    return saved
-  } finally {
-    await lock?.close()
+  if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
+  await Promise.all([sameFile(temp, saved.stamp), ...pins.slice(1).map((pin) => samePin(scope, pin))])
+  await checkWritable(target)
+  await samePin(scope, target)
+  if (target.create) {
+    await fs.promises.link(temp, target.absolute)
+    await fs.promises.unlink(temp)
+    return
   }
+  await fs.promises.rename(temp, target.absolute).catch((error: NodeJS.ErrnoException) => {
+    if (process.platform === "win32" && error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
+    throw error
+  })
+  return saved
 }
 
 // Standalone replacement, including undo (which must not create an undo of the undo).
@@ -455,8 +468,8 @@ export async function install(scope: Diligence.Scope, pins: readonly Pin[], stag
   const target = pins[0]!
   const prepared = await prepare(scope, pins, staged)
   try {
-    await settle(scope, pins, prepared, data)
-    return await commit(scope, pins, prepared)
+    const lock = await settle(scope, pins, prepared, data)
+    return await commit(scope, pins, prepared).finally(() => lock?.close())
   } catch (error) {
     await unstage(target.absolute, prepared)
     if (data) await discard(data, prepared)
@@ -515,25 +528,31 @@ export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: s
       return { status: "changed" as const }
     // Strictly recheck the newly read pin, including metadata, before rename.
     const prepared = await prepare(scope, [current], original.bytes)
-    await settle(scope, [current], prepared).catch(async (error) => {
+    const lock = await settle(scope, [current], prepared).catch(async (error) => {
       await unstage(current.absolute, prepared).catch(() => undefined)
       throw error
     })
-    return { status: "staged" as const, pins: [current], prepared }
+    return { status: "staged" as const, pins: [current], prepared, lock }
   } catch (error) {
     return { status: failure(error) }
   }
 }
 
-export async function finishRestore(scope: Diligence.Scope, staged: { pins: Pin[]; prepared: Prepared }) {
+type StagedRestore = Extract<Awaited<ReturnType<typeof stageRestore>>, { status: "staged" }>
+
+export async function finishRestore(scope: Diligence.Scope, staged: StagedRestore) {
   try {
     await commit(scope, staged.pins, staged.prepared)
     return "restored" as const
   } catch (error) {
     return failure(error)
-  } finally {
-    await unstage(staged.pins[0]!.absolute, staged.prepared).catch(() => undefined)
   }
+}
+
+// Whatever happened to a staged restore, let go of the workbook and leave no copy behind.
+export async function releaseRestore(staged: StagedRestore) {
+  await staged.lock?.close()
+  await unstage(staged.pins[0]!.absolute, staged.prepared).catch(() => undefined)
 }
 
 export async function restore(
@@ -543,5 +562,5 @@ export async function restore(
 ): Promise<"changed" | "locked" | "restored" | "unavailable"> {
   const staged = await stageRestore(scope, saved, data)
   if (staged.status !== "staged") return staged.status
-  return finishRestore(scope, staged)
+  return finishRestore(scope, staged).finally(() => releaseRestore(staged))
 }

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import path from "node:path"
 import fs from "node:fs"
 import { createHash } from "node:crypto"
@@ -74,18 +74,97 @@ test("a save refuses a workbook, source or staged copy whose content changed but
   expect(fs.readdirSync(dir).sort()).toEqual(["Response.xlsx", "Working.xlsx"])
 })
 
-test("a restore refuses a workbook whose content changed but its size and times did not", async () => {
+// A network share's client answers path lookups from memory for a while. A freshly opened file does not.
+function rememberStats(files: string[]) {
+  const lstat = fs.promises.lstat
+  const seen = new Map(files.map((file) => [file, fs.lstatSync(file, { bigint: true })]))
+  const remembered = async (file: fs.PathLike, options?: fs.StatOptions) =>
+    seen.get(String(file)) ?? (await lstat(file, options))
+  return spyOn(fs.promises, "lstat").mockImplementation(remembered as typeof lstat)
+}
+
+async function settled(root: string) {
+  const dir = path.join(root, "room")
+  fs.mkdirSync(dir)
+  const working = path.join(dir, "Working.xlsx")
+  const returned = path.join(dir, "Response.xlsx")
+  const scope = { projectId: "Sample", revision: "1", root, folders: ["room"], files: [] }
+  fs.writeFileSync(working, "old")
+  fs.writeFileSync(returned, "first")
+  const pins = [
+    (await WorkbookFiles.read(scope, "room/Working.xlsx")).pin,
+    (await WorkbookFiles.read(scope, "room/Response.xlsx")).pin,
+  ]
+  const prepared = await WorkbookFiles.prepare(scope, pins, Buffer.from("approved"))
+  const staged = path.join(dir, ".qa-" + prepared.backup.replace(".xlsx", ".tmp"))
+  return { scope, pins, prepared, working, returned, staged }
+}
+
+test.each(["working", "returned", "staged"] as const)(
+  "the last check notices a %s file edited after its content was read, even while the share repeats old times",
+  async (edited) => {
+    await using temp = await tmpdir()
+    const { scope, pins, prepared, ...files } = await settled(temp.path)
+    const lock = await WorkbookFiles.settle(scope, pins, prepared)
+    const stale = rememberStats(Object.values(files))
+    try {
+      const size = fs.statSync(files[edited]).size
+      fs.writeFileSync(files[edited], "x".repeat(size))
+      await expect(WorkbookFiles.commit(scope, pins, prepared)).rejects.toThrow(changed)
+    } finally {
+      stale.mockRestore()
+      await lock?.close()
+    }
+    if (edited !== "working") expect(fs.readFileSync(files.working, "utf8")).toBe("old")
+  },
+)
+
+test("the workbook is read last, after its sources and the staged copy", async () => {
+  await using temp = await tmpdir()
+  const { scope, pins, prepared, working, staged } = await settled(temp.path)
+  const open = fs.promises.open
+  // A colleague saves while the staged copy is still being read back.
+  const reading = spyOn(fs.promises, "open").mockImplementation((file, ...rest) => {
+    if (file === staged) fs.writeFileSync(working, "new")
+    return open(file, ...rest)
+  })
+  try {
+    await expect(WorkbookFiles.settle(scope, pins, prepared)).rejects.toThrow(changed)
+  } finally {
+    reading.mockRestore()
+  }
+  expect(fs.readFileSync(working, "utf8")).toBe("new")
+})
+
+test.skipIf(process.platform !== "linux")(
+  "the workbook stays locked from its last read until it is replaced",
+  async () => {
+    await using temp = await tmpdir()
+    const { scope, pins, prepared, working } = await settled(temp.path)
+    const free = () => Bun.spawnSync(["/usr/bin/flock", "-n", working, "true"]).exitCode === 0
+    expect(free()).toBe(true)
+    const lock = await WorkbookFiles.settle(scope, pins, prepared)
+    expect(free()).toBe(false)
+    await lock?.close()
+    expect(free()).toBe(true)
+  },
+)
+
+test("a restore refuses a workbook edited while its earlier version is staged, even if its size and times repeat", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
   const saved = await save("approved")
   const staged = await WorkbookFiles.stageRestore(scope, saved, temp.path)
   if (staged.status !== "staged") throw new Error(staged.status)
-  // The pin and the staged record both come from the read before the edit.
-  const pin = readBeforeEdit(staged.pins[0]!)
-  const prepared = { ...staged.prepared, before: pin.stamp, hash: pin.stamp.split("/")[5]! }
-  await expect(WorkbookFiles.settle(scope, [pin], prepared)).rejects.toThrow(changed)
-  await WorkbookFiles.unstage(dest, staged.prepared)
-  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  const stale = rememberStats([dest])
+  try {
+    fs.writeFileSync(dest, "COLLEAGU")
+    expect(await WorkbookFiles.finishRestore(scope, staged)).toBe("changed")
+  } finally {
+    stale.mockRestore()
+    await WorkbookFiles.releaseRestore(staged)
+  }
+  expect(fs.readFileSync(dest, "utf8")).toBe("COLLEAGU")
   expect(fs.readdirSync(temp.path).sort()).toEqual(["Archive", "Working.xlsx", "qa-backups"])
 })
 
