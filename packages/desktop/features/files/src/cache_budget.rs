@@ -92,6 +92,7 @@ impl FilesPane {
             )
             .saturating_add(self.replies.estimated_bytes())
             .saturating_add(self.media.estimated_bytes())
+            .saturating_add(self.reads.checked_bytes())
             .saturating_add(watches_bytes(&self.watches));
         let mut count_packed = |set: &std::sync::Arc<crate::path_index::PackedPaths>| -> usize {
             if !seen_packed.insert(std::sync::Arc::as_ptr(set).addr()) {
