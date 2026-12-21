@@ -140,27 +140,6 @@ def check(engine, directory, seconds=45, trace=False):
     return state
 
 
-# Compare the staged bundle signing sequence from PR 24 on this disposable installation.
-MACHO = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"}
-
-
-def adhoc_sign(bundle):
-    # Without a bundle signature, a downloaded app reads as "damaged" to Gatekeeper. An ad-hoc one
-    # lets users choose Open Anyway. Sign inside-out: Mach-O files, then nested bundles, then the bundle.
-    walk = [(Path(top), dirs, files) for top, dirs, files in os.walk(bundle)]
-    files = [top / name for top, _, names in walk for name in names if not (top / name).is_symlink()]
-    nested = [top / name for top, dirs, _ in walk for name in dirs
-              if name.endswith((".app", ".framework")) and not (top / name).is_symlink()]
-    for path in [*filter(is_macho, files), *sorted(nested, key=lambda path: len(path.parts), reverse=True), bundle]:
-        subprocess.check_call(["codesign", "--force", "--sign", "-", path])
-    subprocess.check_call(["codesign", "--verify", "--deep", "--strict", bundle])
-
-
-def is_macho(path):
-    with path.open("rb") as stream:
-        return stream.read(4) in MACHO
-
-
 def installed(resources, work):
     folder = resources / "engines" / "browser"
     contents = folder / "OpenCode Browser Engine.app" / "Contents"
@@ -195,17 +174,22 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
                 short = Path(scratch).resolve()
                 app = resources / "engines" / "browser" / "OpenCode Browser Engine.app"
-                print("Identical original engine with short profile")
-                result = check(app / "Contents/MacOS/opencode-browser-engine", short / "profile")
+                standalone = work / "OpenDiligence_dir" / "Contents" / "Resources" / "engines" / "browser" / app.name
+                standalone.parent.mkdir(parents=True)
+                print("Long standalone path")
+                app.rename(standalone)
+                print(json.dumps(check(standalone / "Contents/MacOS/opencode-browser-engine", work/"long-path")))
+                standalone.rename(app)
+                small = short / "OpenDiligence.app"
+                print("Shortest nested app")
+                subprocess.check_call(["ditto",resources.parent.parent,small])
+                binary = small / "Contents/Resources/engines/browser" / app.name / "Contents/MacOS/opencode-browser-engine"
+                print(json.dumps(check(binary,short/"short-path")))
+                print("App renamed to ordinary directory")
+                name = work / "OpenDiligence_dir_alt"
+                resources.parent.parent.rename(name)
+                binary = name / "Contents/Resources/engines/browser" / app.name / "Contents/MacOS/opencode-browser-engine"
+                result = check(binary,work/"dir-test")
                 print(json.dumps(result))
-                print("Same engine outside container app")
-                independent = short / app.name
-                subprocess.check_call(["ditto",app,independent])
-                print(json.dumps(check(independent / "Contents/MacOS/opencode-browser-engine", short/"another")))
-                print("Collecting crash trace")
-                print(json.dumps(check(app / "Contents/MacOS/opencode-browser-engine", work / "trace", trace=True)))
-                for folder in (work, short):
-                    for log in folder.rglob("debug.log"):
-                        print("Debug log", log.read_text(errors="ignore")[-1500:])
         if not all(result[key] for key in ["first", "internal", "link"]):
             raise SystemExit("Preview or link handling unavailable on the installed Mac")
