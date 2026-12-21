@@ -10,8 +10,18 @@ test("archive folders match whole names with an optional number and separator", 
   }
 })
 
+test("dotted folder numbers still require a separator and a whole archive name", () => {
+  for (const name of ["1.2 Archive", "01.03 Archive", "1.2. Archive", "4.3.1 - Archives", "1.02_ARCHIVE"]) {
+    expect(isArchiveFolder(name)).toBe(true)
+  }
+  for (const name of ["1.2Archive", "1.2 Archive Policy", "1.A Archive", "1.2. Archived"]) {
+    expect(isArchiveFolder(name)).toBe(false)
+  }
+})
+
 test("only directory components mark a file as historical, at any depth", () => {
   expect(inArchive("Archive/2024/return.xlsx")).toBe(true)
+  expect(inArchive("VDR/1.2 Archive/x.pdf")).toBe(true)
   expect(inArchive("Q&A/00 - Archives/log.xlsx")).toBe(true)
   expect(inArchive("C:\\Deal\\VDR\\99_ARCHIVE\\data.csv")).toBe(true)
   expect(inArchive("VDR/Archive/")).toBe(true)

@@ -1,5 +1,5 @@
 export function isArchiveFolder(name: string) {
-  return /^(?:\d+[\s._–—-]+)?archives?$/i.test(name)
+  return /^(?:\d+(?:\.\d+)*[\s._–—-]+)?archives?$/i.test(name)
 }
 
 // A file named "Archive" is ordinary. Check only its parent directories.

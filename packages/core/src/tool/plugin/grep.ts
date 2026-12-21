@@ -104,6 +104,7 @@ export const Plugin = {
       context: FileAccess.Invocation,
       options: Ripgrep.GrepInput,
       notices: string[],
+      limits: string[],
     ) {
       if (!options.targets?.length) return []
       if (!proc || !scoped) return []
@@ -120,7 +121,7 @@ export const Plugin = {
         pattern: options.include ?? "**/*",
         limit: cap + 1,
       })
-      if (entries.length > cap) notices.push("Partial search: first 2000 files only. Narrow path or include.")
+      if (entries.length > cap) limits.push("Partial search: first 2000 files only. Narrow path or include.")
       // Explicit rg targets can be replaced by symlinks while another document is being parsed.
       // Recheck at dispatch and discard results if a path was redirected during the search.
       const validate = (paths: string[]) =>
@@ -203,7 +204,7 @@ export const Plugin = {
         }
       }).pipe(Effect.timeoutOption(Math.max(0, remaining)))
       if (Option.isNone(done))
-        notices.unshift(
+        limits.push(
           `Partial search: time limit reached after processing ${completed} of ${documents.length} documents. Narrow path or include.`,
         )
       return hits
@@ -253,6 +254,8 @@ export const Plugin = {
                 : yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
               const notices: string[] = []
+              // Search limits skip whole files. Keep them distinct from individual unreadable documents.
+              const limits: string[] = []
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) => {
                 const options = {
                   environment: target.environment,
@@ -265,11 +268,12 @@ export const Plugin = {
                   caseSensitive: input.caseSensitive,
                   limit,
                 }
-                return scope ? selected(scope, context, options, notices) : ripgrep.grep(options)
+                return scope ? selected(scope, context, options, notices, limits) : ripgrep.grep(options)
               })
               if (scoped) yield* scoped(context.sessionID)
               return {
                 notices,
+                limits,
                 matches: result.items.map((match) =>
                   FileSystem.Match.make({
                     ...match,
@@ -299,11 +303,15 @@ export const Plugin = {
                 return {
                   output: result.matches,
                   content: [
+                    ...result.limits,
                     ...new Set(result.notices.slice(0, 10)),
                     ...(result.notices.length > 10 ? ["Additional files unreviewed."] : []),
                     rendered.content,
                   ].join("\n"),
-                  metadata: { matches: result.matches.length, truncated: rendered.truncated },
+                  metadata: {
+                    matches: result.matches.length,
+                    truncated: rendered.truncated || result.limits.length > 0,
+                  },
                 }
               }),
               Effect.mapError((error) => {
