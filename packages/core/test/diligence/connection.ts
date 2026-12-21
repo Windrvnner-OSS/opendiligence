@@ -222,10 +222,15 @@ const it = testEffect(
           if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
           if (req.url === google + "/models") return Response.json({ models: [{ name: "models/" + gemini }] })
           if (req.url.startsWith(google + "/models/")) {
-            const reply = {
-              candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
-            }
-            return new Response("data: " + JSON.stringify(reply) + "\n\n", {
+            const part = (text: string, end: object = {}) =>
+              "data: " +
+              JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text }] }, ...end }] }) +
+              "\n\n"
+            const body =
+              sent.filter((entry) => entry.url === req.url).length === 1
+                ? part("O") + part("", { finishReason: "CONTINUATION", continuationToken: "checkpoint" })
+                : part("K", { finishReason: "STOP" })
+            return new Response(body, {
               headers: { "content-type": "text/event-stream" },
             })
           }
@@ -1462,10 +1467,12 @@ it.live("sidecar connection: " + scenario, () =>
         .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Reply OK", tools })
         .pipe(Effect.provide(AI.layer))
       expect(Message.text(reply.message)).toBe("OK")
+      expect(sent.filter((entry) => entry.url === endpoint)).toHaveLength(2)
       const request = sent.at(-1)!
       expect(request.url).toBe(endpoint)
       expect(request.headers.get("x-goog-api-key")).toBe("fixture-key")
       expect(yield* Effect.promise(() => request.json())).toMatchObject({
+        continuationToken: "checkpoint",
         tools: [{ functionDeclarations: [{ name: "read" }] }],
       })
       const send = (url: string, tool: object) =>

@@ -36,6 +36,7 @@ const gemini = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       contents: Schema.Array(Schema.Unknown),
+      continuationToken: Schema.optionalKey(Schema.String),
       systemInstruction: Schema.optionalKey(Schema.Unknown),
       generationConfig: Schema.optionalKey(Schema.Unknown),
       safetySettings: Schema.optionalKey(Schema.Unknown),
