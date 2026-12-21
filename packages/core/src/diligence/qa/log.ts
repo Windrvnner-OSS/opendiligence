@@ -120,13 +120,16 @@ function locate(rows: Row[], chosen: Project.Columns) {
   const needed = fields.filter((key) => chosen[key])
   const count = (row: Row) => needed.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
-  const [upper, lower] = rows.filter((row) => row === best || count(row) * 2 >= needed.length)
-  if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain the Q&A log headings. Remove one.`)
   const pairs = best?.pairs ?? []
+  // Only headings in the same columns count. Other cells can hold the same text.
+  const repeated = (row: Row) =>
+    row.pairs.filter((cell) => pairs.some((pair) => pair.key === cell.key && pair.column === cell.column)).length
+  const [upper, lower] = rows.filter((row) => row === best || repeated(row) * 2 >= needed.length)
+  if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain the Q&A log headings. Remove one.`)
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
-    if (!cell) throw new Error(`${heading} is missing. Check the Q&A log columns in Project Settings.`)
+    if (!cell) throw new Error(`${heading} is missing. Restore it, or check the Q&A log columns in Project Settings.`)
     if (other) throw new Error(`${heading} appears twice. Rename one in Excel.`)
     if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
       throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
@@ -187,6 +190,7 @@ export function log(book: readonly Sheet[], name?: string, chosen?: Project.Colu
 // Replies in a returned or sent copy are matched and copied by five columns. Bankers often remove the others.
 export function copy(file: string, book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
   try {
+    if (chosen && !chosen.answer) throw new Error("This log has no Answer column, so it can't take replies.")
     const visible = book.filter((sheet) => sheet.visibility === "visible")
     if (chosen && !name && visible.length > 1)
       throw new Error("This copy has more than one sheet. Name the one with the replies.")

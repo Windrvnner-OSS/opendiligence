@@ -59,7 +59,7 @@ test.each([
   [
     { cells: { ...sheet.cells, C3: "Answer" } },
     columns,
-    'The "Seller Response" heading is missing. Check the Q&A log columns in Project Settings.',
+    'The "Seller Response" heading is missing. Restore it, or check the Q&A log columns in Project Settings.',
   ],
   [{ cells: { ...sheet.cells, G3: "status " } }, columns, 'The "Status" heading appears twice. Rename one in Excel.'],
   [
@@ -86,6 +86,13 @@ test.each([
 ])("refuses a repeated heading row even if one copy of it was edited (%s)", (cell, value) => {
   const cells = { ...sheet.cells, ...lower, [cell]: value }
   expect(() => Workbook.log([{ ...sheet, cells }], sheet.name, columns)).toThrow("Rows 3 and 40 both contain")
+})
+
+test("a question whose Type repeats a heading is not a heading row", () => {
+  const cells = { A1: "Request", B1: "Response", C1: "Type", A2: "Supply the lease.", C2: "Request" }
+  const chosen = { ...columns, number: null, status: null, date: null, reference: null }
+  const log = Workbook.log([{ ...sheet, cells }], sheet.name, { ...chosen, question: "Request", answer: "Response" })
+  expect(log).toMatchObject({ header: 1, questions: [2] })
 })
 
 const lists = { ...sheet, name: "Lists", visibility: "hidden" as const, editable: false, cells: {} }
@@ -121,6 +128,7 @@ test.each([
   [[{ ...sheet, cells: { ...returned, C2: "Date of Response" } }], columns, 'The "Date Replied" heading is missing.'],
   [[{ ...sheet, cells: { ...returned, A2: "Comments" } }], columns, 'The "Seller Response" heading is missing.'],
   [[sheet, { ...sheet, name: "Return" }], columns, "This copy has more than one sheet. Name the one with the replies."],
+  [[sheet], { ...columns, answer: null }, "This log has no Answer column, so it can't take replies."],
   [[sheet], undefined, "Confirm a unique Q&A sheet and headings in Project Settings."],
 ])("names the copy and what stops it from being read (%#)", (book, columns, message) => {
   expect(() => Workbook.copy("Return.xlsx", book, undefined, columns)).toThrow("Return.xlsx: " + message)
