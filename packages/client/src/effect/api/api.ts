@@ -2126,7 +2126,28 @@ export interface ProjectApi<E = never> {
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: Project.ID; readonly file: string }
 export type ExperimentalProjectWorkbookSheetsOutput = {
-  readonly sheets: ReadonlyArray<{ readonly name: string; readonly eligible: boolean }>
+  readonly sheets: ReadonlyArray<{
+    readonly name: string
+    readonly usable: boolean
+    readonly reason?: string | undefined
+    readonly header?: number | undefined
+    readonly rows: ReadonlyArray<{
+      readonly row: number
+      readonly cells: ReadonlyArray<{ readonly column: string; readonly text: string }>
+    }>
+    readonly columns: {
+      readonly number?: string | null
+      readonly raised?: string | null
+      readonly party?: string | null
+      readonly category?: string | null
+      readonly status?: string | null
+      readonly priority?: string | null
+      readonly question?: string | null
+      readonly date?: string | null
+      readonly answer?: string | null
+      readonly reference?: string | null
+    }
+  }>
 }
 export type ExperimentalProjectWorkbookSheetsOperation<E = never> = (
   input: ExperimentalProjectWorkbookSheetsInput,

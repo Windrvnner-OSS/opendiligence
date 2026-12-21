@@ -1,4 +1,5 @@
 import { Project } from "@opencode/schema/project"
+import { optional, PositiveInt } from "@opencode/schema/schema"
 import { Schema, SchemaGetter, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { InvalidRequestError, ProjectNotFoundError, ServiceUnavailableError } from "../errors.js"
@@ -48,7 +49,21 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
       params: { projectID: Project.ID },
       query: Schema.Struct({ file: Schema.NonEmptyString }),
       success: Schema.Struct({
-        sheets: Schema.Array(Schema.Struct({ name: Schema.String, eligible: Schema.Boolean })),
+        sheets: Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            usable: Schema.Boolean,
+            reason: optional(Schema.String),
+            header: optional(PositiveInt),
+            rows: Schema.Array(
+              Schema.Struct({
+                row: PositiveInt,
+                cells: Schema.Array(Schema.Struct({ column: Schema.String, text: Schema.String })),
+              }),
+            ),
+            columns: Project.Columns.mapFields(Struct.map(Schema.optionalKey)),
+          }),
+        ),
       }),
       error: [ProjectNotFoundError, InvalidRequestError, ServiceUnavailableError],
     }).annotateMerge(
@@ -56,7 +71,7 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
         identifier: "experimental.project.workbookSheets",
         summary: "List workbook sheets",
         description:
-          "List sheets in a selected project workbook and indicate which can serve as the Q&A log. Experimental: may change without compatibility guarantees.",
+          "List sheets in a selected project workbook, the headings recognized in each and what stops a sheet from being used as the Q&A log. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )

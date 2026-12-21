@@ -5431,7 +5431,28 @@ declare module "opencode:plugin" {
         }) => Promise<{
           sheets: Array<{
             name: string
-            eligible: boolean
+            usable: boolean
+            reason?: string
+            header?: number
+            rows: Array<{
+              row: number
+              cells: Array<{
+                column: string
+                text: string
+              }>
+            }>
+            columns: {
+              number?: string | null
+              raised?: string | null
+              party?: string | null
+              category?: string | null
+              status?: string | null
+              priority?: string | null
+              question?: string | null
+              date?: string | null
+              answer?: string | null
+              reference?: string | null
+            }
           }>
         }>
       }

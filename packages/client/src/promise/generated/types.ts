@@ -5202,7 +5202,27 @@ export type ProjectUpdateOutput = Project
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
 
-export type ExperimentalProjectWorkbookSheetsOutput = { sheets: Array<{ name: string; eligible: boolean }> }
+export type ExperimentalProjectWorkbookSheetsOutput = {
+  sheets: Array<{
+    name: string
+    usable: boolean
+    reason?: string
+    header?: number
+    rows: Array<{ row: number; cells: Array<{ column: string; text: string }> }>
+    columns: {
+      number?: string | null
+      raised?: string | null
+      party?: string | null
+      category?: string | null
+      status?: string | null
+      priority?: string | null
+      question?: string | null
+      date?: string | null
+      answer?: string | null
+      reference?: string | null
+    }
+  }>
+}
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

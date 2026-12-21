@@ -1,6 +1,6 @@
 export * as Project from "./project.js"
 
-import { Cache, Context, Duration, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
+import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
@@ -88,12 +88,7 @@ const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface,
     ),
   )
   return yield* Effect.try({
-    try: () =>
-      WorkbookEngine.sheets(output).map((sheet) => ({
-        name: sheet.name,
-        eligible:
-          Workbook.describe(sheet).usable && Option.isSome(Option.liftThrowable(Workbook.log)([sheet], sheet.name)),
-      })),
+    try: () => WorkbookEngine.sheets(output),
     catch: () =>
       new WorkbookError({ message: "Could not inspect workbook sheets. Confirm the selected file opens in Excel." }),
   })
@@ -169,7 +164,7 @@ export interface Interface {
   readonly workbookSheets: (
     projectID: ID,
     file: string,
-  ) => Effect.Effect<{ sheets: { name: string; eligible: boolean }[] }, NotFoundError | WorkbookError>
+  ) => Effect.Effect<{ sheets: ReturnType<typeof Workbook.describe>[] }, NotFoundError | WorkbookError>
   readonly update: (input: UpdateInput, options?: UpdateOptions) => Effect.Effect<Info, NotFoundError | WorkbookError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
@@ -387,7 +382,7 @@ const layer = Layer.effect(
       const current = yield* selectedWorkbook(refreshed, file)
       if (!isDeepStrictEqual(current.pin, entry.pin))
         return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
-      return { sheets }
+      return { sheets: sheets.map(Workbook.describe) }
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput, options?: UpdateOptions) {
@@ -411,15 +406,20 @@ const layer = Layer.effect(
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa
-        if (old && old.file === qa.file && old.sheet === qa.sheet && old.create === qa.create)
-          return { project, existing: old.revision } as const
+        if (old && isDeepStrictEqual({ ...qa, revision: old.revision }, old)) return { project, existing: old } as const
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
         if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
         const entry = yield* selectedWorkbook(project, qa.file, qa.create)
         if (!qa.create) {
           const sheets = yield* workbookCatalog(proc, entry.bytes)
-          if (!sheets.some((sheet) => sheet.name === qa.sheet && sheet.eligible))
-            return yield* new WorkbookError({ message: "Choose a visible, editable Q&A sheet from the workbook." })
+          yield* Effect.try({
+            try: () => {
+              const sheet = sheets.map(Workbook.describe).find((sheet) => sheet.name === qa.sheet)
+              if (sheet && !sheet.usable) throw new Error(sheet.reason)
+              Workbook.log(sheets, qa.sheet, qa.columns)
+            },
+            catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
+          })
         }
         return { project, pin: entry.pin } as const
       })
@@ -430,7 +430,7 @@ const layer = Layer.effect(
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
           if ("existing" in checked) {
-            if (checked.existing !== saved.selection?.experimental?.qa.revision)
+            if (!isDeepStrictEqual(checked.existing, saved.selection?.experimental?.qa))
               return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
           } else {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
