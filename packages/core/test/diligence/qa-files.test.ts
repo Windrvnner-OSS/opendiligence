@@ -438,8 +438,8 @@ $acl.GetSecurityDescriptorSddlForm($required)
     expect(fs.readFileSync(dest)).toEqual(original)
   },
 )
-// Windows keeps a project folder's typed casing when it differs from the disk only in case (FSUtil resolve),
-// while realpath returns the disk's casing. The private data folder is the app's own canonical path.
+// Windows keeps a project folder's typed casing when it differs from the disk only in case (FSUtil resolve).
+// The synchronous realpath these checks use keeps it too. The private data folder is the app's own canonical path.
 test.skipIf(process.platform !== "win32")(
   "a project folder opened in another case still saves, archives, discards drafts and restores",
   async () => {
