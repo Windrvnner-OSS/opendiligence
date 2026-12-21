@@ -331,9 +331,10 @@ impl SettingsHost for App {
         self.commands().iter().any(|c| c.id == id)
     }
 
-    fn hide_project(&mut self, id: &str, tx: &mut Tx) {
+    fn hide_project(&mut self, id: &str, tx: &mut Tx) -> bool {
         let server = crate::servers::runtime::active(self).clone();
         App::close_project(self, &server, id, tx);
+        self.is_project_closed(id)
     }
 
     fn project_avatar_image(&self, p: &Pal, project: &Project, size: f32) -> El {

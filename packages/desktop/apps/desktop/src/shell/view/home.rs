@@ -107,9 +107,13 @@ pub(crate) fn connection_required(s: &App) -> bool {
         || (s.live() && crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty())
 }
 
-/// A selected deal or an explicit launch directory takes precedence over first-run guidance.
+/// An explicit launch directory is usable until its project is removed.
+pub(crate) fn explicit_directory(s: &App) -> bool {
+    crate::arg("--directory").is_some() && s.project_at(&s.default_dir).is_none_or(|p| !s.is_project_closed(&p.id))
+}
+
 pub(crate) fn needs_deal(s: &App) -> bool {
-    crate::connect::installation::applies(s) && s.last_used_project().is_none() && crate::arg("--directory").is_none()
+    crate::connect::installation::applies(s) && s.last_used_project().is_none() && !explicit_directory(s)
 }
 
 pub(super) fn connection(s: &App, p: &Pal) -> El {

@@ -393,9 +393,23 @@ impl App {
     /// Closes every open tab belonging to project `id` on `server` and hides the project from this
     /// client until it is used again (`closeProject`, `project-sessions.ts`, `opencode#69108`).
     pub fn close_project(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
-        let Some(proj_dir) = crate::servers::runtime::with_server(self, server, |s| s.project(id).map(|p| p.directory.clone())).flatten() else {
+        let installed = crate::connect::installation::applies(self);
+        let Some((proj_dir, busy)) = crate::servers::runtime::with_server(self, server, |s| {
+            let project = s.project(id)?;
+            // Hiding a tab does not interrupt work or answer a pending approval.
+            let busy = installed && (s.project_state.registering(server, &project.directory)
+                || s.sessions.iter().any(|session| {
+                    (session.project == id || s.project_for_session(session).is_some_and(|p| p.directory == project.directory))
+                        && (s.subtree_busy(&session.id) || s.stops.pending(&session.id))
+                }));
+            Some((project.directory.clone(), busy))
+        }).flatten() else {
             return;
         };
+        if busy {
+            crate::status_toast::say(self, "Project still in use", "Wait for work to finish or stop active chats before removing this project.");
+            return;
+        }
         let target_key = opencode_servers::home::same_directory_key(&proj_dir);
         let matching_uids: Vec<String> = self
             .tabs
@@ -408,12 +422,11 @@ impl App {
             })
             .map(|t| t.uid())
             .collect();
-        for uid in matching_uids {
-            self.close_tab(&uid, tx);
-        }
+        // Navigate once, without activating another tab in the same deal mid-removal.
+        self.close_tabs_bulk(&matching_uids, tx);
         crate::servers::runtime::with_server(self, server, |s| s.hide_project(id, tx));
-        if crate::connect::installation::applies(self) {
-            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choose the folder again to reopen it.");
+        if installed {
+            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.");
         }
     }
 
