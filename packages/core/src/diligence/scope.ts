@@ -1,6 +1,7 @@
 export * as Diligence from "./scope.js"
 
 import { WorkbookFiles } from "./qa/files.js"
+import { Workbook } from "./qa/log.js"
 import { Installation } from "./installation.js"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -135,7 +136,7 @@ function authorizedLog(selection: Selection, log: Log) {
     parts.some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
   )
     return false
-  if (log.sheet.length > 31 || /[\\/?*:\[\]\x00-\x1f]/.test(log.sheet)) return false
+  if (!Workbook.allowedName(log.sheet)) return false
   return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
 }
 

@@ -26,7 +26,6 @@ import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
-import { Project } from "../../project.js"
 import { KV } from "../../kv.js"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "../../session/sql.js"
 import { toolFailure } from "../runtime.js"
@@ -37,7 +36,7 @@ const Inspect = Schema.Struct({
   continuation: field,
   create: field.annotate({
     description:
-      "New .xlsx path in a selected folder. Starts a new log from the standard template, only when no log is set. Then use qa_propose with project and any first questions.",
+      "New .xlsx path in a selected folder. Starts a new log from the standard template, only when no log is set. For first questions, also pass evidence. Then use qa_propose with project and any first questions.",
   }),
   evidence: field.annotate({
     description:
@@ -229,12 +228,13 @@ export const Plugin = {
       call: Tool.Context,
       file: string,
       create = false,
+      reason = stale,
     ) {
       const absolute = path.join(scope.root, file)
       const resource = create ? path.dirname(absolute) : absolute
       yield* Effect.tryPromise({
         try: () => Diligence.resolveRead(scope, resource, create ? undefined : "file"),
-        catch: () => failure(create ? "Choose a new XLSX filename inside a selected folder." : stale),
+        catch: () => failure(create ? "Choose a new XLSX filename inside a selected folder." : reason),
       })
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
@@ -246,7 +246,8 @@ export const Plugin = {
       file: string,
       create = false,
     ) {
-      yield* authorize(scope, call, file, create)
+      const missing = `Choose a workbook in the current selection. ${file} is missing or not selected.`
+      yield* authorize(scope, call, file, create, missing)
       const { pin, bytes } = yield* validate(() => WorkbookFiles.read(scope, file, create))
       if (create) return { pin, sheets: [] }
       const result = yield* WorkbookEngine.run(proc, bytes)
@@ -385,17 +386,22 @@ export const Plugin = {
               if (scope.qa) return yield* failure(bound)
               if (inArchive(input.file)) yield* checkHistoricalFile(db, call.sessionID, scope.root, input.file)
               const { pin, sheets } = yield* inspect(scope, call, input.file)
-              yield* validate(() => Project.checkLog(sheets, input.sheet, input.columns))
+              const advice = "Use the exact text from qa_inspect with candidate."
+              const log = yield* validate(() => Workbook.checkLog(sheets, input.sheet, input.columns, advice))
+              // The headings as the sheet spells them.
+              const headings = Workbook.fields.map((key) => [key, log.get(key, log.header) || null] as const)
+              const chosen = { ...input, columns: { ...input.columns, ...Object.fromEntries(headings) } }
               yield* active(call, scope, banker)
               yield* permission.assert({
                 ...Permission.invocation(call),
                 action: "qa_write",
+                // Auto-accept can't answer for the banker, here or for a new log.
+                metadata: { required: true },
                 resources: [
                   pin.file,
                   `${path.basename(scope.root)} · ${input.sheet} · Use as the Q&A log`,
-                  ...Object.entries(Template.columns).map(
-                    ([key, name]) =>
-                      `${name} → ${input.columns[key as keyof Columns]?.replace(/\s+/g, " ") ?? "Not in this sheet"}`,
+                  ...headings.map(
+                    ([key, text]) => `${Template.columns[key]} → ${text?.replace(/\s+/g, " ") ?? "Not in this sheet"}`,
                   ),
                 ],
               })
@@ -405,12 +411,12 @@ export const Plugin = {
                     Effect.gen(function* () {
                       yield* active(call, scope, banker)
                       yield* validate(() => WorkbookFiles.verifyInputs(scope, [pin]))
-                      yield* Diligence.saveLog(kv, scope, { ...input, create: false })
+                      yield* Diligence.saveLog(kv, scope, { ...chosen, create: false })
                     }),
                   { behavior: "immediate" },
                 )
                 .pipe(Effect.andThen(committed({ projectID: scope.projectId })), Effect.uninterruptible)
-              return response({ ...input, saved: true })
+              return response({ ...chosen, saved: true })
             }).pipe(Effect.mapError(failed)),
         })
         editor.add({
@@ -483,6 +489,7 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
+                  ...(target.create && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template · Use as the Q&A log" : ""}`,
@@ -499,7 +506,7 @@ export const Plugin = {
                 yield* WorkbookEngine.checkAvailable()
                 yield* check
                 const prepared = yield* validate(() => WorkbookFiles.prepare(scope, pins, staged))
-                const restore = yield* Effect.gen(function* () {
+                const { pending, finished } = yield* Effect.gen(function* () {
                   const pending = yield* db.transaction(
                     () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared, state.headings))),
                     transaction,
@@ -519,13 +526,13 @@ export const Plugin = {
                     .pipe(Effect.exit)
                   if (Exit.isSuccess(result)) {
                     yield* committed(result.value)
-                    return target.create ? undefined : pending
+                    return { pending, finished: true }
                   }
                   // A failed COMMIT does not undo a rename. The first transaction
                   // already made this ID usable, even if the database stays full.
                   if (replaced) {
                     yield* Effect.logWarning("Workbook saved with recovery pending")
-                    return target.create ? undefined : pending
+                    return { pending, finished: false }
                   }
                   yield* db
                     .transaction(
@@ -546,11 +553,13 @@ export const Plugin = {
                   ...response({
                     file: target.file,
                     changes,
-                    recovery: restore
+                    recovery: !target.create
                       ? "Restore previous version below this reply can undo only the latest save. Later workbook edits are protected."
-                      : "This is a new workbook with no previous version.",
+                      : finished
+                        ? "This is a new workbook with no previous version."
+                        : "The file was created, but it isn't set as the Q&A log until the app restarts. Tell the banker.",
                   }),
-                  ...(restore && { metadata: { restore: { id: restore.id, file: restore.file } } }),
+                  ...(!target.create && { metadata: { restore: { id: pending.id, file: pending.file } } }),
                 }
               }).pipe(mutations.withLock([target.absolute]))
             }).pipe(Effect.mapError(failed)),

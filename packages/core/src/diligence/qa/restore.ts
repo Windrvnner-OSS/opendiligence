@@ -125,7 +125,6 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
   const key = WorkbookFiles.backupKey(scope)
   const saved = Option.getOrUndefined(decode(yield* kv.get(key)))
   if (!saved || saved.session !== session || saved.binding !== scope.qa?.revision) return
-  if (scope.qa && saved.file !== scope.qa.file) return
   if (saved.before === undefined) return { ...saved, status: saved.created ? ("created" as const) : ("saved" as const) }
   const status = WorkbookFiles.outcome(scope, { ...saved, before: saved.before }, data)
   if (status === "saved" || status === "created") return yield* finish(kv, scope, saved)
@@ -188,7 +187,9 @@ export const recover = Effect.gen(function* () {
         type: "workbook",
         message:
           result.status === "original"
-            ? "Saving was interrupted. The original workbook is unchanged."
+            ? result.before === "missing"
+              ? "Saving was interrupted. The Q&A log was not created."
+              : "Saving was interrupted. The original workbook is unchanged."
             : "Could not confirm whether the workbook was saved. Check the current file before making another change. Nothing was replayed.",
       }
       yield* bus.publishAll([

@@ -22,7 +22,7 @@ When financial_model is available, use it to verify linked calculations and sens
 
 ## Set up the Q&A log
 
-When the banker asks for a Q&A log and none is set, look for one with glob and inspect likely workbooks with qa_inspect candidate. If you find it, match its headings to the columns and propose it with qa_select. If several could be the log, ask which one. If there is none, or the banker declines, offer to create one. Confirm the folder and the project name if they are unclear, then use qa_inspect with create, qa_propose with project and any first questions, and qa_write. If a log is already set, leave it. The banker can change it in Project Settings.
+When the banker asks for a Q&A log and none is set, look for one with glob and inspect likely workbooks with qa_inspect candidate. If you find it, match its headings to the columns and propose it with qa_select. If several could be the log, ask which one. If there is none, or the banker declines, offer to create one. Confirm the folder and the project name if they are unclear, then use qa_inspect with create, qa_propose with project and any first questions, and qa_write. First questions also need evidence in the qa_inspect call. If a log is already set, leave it. The banker can change it in Project Settings.
 
 ## Draft for the counterparty
 

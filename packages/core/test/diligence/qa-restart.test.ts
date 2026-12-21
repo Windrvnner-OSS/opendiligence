@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { Effect, Layer, Stream } from "effect"
+import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Diligence } from "@opencode/core/diligence/scope"
@@ -13,10 +14,13 @@ import { KV } from "@opencode/core/kv"
 import { Project } from "@opencode/core/project"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Session } from "@opencode/schema/session"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -43,13 +47,11 @@ const it = testEffect(
 )
 
 const file = "room/Working.xlsx"
-const finishes = (qa: { file: string; sheet: string; create: boolean } | null) =>
+const begin = (qa: { file: string; sheet: string; create: boolean } | null) =>
   Effect.gen(function* () {
     const { db } = yield* Database.Service
     const kv = yield* KV.Service
     const projects = yield* Project.Service
-    const store = yield* SessionStore.Service
-    const global = yield* Global.Service
     const dir = yield* tmpdirScoped()
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
     fs.mkdirSync(path.join(project.canonical, "room"))
@@ -71,6 +73,15 @@ const finishes = (qa: { file: string; sheet: string; create: boolean } | null) =
     const staged = WorkbookFiles.prepare(scope, pins, Buffer.from("approved"))
     const call = { sessionID, messageID: SessionMessage.ID.create(), id: "call_create" }
     const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
+    return { project, sessionID, scope, pins, staged, call, pending }
+  })
+const finishes = (qa: Parameters<typeof begin>[0]) =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const kv = yield* KV.Service
+    const store = yield* SessionStore.Service
+    const global = yield* Global.Service
+    const { project, sessionID, scope, pins, staged, pending } = yield* begin(qa)
     const updates: Project.Info[] = []
     const bus = yield* Bus.Service
     yield* bus.subscribe(ProjectSchema.Event.Updated).pipe(
@@ -107,6 +118,31 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
   finishes({ file, sheet: "Requests", create: true }),
 )
 it.live("finishes a log created in the chat after the turn settled but the binding commit failed", () => finishes(null))
+
+it.live("an interrupted create says that no log was created", () =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const store = yield* SessionStore.Service
+    const { sessionID, call } = yield* begin(null)
+    yield* store.claim(sessionID)
+    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID: call.messageID,
+      agent: Agent.defaultID,
+      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+      started: 0,
+    })
+    const tool = { sessionID, assistantMessageID: call.messageID, id: call.id }
+    yield* bus.publish(SessionEvent.Tool.Input.Started, { ...tool, name: "qa_write" })
+    yield* bus.publish(SessionEvent.Tool.Called, { ...tool, input: { proposal: "fixture" }, executed: false })
+    yield* WorkbookRestore.recover
+    expect((yield* store.messages({ sessionID })).find((message) => message.type === "idle")).toMatchObject({
+      outcome: "failed",
+      error: { message: "Saving was interrupted. The Q&A log was not created." },
+    })
+  }),
+)
 
 it.live("a failed project notification cannot turn a committed save into a failed write", () =>
   Effect.gen(function* () {

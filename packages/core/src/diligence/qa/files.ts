@@ -18,6 +18,7 @@ const maxNameBytes = 255
 // resolveRead and FileAccess for the initial banker-selected sources.
 export function read(scope: Diligence.Scope, file: string, create = false) {
   const parts = file.split("/")
+  if (create && !/\.xlsx$/i.test(file)) throw new Error("The name of a new log must end in .xlsx.")
   if (
     !/\.xlsx$/i.test(file) ||
     parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)) ||
@@ -30,7 +31,7 @@ export function read(scope: Diligence.Scope, file: string, create = false) {
   if (!parent.isDirectory() || fs.realpathSync(dir) !== dir) throw new Error(changed)
   const base = { file, absolute, create, parent: identity(parent) }
   if (create) {
-    if (exists(absolute)) throw new Error("Save As requires a new filename.")
+    if (exists(absolute)) throw new Error("A file with this name already exists. Choose a new name.")
     return { pin: { ...base, stamp: "missing" }, bytes: Buffer.alloc(0) }
   }
   const { stamp, bytes } = readFile(absolute)

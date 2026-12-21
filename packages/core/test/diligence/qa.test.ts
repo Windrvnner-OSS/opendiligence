@@ -2,18 +2,22 @@ import { afterAll, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Cause, Effect, Layer, Stream } from "effect"
+import { sql } from "drizzle-orm"
 import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { AppProcess } from "@opencode/util/process"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { Workbook } from "@opencode/core/diligence/qa/log"
+import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { Template } from "@opencode/core/diligence/qa/template"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { KV } from "@opencode/core/kv"
@@ -29,6 +33,7 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionStore } from "@opencode/core/session/store"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
@@ -162,7 +167,13 @@ if (Diligence.desktop) {
   const headings = { A1: "Q #", B1: "Questions", C1: "Response", D1: "Status" }
   const sheet = { name: "Requests", visibility: "visible" as const, editable: true, internal: false, cells: headings }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }
-  const sheets = [sheet, { ...sheet, name: "Locked", editable: false }, { ...sheet, name: "Twice", cells: known }]
+  const sheets = [
+    sheet,
+    { ...sheet, name: "Locked", editable: false },
+    { ...sheet, name: "Twice", cells: known },
+    { ...sheet, name: "Requests\nStatus" },
+  ]
+  const unnamed = "The name of this sheet isn't allowed in Excel. Rename the sheet."
   const log = { file: "Room/Ledger.xlsx", sheet: "Requests", create: false }
   const setup = Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -188,6 +199,7 @@ if (Diligence.desktop) {
           { ...log, sheet: "Locked", columns },
           "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.",
         ],
+        [{ ...log, sheet: "Requests\nStatus", columns }, unnamed],
         [log, "No Question column was found. Choose the heading row and columns."],
         [{ ...log, sheet: "Twice" }, "Rows 1 and 3 both look like heading rows. Remove one, or choose the row."],
         [{ ...log, columns: { ...columns, question: null } }, "Choose the Question column."],
@@ -248,6 +260,9 @@ if (Diligence.desktop) {
     AppNodeBuilder.build(
       LayerNode.group([
         Bus.node,
+        Database.node,
+        Global.node,
+        KV.node,
         Location.node,
         Permission.node,
         Plugin.node,
@@ -255,6 +270,7 @@ if (Diligence.desktop) {
         Project.node,
         Session.node,
         SessionContext.node,
+        SessionStore.node,
       ]),
       [
         helper,
@@ -309,13 +325,13 @@ if (Diligence.desktop) {
             }),
           )
       })
-      const prompts: (readonly string[])[] = []
+      const prompts: unknown[][] = []
       let reply: "once" | "reject" = "once"
       let waiting: Effect.Effect<unknown, unknown> = Effect.void
       yield* bus.subscribe(Permission.Event.Asked).pipe(
         Stream.runForEach(({ data }) =>
           Effect.gen(function* () {
-            prompts.push([data.action, ...data.resources])
+            prompts.push([data.action, data.metadata?.required, ...data.resources])
             yield* waiting
             yield* permissions.reply({ requestID: data.id, reply })
           }).pipe(Effect.orDie),
@@ -329,6 +345,7 @@ if (Diligence.desktop) {
         changed: "The workbook or selection changed.",
         prompt: [
           "qa_write",
+          true,
           log.file,
           `${root} · Requests · Use as the Q&A log`,
           "Number → Q #",
@@ -345,9 +362,10 @@ if (Diligence.desktop) {
       }
       const create = {
         saved: { file: "Room/New.xlsx", sheet: "Q&A", create: false, columns: Template.columns },
-        changed: "Save As requires a new filename.",
+        changed: "A file with this name already exists. Choose a new name.",
         prompt: [
           "qa_write",
+          true,
           "Room/New.xlsx",
           `${root} · Q&A · Create from the standard template · Use as the Q&A log`,
           'Q&A!E3  "Project []" → "Project Alder"',
@@ -355,15 +373,18 @@ if (Diligence.desktop) {
       }
       const stale = "This comparison is no longer current."
       const all = [...both, "Fees"]
+      const ledger = { file: log.file, sheet: log.sheet, columns }
+      const setUp = Effect.fnUntraced(function* (call: Effect.Success<typeof open>, file: string) {
+        // The sheet's own heading text is shown and saved, not this spelling.
+        if (file === log.file)
+          return yield* call("qa_select", { ...ledger, columns: { ...columns, question: " questions" } })
+        const { inspection } = yield* call("qa_inspect", { create: file })
+        const { proposal } = yield* call("qa_propose", { inspection, project: "Alder" })
+        return yield* call("qa_write", { proposal })
+      })
       for (const { saved, changed, prompt } of [choose, create]) {
         yield* save(null, both)
-        const call = yield* open
-        const setup = Effect.gen(function* () {
-          if (saved.file === log.file) return yield* call("qa_select", { file: log.file, sheet: log.sheet, columns })
-          const { inspection } = yield* call("qa_inspect", { create: saved.file })
-          const { proposal } = yield* call("qa_propose", { inspection, project: "Alder" })
-          return yield* call("qa_write", { proposal })
-        })
+        const setup = setUp(yield* open, saved.file)
         const file = path.join(room.path, saved.file)
         const text = Effect.promise(() => fs.readFile(file, "utf8").catch(() => undefined))
         const before = yield* text
@@ -404,13 +425,50 @@ if (Diligence.desktop) {
         expect(prompts.splice(0)).toEqual(Array(6).fill(prompt))
       }
 
+      yield* save(null, both)
+      const blocked = yield* open
+      const missing = "Choose a workbook in the current selection. "
+      for (const [name, input, message] of [
+        [
+          "qa_select",
+          { ...ledger, columns: { ...columns, answer: "Reply" } },
+          'The "Reply" heading is missing. Use the exact text from qa_inspect with candidate.',
+        ],
+        ["qa_select", { ...ledger, sheet: "Requests\nStatus" }, unnamed],
+        ["qa_select", { ...ledger, file: "Room/Gone.xlsx" }, missing + "Room/Gone.xlsx is missing or not selected."],
+        ["qa_select", { ...ledger, file: "Fees/Log.xlsx" }, missing + "Fees/Log.xlsx is missing or not selected."],
+        ["qa_inspect", { create: "Room/New" }, "The name of a new log must end in .xlsx."],
+        ["qa_inspect", { create: log.file }, create.changed],
+      ] as const)
+        expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({ message })
+      expect(prompts).toEqual([])
+
+      // The file is created, but the database refuses the setting until the next start.
+      const { db } = yield* Database.Service
+      waiting = db.run(
+        sql`CREATE TRIGGER refuse BEFORE UPDATE ON kv WHEN NEW.key LIKE '["selection"%' BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      )
+      const { recovery } = yield* setUp(yield* open, create.saved.file)
+      expect(recovery).toBe(
+        "The file was created, but it isn't set as the Q&A log until the app restarts. Tell the banker.",
+      )
+      expect((yield* selection)?.experimental).toBeUndefined()
+      yield* db.run(sql`DROP TRIGGER refuse`)
+      waiting = Effect.void
+      yield* WorkbookRestore.recover
+      expect((yield* selection)?.experimental?.qa).toMatchObject(create.saved)
+      expect(prompts.splice(0)).toEqual([create.prompt])
+
+      // Auto-accept may still answer for a save to the log that is set.
       // An approved heading joins the saved columns, even if the banker had marked it "Not in this sheet".
       yield* save(choose.saved, both)
       const call = yield* open
       const { inspection } = yield* call("qa_inspect", {})
       const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
       yield* call("qa_write", { proposal })
-      expect(prompts).toEqual([["qa_write", log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"']])
+      expect(prompts).toEqual([
+        ["qa_write", undefined, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
+      ])
       expect((yield* selection)?.experimental?.qa?.columns).toEqual({ ...columns, raised: "Date of Question" })
     }),
   )

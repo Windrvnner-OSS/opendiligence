@@ -94,16 +94,6 @@ const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface,
   })
 })
 
-// Throws the reason why a sheet can't be the Q&A log with these columns.
-export const checkLog = (...[sheets, name, columns]: Parameters<typeof Workbook.log>) => {
-  const sheet = sheets.find((sheet) => sheet.name === name)
-  if (!sheet) throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
-  const { usable, reason } = Workbook.describe(sheet)
-  if (reason && (!usable || !columns)) throw new Error(reason)
-  if (columns && !columns.question) throw new Error("Choose the Question column.")
-  Workbook.log(sheets, name, columns)
-}
-
 export interface Resolved {
   readonly previous?: ID
   readonly id: ID
@@ -425,7 +415,7 @@ const layer = Layer.effect(
         if (!qa.create) {
           const sheets = yield* workbookCatalog(proc, entry.bytes)
           yield* Effect.try({
-            try: () => checkLog(sheets, qa.sheet, qa.columns),
+            try: () => Workbook.checkLog(sheets, qa.sheet, qa.columns),
             catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
           })
         }

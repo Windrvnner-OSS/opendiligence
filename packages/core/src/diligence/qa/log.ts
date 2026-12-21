@@ -7,7 +7,7 @@ import { Template } from "./template.js"
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
 const row = Schema.Int.check(Schema.isGreaterThan(0))
 type Field = keyof typeof Template.columns
-const fields = Object.keys(Template.columns) as Field[]
+export const fields = Object.keys(Template.columns) as Field[]
 export const Proposal = Schema.Struct({
   project: Schema.optional(text),
   undated: Schema.optional(Schema.Boolean),
@@ -96,7 +96,7 @@ const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pa
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
 // The row with the most chosen headings. A second one is refused even if a heading was edited in either.
-function locate(rows: Row[], chosen: Project.Columns) {
+function locate(rows: Row[], chosen: Project.Columns, advice: string) {
   const needed = fields.filter((key) => chosen[key])
   const count = (row: Row) => needed.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
@@ -112,7 +112,7 @@ function locate(rows: Row[], chosen: Project.Columns) {
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
-    if (!cell) throw new Error(`${heading} is missing. Restore it, or check the Q&A log columns in Project Settings.`)
+    if (!cell) throw new Error(`${heading} is missing. ${advice}`)
     if (other) throw new Error(`${heading} appears twice. Rename one in Excel.`)
     if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
       throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
@@ -132,12 +132,17 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
   return { columns, at, get }
 }
-export function log(book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
+export function log(
+  book: readonly Sheet[],
+  name?: string,
+  chosen?: Project.Columns,
+  advice = "Restore it, or check the Q&A log columns in Project Settings.",
+) {
   const found = book.flatMap((sheet) => {
     if (name && sheet.name !== name) return []
     if (chosen && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
     const rows = read(sheet, chosen)
-    const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen)] : []
+    const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen, advice)] : []
     return matches.map(({ row: header, pairs, items: headings }) => {
       const { columns, at, get } = access(sheet, Object.fromEntries(pairs.map((pair) => [pair.key, pair.column])))
       if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
@@ -215,6 +220,20 @@ export function describe(sheet: Sheet) {
         return { row, cells: texts, columns }
       }),
   }
+}
+
+// Excel's rules for a sheet name.
+export const allowedName = (sheet: string) => sheet.length <= 31 && !/[\\/?*:\[\]\x00-\x1f]/.test(sheet)
+
+// Reads the sheet and columns chosen for the log, or throws the reason why they can't be used.
+export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.Columns, advice?: string) {
+  const sheet = book.find((sheet) => sheet.name === name)
+  if (!sheet) throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
+  if (!allowedName(name)) throw new Error("The name of this sheet isn't allowed in Excel. Rename the sheet.")
+  const { usable, reason } = describe(sheet)
+  if (reason && (!usable || !chosen)) throw new Error(reason)
+  if (chosen && !chosen.question) throw new Error("Choose the Question column.")
+  return log(book, name, chosen, advice)
 }
 
 type Log = ReturnType<typeof log>
