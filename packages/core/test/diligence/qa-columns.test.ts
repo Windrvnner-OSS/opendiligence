@@ -163,7 +163,8 @@ test.each([
     false,
     "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.",
   ],
-  [{ cells: { A1: 1 } }, false, "This sheet is empty. Choose another sheet."],
+  [{ cells: {} }, false, "This sheet has no headings. Choose another sheet."],
+  [{ cells: { A1: 1, B1: 2 } }, false, "This sheet has no headings. Choose another sheet."],
   [{}, true, "No Question column was found. Choose the heading row and columns."],
   [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Remove one, or choose the row."],
 ])("describes each sheet with one plain reason (%#)", (change, usable, reason) => {

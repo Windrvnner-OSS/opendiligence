@@ -194,7 +194,7 @@ export function describe(sheet: Sheet) {
     (!sheet.editable
       ? "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
       : !rows.length
-        ? "This sheet is empty. Choose another sheet."
+        ? "This sheet has no headings. Choose another sheet."
         : second
           ? `Rows ${first!.row} and ${second.row} both look like heading rows. Remove one, or choose the row.`
           : !has(header, "question")
