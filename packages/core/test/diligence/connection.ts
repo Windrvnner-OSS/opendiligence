@@ -94,6 +94,7 @@ const anthropicReply = (text: string) =>
   ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
+const gateway = "https://company.example/tenant/v1"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
@@ -207,6 +208,8 @@ const it = testEffect(
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
+          if (req.url === gateway + "/models")
+            return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === base + "/v1/signin") {
             const { email, password } = JSON.parse(await req.text())
             if (password !== " synthetic password ") return Response.json({ message: password }, { status: 401 })
@@ -1296,6 +1299,66 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* ManualModels.list(kv)).toEqual(ids)
       }
     })
+    if (scenario.startsWith("deepseek") || scenario.startsWith("custom")) {
+      const provider = Integration.ID.make(scenario.split("-")[0])
+      const custom = provider === "custom"
+      if (!scenario.endsWith("-restart")) {
+        const choices = yield* integrations.list()
+        expect(choices.map((item) => item.id)).toContain(Integration.ID.make("custom"))
+        expect(choices.flatMap((item) => item.methods).every((m) => m.type === "key" || m.type === "oauth")).toBeTrue()
+        expect((yield* Installation.authorize("openai", "oauth", gateway).pipe(Effect.result))._tag).toBe("Failure")
+        for (const id of ["google", "groq", "deepseek", "openrouter", "opencode", "cohere-north"]) {
+          expect(choices.find((item) => item.id === id)?.methods).toContainEqual(
+            expect.objectContaining({ type: "key" }),
+          )
+        }
+        expect((yield* integrations.get(Integration.ID.make("deepseek")))?.metadata?.installation).toMatchObject({
+          baseURL: "https://api.deepseek.com",
+        })
+        for (const baseURL of [
+          "https://user@host.example",
+          "http://outside.example",
+          "https://host.example/?key=test",
+        ]) {
+          expect((yield* connect(provider, "fixture-key", { baseURL }).pipe(Effect.result))._tag).toBe("Failure")
+        }
+        expect(sent).toHaveLength(0)
+        yield* connect(provider, "fixture-key", { baseURL: gateway + "/" })
+        yield* replaceKeys(provider)
+      }
+      const saved = Installation.current()!.connection!
+      expect(saved).toMatchObject({ providerID: provider, baseURL: gateway, method: "key" })
+      expect((yield* integrations.list()).map((item) => item.id)).toEqual([provider])
+      const available = yield* eventually(models.available(), (rows) => rows.length > 0)
+      const selected = available.find((row) => row.id === (custom ? "my-chat" : "deepseek-v4-pro"))!
+      const resolved = yield* resolver.resolveModel(selected)
+      expect(resolved.model.api.baseURL).toBe(gateway)
+      const send = (key: string, baseURL = gateway) =>
+        Effect.tryPromise(() =>
+          resolved.fetch!(baseURL + "/chat/completions", {
+            method: "POST",
+            headers: { authorization: "Bearer " + key },
+            body: JSON.stringify({ model: resolved.model.id }),
+          }),
+        )
+      yield* send("third")
+      const count = sent.length
+      expect((yield* send("first").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send("third", "https://other.example").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
+      expect(sent).toHaveLength(count)
+      expect(sent.every((request) => request.url.startsWith(gateway + "/"))).toBeTrue()
+      yield* integrations.connection.remove(saved.credentialID)
+      expect((yield* integrations.get(provider))?.metadata?.installation).toMatchObject({
+        state: "unavailable",
+        baseURL: gateway,
+      })
+      expect((yield* connect(provider, "different-login").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send("third").pipe(Effect.result))._tag).toBe("Failure")
+      yield* connect(provider, "third")
+      expect((yield* integrations.get(provider))?.metadata?.installation).toMatchObject({ state: "locked" })
+      return
+    }
     if (scenario === "anthropic-restart" || scenario === "anthropic-denied") {
       if (scenario === "anthropic-restart") {
         expect(yield* credentials.all()).toMatchObject([{ value: { key: "third" } }])
@@ -1318,7 +1381,9 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* kv.get("prior-session")).toBeUndefined()
       expect(sent).toHaveLength(0)
       expect(yield* integrations.get(Integration.ID.make("opencode"))).toMatchObject({
-        methods: [{ type: "key", form: [{ default: false }] }],
+        methods: [
+          { type: "key", form: [{ default: false }, { key: "baseURL", default: "https://opencode.ai/inference" }] },
+        ],
         metadata: { installation: { manualModels: true } },
       })
     }
