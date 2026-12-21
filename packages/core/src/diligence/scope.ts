@@ -75,14 +75,15 @@ export const update = Effect.fn("Scope.update")(function* (
     isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
   const proposed = input.experimental?.qa
   const log = proposed === undefined ? old?.qa : proposed
-  // A new column map keeps the revision, because Restore finds its backup by it.
-  const kept =
-    old?.qa && log && old.qa.file === log.file && old.qa.sheet === log.sheet && old.qa.create === log.create
-      ? old.qa.revision
+  // The same log keeps its revision, because Restore finds its backup by it, and its column map if none is sent.
+  const qa =
+    log && authorizedLog(input, log)
+      ? old?.qa && old.qa.file === log.file && old.qa.sheet === log.sheet && old.qa.create === log.create
+        ? { ...old.qa, ...log }
+        : { ...log, revision: crypto.randomUUID() }
       : undefined
-  const qa = log && authorizedLog(input, log) ? { ...log, revision: kept ?? crypto.randomUUID() } : undefined
   if (same && isDeepStrictEqual(qa, old?.qa)) return { project: saved }
-  // A log-only change retires its recovery record but does not change read access.
+  // A log-only change does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
   const retire = removed || (!same && !liveAccessExpansion)

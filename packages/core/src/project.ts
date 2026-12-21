@@ -406,7 +406,9 @@ const layer = Layer.effect(
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa
-        if (old && isDeepStrictEqual({ ...qa, revision: old.revision }, old)) return { project, existing: old } as const
+        if (isDeepStrictEqual({ ...old, ...qa }, old)) return { project, old }
+        if (qa.create && qa.columns)
+          return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
         if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
         const entry = yield* selectedWorkbook(project, qa.file, qa.create)
@@ -414,14 +416,17 @@ const layer = Layer.effect(
           const sheets = yield* workbookCatalog(proc, entry.bytes)
           yield* Effect.try({
             try: () => {
-              const sheet = sheets.map(Workbook.describe).find((sheet) => sheet.name === qa.sheet)
-              if (sheet && !sheet.usable) throw new Error(sheet.reason)
+              const sheet = sheets.find((sheet) => sheet.name === qa.sheet)
+              if (!sheet) throw new Error(`The workbook has no sheet named "${qa.sheet}". Choose the workbook again.`)
+              const { usable, reason } = Workbook.describe(sheet)
+              if (reason && (!usable || !qa.columns)) throw new Error(reason)
+              if (qa.columns && !qa.columns.question) throw new Error("Choose the Question column.")
               Workbook.log(sheets, qa.sheet, qa.columns)
             },
             catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
           })
         }
-        return { project, pin: entry.pin } as const
+        return { project, old, pin: entry.pin }
       })
       const checked = yield* validateBinding
       const persist = Effect.gen(function* () {
@@ -429,10 +434,9 @@ const layer = Layer.effect(
           const saved = (yield* list()).find((project) => project.id === input.projectID)
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
-          if ("existing" in checked) {
-            if (!isDeepStrictEqual(checked.existing, saved.selection?.experimental?.qa))
-              return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
-          } else {
+          if (!isDeepStrictEqual(checked.old, saved.selection?.experimental?.qa))
+            return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
+          if (checked.pin) {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
             const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create, input.selection)
             if (!isDeepStrictEqual(current.pin, checked.pin))
