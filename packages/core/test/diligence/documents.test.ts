@@ -23,6 +23,11 @@ function extractFixture(files: Environment.Files, name: string) {
   })
 }
 
+// One cell's extracted text.
+function shown(doc: { readonly lines: ReadonlyArray<readonly [string, string]> }, label: string) {
+  return doc.lines.find(([cell]) => cell === label)?.[1]
+}
+
 // Writes a generated workbook into a memory file system and extracts it.
 function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>) {
   return Effect.gen(function* () {
@@ -408,26 +413,130 @@ office("shows the result Excel saved for circular cells, labelled as not recalcu
   Effect.gen(function* () {
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const full = Effect.provideService(Documents.WorkbookNumbers, "full")
-    const value = (lines: ReadonlyArray<readonly [string, string]>, label: string) =>
-      lines.find(([cell]) => cell === label)?.[1]
     const display = yield* extractFixture(files, "circular.xlsx")
-    expect(value(display.lines, "Debt!B1")).toMatch(
+    expect(shown(display, "Debt!B1")).toMatch(
       /^102\.564\d* \[Excel saved result, not recalculated\] \[formula =A1\*0\.1\+C1\*0\.05; verify result\]$/,
     )
-    expect(value(display.lines, "Debt!C1")).toMatch(
+    expect(shown(display, "Debt!C1")).toMatch(
       /^51\.282\d* \[Excel saved result, not recalculated\] \[formula =B1\*0\.5;/,
     )
-    expect(value(display.lines, "Debt!D1")).toBe("2000 [formula =A1*2; verify result]")
-    expect(display.notice).toContain("Circular or limited cells show Excel's saved result, not recalculated")
+    expect(shown(display, "Debt!D1")).toBe("2000 [formula =A1*2; verify result]")
 
-    const exact = (yield* full(extractFixture(files, "circular.xlsx"))).lines
-    expect(value(exact, "Debt!B1")).toStartWith("102.56410256410257 ")
-    expect(value(exact, "Debt!C1")).toStartWith("51.282051282051285 ")
-    expect(exact).not.toEqual(display.lines)
-    expect((yield* full(extractFixture(files, "circular.xlsm"))).lines).toEqual(exact)
+    const exact = yield* full(extractFixture(files, "circular.xlsx"))
+    expect(shown(exact, "Debt!B1")).toStartWith("102.56410256410257 ")
+    expect(shown(exact, "Debt!C1")).toStartWith("51.282051282051285 ")
+    expect(exact.lines).not.toEqual(display.lines)
+    expect((yield* full(extractFixture(files, "circular.xlsm"))).lines).toEqual(exact.lines)
 
-    const unsaved = (yield* extractFixture(files, "circular-unsaved.xlsx")).lines
-    expect(value(unsaved, "Debt!B1")).toBe("[result unresolved] [formula =A1*0.1+C1*0.05; verify result]")
+    const unsaved = yield* extractFixture(files, "circular-unsaved.xlsx")
+    expect(shown(unsaved, "Debt!B1")).toBe("[result unresolved] [formula =A1*0.1+C1*0.05; verify result]")
+  }),
+)
+
+const loopNote =
+  "Circular reference or calculation limit: every formula shows the result Excel last saved, not a recalculated one, and TODAY() and NOW() are as of that save"
+
+office("takes every figure of a workbook with a circular reference from Excel's saved calculation", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    // A debt model with interest on average debt. Recalculated, the loop settles at 0, so leverage was 0.0x, interest
+    // cover #DIV/0! and equity value 1,600.0.
+    const saved = " [Excel saved result, not recalculated] [formula ="
+    const display = yield* extractFixture(files, "circular-model.xlsx")
+    expect(shown(display, "Model!B6")).toBe(`895.2${saved}B2-B5; verify result]`)
+    expect(shown(display, "Model!B7")).toBe(`4.5x${saved}B6/B1; verify result]`)
+    expect(shown(display, "Model!B8")).toBe(`2.1x${saved}B1/B4; verify result]`)
+    expect(shown(display, "Summary!B1")).toBe(`895.2${saved}Model!B6; verify result]`)
+    expect(shown(display, "Summary!B2")).toBe(`704.8${saved}8*Model!B1-Model!B6; verify result]`)
+    expect(shown(display, "Summary!B3")).toBe('PASS [formula =IF(Model!B7<5,"PASS","BREACH"); verify result]')
+    expect(shown(display, "Summary!B4")).toBe(`7.0${saved}B2/100; verify result]`)
+    expect(display.notice).toStartWith(`Partial review of circular-model.xlsx: ${loopNote}`)
+
+    const full = yield* extractFixture(files, "circular-model.xlsx").pipe(
+      Effect.provideService(Documents.WorkbookNumbers, "full"),
+    )
+    expect(shown(full, "Model!B7")).toStartWith("4.47619047619048 [display: 4.5x] [Excel saved result")
+    expect(shown(full, "Model!B8")).toStartWith("2.1 [display: 2.1x] [Excel saved result")
+    expect(shown(full, "Summary!B2")).toStartWith("704.761904761905 [display: 704.8] [Excel saved result")
+    expect(full.notice).toContain(loopNote)
+  }),
+)
+
+office("keeps text results and dates of a workbook with a circular reference as Excel saved them", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractWorkbook("covenant.xlsx", [
+      [
+        "Debt",
+        '<row r="1"><c r="A1"><f>100+B1*0.5</f><v>200</v></c><c r="B1"><f>A1*1</f><v>200</v></c><c r="C1"><v>5</v></c></row>',
+      ],
+      [
+        "Tests",
+        '<row r="1"><c r="A1" t="str"><f>IF(Debt!A1&lt;150,"PASS","BREACH")</f><v>BREACH</v></c><c r="B1"><f>TODAY()</f><v>45292</v></c><c r="C1"><f>Debt!C1*2</f><v>10</v></c></row>',
+      ],
+    ])
+    expect(shown(doc, "Tests!A1")).toBe(
+      'BREACH [Excel saved result, not recalculated] [formula =IF(Debt!A1<150,"PASS","BREACH"); verify result]',
+    )
+    expect(shown(doc, "Tests!B1")).toBe(
+      "45292 [Excel saved result, not recalculated] [formula =TODAY(); verify result]",
+    )
+    expect(shown(doc, "Tests!C1")).toBe("10 [formula =Debt!C1*2; verify result]")
+    expect(doc.notice).toContain(loopNote)
+  }),
+)
+
+office("leaves formulas of a workbook with a circular reference unresolved when Excel saved no result", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractWorkbook("unsaved.xlsx", [
+      [
+        "Debt",
+        '<row r="1"><c r="A1"><v>1000</v></c><c r="B1"><f>A1*0.1+C1*0.05</f></c><c r="C1"><f>B1*0.5</f></c><c r="D1"><f>A1-B1</f></c></row>',
+      ],
+      [
+        "Summary",
+        '<row r="1"><c r="A1"><f>Debt!D1/100</f></c><c r="B1" t="str"><f>IF(Debt!B1&gt;1,"BREACH","PASS")</f></c><c r="C1"><v>7</v></c></row>',
+      ],
+    ])
+    expect(doc.lines).toEqual([
+      ["Debt!A1", "1000"],
+      ["Debt!B1", "[result unresolved] [formula =A1*0.1+C1*0.05; verify result]"],
+      ["Debt!C1", "[result unresolved] [formula =B1*0.5; verify result]"],
+      ["Debt!D1", "[result unresolved] [formula =A1-B1; verify result]"],
+      ["Summary!A1", "[result unresolved] [formula =Debt!D1/100; verify result]"],
+      ["Summary!B1", '[result unresolved] [formula =IF(Debt!B1>1,"BREACH","PASS"); verify result]'],
+      ["Summary!C1", "7"],
+    ])
+    expect(doc.notice).toContain(
+      "Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them",
+    )
+  }),
+)
+
+office("reads every saved result of a large workbook with a circular reference, in row order", () =>
+  Effect.gen(function* () {
+    // 1,500 rows of 50 cells take more than one BetterOffice export.
+    const rows = Array.from({ length: 1500 }, (_, i) => i + 1)
+    const doc = yield* extractWorkbook("loops.xlsx", [
+      ["Loop", '<row r="1"><c r="A1"><f>10+B1*0.5</f><v>20</v></c><c r="B1"><f>A1*1</f><v>20</v></c></row>'],
+      [
+        "Model",
+        rows
+          .map(
+            (row) =>
+              `<row r="${row}">${Array.from({ length: 49 }, (_, i) => `<c r="${column(i)}${row}"><v>${row * 100 + i}</v></c>`).join("")}<c r="AX${row}"><f>Loop!A1*A${row}</f><v>${row * 2000}</v></c></row>`,
+          )
+          .join(""),
+      ],
+    ])
+    expect(doc.lines.slice(2)).toEqual(
+      rows.flatMap((row) => [
+        ...Array.from({ length: 49 }, (_, i) => [`Model!${column(i)}${row}`, String(row * 100 + i)] as const),
+        [
+          `Model!AX${row}`,
+          `${row * 2000} [Excel saved result, not recalculated] [formula =Loop!A1*A${row}; verify result]`,
+        ],
+      ]),
+    )
   }),
 )
 

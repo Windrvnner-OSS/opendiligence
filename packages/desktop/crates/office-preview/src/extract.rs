@@ -1,10 +1,10 @@
 //! One-shot text export for Core. No paths, rendering, link resolution or save operations.
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::Write;
 
 use anyhow::Result;
 use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
-use betteroffice_xlsx::{CellRange, CellRef, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
+use betteroffice_xlsx::{CellAddress, CellRange, CellRef, CellValue, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, SheetId, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
 use docx_edit::structured::{Block, BlockKind, ExportOptions, Inline, InlineKind, RevisionView, StoryKind, StorySelection, export_docx_structured};
 
 use crate::{Kind, xlsx};
@@ -33,14 +33,13 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     let mut text = Text::default();
     match kind {
         Kind::Spreadsheet => {
-            let workbook = xlsx::open_workbook(bytes, now)?;
-            // The calculation settles a circular cell at 0. Excel's own last result lets the agent check its loop
-            // against Excel's answer, so those rows are filled from a copy that is not recalculated.
-            let mut unsettled = HashMap::new();
-            each_export(&workbook, 0..workbook.sheet_count() as u32, |content| text.workbook(content, numbers, &mut unsettled))?;
-            if !unsettled.is_empty() {
-                text.saved_results(bytes, numbers, unsettled)?;
-            }
+            let calculated = xlsx::open_workbook(bytes, now)?;
+            let Some(unsettled) = Unsettled::of(&calculated) else {
+                each_export(&calculated, |content| text.workbook(content, numbers, None))?;
+                return text.finish(out);
+            };
+            text.note("Circular reference or calculation limit: every formula shows the result Excel last saved, not a recalculated one, and TODAY() and NOW() are as of that save".into());
+            each_export(&Workbook::open_for_read(bytes)?, |content| text.workbook(content, numbers, Some(&unsettled)))?;
         }
         Kind::Document => {
             let mut options = ExportOptions::new(RevisionView::Markup);
@@ -75,12 +74,48 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     text.finish(out)
 }
 
+/// A calculation that did not settle. BetterOffice puts a circular cell at 0 and calculates everything that reads it
+/// from that 0, so none of its figures can be shown beside Excel's saved ones. The whole workbook then comes from a copy
+/// that is not recalculated, and this only tells which of its results the calculation does not confirm.
+struct Unsettled<'a> {
+    calculated: &'a Workbook,
+    cells: HashSet<CellAddress>,
+}
+
+impl<'a> Unsettled<'a> {
+    fn of(calculated: &'a Workbook) -> Option<Self> {
+        let result = calculated.last_calculation();
+        let cells: HashSet<_> = result.cycle_cells.iter().chain(&result.limited_cells).copied().collect();
+        (result.budget_exhausted || !cells.is_empty()).then_some(Self { calculated, cells })
+    }
+
+    // Whether the calculation gives the saved result too, apart from rounding.
+    fn confirms(&self, sheet: u32, a1: &str, saved: &XlsxExportValue) -> bool {
+        let Ok(cell) = CellRef::parse_a1(a1) else { return false };
+        let sheet = SheetId(sheet);
+        if self.cells.contains(&CellAddress { sheet, cell }) {
+            return false;
+        }
+        let calculated = self.calculated.sheet(sheet).ok().and_then(|sheet| sheet.cell(cell)).map(|cell| &cell.value);
+        match (saved, calculated) {
+            (XlsxExportValue::Number { value: a }, Some(CellValue::Number { value: b })) => {
+                (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+            }
+            (XlsxExportValue::Text { value: a }, Some(CellValue::Text { value: b })) => a == b,
+            (XlsxExportValue::Bool { value: a }, Some(CellValue::Bool { value: b })) => a == b,
+            (XlsxExportValue::Error { value: a }, Some(CellValue::Error { value: b })) => a == b,
+            (XlsxExportValue::Empty, Some(CellValue::Empty) | None) => true,
+            _ => false,
+        }
+    }
+}
+
 // BetterOffice stops one export at 1,000,000 cells or 16 MiB of its JSON, which a large model passes. Export one sheet
 // at a time and, where an export stops inside a sheet, drop the row it stopped in and continue from that row, so the
 // text keeps sheet and row order. An export that cannot take one whole row keeps its own stop note and ends the walk,
 // as does `chunk` returning false.
-fn each_export(workbook: &Workbook, sheets: impl IntoIterator<Item = u32>, mut chunk: impl FnMut(XlsxStructuredContent) -> bool) -> Result<()> {
-    for sheet in sheets {
+fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent) -> bool) -> Result<()> {
+    for sheet in 0..workbook.sheet_count() as u32 {
         let mut range = None;
         loop {
             // A selected workbook includes its hidden assumptions and instructions.
@@ -191,7 +226,8 @@ impl Text {
     }
 
     // One export's cells, labelled Sheet!A1 with visibility markers and formula notes. False once the output is full.
-    fn workbook(&mut self, content: XlsxStructuredContent, numbers: Numbers, unsettled: &mut HashMap<(u32, String), usize>) -> bool {
+    // With `unsettled`, the export holds Excel's saved results.
+    fn workbook(&mut self, content: XlsxStructuredContent, numbers: Numbers, unsettled: Option<&Unsettled>) -> bool {
         for diagnostic in content.diagnostics {
             use XlsxExportDiagnosticCode::*;
             match diagnostic.code {
@@ -243,12 +279,18 @@ impl Text {
             let hidden_columns: Vec<_> = sheet.hidden_columns.iter().filter_map(|span| span.split_once(':')).collect();
             for cell in sheet.cells {
                 let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
-                let circular = matches!(cell.formula_result, Some(XlsxFormulaResult::Cycle | XlsxFormulaResult::Limited));
+                let unconfirmed = unsettled.is_some_and(|unsettled| cell.formula.is_some() && !unsettled.confirms(sheet.index, &a1, &cell.value));
                 let mut value = shown(numbers, cell.value, cell.display_text);
                 if let Some(formula) = &cell.formula {
                     // The export reports cache provenance, not a guarantee of formula freshness.
-                    if value.is_empty() || circular || cell.formula_result == Some(XlsxFormulaResult::Missing) {
+                    let missing = cell.formula_result == Some(XlsxFormulaResult::Missing);
+                    if missing && unsettled.is_some() {
+                        self.note("Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them".into());
+                    }
+                    if missing || value.is_empty() {
                         value = UNRESOLVED.into();
+                    } else if unconfirmed {
+                        value.push_str(" [Excel saved result, not recalculated]");
                     }
                     value.push_str(&format!(" [formula ={formula}; verify result]"));
                 }
@@ -262,40 +304,9 @@ impl Text {
                 if !self.push(format!("{visibility}{hidden_row}{hidden_column}{}!{a1}", sheet.name), value) {
                     return false;
                 }
-                if circular && cell.formula.is_some() {
-                    unsettled.insert((sheet.index, a1), self.rows.len() - 1);
-                }
             }
         }
         true
-    }
-
-    // Fills each circular or limited cell's row with the result Excel last saved, read from a copy that is not
-    // recalculated. A cell without one stays unresolved.
-    #[cold]
-    #[inline(never)]
-    fn saved_results(&mut self, bytes: &[u8], numbers: Numbers, mut unsettled: HashMap<(u32, String), usize>) -> Result<()> {
-        let workbook = Workbook::open(bytes)?;
-        let sheets: std::collections::BTreeSet<_> = unsettled.keys().map(|&(sheet, _)| sheet).collect();
-        each_export(&workbook, sheets, |content| {
-            for cell in content.sheets.into_iter().flat_map(|sheet| sheet.cells) {
-                let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
-                let Some(row) = unsettled.remove(&(sheet.index, a1)) else { continue };
-                if cell.formula.is_none() || cell.formula_result == Some(XlsxFormulaResult::Missing) {
-                    continue;
-                }
-                let saved = shown(numbers, cell.value, cell.display_text);
-                let result = format!("{saved} [Excel saved result, not recalculated]");
-                let added = json_len(&result) - json_len(UNRESOLVED);
-                if saved.is_empty() || self.bytes + added > MAX_OUTPUT_BYTES {
-                    continue;
-                }
-                self.bytes += added;
-                self.rows[row].1.replace_range(..UNRESOLVED.len(), &result);
-                self.warnings.insert("Circular or limited cells show Excel's saved result, not recalculated".into());
-            }
-            !unsettled.is_empty()
-        })
     }
 
     fn diagnostics(&mut self, truncated: bool, codes: impl Iterator<Item = String>) {
