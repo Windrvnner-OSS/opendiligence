@@ -301,7 +301,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                 .min_w(0.0)
                 .gap(4.0)
                 .child(text(title).font(TITLE).color(p.text).wrap().w_full())
-                .child(text("OpenDiligence includes the following open source software.").font(DESC).color(p.muted).wrap().w_full()),
+                .child(text(t!("settings.about.notices.description")).font(DESC).color(p.muted).wrap().w_full()),
         )
         .child(crate::dialog_close_button::<H>(p, "about-notices-close", |s: &mut H, tx: &mut Tx| close_tx(s, tx)));
     let inner = col().w_full().grow(1.0).shrink().min_h(0.0).clip_rounded(12.0).child(header).child(scroll);

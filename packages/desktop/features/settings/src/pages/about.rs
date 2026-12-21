@@ -80,7 +80,7 @@ fn content(p: &Pal, version: El, credit: El, notices: El) -> El {
         .gap(12.0)
         .child(text("OpenDiligence").key("settings-about-wordmark").font(TextStyle::new(24.0, 560.0).lh(32.0)).color(p.text))
         .child(version)
-        .child(line("description", "Review deal documents, check financial models and draft follow-up questions for investment banking and credit due diligence."));
+        .child(line("description", t!("rune.settings.about.description")));
     let details = col()
         .key("settings-about-details")
         .w_full()

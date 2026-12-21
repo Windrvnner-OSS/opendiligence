@@ -444,6 +444,7 @@
   "rune.session.status.waitingSubagent": "Waiting for subagent",
   "rune.session.status.waitingSubagents": "Waiting for subagents",
   "rune.session.untitled": "Untitled session",
+  "rune.settings.about.description": "Review deal documents, check financial models and draft follow-up questions for investment banking and credit due diligence.",
   "rune.settings.developer.rewind.title": "Rewind",
   "rune.settings.developer.title": "Developer",
   "rune.settings.experimental.row.sidebarSections.description": "Select multiple side tabs with ⌘/⇧-click, run batch actions, and group them under minimal collapsible headers.",
