@@ -111,6 +111,10 @@ impl Grid {
 
     /// Selects `selection`; asks for the screen readers' block when the focus left it.
     pub fn select(&mut self, selection: Selection) -> Option<Ask> {
+        // A late position reply must not pull the grid back after a manual selection.
+        if selection != self.selection {
+            self.reveal = Reveal::Idle;
+        }
         self.selection = selection;
         let focus = selection.focus;
         let start = |at: u32, step: u32| (at / step).saturating_sub(1) * step;
