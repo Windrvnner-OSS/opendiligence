@@ -18,8 +18,9 @@ machine's own loopback address.
 macOS: tcpdump on the pktap interface tags each packet with its process and the process it acts for.
 Windows: the Filtering Platform connection audit, process creation audit (for parents) and DNS Client log.
 Linux: strace on the command's process tree (execve and clone for parents, connect and sends for traffic).
-On macOS a helper is recognised only by the process it acts for. The summary keeps processes, names,
-addresses, ports and counts, never payloads.
+On macOS a helper is recognised only by the process it acts for. On Linux Bun does not upload crash reports,
+so there the crash check only guards against that changing. The summary keeps processes, names, addresses,
+ports and counts, never payloads.
 """
 from collections import Counter
 from datetime import datetime, timezone
@@ -88,7 +89,7 @@ def traced(d, name, cmd):
     return ["sudo", "-E", "env", f"PATH={os.environ['PATH']}", f"HOME={Path.home()}", f"USER={user}",
             f"LOGNAME={user}", "strace", "-f", "--seccomp-bpf", "-qq", "-ttt", "-s", "512", "-xx", "-u", user,
             # sendmsg is left out: the browser engine's own IPC uses it on local sockets.
-            "-e", "trace=execve,clone,clone3,fork,vfork,connect,sendto,sendmmsg",
+            "-e", "trace=execve,clone,clone3,fork,vfork,socket,connect,sendto,sendmmsg",
             "-o", str(d / f"strace-{name}.txt"), "--", *map(str, cmd)]
 
 
@@ -144,7 +145,7 @@ def service_env(repo):
     """The environment the desktop gives the backend: shell_env::service_env in REPO, read as text."""
     source = (repo / SHELL_ENV).read_text(encoding="utf-8")
     body = source[source.index("fn service_env("):]
-    body = body[:body.index("\n}")]
+    body = re.sub(r"(^|\s)//.*", "", body[:body.index("\n}")])  # a commented-out line sets nothing
     names = re.findall(r'"([A-Za-z_]+)"', body[body.index("["):body.index("]")])
     fixed = re.findall(r'\(\s*"([A-Za-z_]+)"\.to_owned\(\),\s*"([^"]*)"\.to_owned\(\),?\s*\)', body)
     if not names:
@@ -385,25 +386,34 @@ def mac_events(d):
 
 def windows_events(began):
     since = datetime.fromtimestamp(began - 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    # Process ID -> (name, the OpenDiligence process it is or descends from). IDs are reused, so events are
+    # read in time order and a process's owner is settled when it starts.
     procs, flows, dns, local = {}, [], [], []
 
-    def who(pid, name):
-        # The process and the processes that started it, from the process creation events.
-        names, seen = [name], set()
-        while pid in procs and pid not in seen and len(names) < 12:
-            seen.add(pid)
-            names.append(procs[pid][2])
-            pid = procs[pid][1]
-        app = next((n for n in names if APP.search(n)), None)
+    def who(pid, name=None):
+        known, app = procs.get(pid, (f"pid {pid}", None))
+        name = name or known
+        app = name if APP.search(name) else app if name == known else None
         return (name if app in (None, name) else f"{name} (started by {app})"), app is not None
 
     query = f"*[System[(EventID=5156 or EventID=5157 or EventID=4688) and TimeCreated[@SystemTime>='{since}']]]"
-    for event in sorted(wevtutil("Security", query), key=event_time):
-        data, stamp = event_data(event), event_time(event)
-        if event_id(event) == 4688:
+    lookups = f"*[System[(EventID=3008) and TimeCreated[@SystemTime>='{since}']]]"
+    for event in sorted(wevtutil("Security", query) + wevtutil("Microsoft-Windows-DNS-Client/Operational", lookups),
+                        key=event_time):
+        data, stamp, kind = event_data(event), event_time(event), event_id(event)
+        if kind == 4688:
+            name, parent = basename(data.get("NewProcessName", "?")), basename(data.get("ParentProcessName", "?"))
+            app = next((n for n in (name, parent) if APP.search(n)), None)
             procs[int(data.get("NewProcessId", "0"), 16)] = (
-                basename(data.get("NewProcessName", "?")), int(data.get("ProcessId", "0"), 16),
-                basename(data.get("ParentProcessName", "?")))
+                name, app or procs.get(int(data.get("ProcessId", "0"), 16), ("", None))[1])
+            continue
+        if kind == 3008:
+            execution = event.find("{*}System/{*}Execution")
+            process, app = who(int(execution.get("ProcessID", "0")) if execution is not None else 0)
+            answers = [remote_address(item.strip()) or item.strip() for item in data.get("QueryResults", "").split(";")
+                       if re.match(r"^[0-9a-fA-F:.]+$", item.strip())]
+            dns.append({"time": stamp, "process": process, "app": app, "name": data.get("QueryName", "?"),
+                        "answers": answers})
             continue
         process, app = who(int(data.get("ProcessID", "0") or 0), basename(data.get("Application", "?")))
         address = remote_address(data.get("DestAddress", ""))
@@ -414,16 +424,6 @@ def windows_events(began):
         proto = {"6": "tcp", "17": "udp"}.get(data.get("Protocol"), data.get("Protocol", "?"))
         flows.append({"time": stamp, "process": process, "app": app, "proto": proto, "remote": address,
                       "port": int(data.get("DestPort", "0") or 0)})
-    query = f"*[System[(EventID=3008) and TimeCreated[@SystemTime>='{since}']]]"
-    for event in wevtutil("Microsoft-Windows-DNS-Client/Operational", query):
-        data = event_data(event)
-        execution = event.find("{*}System/{*}Execution")
-        pid = int(execution.get("ProcessID", "0")) if execution is not None else 0
-        process, app = who(pid, procs[pid][0] if pid in procs else f"pid {pid}")
-        answers = [remote_address(item.strip()) or item.strip()
-                   for item in data.get("QueryResults", "").split(";") if re.match(r"^[0-9a-fA-F:.]+$", item.strip())]
-        dns.append({"time": event_time(event), "process": process, "app": app, "name": data.get("QueryName", "?"),
-                    "answers": answers})
     return flows, dns, local
 
 
@@ -440,7 +440,7 @@ def linux_events(d):
                 result = re.search(r"= (-?\d+)(?: \S+.*)?$", match[5])
                 lines.append((int(match[1]), float(match[2]), match[4], match[3] or match[4], match[5],
                               int(result[1]) if result else None))
-        parent, exe, pending, group, dns_fds = {}, {}, {}, {}, set()
+        parent, exe, pending, group, opening, dns_fds, udp_fds = {}, {}, {}, {}, {}, set(), set()
         # Parents first: a child can act before the line that records its parent's clone.
         for pid, _, call, name, rest, result in lines:
             if name in ("clone", "clone3", "fork", "vfork"):
@@ -457,8 +457,13 @@ def linux_events(d):
                     pending[pid] = unhex(path[1]).decode("utf-8", "replace")
                 if result == 0 and pid in pending:
                     exe[pid] = pending.pop(pid)
+            elif name == "socket":
+                if call:
+                    opening[pid] = "SOCK_DGRAM" in rest
+                if result is not None:
+                    (udp_fds.add if opening.pop(pid, False) else udp_fds.discard)((group.get(pid, pid), result))
             elif call in ("connect", "sendto", "sendmmsg"):
-                fd = (group.get(pid, pid), int(re.match(r"(\d+)", rest)[1]))
+                fd = (group.get(pid, pid), int(re.match(r"(-?\d+)", rest)[1]))
                 address = inet.search(rest)
                 if call == "connect" and address:
                     # A closed socket's number is reused, so the latest connect decides.
@@ -480,8 +485,11 @@ def linux_events(d):
                     if app and call == "connect":
                         local.append((stamp, process))
                     continue
-                flows.append({"time": stamp, "process": process, "app": app, "proto": "udp/tcp", "remote": remote,
-                              "port": int(address[1])})
+                # Chromium checks for IPv6 by connecting a UDP socket to this address, which sends nothing.
+                if call == "connect" and fd in udp_fds and (remote, address[1]) == ("2001:4860:4860::8888", "443"):
+                    continue
+                flows.append({"time": stamp, "process": process, "app": app, "remote": remote, "port": int(address[1]),
+                              "proto": "udp" if fd in udp_fds else "tcp"})
     return flows, dns, local
 
 

@@ -184,7 +184,7 @@ jobs:
     # Catches new outbound requests before merge (issue #51): Core's connection scenarios run with only loopback
     # reachable, and each checks that requests after sign-in go only to its provider. Runs on every change.
     name: egress (linux)
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !inputs.packages && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

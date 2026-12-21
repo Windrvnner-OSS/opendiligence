@@ -36,7 +36,9 @@ const rules = [
 
 let errors = 0;
 for (const rule of rules) {
-  const body = fnBody(readFileSync(join(root, rule.file), "utf8"), rule);
+  // Without comments, so a commented-out fix counts as missing.
+  const src = readFileSync(join(root, rule.file), "utf8").replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*/g, "$1");
+  const body = fnBody(src, rule);
   const missing = body === undefined ? ["the function"] : rule.must.filter((re) => !re.test(body)).map(String);
   if (missing.length === 0) continue;
   errors++;
