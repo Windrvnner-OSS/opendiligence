@@ -44,13 +44,14 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     fs.writeFileSync(dest, "first")
     const session = Session.ID.make("ses_restore")
     const save = Effect.fnUntraced(function* (bytes: string, rollback: boolean) {
-      const pins = [WorkbookFiles.read(scope, file).pin]
-      const staged = WorkbookFiles.prepare(scope, pins, Buffer.from(bytes))
+      const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file))).pin]
+      const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from(bytes)))
       const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + bytes), id: "call_" + bytes }
       const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
+      yield* Effect.promise(() => WorkbookFiles.settle(scope, pins, staged, global.data))
       return yield* db.transaction(() =>
         Effect.gen(function* () {
-          WorkbookFiles.commit(scope, pins, staged, global.data)
+          yield* Effect.promise(() => WorkbookFiles.commit(scope, pins, staged))
           const saved = yield* WorkbookRestore.finish(kv, scope, pending)
           if (rollback) return yield* Effect.fail("rollback")
           return saved
@@ -78,7 +79,8 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     expect(narrowed.experimental?.qa).toEqual(scope.qa)
     expect(readBackups()).toEqual(["first", "second"])
     const authorized = { ...scope, ...narrowed, qa: narrowed.experimental!.qa }
-    const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, global.data))
+    const observed = yield* WorkbookRestore.observe(kv, authorized, session, global.data)
+    const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, observed))
     expect(current?.status).toBe("saved")
     yield* WorkbookRestore.retire(global.data, current?.previous)
     expect(readBackups()).toEqual(["second"])

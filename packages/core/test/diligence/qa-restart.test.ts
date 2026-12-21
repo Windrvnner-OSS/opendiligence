@@ -47,7 +47,6 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     const kv = yield* KV.Service
     const projects = yield* Project.Service
     const store = yield* SessionStore.Service
-    const global = yield* Global.Service
     const dir = yield* tmpdirScoped()
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
     const file = "room/Working.xlsx"
@@ -66,8 +65,8 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     })
     yield* Diligence.bind(db, sessionID, project.id, project.canonical)
     const scope = yield* Diligence.check(db, sessionID)
-    const pins = [WorkbookFiles.read(scope, file, true).pin]
-    const staged = WorkbookFiles.prepare(scope, pins, Buffer.from("approved"))
+    const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file, true))).pin]
+    const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from("approved")))
     const call = { sessionID, messageID: SessionMessage.ID.create(), id: "call_create" }
     const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
     const updates: Project.Info[] = []
@@ -79,7 +78,7 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     const rollback = yield* db
       .transaction(() =>
         Effect.gen(function* () {
-          WorkbookFiles.commit(scope, pins, staged, global.data)
+          yield* Effect.promise(() => WorkbookFiles.commit(scope, pins, staged))
           yield* WorkbookRestore.finish(kv, scope, pending)
           return yield* Effect.fail("rollback")
         }),

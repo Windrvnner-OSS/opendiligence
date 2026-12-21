@@ -69,7 +69,7 @@ const selectedWorkbook = (project: Info, file: string, create = false, proposed?
       if (proposed)
         await Diligence.resolveRead({ ...scope, files: proposed.files, folders: proposed.folders }, resource, kind)
       await Diligence.resolveRead(scope, resource, kind)
-      return WorkbookFiles.read(scope, file, create)
+      return await WorkbookFiles.read(scope, file, create)
     },
     catch: () =>
       new WorkbookError({
@@ -460,7 +460,7 @@ const layer = Layer.effect(
       const { project, previous } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
         : persist
-      if (previous !== undefined && !WorkbookFiles.discard(global.data, previous))
+      if (previous !== undefined && !(yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous))))
         yield* Effect.logWarning("Could not discard revoked workbook backup")
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project

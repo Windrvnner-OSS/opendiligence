@@ -61,8 +61,9 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
 const failure = (message: string) => new ToolFailure({ message })
-const validate = <T>(fn: () => T) =>
-  Effect.try({ try: fn, catch: (e) => failure(e instanceof Error && !("code" in e) ? e.message : stale) })
+const message = (e: unknown) => failure(e instanceof Error && !("code" in e) ? e.message : stale)
+const validate = <T>(fn: () => T) => Effect.try({ try: fn, catch: message })
+const attempt = <T>(fn: () => Promise<T>) => Effect.tryPromise({ try: fn, catch: message })
 const response = (data: object) => ({ content: JSON.stringify(data) })
 const failed = toolFailure("Workbook operation refused. Confirm the current selection and compare again.")
 const descriptions = [
@@ -232,7 +233,7 @@ export const Plugin = {
       create = false,
     ) {
       yield* authorize(scope, call, file, create)
-      const { pin, bytes } = yield* validate(() => WorkbookFiles.read(scope, file, create))
+      const { pin, bytes } = yield* attempt(() => WorkbookFiles.read(scope, file, create))
       if (create) return { pin, sheets: [] }
       const result = yield* WorkbookEngine.run(proc, bytes)
       const sheets = yield* validate(() => WorkbookEngine.sheets(result))
@@ -317,7 +318,7 @@ export const Plugin = {
               if (inspected) {
                 if (inspected.pins.some((pin) => !pin.create)) yield* WorkbookEngine.checkAvailable()
                 for (const pin of inspected.pins) yield* authorize(scope, call, pin.file, pin.create)
-                yield* validate(() => WorkbookFiles.verifyInputs(scope, inspected.pins))
+                yield* attempt(() => WorkbookFiles.verifyInputs(scope, inspected.pins))
               }
               const { pins, logs } = inspected ?? (yield* books(scope, call, roles))
               const cursors = inspected?.next ?? { working: 1, returned: 1, sent: 1 }
@@ -369,7 +370,7 @@ export const Plugin = {
                   "Before appending questions, run qa_inspect with an evidence pattern for this request and review all log pages.",
                 )
               for (const pin of pins) yield* authorize(scope, call, pin.file, pin.create)
-              const bytes = yield* validate(() => WorkbookFiles.verifyInputs(scope, pins))
+              const bytes = yield* attempt(() => WorkbookFiles.verifyInputs(scope, pins))
               const batch = yield* validate(() => ({
                 ...Workbook.prepare(logs, input),
                 sheet: logs.working.sheet.name,
@@ -379,7 +380,7 @@ export const Plugin = {
                 yield* active(call, scope, banker)
                 return response({ changes: [] })
               }
-              yield* validate(() => WorkbookFiles.checkWritable(pins[0]!))
+              yield* attempt(() => WorkbookFiles.checkWritable(pins[0]!))
               const staged = yield* WorkbookEngine.run(proc, bytes, batch)
               yield* active(call, scope, banker)
               if (state !== current.get(call.sessionID)) return yield* failure(stale)
@@ -411,7 +412,7 @@ export const Plugin = {
               const target = pins[0]!
               return yield* Effect.gen(function* () {
                 const { banker } = yield* active(call, scope)
-                yield* validate(() => WorkbookFiles.verify(scope, pins))
+                yield* attempt(() => WorkbookFiles.verify(scope, pins))
                 const changes = state.changes.map(
                   (c) =>
                     `${sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(c.value)}${c.source ? "  ·  " + c.source : ""}`,
@@ -434,25 +435,31 @@ export const Plugin = {
                 // Reuse the proposed bytes only while the matching helper is still installed.
                 yield* WorkbookEngine.checkAvailable()
                 yield* check
-                const prepared = yield* validate(() => WorkbookFiles.prepare(scope, pins, staged))
+                const prepared = yield* attempt(() => WorkbookFiles.prepare(scope, pins, staged))
                 const restore = yield* Effect.gen(function* () {
                   const pending = yield* db.transaction(
                     () => check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared))),
                     transaction,
                   )
                   let replaced = false
-                  const result = yield* db
-                    .transaction(
-                      () =>
-                        Effect.gen(function* () {
-                          yield* check
-                          yield* validate(() => WorkbookFiles.commit(scope, pins, prepared, global.data))
-                          replaced = true
-                          return yield* WorkbookRestore.finish(kv, scope, pending)
-                        }),
-                      transaction,
-                    )
-                    .pipe(Effect.exit)
+                  // Copy the original and read every workbook again in full before the final
+                  // transaction, so a slow share never holds the database lock. Inside it, only
+                  // the stat checks and the rename remain.
+                  const result = yield* attempt(() => WorkbookFiles.settle(scope, pins, prepared, global.data)).pipe(
+                    Effect.andThen(
+                      db.transaction(
+                        () =>
+                          Effect.gen(function* () {
+                            yield* check
+                            yield* attempt(() => WorkbookFiles.commit(scope, pins, prepared))
+                            replaced = true
+                            return yield* WorkbookRestore.finish(kv, scope, pending)
+                          }),
+                        transaction,
+                      ),
+                    ),
+                    Effect.exit,
+                  )
                   if (Exit.isSuccess(result)) {
                     yield* committed(result.value)
                     return target.create ? undefined : pending
@@ -463,19 +470,21 @@ export const Plugin = {
                     yield* Effect.logWarning("Workbook saved with recovery pending")
                     return target.create ? undefined : pending
                   }
+                  const latest = yield* Diligence.scopeFor(db, call.sessionID)
+                  const observed = latest && (yield* WorkbookRestore.observe(kv, latest, call.sessionID, global.data))
                   yield* db
                     .transaction(
                       () =>
                         Effect.gen(function* () {
                           const current = yield* Diligence.scopeFor(db, call.sessionID)
-                          if (current) return yield* WorkbookRestore.reconcile(kv, current, call.sessionID, global.data)
+                          if (current) return yield* WorkbookRestore.reconcile(kv, current, call.sessionID, observed)
                         }),
                       transaction,
                     )
                     .pipe(Effect.flatMap(committed))
                   return yield* Effect.failCause(result.cause)
                 }).pipe(
-                  Effect.ensuring(Effect.sync(() => WorkbookFiles.unstage(target.absolute, prepared))),
+                  Effect.ensuring(Effect.promise(() => WorkbookFiles.unstage(target.absolute, prepared))),
                   Effect.uninterruptible,
                 )
                 return {

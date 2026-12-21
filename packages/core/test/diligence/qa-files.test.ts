@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import fs from "node:fs"
+import { createHash } from "node:crypto"
+import { Effect } from "effect"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { tmpdir } from "../fixture/tmpdir"
@@ -14,38 +16,90 @@ test("changed input, byte-identical replacement, competing save and lock leave t
   const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
   fs.writeFileSync(working, "old")
   fs.writeFileSync(returned, "first")
-  const pins = [WorkbookFiles.read(scope, "room/Working.xlsx").pin, WorkbookFiles.read(scope, "room/Response.xlsx").pin]
+  const pins = [
+    (await WorkbookFiles.read(scope, "room/Working.xlsx")).pin,
+    (await WorkbookFiles.read(scope, "room/Response.xlsx")).pin,
+  ]
   const apply = () => WorkbookFiles.install(scope, pins, Buffer.from("approved"), temp.path)
   fs.writeFileSync(returned, "second")
-  expect(apply).toThrow()
+  await expect(apply()).rejects.toThrow()
   fs.writeFileSync(returned, "first")
   fs.writeFileSync(returned + ".copy", "first")
   fs.renameSync(returned + ".copy", returned)
-  expect(apply).toThrow()
-  pins[1] = WorkbookFiles.read(scope, "room/Response.xlsx").pin
+  await expect(apply()).rejects.toThrow()
+  pins[1] = (await WorkbookFiles.read(scope, "room/Response.xlsx")).pin
   const lock = path.join(dir, "~$Working.xlsx")
   fs.writeFileSync(lock, "busy")
-  expect(apply).toThrow()
+  await expect(apply()).rejects.toThrow()
   expect(fs.readFileSync(working, "utf8")).toBe("old")
   fs.unlinkSync(lock)
-  const backup = apply()
+  const backup = await apply()
   expect(fs.readFileSync(path.join(temp.path, "qa-backups", backup!.backup), "utf8")).toBe("old")
   expect(fs.readFileSync(working, "utf8")).toBe("approved")
   fs.writeFileSync(working, "newer")
-  expect(apply).toThrow()
+  await expect(apply()).rejects.toThrow()
   expect(fs.readFileSync(working, "utf8")).toBe("newer")
+})
+
+// A share can report the same size and times after a colleague's edit. Only the content tells:
+// this is a pin taken before such an edit, of a file that now holds other bytes.
+function readBeforeEdit<T extends { stamp: string }>(pin: T) {
+  const parts = pin.stamp.split("/")
+  parts[5] = createHash("sha256").update("before the edit").digest("hex")
+  return { ...pin, stamp: parts.join("/") }
+}
+const changed = "The workbook or selection changed"
+
+test("a save refuses a workbook, source or staged copy whose content changed but its size and times did not", async () => {
+  await using temp = await tmpdir()
+  const dir = path.join(temp.path, "room")
+  fs.mkdirSync(dir)
+  const working = path.join(dir, "Working.xlsx")
+  const returned = path.join(dir, "Response.xlsx")
+  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
+  fs.writeFileSync(working, "old")
+  fs.writeFileSync(returned, "first")
+  const target = (await WorkbookFiles.read(scope, "room/Working.xlsx")).pin
+  const source = (await WorkbookFiles.read(scope, "room/Response.xlsx")).pin
+  const approved = Buffer.from("approved")
+  await expect(WorkbookFiles.install(scope, [readBeforeEdit(target), source], approved)).rejects.toThrow(changed)
+  await expect(WorkbookFiles.install(scope, [target, readBeforeEdit(source)], approved, temp.path)).rejects.toThrow(
+    changed,
+  )
+  const prepared = await WorkbookFiles.prepare(scope, [target, source], approved)
+  await expect(WorkbookFiles.settle(scope, [target, source], readBeforeEdit(prepared), temp.path)).rejects.toThrow(
+    changed,
+  )
+  await WorkbookFiles.unstage(working, prepared)
+  expect(fs.readFileSync(working, "utf8")).toBe("old")
+  expect(fs.readdirSync(dir).sort()).toEqual(["Response.xlsx", "Working.xlsx"])
+})
+
+test("a restore refuses a workbook whose content changed but its size and times did not", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, save } = workbook(temp.path)
+  const saved = await save("approved")
+  const staged = await WorkbookFiles.stageRestore(scope, saved, temp.path)
+  if (staged.status !== "staged") throw new Error(staged.status)
+  // The pin and the staged record both come from the read before the edit.
+  const pin = readBeforeEdit(staged.pins[0]!)
+  const prepared = { ...staged.prepared, before: pin.stamp, hash: pin.stamp.split("/")[5]! }
+  await expect(WorkbookFiles.settle(scope, [pin], prepared)).rejects.toThrow(changed)
+  await WorkbookFiles.unstage(dest, staged.prepared)
+  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  expect(fs.readdirSync(temp.path).sort()).toEqual(["Archive", "Working.xlsx", "qa-backups"])
 })
 
 test("Save As is exclusive inside a selected folder", async () => {
   await using temp = await tmpdir()
   const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: ["Working.xlsx"] }
   fs.mkdirSync(path.join(temp.path, "room"))
-  expect(() => WorkbookFiles.read(scope, "New.xlsx", true)).toThrow()
-  expect(() => WorkbookFiles.read(scope, "room/../New.xlsx", true)).toThrow()
-  const pin = WorkbookFiles.read(scope, "room/New.xlsx", true).pin
+  await expect(WorkbookFiles.read(scope, "New.xlsx", true)).rejects.toThrow()
+  await expect(WorkbookFiles.read(scope, "room/../New.xlsx", true)).rejects.toThrow()
+  const pin = (await WorkbookFiles.read(scope, "room/New.xlsx", true)).pin
   const create = () => WorkbookFiles.install(scope, [pin], Buffer.from("new"), temp.path)
-  expect(create()).toBeUndefined()
-  expect(create).toThrow()
+  expect(await create()).toBeUndefined()
+  await expect(create()).rejects.toThrow()
   expect(fs.readdirSync(path.join(temp.path, "room"))).toEqual(["New.xlsx"])
   expect(fs.readFileSync(path.join(temp.path, "room", "New.xlsx"), "utf8")).toBe("new")
 })
@@ -62,27 +116,51 @@ function workbook(root: string, file = "Working.xlsx") {
   const dest = path.join(root, file)
   const original = Buffer.from([0, 1, 2, 255, 252, 0])
   fs.writeFileSync(dest, original)
-  const save = (text: string) =>
-    WorkbookFiles.install(scope, [WorkbookFiles.read(scope, file).pin], Buffer.from(text), root)!
+  const save = async (text: string) =>
+    (await WorkbookFiles.install(scope, [(await WorkbookFiles.read(scope, file)).pin], Buffer.from(text), root))!
   return { scope, dest, original, save }
 }
+
+test("another fiber keeps running while a large workbook saves", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest } = workbook(temp.path)
+  fs.writeFileSync(dest, Buffer.alloc(18 * 1024 * 1024, 7))
+  const pin = (await WorkbookFiles.read(scope, scope.qa.file)).pin
+  let ticks = 0
+  const during = await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* Effect.forkChild(Effect.forever(Effect.sleep("1 millis").pipe(Effect.andThen(Effect.sync(() => ticks++)))))
+      return yield* Effect.promise(async () => {
+        const start = ticks
+        await WorkbookFiles.install(scope, [pin], Buffer.alloc(18 * 1024 * 1024, 9), temp.path)
+        return ticks - start
+      })
+    }),
+  )
+  expect(during).toBeGreaterThan(0)
+  expect(fs.readFileSync(dest)).toEqual(Buffer.alloc(18 * 1024 * 1024, 9))
+})
 
 test("a workbook-only grant archives pre-save bytes without granting access to the copies", async () => {
   await using temp = await tmpdir()
   const { scope, original, save } = workbook(temp.path)
   const dir = path.join(temp.path, "Archive")
   fs.mkdirSync(path.join(temp.path, "Archive Policy"))
-  const draft = WorkbookFiles.prepare(scope, [WorkbookFiles.read(scope, scope.qa.file).pin], Buffer.from("draft"))
-  WorkbookFiles.unstage(path.join(temp.path, scope.qa.file), draft)
+  const draft = await WorkbookFiles.prepare(
+    scope,
+    [(await WorkbookFiles.read(scope, scope.qa.file)).pin],
+    Buffer.from("draft"),
+  )
+  await WorkbookFiles.unstage(path.join(temp.path, scope.qa.file), draft)
   expect(fs.existsSync(dir)).toBe(false)
-  save("first")
+  await save("first")
   const [file] = fs.readdirSync(dir)
   expect(file).toMatch(/^Working \d{4}-\d\d-\d\dT\d\d-\d\d-\d\d.*\.xlsx$/)
   const copy = path.join(dir, file!)
   expect(fs.readFileSync(copy)).toEqual(original)
   await expect(Diligence.resolveRead(scope, copy, "file")).rejects.toThrow("Outside selection")
-  const saved = save("second")
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  const saved = await save("second")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
   expect(fs.readFileSync(copy)).toEqual(original)
   const later = fs.readdirSync(dir).filter((name) => name !== file)
   expect(later).toHaveLength(1)
@@ -96,7 +174,7 @@ test.each([
 ])("long %s workbook names keep the archive timestamp and ID on save", async (_, stem, prefix) => {
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path, stem + ".xlsx")
-  const saved = save("approved")
+  const saved = await save("approved")
   const dir = path.join(temp.path, "Archive")
   const [name] = fs.readdirSync(dir)
   expect(Buffer.byteLength(name!)).toBeLessThanOrEqual(255)
@@ -105,7 +183,7 @@ test.each([
   expect(name!.endsWith(" " + saved.backup.slice(0, 8) + ".xlsx")).toBe(true)
   expect(fs.readFileSync(path.join(dir, name!))).toEqual(original)
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
 })
 
@@ -118,7 +196,12 @@ test("an existing numbered Archive beside a nested log keeps its name and earlie
   const { original, scope } = workbook(folder)
   const qa = { ...scope.qa, file: "room/work/Working.xlsx" }
   const nested = { ...scope, qa, root: temp.path, folders: ["room"], files: [] }
-  WorkbookFiles.install(nested, [WorkbookFiles.read(nested, qa.file).pin], Buffer.from("approved"), temp.path)
+  await WorkbookFiles.install(
+    nested,
+    [(await WorkbookFiles.read(nested, qa.file)).pin],
+    Buffer.from("approved"),
+    temp.path,
+  )
   expect(fs.readdirSync(folder).sort()).toEqual(["00 - ArChIvEs", "Working.xlsx"])
   expect(fs.readFileSync(path.join(dir, "old.xlsx"), "utf8")).toBe("existing")
   const copies = fs.readdirSync(dir).filter((name) => name !== "old.xlsx")
@@ -130,14 +213,14 @@ test("an unavailable Archive prevents replacement and retains the previous Resto
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path)
   const dir = path.join(temp.path, "Archive")
-  const saved = save("first")
+  const saved = await save("first")
   fs.renameSync(dir, path.join(temp.path, "moved"))
   fs.writeFileSync(dir, "occupied")
-  expect(() => save("second")).toThrow("Archive")
+  await expect(save("second")).rejects.toThrow("Archive")
   expect(fs.readFileSync(dest, "utf8")).toBe("first")
   expect(fs.readFileSync(dir, "utf8")).toBe("occupied")
   expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toEqual([saved.backup])
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
 })
 
@@ -146,7 +229,7 @@ test("a redirected archive cannot send a workbook outside the deal", async () =>
   await using other = await tmpdir()
   const { dest, original, save } = workbook(temp.path)
   fs.symlinkSync(other.path, path.join(temp.path, "99_ARCHIVE"), "junction")
-  expect(() => save("approved")).toThrow("Archive")
+  await expect(save("approved")).rejects.toThrow("Archive")
   expect(fs.readFileSync(dest)).toEqual(original)
   expect(fs.readdirSync(other.path)).toEqual([])
 })
@@ -154,73 +237,73 @@ test("a redirected archive cannot send a workbook outside the deal", async () =>
 test("restore returns the exact original bytes once, without creating an undo of the undo", async () => {
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path)
-  const saved = save("approved")
+  const saved = await save("approved")
   const restore = () => WorkbookFiles.restore(scope, saved, temp.path)
-  expect(restore()).toBe("restored")
+  expect(await restore()).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
-  expect(WorkbookFiles.discard(temp.path, saved)).toBe(true)
-  expect(restore()).toBe("unavailable")
+  expect(await WorkbookFiles.discard(temp.path, saved)).toBe(true)
+  expect(await restore()).toBe("unavailable")
   expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toHaveLength(0)
 })
 
 test("restore refuses a newer save, an Excel lock, and a changed file with the same length and mtime", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  const first = save("first")
-  const second = save("second")
-  expect(WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
+  const first = await save("first")
+  const second = await save("second")
+  expect(await WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
   const lock = path.join(temp.path, "~$Working.xlsx")
   fs.writeFileSync(lock, "locked")
-  expect(WorkbookFiles.restore(scope, second, temp.path)).toBe("locked")
+  expect(await WorkbookFiles.restore(scope, second, temp.path)).toBe("locked")
   expect(fs.readFileSync(dest, "utf8")).toBe("second")
   fs.unlinkSync(lock)
   const time = fs.statSync(dest).mtime
   fs.writeFileSync(dest, "edited")
   fs.utimesSync(dest, time, time)
-  expect(WorkbookFiles.restore(scope, second, temp.path)).toBe("changed")
+  expect(await WorkbookFiles.restore(scope, second, temp.path)).toBe("changed")
   expect(fs.readFileSync(dest, "utf8")).toBe("edited")
 })
 
 test("restore checks file identity, the original backup and current access", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  const saved = save("approved")
-  expect(WorkbookFiles.restore({ ...scope, files: [] }, saved, temp.path)).not.toBe("restored")
+  const saved = await save("approved")
+  expect(await WorkbookFiles.restore({ ...scope, files: [] }, saved, temp.path)).not.toBe("restored")
   fs.writeFileSync(dest + ".other", "approved")
   fs.renameSync(dest + ".other", dest)
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
-  const last = save("last")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
+  const last = await save("last")
   fs.writeFileSync(path.join(temp.path, "qa-backups", last.backup), "tampered")
-  expect(WorkbookFiles.restore(scope, last, temp.path)).toBe("unavailable")
+  expect(await WorkbookFiles.restore(scope, last, temp.path)).toBe("unavailable")
   expect(fs.readFileSync(dest, "utf8")).toBe("last")
 })
 
 test("an old restore cannot undo a second approved save, even after restoring that save", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  const first = save("approved once")
-  const second = save("approved twice")
-  expect(WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
+  const first = await save("approved once")
+  const second = await save("approved twice")
+  expect(await WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved twice")
-  expect(WorkbookFiles.restore(scope, second, temp.path)).toBe("restored")
+  expect(await WorkbookFiles.restore(scope, second, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved once")
-  expect(WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
+  expect(await WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved once")
 })
 
 test("a linked workbook, a locked workbook or a missing private copy cannot be restored", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  const saved = save("approved")
+  const saved = await save("approved")
   const restore = () => WorkbookFiles.restore(scope, saved, temp.path)
   const lock = path.join(temp.path, ".~lock.Working.xlsx#")
   fs.writeFileSync(lock, "locked")
-  expect(restore()).toBe("locked")
+  expect(await restore()).toBe("locked")
   fs.unlinkSync(lock)
   fs.linkSync(dest, dest + ".other")
-  expect(restore()).not.toBe("restored")
+  expect(await restore()).not.toBe("restored")
   fs.unlinkSync(path.join(temp.path, "qa-backups", saved.backup))
-  expect(restore()).toBe("unavailable")
+  expect(await restore()).toBe("unavailable")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
   expect(fs.readFileSync(dest + ".other", "utf8")).toBe("approved")
 })
@@ -231,13 +314,13 @@ test("an approved write stops when it cannot create the private backup and can r
   const backups = path.join(temp.path, "qa-backups")
   fs.writeFileSync(backups, "occupied")
 
-  expect(() => save("approved")).toThrow()
+  await expect(save("approved")).rejects.toThrow()
   expect(fs.readFileSync(dest)).toEqual(original)
   expect(fs.readFileSync(backups, "utf8")).toBe("occupied")
   expect(fs.readdirSync(temp.path).sort()).toEqual(["Working.xlsx", "qa-backups"])
 
   fs.unlinkSync(backups)
-  const saved = save("approved")
+  const saved = await save("approved")
   expect(fs.readFileSync(path.join(backups, saved.backup))).toEqual(original)
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
 })
@@ -245,17 +328,17 @@ test("an approved write stops when it cannot create the private backup and can r
 test("restore can be retried after a lock clears and refuses an invalid backup name", async () => {
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path)
-  const saved = save("approved")
+  const saved = await save("approved")
   // A matching private copy outside the backup directory must still be refused.
   fs.writeFileSync(path.join(temp.path, saved.backup), original)
-  expect(WorkbookFiles.restore(scope, { ...saved, backup: "../" + saved.backup }, temp.path)).toBe("unavailable")
+  expect(await WorkbookFiles.restore(scope, { ...saved, backup: "../" + saved.backup }, temp.path)).toBe("unavailable")
 
   const lock = path.join(temp.path, "~$Working.xlsx")
   fs.writeFileSync(lock, "locked")
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
   fs.unlinkSync(lock)
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
 })
 
@@ -272,16 +355,16 @@ test("approval and restore refuse a workbook after its containing folder is repl
     revision: "1",
     qa: { file: "room/Working.xlsx", sheet: "Questions", create: false, revision: "2" },
   }
-  const original = WorkbookFiles.read(scope, scope.qa.file).pin
-  const saved = WorkbookFiles.install(scope, [original], Buffer.from("approved"), temp.path)!
-  const next = WorkbookFiles.read(scope, scope.qa.file).pin
+  const original = (await WorkbookFiles.read(scope, scope.qa.file)).pin
+  const saved = (await WorkbookFiles.install(scope, [original], Buffer.from("approved"), temp.path))!
+  const next = (await WorkbookFiles.read(scope, scope.qa.file)).pin
   const moved = path.join(temp.path, "moved")
   fs.renameSync(room, moved)
   fs.mkdirSync(room)
   fs.copyFileSync(path.join(moved, "Working.xlsx"), dest)
 
-  expect(() => WorkbookFiles.install(scope, [next], Buffer.from("stale"), temp.path)).toThrow("changed")
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
+  await expect(WorkbookFiles.install(scope, [next], Buffer.from("stale"), temp.path)).rejects.toThrow("changed")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
   expect(fs.readFileSync(path.join(moved, "Working.xlsx"), "utf8")).toBe("approved")
   expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toEqual([saved.backup])
@@ -290,28 +373,28 @@ test("approval and restore refuse a workbook after its containing folder is repl
 test("backdating a replacement or changed bytes does not make the saved workbook eligible for restore", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  const saved = save("approved")
+  const saved = await save("approved")
   fs.writeFileSync(dest, "modified")
   fs.utimesSync(dest, 100, 100)
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
   expect(fs.readFileSync(dest, "utf8")).toBe("modified")
 
   fs.writeFileSync(dest + ".other", "approved")
   fs.renameSync(dest + ".other", dest)
   fs.utimesSync(dest, 100, 100)
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("changed")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
 })
 
 test("restore allows timestamp changes while approval still requires a fresh comparison", async () => {
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path)
-  const saved = save("approved")
-  const pin = WorkbookFiles.read(scope, scope.qa.file).pin
+  const saved = await save("approved")
+  const pin = (await WorkbookFiles.read(scope, scope.qa.file)).pin
   fs.utimesSync(dest, 100, 100)
 
-  expect(() => WorkbookFiles.install(scope, [pin], Buffer.from("stale"), temp.path)).toThrow("changed")
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  await expect(WorkbookFiles.install(scope, [pin], Buffer.from("stale"), temp.path)).rejects.toThrow("changed")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
 })
 
@@ -322,12 +405,12 @@ test.skipIf(process.platform === "win32")(
     await using temp = await tmpdir()
     const { scope, dest, save } = workbook(temp.path)
     fs.chmodSync(dest, 0o664)
-    const saved = save("approved")
+    const saved = await save("approved")
     const dir = path.join(temp.path, "qa-backups")
     expect(fs.statSync(dir).mode & 0o777).toBe(0o700)
     expect(fs.statSync(path.join(dir, saved.backup)).mode & 0o777).toBe(0o600)
     expect(fs.statSync(dest).mode & 0o777).toBe(0o664)
-    expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
     expect(fs.statSync(dest).mode & 0o777).toBe(0o664)
   },
 )
@@ -337,13 +420,13 @@ test.skipIf(process.platform === "win32")(
   async () => {
     await using temp = await tmpdir()
     const { scope, dest, original, save } = workbook(temp.path)
-    const saved = save("approved")
+    const saved = await save("approved")
     const backup = path.join(temp.path, "qa-backups")
     const redirected = path.join(temp.path, "unowned")
     fs.renameSync(backup, redirected)
     fs.symlinkSync(redirected, backup, "dir")
-    expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("unavailable")
-    expect(WorkbookFiles.discard(temp.path, saved)).toBe(false)
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("unavailable")
+    expect(await WorkbookFiles.discard(temp.path, saved)).toBe(false)
     expect(fs.readFileSync(dest, "utf8")).toBe("approved")
     expect(fs.readFileSync(path.join(redirected, saved.backup))).toEqual(original)
   },
@@ -362,9 +445,9 @@ test.skipIf(process.platform !== "linux" || !Bun.which("setfacl"))(
     }
     const expected = acl()
     expect(expected).toContain("user:65534:r--")
-    const saved = save("approved")
+    const saved = await save("approved")
     expect(acl()).toBe(expected)
-    expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
     expect(acl()).toBe(expected)
     expect(fs.readFileSync(dest)).toEqual(original)
   },
@@ -373,19 +456,19 @@ test.skipIf(process.platform !== "linux" || !Bun.which("setfacl"))(
 test.skipIf(process.platform !== "linux")("a real OS flock blocks saving and restoring", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  const saved = save("approved")
+  const saved = await save("approved")
   const fd = fs.openSync(dest, "r")
   try {
     // flock inherits and locks this open file description until finally closes it.
     expect(Bun.spawnSync(["/usr/bin/flock", "-n", "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode).toBe(0)
-    expect(() => save("blocked")).toThrow("Close the open workbook")
-    expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
+    await expect(save("blocked")).rejects.toThrow("Close the open workbook")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
     expect(fs.readFileSync(dest, "utf8")).toBe("approved")
     expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toEqual([saved.backup])
   } finally {
     fs.closeSync(fd)
   }
-  expect(WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
 })
 
 test.skipIf(process.platform !== "win32")(
@@ -431,9 +514,9 @@ $acl.GetSecurityDescriptorSddlForm($required)
     expect(explicit).toContain("G:")
     expect(explicit).toContain("D:")
 
-    const saved = save("approved")
+    const saved = await save("approved")
     expect(acl()).toBe(explicit)
-    expect(WorkbookFiles.restore(scope, saved, root)).toBe("restored")
+    expect(await WorkbookFiles.restore(scope, saved, root)).toBe("restored")
     expect(acl()).toBe(explicit)
     expect(fs.readFileSync(dest)).toEqual(original)
   },
@@ -448,15 +531,15 @@ test.skipIf(process.platform !== "win32")(
     const deal = path.join(data, "Deal")
     fs.mkdirSync(deal)
     const { scope, dest, original } = workbook(path.join(data, "deal"))
-    const pins = () => [WorkbookFiles.read(scope, scope.qa.file).pin]
-    const draft = WorkbookFiles.prepare(scope, pins(), Buffer.from("draft"))
-    WorkbookFiles.unstage(path.join(scope.root, scope.qa.file), draft)
+    const pins = async () => [(await WorkbookFiles.read(scope, scope.qa.file)).pin]
+    const draft = await WorkbookFiles.prepare(scope, await pins(), Buffer.from("draft"))
+    await WorkbookFiles.unstage(path.join(scope.root, scope.qa.file), draft)
     expect(fs.readdirSync(deal)).toEqual(["Working.xlsx"])
-    const saved = WorkbookFiles.install(scope, pins(), Buffer.from("approved"), data)!
+    const saved = (await WorkbookFiles.install(scope, await pins(), Buffer.from("approved"), data))!
     expect(fs.readFileSync(dest, "utf8")).toBe("approved")
     const [copy] = fs.readdirSync(path.join(deal, "Archive"))
     expect(fs.readFileSync(path.join(deal, "Archive", copy!))).toEqual(original)
-    expect(WorkbookFiles.restore(scope, saved, data)).toBe("restored")
+    expect(await WorkbookFiles.restore(scope, saved, data)).toBe("restored")
     expect(fs.readFileSync(dest)).toEqual(original)
   },
 )
