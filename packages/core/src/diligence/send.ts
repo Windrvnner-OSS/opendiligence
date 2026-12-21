@@ -71,6 +71,18 @@ export function validBody(model: LanguageModel, body: string) {
   return Option.getOrUndefined(decode(body))?.model === model.id
 }
 
+// These gateways have two API roots on the same deployment. A custom base stays literal.
+const gateways = new Map([
+  ["zenmux", "https://zenmux.ai/api"],
+  ["dothoosh", "https://gateway.dothoosh.com"],
+  ["ofox", "https://api.ofox.ai"],
+])
+
+export function gatewayMessages(provider: string, base: string) {
+  const root = gateways.get(provider)
+  if (root && base === root + "/v1") return root + "/anthropic/v1"
+}
+
 export function destinations(connection: { providerID: string; baseURL: string }, model: LanguageModel) {
   const base = connection.baseURL
   const url = model.api.baseURL
@@ -92,7 +104,8 @@ export function destinations(connection: { providerID: string; baseURL: string }
   if (api === "messages" && connection.providerID === "github-copilot")
     return url === base + "/v1" ? [url + "/messages"] : []
   if (api === "messages" && connection.providerID === "anthropic" && url === base) return [url + "/messages?beta=true"]
-  if (api === "messages" && !zen && url === base) return [url + "/messages"]
+  if (api === "messages" && !zen && url === (gatewayMessages(connection.providerID, base) ?? base))
+    return [url + "/messages"]
   if (api === "interactions" && !zen && url === base) return [url + "/interactions"]
   if (api === "interactions" && zen && url === base + "/google/v1beta") return [url + "/interactions"]
   return []

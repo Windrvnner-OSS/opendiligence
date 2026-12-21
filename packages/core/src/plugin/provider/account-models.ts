@@ -29,6 +29,8 @@ const customName = "Custom provider (OpenAI-compatible)"
 
 // Keep known protocol paths below the chosen deployment. Never copy a catalog origin.
 function modelBase(id: string, baseURL: string, endpoint?: unknown) {
+  const messages = DiligenceSend.gatewayMessages(id, baseURL)
+  if (messages && endpoint === messages) return messages
   // Copilot serves Messages under /v1, and Responses and Chat at its root.
   if (id === "github-copilot" && endpoint === "https://api.githubcopilot.com/v1") return baseURL + "/v1"
   if (id !== "opencode") return baseURL

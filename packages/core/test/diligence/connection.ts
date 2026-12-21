@@ -30,6 +30,7 @@ import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
+import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -96,6 +97,9 @@ let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
 const gateway = "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
+const zenmux = "https://zenmux.ai/api/v1"
+const mini = "minimax/minimax-m3.1-flash"
+const glm = "z-ai/glm-5.1"
 const google = "https://company.example/tenant/v1beta"
 const gemini = "gemini-2.5-flash-lite"
 const list = "https://api.openai.com/v1/models"
@@ -215,6 +219,7 @@ const it = testEffect(
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === copilot + "/models")
             return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
+          if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
           if (req.url === google + "/models") return Response.json({ models: [{ name: "models/" + gemini }] })
           if (req.url.startsWith(google + "/models/")) {
             const reply = {
@@ -1467,6 +1472,23 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* send(endpoint.replace(gemini, "other"), local).pipe(Effect.result))._tag).toBe("Failure")
       expect((yield* send(endpoint.replace(google, gateway), local).pipe(Effect.result))._tag).toBe("Failure")
       expect(sent).toHaveLength(count)
+      return
+    }
+    if (scenario === "zenmux") {
+      expect(DiligenceSend.gatewayMessages("zenmux", gateway)).toBeUndefined()
+      expect(DiligenceSend.gatewayMessages("custom", zenmux)).toBeUndefined()
+      expect(DiligenceSend.gatewayMessages("ofox", "https://api.ofox.ai/v1")).toBe("https://api.ofox.ai/anthropic/v1")
+      expect(DiligenceSend.gatewayMessages("dothoosh", "https://gateway.dothoosh.com/v1")).toBe(
+        "https://gateway.dothoosh.com/anthropic/v1",
+      )
+      yield* connect("zenmux", "fixture-key", { baseURL: zenmux })
+      const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
+      yield* record(available.find((model) => model.id === mini)!)
+      yield* record(available.find((model) => model.id === glm)!)
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual([
+        "https://zenmux.ai/api/anthropic/v1/messages",
+        zenmux + "/chat/completions",
+      ])
       return
     }
     if (scenario === "copilot") {
