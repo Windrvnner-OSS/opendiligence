@@ -55,6 +55,7 @@ impl PartialEq for Snap {
 pub(crate) struct CoreServerStamp {
     sessions: CellVer,
     projects: CellVer,
+    closed_projects: CellVer,
     running: CellVer,
     requests: CellVer,
     pending: CellVer,
@@ -74,6 +75,7 @@ impl CoreServerStamp {
             // `session.usage.updated` ticks must not invalidate parked or active snapshots.
             sessions: crate::session_cost::sessions_structural_version(s),
             projects: cell(&s.projects),
+            closed_projects: cell(&s.project_state.closed),
             running: cell(&s.running),
             requests: cell(&s.requests),
             pending: cell(&s.pending),
@@ -197,6 +199,7 @@ pub(super) fn is_parked_stale(
         core: CoreServerStamp {
             sessions: cells.sessions_structural(s),
             projects: cells.projects,
+            closed_projects: cell(&half.closed),
             running: cells.running,
             requests: cells.requests,
             pending: cells.pending,
