@@ -132,6 +132,16 @@ async function sameStat(scope: Diligence.Scope, pins: readonly Pin[]) {
 export async function checkWritable(target: Pin) {
   const folder = path.dirname(target.absolute)
   const name = path.basename(target.absolute)
+  // Excel and LibreOffice on Windows hold an open workbook without write sharing, locally and on
+  // a share, so opening it for writing tells whether it is really open. A lock file left behind
+  // by a closed or crashed app then no longer blocks saving. Elsewhere the lock file decides.
+  if (!target.create && process.platform === "win32") {
+    const handle = await fs.promises.open(target.absolute, "r+").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "EBUSY") throw new Locked("Close the open workbook and compare again.", { cause: error })
+      throw error
+    })
+    return handle.close()
+  }
   for (const lock of [`~$${name}`, `.~lock.${name}#`]) {
     const found = await exists(path.join(folder, lock)).catch((error: NodeJS.ErrnoException) => {
       // The workbook can fit even when the filesystem rejects a longer lock filename.

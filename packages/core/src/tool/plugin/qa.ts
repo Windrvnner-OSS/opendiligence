@@ -61,7 +61,10 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
 const failure = (message: string) => new ToolFailure({ message })
-const message = (e: unknown) => failure(e instanceof Error && !("code" in e) ? e.message : stale)
+const message = (e: unknown) => {
+  if (Environment.isUnavailable(e)) return failure(Environment.unavailableMessage)
+  return failure(e instanceof Error && !("code" in e) ? e.message : stale)
+}
 const validate = <T>(fn: () => T) => Effect.try({ try: fn, catch: message })
 const attempt = <T>(fn: () => Promise<T>) => Effect.tryPromise({ try: fn, catch: message })
 const response = (data: object) => ({ content: JSON.stringify(data) })

@@ -28,11 +28,10 @@ test("changed input, byte-identical replacement, competing save and lock leave t
   fs.renameSync(returned + ".copy", returned)
   await expect(apply()).rejects.toThrow()
   pins[1] = (await WorkbookFiles.read(scope, "room/Response.xlsx")).pin
-  const lock = path.join(dir, "~$Working.xlsx")
-  fs.writeFileSync(lock, "busy")
+  const excel = await openInExcel(working)
   await expect(apply()).rejects.toThrow()
   expect(fs.readFileSync(working, "utf8")).toBe("old")
-  fs.unlinkSync(lock)
+  await excel.close()
   const backup = await apply()
   expect(fs.readFileSync(path.join(temp.path, "qa-backups", backup!.backup), "utf8")).toBe("old")
   expect(fs.readFileSync(working, "utf8")).toBe("approved")
@@ -104,6 +103,34 @@ test("Save As is exclusive inside a selected folder", async () => {
   expect(fs.readFileSync(path.join(temp.path, "room", "New.xlsx"), "utf8")).toBe("new")
 })
 
+// What an office app leaves while a workbook is open: its lock file and, on Windows, a handle
+// that refuses write sharing, locally and on a network share alike.
+async function openInExcel(file: string, lock = "~$" + path.basename(file)) {
+  const marker = path.join(path.dirname(file), lock)
+  fs.writeFileSync(marker, "busy")
+  const holder =
+    process.platform === "win32"
+      ? Bun.spawn(
+          [
+            path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$f = [System.IO.File]::Open($env:QA_TEST_WORKBOOK, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine() | Out-Null",
+          ],
+          { env: { ...process.env, QA_TEST_WORKBOOK: file }, stdin: "pipe", stdout: "pipe" },
+        )
+      : undefined
+  if (holder) await holder.stdout.getReader().read()
+  return {
+    close: async () => {
+      holder?.kill()
+      await holder?.exited
+      fs.rmSync(marker, { force: true })
+    },
+  }
+}
+
 function workbook(root: string, file = "Working.xlsx") {
   const scope = {
     projectId: "Sample",
@@ -139,6 +166,20 @@ test("another fiber keeps running while a large workbook saves", async () => {
   )
   expect(during).toBeGreaterThan(0)
   expect(fs.readFileSync(dest)).toEqual(Buffer.alloc(18 * 1024 * 1024, 9))
+})
+
+// A lock file outlives a crashed or force-quit app. Windows can tell whether the workbook is really open.
+test.skipIf(process.platform !== "win32")("a lock file left by a closed app does not block saving", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, save } = workbook(temp.path)
+  fs.writeFileSync(path.join(temp.path, "~$Working.xlsx"), "left behind")
+  const saved = await save("approved")
+  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  const excel = await openInExcel(dest)
+  await expect(save("blocked")).rejects.toThrow("Close the open workbook")
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
+  await excel.close()
+  expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
 })
 
 test("a workbook-only grant archives pre-save bytes without granting access to the copies", async () => {
@@ -252,11 +293,10 @@ test("restore refuses a newer save, an Excel lock, and a changed file with the s
   const first = await save("first")
   const second = await save("second")
   expect(await WorkbookFiles.restore(scope, first, temp.path)).toBe("changed")
-  const lock = path.join(temp.path, "~$Working.xlsx")
-  fs.writeFileSync(lock, "locked")
+  const excel = await openInExcel(dest)
   expect(await WorkbookFiles.restore(scope, second, temp.path)).toBe("locked")
   expect(fs.readFileSync(dest, "utf8")).toBe("second")
-  fs.unlinkSync(lock)
+  await excel.close()
   const time = fs.statSync(dest).mtime
   fs.writeFileSync(dest, "edited")
   fs.utimesSync(dest, time, time)
@@ -296,10 +336,9 @@ test("a linked workbook, a locked workbook or a missing private copy cannot be r
   const { scope, dest, save } = workbook(temp.path)
   const saved = await save("approved")
   const restore = () => WorkbookFiles.restore(scope, saved, temp.path)
-  const lock = path.join(temp.path, ".~lock.Working.xlsx#")
-  fs.writeFileSync(lock, "locked")
+  const libreOffice = await openInExcel(dest, ".~lock.Working.xlsx#")
   expect(await restore()).toBe("locked")
-  fs.unlinkSync(lock)
+  await libreOffice.close()
   fs.linkSync(dest, dest + ".other")
   expect(await restore()).not.toBe("restored")
   fs.unlinkSync(path.join(temp.path, "qa-backups", saved.backup))
@@ -333,11 +372,10 @@ test("restore can be retried after a lock clears and refuses an invalid backup n
   fs.writeFileSync(path.join(temp.path, saved.backup), original)
   expect(await WorkbookFiles.restore(scope, { ...saved, backup: "../" + saved.backup }, temp.path)).toBe("unavailable")
 
-  const lock = path.join(temp.path, "~$Working.xlsx")
-  fs.writeFileSync(lock, "locked")
+  const excel = await openInExcel(dest)
   expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
-  fs.unlinkSync(lock)
+  await excel.close()
   expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
 })
