@@ -139,6 +139,27 @@ def check(engine, directory, seconds=95):
     return state
 
 
+# Compare the staged bundle signing sequence from PR 24 on this disposable installation.
+MACHO = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"}
+
+
+def adhoc_sign(bundle):
+    # Without a bundle signature, a downloaded app reads as "damaged" to Gatekeeper. An ad-hoc one
+    # lets users choose Open Anyway. Sign inside-out: Mach-O files, then nested bundles, then the bundle.
+    walk = [(Path(top), dirs, files) for top, dirs, files in os.walk(bundle)]
+    files = [top / name for top, _, names in walk for name in names if not (top / name).is_symlink()]
+    nested = [top / name for top, dirs, _ in walk for name in dirs
+              if name.endswith((".app", ".framework")) and not (top / name).is_symlink()]
+    for path in [*filter(is_macho, files), *sorted(nested, key=lambda path: len(path.parts), reverse=True), bundle]:
+        subprocess.check_call(["codesign", "--force", "--sign", "-", path])
+    subprocess.check_call(["codesign", "--verify", "--deep", "--strict", bundle])
+
+
+def is_macho(path):
+    with path.open("rb") as stream:
+        return stream.read(4) in MACHO
+
+
 def installed(resources, work):
     folder = resources / "engines" / "browser"
     contents = folder / "OpenCode Browser Engine.app" / "Contents"
@@ -170,6 +191,14 @@ if __name__ == "__main__":
         result = installed(resources, work)
         print(json.dumps(result))
         if not result["first"]:
+            print("Testing inside-out signatures from PR 24")
+            adhoc_sign(resources / "engines" / "browser" / "OpenCode Browser Engine.app")
+            result = installed(resources, work)
+            print(json.dumps(result))
+            time.sleep(5)
+            for log in work.rglob("debug.log"):
+                print("CEF debug", log.read_text(errors="ignore")[-1300:])
+            subprocess.run(["/usr/bin/log","show","--last","25s","--predicate",'process == "opencode-browser-engine" AND (messageType == error OR messageType == fault)',"--style","compact"])
             for file in (Path.home() / "Library/Logs/DiagnosticReports").glob("opencode-browser-engine*.ips"):
                 print("Diagnostic report for engine")
                 for line in file.read_text(errors="ignore").splitlines():
