@@ -4688,6 +4688,7 @@ export type ExperimentalSessionCitationOutput = {
   status: "available" | "stale" | "unavailable"
   directory?: string
   visibility?: "hidden" | "unknown"
+  version?: string
 }
 
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }

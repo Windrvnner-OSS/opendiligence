@@ -5509,6 +5509,7 @@ declare module "opencode:plugin" {
           status: "available" | "stale" | "unavailable"
           directory?: string
           visibility?: "hidden" | "unknown"
+          version?: string
         }>
         contextRaw: (input: {
           sessionID: string
