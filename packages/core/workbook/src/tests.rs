@@ -118,7 +118,13 @@ fn accepts_dependent_calculation_and_preserves_other_sheets() {
 #[test]
 fn volatile_results_change_only_to_the_recalculated_ones() {
     let at = CellRef::new(0, 1);
-    for formula in ["TODAY()-A1", "RAND()", "A1+RAND()"] {
+    // Each with a result it must not get: the old one, or a new one if the library can't work it out.
+    for (formula, wrong) in [
+        ("TODAY()-A1", 2.),
+        ("RAND()", 2.),
+        ("A1+RAND()", 2.),
+        ("TODAY()-\"04/12/2026\"", 17.),
+    ] {
         let mut original = source().model().clone();
         original.sheets[0].cell_mut(at).unwrap().formula = Some(formula.into());
         let bytes = edit(&package(original.clone()), &mut batch(), false).unwrap();
@@ -128,9 +134,9 @@ fn volatile_results_change_only_to_the_recalculated_ones() {
         let CellValue::Number { value } = cell.value else {
             panic!("{formula} gave {:?}", cell.value)
         };
-        // The old result, one from the day before, and the right one without its formula.
+        // Also one from the day before, and the right one without its formula.
         for (value, formula) in [
-            (2., Some(formula)),
+            (wrong, Some(formula)),
             (value - 1., Some(formula)),
             (value, None),
         ] {
@@ -363,11 +369,9 @@ fn a_batch_without_the_time_is_refused() {
 
 #[test]
 fn refuses_formulas_it_cannot_calculate() {
-    // What these dates mean depends on the banker's settings.
     for formula in [
         "UNKNOWN(A1)",
         "TODAY()-UNKNOWN(A1)",
-        "TODAY()-\"04/12/2026\"",
         "\"21/12/2026\"+A1",
         "\"21 Dec\"+A1",
     ] {
@@ -396,7 +400,7 @@ fn keeps_today_formulas_up_to_date() {
         (0, json!([{"cell":"C4","before":"Open","value":"Closed"}])),
         (
             1,
-            json!([{"cell":"A5","before":"","value":2},{"cell":"C5","before":"","value":"Open"}]),
+            json!([{"cell":"A6","before":"","value":3},{"cell":"C6","before":"","value":"Open"}]),
         ),
     ];
     for (date_system, today) in [(DateSystem::V1900, 46_377), (DateSystem::V1904, 44_915)] {
@@ -414,14 +418,16 @@ fn keeps_today_formulas_up_to_date() {
                 "IF(C4=\"Open\",\"\",TODAY())",
                 json!(["", "", today, ""]),
             ),
+            // April or December, depending on the banker's settings. Only Excel can tell.
+            ("G5", "TODAY()-B5", json!([7, 7, 7, 7])),
             ("J4", "IF(F4=\"\",\"\",TODAY())", json!(["", today, "", ""])),
             ("K4", "IFERROR(TODAY()-B4,\"\")", json!([7, 17, 17, 17])),
             ("L4", "G4+1", json!([8, 18, 18, 18])),
             ("M4", "TODAY()-B4", json!([null, 17, 17, 17])),
             ("N4", "NOW()-B4", json!([7.5, 17.75, 17.75, 17.75])),
         ];
-        // H4 and I4 are also tried alone. A new number elsewhere hides that they switch between number and text.
-        for formulas in [&formulas[..], &formulas[1..2], &formulas[2..3]] {
+        // H4, I4 and G5 are also tried alone. With no new number elsewhere, the status change can be saved as text only.
+        for formulas in [&formulas[..]].into_iter().chain(formulas[1..4].chunks(1)) {
             let mut sheet = Sheet::new("Log");
             let mut set = |a1: &str, formula: Option<&str>, value: &Value| {
                 let cell = Cell {
@@ -434,6 +440,8 @@ fn keeps_today_formulas_up_to_date() {
             set("A4", None, &json!(1));
             set("B4", None, &json!(today - 17));
             set("C4", None, &json!("Open"));
+            set("A5", None, &json!(2));
+            set("B5", None, &json!("04/12/2026"));
             for (a1, formula, results) in formulas {
                 set(a1, Some(formula), &results[0]);
             }

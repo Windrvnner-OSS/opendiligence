@@ -10,7 +10,7 @@ use betteroffice_xlsx::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
 };
@@ -277,8 +277,14 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
     let calculation = book.last_calculation();
+    // A cell the library skips keeps its saved result. That is fine for a volatile formula, such as TODAY() minus a date
+    // typed as text, because Excel recalculates it when it opens the file.
+    let volatile = HashSet::<_>::from_iter(DepGraph::build(book.model()).volatile_cells());
     ensure!(
-        calculation.unevaluated_cells.is_empty()
+        calculation
+            .unevaluated_cells
+            .iter()
+            .all(|c| volatile.contains(&(c.address.sheet, c.address.cell)))
             && calculation.cycle_cells.is_empty()
             && calculation.limited_cells.is_empty()
             && !calculation.budget_exhausted
