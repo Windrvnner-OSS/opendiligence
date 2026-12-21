@@ -134,7 +134,9 @@ impl Choice {
             Pick::Sheet(index) => self.current = index,
             Pick::Row(row) => {
                 sheet.header = Some(row);
-                settle_rows(sheet);
+                if two_rows(sheet) {
+                    sheet.reason = None;
+                }
             }
             Pick::Column(field, heading) => {
                 if let Some(row) = sheet.rows.iter_mut().find(|row| Some(row.row) == sheet.header) {
@@ -145,8 +147,10 @@ impl Choice {
     }
 }
 
-/// Fills in the saved columns on the row that still has the most of their headings.
+/// Fills in the saved columns on the row that still has the most of their headings. A column whose
+/// heading is gone stays open, because a guess could send answers to the wrong one.
 fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
+    let header = sheet.header;
     // The server ignores case, spaces and line breaks in headings too.
     let same = |a: &str, b: &str| one_line(a).to_lowercase() == one_line(b).to_lowercase();
     let rows = sheet.rows.iter_mut().rev().map(|row| {
@@ -157,22 +161,18 @@ fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
         });
         (found.collect::<LogColumns>(), row)
     });
-    if let Some((columns, row)) = rows.max_by_key(|(columns, _)| columns.len()) && columns.values().any(Option::is_some) {
+    if let Some((columns, row)) = rows.max_by_key(|(columns, row)| (columns.len(), Some(row.row) == header)) {
         sheet.header = Some(row.row);
-        row.columns.extend(columns);
-        settle_rows(sheet);
+        row.columns = columns;
+    }
+    if two_rows(sheet) && has_question(sheet) {
+        sheet.reason = None;
     }
 }
 
 /// Two rows look like heading rows. A chosen column doesn't settle that, a chosen row does.
 fn two_rows(sheet: &SheetCandidate) -> bool {
     sheet.reason.as_deref().is_some_and(|reason| reason.starts_with("Rows "))
-}
-
-fn settle_rows(sheet: &mut SheetCandidate) {
-    if two_rows(sheet) && has_question(sheet) {
-        sheet.reason = None;
-    }
 }
 
 fn one_line(text: &str) -> String {
@@ -340,7 +340,10 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
         let current = chosen(sheet, field).map(|heading| Pick::Column(field, heading.clone()));
         select(s, p, label, options.collect(), current, on)
     }));
-    if ["number", "status"].iter().any(|field| matches!(chosen(sheet, field), Some(None))) {
+    let absent = |field: &str| matches!(chosen(sheet, field), Some(None));
+    if absent("question") {
+        out.push(note("Choose the Question column."));
+    } else if absent("number") || absent("status") {
         out.push(note("Adding questions needs Number and Status columns. The model can add them."));
     }
     out
