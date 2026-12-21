@@ -395,6 +395,7 @@ fn desktop_toast_action_bytes(
     match action {
         DesktopToastAction::UndoRewind(u) => u.session.capacity(),
         DesktopToastAction::OpenSource(source) => source.estimated_bytes(),
+        DesktopToastAction::SameDeal(answer) => answer.estimated_bytes(),
         #[cfg(not(target_arch = "wasm32"))]
         DesktopToastAction::CopyFile(path) => path.as_os_str().len(),
         DesktopToastAction::Plugin(btn) => {
