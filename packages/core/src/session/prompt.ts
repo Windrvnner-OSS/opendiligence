@@ -60,7 +60,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
 })
 
 // Rune also puts path references and comments directly into the prompt text.
-const References = Schema.Struct({
+export const References = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String }))),
   comments: Schema.optional(
     Schema.Array(
@@ -82,8 +82,11 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
 ) {
   const db = (yield* Database.Service).db
+  const scope =
+    Diligence.desktop && options.session
+      ? yield* Diligence.scopeFor(db, options.session.id, options.stage ? "chat" : undefined)
+      : undefined
   if (Diligence.desktop) {
-    const scope = options.session && (yield* Diligence.scopeFor(db, options.session.id))
     if (!scope)
       return yield* new AttachmentError({
         uri: "",
@@ -111,7 +114,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   const files = input.files
     ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
     : undefined
-  if (Diligence.desktop && options.session) yield* Diligence.check(db, options.session.id)
+  if (scope) yield* Diligence.requireCurrent(db, scope)
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined

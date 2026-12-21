@@ -93,6 +93,8 @@ import type {
   ExperimentalSessionExportOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
+  ExperimentalSessionCitationInput,
+  ExperimentalSessionCitationOutput,
   ExperimentalSessionRestoreWorkbookInput,
   ExperimentalSessionRestoreWorkbookOutput,
   ExperimentalSessionWaitInput,
@@ -1200,6 +1202,18 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401, 404, 409, 502],
               empty: true,
+            },
+            requestOptions,
+          ),
+        citation: (input: ExperimentalSessionCitationInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionCitationOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/citation`,
+              query: { file: input["file"], location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),

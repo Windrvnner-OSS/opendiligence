@@ -3,6 +3,8 @@
 //! via [`apply_reply`]. A window that can't write answers a write with the read-only message
 //! instead.
 
+mod north_browser;
+
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -183,6 +185,11 @@ pub enum ConnectReply {
     ClaudeTimedOut {
         session: u32,
         check: u32,
+    },
+    /// Delivers one timer tick to the current North sign-in attempt.
+    NorthBrowserPoll {
+        session: u32,
+        attempt: u32,
     },
     RetryConsoleRefresh {
         dir: Option<String>,
@@ -371,6 +378,9 @@ pub fn apply_reply(host: &mut dyn ConnectHost, reply: ConnectReply, tx: &mut Tx)
         ConnectReply::ClaudeTimedOut { session, check } => {
             crate::connect_event(host, Event::ClaudeTimedOut { session, check }, tx);
         }
+        ConnectReply::NorthBrowserPoll { session, attempt } => {
+            north_browser::poll(host, session, attempt, tx);
+        }
         ConnectReply::RetryConsoleRefresh { dir, provider, session, attempt, tries } => {
             refresh_connection(host, dir, provider, session, attempt, Some(tries));
         }
@@ -410,6 +420,10 @@ pub(crate) fn run_effect(host: &mut dyn ConnectHost, effect: Effect, scope: Opti
             host.reveal_models(&keys);
         }
         Effect::Connected(_) => {}
+        Effect::KeyReplaced(provider) => {
+            let name = crate::provider_name(host, &provider);
+            host.toast_succeed("API key replaced".into(), format!("You’re still signed in to {name}. Your endpoint and chats are unchanged."));
+        }
         Effect::Toast(provider) => {
             let name = crate::provider_name(host, &provider);
             let description = if crate::connection_models(host, &provider).is_empty() {
@@ -530,6 +544,26 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
             }
             spawn_server(host, ConnectRequest::SubmitEntry(Box::new(SubmitEntryRequest { session, provider, dir, attempt, signin, value, answer, model })));
         }
+        SignIn::NorthBrowserOpen { attempt, base_url } => {
+            let result = if host.can_write() { host.open_north_browser(&base_url, tx) } else { Err(read_only()) };
+            crate::connect_event(host, Event::Input(Answer::NorthBrowserStarted { attempt, result }), tx);
+        }
+        SignIn::NorthBrowserRequest { attempt, base_url } => {
+            let result = host.request_north_browser_cookie(&base_url);
+            crate::connect_event(host, Event::Input(Answer::NorthBrowserRequested { attempt, result }), tx);
+        }
+        SignIn::NorthBrowserRead { attempt, base_url, request_id } => {
+            let result = host.north_browser_cookie(&base_url, request_id);
+            crate::connect_event(host, Event::Input(Answer::NorthBrowserRead { attempt, request_id, result }), tx);
+        }
+        SignIn::NorthBrowserCancelRequest(id) => host.cancel_north_browser_request(id),
+        SignIn::NorthBrowserPoll { attempt } => {
+            host.spawn_job(ConnectJob::Timer {
+                delay: Duration::from_secs(1),
+                reply: ConnectReply::NorthBrowserPoll { session, attempt },
+            });
+        }
+        SignIn::NorthBrowserStop => host.close_north_browser(),
         SignIn::Refresh { attempt, method } => {
             let wait = console && method.kind != MethodKind::Key;
             refresh_connection(host, dir, provider, session, attempt, wait.then_some(CONSOLE_SETTLE_TRIES));

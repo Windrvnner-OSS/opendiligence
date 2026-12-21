@@ -97,13 +97,9 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
     col().key("consolidated").w_full().grow(1.0).shrink().min_h(0.0).child(scroll)
 }
 
-/// Allocation-free check matching [`pins::visible_items`]: whether any pinned item belongs to a
-/// non-hidden server (subscribes to `PINS` and server visibility identically).
+/// Allocation-free check matching [`pins::visible_items`].
 fn has_visible_items(s: &App) -> bool {
-    pins::state(s).doc.items.iter().any(|item| match item {
-        PinItem::Session(r) => !crate::servers::registry::is_hidden(s, &r.server),
-        PinItem::Group(g) => g.sessions.iter().any(|r| !crate::servers::registry::is_hidden(s, &r.server)),
-    })
+    pins::state(s).doc.refs().any(|r| pins::visible(s, r))
 }
 
 /// Vertical `PinnedArea` for side tabs (`divider = true`) and Consolidated List (`divider = false`).

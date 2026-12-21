@@ -259,10 +259,20 @@ const layer = Layer.effect(
           tools.definitions.map((tool) => tool.name),
           skill?.content,
         )
+        const current = Diligence.requireCurrent(db, scope)
         return {
           session,
           agent: { ...agent, info: { ...agent.info, system } },
-          tools,
+          tools: {
+            ...tools,
+            execute: (input: Parameters<Tool.Snapshot["execute"]>[0]) =>
+              input.sessionID !== session.id
+                ? Effect.interrupt
+                : current.pipe(
+                    Effect.andThen(tools.execute(input)),
+                    Effect.tap(() => current),
+                  ),
+          },
           instructions: AgentInstructions.make(
             {
               ...agent.info,

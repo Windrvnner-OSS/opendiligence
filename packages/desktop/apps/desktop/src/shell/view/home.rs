@@ -107,8 +107,30 @@ pub(crate) fn connection_required(s: &App) -> bool {
         || (s.live() && crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty())
 }
 
+/// An explicit launch directory is usable until its project is removed.
+pub(crate) fn explicit_directory(s: &App) -> bool {
+    crate::arg("--directory").is_some() && s.project_at(&s.default_dir).is_none_or(|p| !s.is_project_closed(&p.id))
+}
+
+pub(crate) fn needs_deal(s: &App) -> bool {
+    crate::connect::installation::applies(s) && s.last_used_project().is_none() && !explicit_directory(s)
+}
+
 pub(super) fn connection(s: &App, p: &Pal) -> El {
     if !connection_required(s) {
+        if needs_deal(s) {
+            let heading = server_unavailable::heading(
+                p,
+                "Choose a deal folder".to_owned(),
+                "Start with the folder for one deal. Next, choose the files and subfolders the agent can read. You can change access in Project settings.".to_owned(),
+            );
+            let choose = crate::widgets::button("Choose deal folder", ButtonVariant::Neutral)
+                .icon(&ic::FOLDER)
+                .on_press(|s: &mut App, tx: &mut Tx| s.open_project_dialog(tx))
+                .build(&crate::palette::kit(p))
+                .key("choose-deal-folder");
+            return col().key("deal-setup").w_full().grow(1.0).px(24.0).center().gap(20.0).child(heading).child(choose);
+        }
         return el();
     }
     if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {

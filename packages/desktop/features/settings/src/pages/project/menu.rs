@@ -11,6 +11,15 @@ use crate::pages::{Page, open_page, projects};
 
 use super::{Tab, project_by_id};
 
+/// Closing a project only changes Rune's local project list.
+pub fn remove_item() -> Item {
+    if cfg!(target_arch = "wasm32") {
+        Item::new("close", t!("common.close"))
+    } else {
+        Item::new("close", "Remove project").hint("Keep files")
+    }
+}
+
 /// `ProjectOptions`: Add project when it isn't in use, Edit and Rename where `row` offers them,
 /// Reveal in the file manager, and Clear notifications for one in use.
 pub fn options<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project, key: &str, size: f32) -> El {
@@ -26,8 +35,8 @@ fn build_options_menu(s: &dyn SettingsHost, used: bool, unread: bool, row_menu: 
         .items(row_menu.then(|| Item::new("rename", t!("common.rename"))))
         .item(Item::new("reveal", s.reveal_label()))
         .items(used.then(|| Item::new("clear", t!("sidebar.project.clearNotifications")).enabled(unread)));
-    if used {
-        menu = menu.separator().item(Item::new("close", t!("common.close")));
+    if used || cfg!(not(target_arch = "wasm32")) {
+        menu = menu.separator().item(remove_item());
     }
     menu.hug()
 }
@@ -65,7 +74,13 @@ fn handle_option_pick(s: &mut dyn SettingsHost, picked: Option<&str>, dir: &str,
         Some("clear") => {
             if let Some(x) = s.projects().iter().find(|p| p.directory == dir).cloned() { s.clear_project_notifications(&x, tx); }
         }
-        Some("close") => s.hide_project(id, tx),
+        Some("close") => {
+            if s.hide_project(id, tx) && s.settings_open() && cfg!(not(target_arch = "wasm32"))
+                && matches!(s.settings_pages().page, Page::Project(..))
+            {
+                open_page(s, Page::Projects, tx);
+            }
+        }
         _ => {}
     }
 }

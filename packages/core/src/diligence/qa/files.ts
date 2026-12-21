@@ -5,12 +5,14 @@ import fs from "node:fs"
 import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
+import { isArchiveFolder } from "../archive.js"
 import type { Diligence } from "../scope.js"
 
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino].join("/")
 const changed = "The workbook or selection changed. Compare the current files again."
 const exists = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined
+const maxNameBytes = 255
 
 // Re-check the grant at the final synchronous commit point as well as using
 // resolveRead and FileAccess for the initial banker-selected sources.
@@ -90,8 +92,16 @@ export function verifyInputs(scope: Diligence.Scope, pins: readonly Pin[]) {
 export function checkWritable(target: Pin) {
   const folder = path.dirname(target.absolute)
   const name = path.basename(target.absolute)
-  if ([`~$${name}`, `.~lock.${name}#`].some((lock) => exists(path.join(folder, lock))))
+  for (const lock of [`~$${name}`, `.~lock.${name}#`]) {
+    try {
+      if (!exists(path.join(folder, lock))) continue
+    } catch (error) {
+      // The workbook can fit even when the filesystem rejects a longer lock filename.
+      if ((error as NodeJS.ErrnoException).code === "ENAMETOOLONG" && Buffer.byteLength(lock) > maxNameBytes) continue
+      throw error
+    }
     throw new Locked("Close the open workbook and compare again.")
+  }
   fs.accessSync(target.create ? folder : target.absolute, fs.constants.W_OK)
 }
 
@@ -242,6 +252,33 @@ function backupFile(data: string, name: string, create = false) {
   return path.join(dir, name)
 }
 
+// Confirming the log authorizes this one sibling backup, never a new agent grant.
+// Derive both the directory and filename here, without accepting a destination from the model.
+function archive(target: Pin, backup: string, original: Buffer) {
+  try {
+    const parent = path.dirname(target.absolute)
+    const matches = fs.readdirSync(parent, { withFileTypes: true }).filter((entry) => isArchiveFolder(entry.name))
+    const folder = matches
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort()[0]
+    const dir = path.join(parent, folder ?? "Archive")
+    if (!folder) {
+      if (matches.some((entry) => entry.isSymbolicLink())) throw new Error(changed)
+      fs.mkdirSync(dir, { mode: 0o700 })
+    }
+    if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync(dir) !== dir) throw new Error(changed)
+    const timestamp = new Date().toISOString().replaceAll(":", "-")
+    const suffix = ` ${timestamp} ${backup.slice(0, 8)}.xlsx`
+    const stem = path.parse(target.absolute).name
+    // encodeInto stops at a complete code point and reports how many UTF-16 units fit.
+    const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(maxNameBytes - Buffer.byteLength(suffix)))
+    exclusive(path.join(dir, stem.slice(0, read) + suffix), original, target.absolute)
+  } catch (cause) {
+    throw new Error("Could not create and verify the Archive copy. The Q&A log is unchanged.", { cause })
+  }
+}
+
 function readBackup(data: string, saved: { backup: string; hash: string }) {
   const file = backupFile(data, saved.backup)
   const copy = readFile(file)
@@ -318,7 +355,10 @@ export function commit(scope: Diligence.Scope, pins: readonly Pin[], saved: Prep
   try {
     const original = verify(scope, pins)
     if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
-    if (!target.create && data !== undefined) exclusive(backupFile(data, saved.backup, true), original)
+    if (!target.create && data !== undefined) {
+      exclusive(backupFile(data, saved.backup, true), original)
+      if (scope.qa?.file === target.file && !scope.qa.create) archive(target, saved.backup, original)
+    }
     if (readFile(temp).stamp !== saved.stamp) throw new Error(changed)
     verify(scope, pins)
     if (target.create) {

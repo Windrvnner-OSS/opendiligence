@@ -455,7 +455,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         if (!row) return yield* new NotFoundError({ projectID: input.projectID })
         // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
-        return yield* Diligence.update(kv, fromRow(row), input.selection, liveAccessExpansion)
+        return yield* Diligence.update(kv, fromRow(row), input.selection, liveAccessExpansion, db)
       })
       const { project, previous } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))

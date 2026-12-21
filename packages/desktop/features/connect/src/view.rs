@@ -8,7 +8,7 @@ use opencode_ui::dialog::{self as ui_dialog, DialogSize};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
-use rune_kit::TextInput;
+use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 
 use opencode_kit::integration::{Connection, Integration};
@@ -27,7 +27,7 @@ const DESCRIPTION: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.
 /// sign-ins live in the MCPs dialog (`providers/connect/dialog.tsx:288,316`, `opencode#66897`).
 /// Go is listed only with a saved Go key, before OpenCode (`providers/connect/dialog.tsx`, `#65466`).
 // `packages/app/src/providers/catalog/order.ts` (`opencode#66736`).
-const POPULAR: [&str; 11] = ["cohere-north", "opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
+const POPULAR: [&str; 10] = ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google", "openrouter", "vercel"];
 
 /// Claude Agent is its own provider, but people look for a Claude plan under Anthropic, so the
 /// lists of providers to connect show it there (`providers/catalog/order.ts` `listedUnder`,
@@ -267,6 +267,29 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     let authorizing = open.dialog.provider.as_ref().and_then(|p| p.step.connect()).is_some_and(crate::machine::authorizing);
     let label = title(s);
     let surface = ui_dialog::compact_list_surface(p, "connect-dialog", label.clone());
+    if let crate::machine::State::NorthBrowser(selected, _, phase) = crate::steps::current(s) {
+        let page = selected.north_deployment().and_then(|url| s.north_browser_view(url, p));
+        let checking = !matches!(phase, crate::machine::NorthPhase::SigningIn(_));
+        let (page, ready) = page.unwrap_or_else(|| (
+            col().grow(1.0).center().child(text("North sign-in is unavailable. Try again or paste a token.").font(BODY).color(p.danger).wrap()),
+            false,
+        ));
+        let cancel = ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::Ghost)
+            .on_press(|s: &mut H, tx: &mut Tx| crate::close(s, tx))
+            .build(&kit(p)).key("north-browser-cancel");
+        let manual = ui::button("Paste a token instead", ButtonVariant::Neutral)
+            .on_press(|s: &mut H, tx: &mut Tx| crate::steps::input(s, crate::machine::Event::NorthBrowserCancel, tx))
+            .build(&kit(p)).key("north-browser-manual");
+        let confirm = ui::button(if checking { "Connecting…" } else { "Connect this account" }, ButtonVariant::Submit)
+            .disabled(checking || !ready)
+            .on_press(|s: &mut H, tx: &mut Tx| crate::steps::input(s, crate::machine::Event::NorthBrowserConfirm, tx))
+            .build(&kit(p)).key("north-browser-confirm");
+        let surface = surface
+            .child(page)
+            .child(row().w_full().center_y().gap(8.0).padding(12.0).wrap().child(cancel).child(spacer()).child(manual).child(confirm))
+            .modal_tx(true, |_: &mut H, _| {});
+        return ui::sized_modal("connect", p, DialogSize::XLarge, Fit::Fixed, win, surface);
+    }
     let surface = if frame == Frame::Models {
         let id = open.dialog.provider.as_ref().map(|pr| pr.id.clone()).unwrap_or_default();
         let pname = step_name(s, &id);

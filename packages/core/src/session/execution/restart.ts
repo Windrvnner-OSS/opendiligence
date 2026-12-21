@@ -1226,7 +1226,11 @@ export const layer = (options?: Options) =>
           for (const background of allPending) {
             const recovery = background.recovery
             const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
-            if (Diligence.desktop && recovery.kind === "subagent" && !(yield* Diligence.scopeFor(db, owner))) {
+            if (
+              Diligence.desktop &&
+              recovery.kind === "subagent" &&
+              (!(yield* Diligence.scopeFor(db, owner)) || !(yield* Diligence.scopeFor(db, recovery.childSessionID)))
+            ) {
               yield* jobs.completeBackground(background.notificationID)
               continue
             }

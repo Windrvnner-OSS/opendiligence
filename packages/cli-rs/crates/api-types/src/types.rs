@@ -3130,6 +3130,38 @@ pub struct ExperimentalSessionSkillInput {
     pub resume: Option<bool>,
 }
 
+/// Input of `Client::experimental_session_citation`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionCitationInput {
+    pub session_id: SessionID,
+    pub file: String,
+    pub location: Option<String>,
+}
+
+literal_enum! {
+ExperimentalSessionCitationOutputStatus {
+    Available => "available",
+    Stale => "stale",
+    Unavailable => "unavailable",
+}
+}
+
+literal_enum! {
+ExperimentalSessionCitationOutputVisibility {
+    Hidden => "hidden",
+    Unknown2 => "unknown",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalSessionCitationOutput {
+    pub status: ExperimentalSessionCitationOutputStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<ExperimentalSessionCitationOutputVisibility>,
+}
+
 /// Input of `Client::experimental_session_restore_workbook`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionRestoreWorkbookInput {
@@ -15046,7 +15078,11 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_access_expansion: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub financial_modeling: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbook_editing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deal_changes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_readers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

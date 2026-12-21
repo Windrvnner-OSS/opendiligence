@@ -5,8 +5,9 @@
 //! catalogs.
 
 use std::rc::Rc;
+use std::task::Poll;
 
-use opencode_kit::integration::{Authorization, Integration, Method, MethodKind};
+use opencode_kit::integration::{Authorization, InstallationState, Integration, Method, MethodKind};
 
 use crate::form::{self, Answer};
 
@@ -96,8 +97,46 @@ impl Sel {
             && self.answer.as_ref().and_then(|a| a.get("authentication")?.as_str()) == Some("password")
     }
 
+    pub(crate) fn north_browser(&self) -> bool {
+        self.catalog
+            .integration
+            .as_ref()
+            .is_some_and(|i| i.id == "cohere-north")
+            && self
+                .answer
+                .as_ref()
+                .and_then(|a| a.get("authentication")?.as_str())
+                == Some("browser")
+    }
+
+    pub(crate) fn north_deployment(&self) -> Option<&str> {
+        match self.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
+            Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
+            Some(InstallationState::Setup { .. }) | None => self.answer.as_ref()?.get("baseURL")?.as_str(),
+        }
+    }
+
     fn at(&self, attempt: u32) -> Sel {
         Sel { attempt, ..self.clone() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NorthPhase {
+    Opening,
+    SigningIn(u16),
+    Confirming(u16),
+    Reading { polls: u16, request_id: u64 },
+}
+
+impl NorthPhase {
+    fn stop(self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if let Self::Reading { request_id, .. } = self {
+            effects.push(Effect::NorthBrowserCancelRequest(request_id));
+        }
+        effects.push(Effect::NorthBrowserStop);
+        effects
     }
 }
 
@@ -108,6 +147,7 @@ pub enum State {
     Form(Sel, form::Form),
     Starting(Sel),
     Entering(Sel, Signin, Option<EntryError>),
+    NorthBrowser(Sel, Signin, NorthPhase),
     Submitting(Sel, Signin),
     Waiting(Sel, Signin),
     Refreshing(Sel, Signin),
@@ -138,6 +178,16 @@ pub enum Event {
     EntrySubmitted { value: String, model: Option<String> },
     /// Opens the model ID entry a refusal offered.
     ManualEntry,
+    NorthBrowserStart,
+    NorthBrowserConfirm,
+    NorthBrowserStarted {
+        attempt: u32,
+        result: Result<(), String>,
+    },
+    NorthBrowserTick { attempt: u32 },
+    NorthBrowserRequested { attempt: u32, result: Result<u64, String> },
+    NorthBrowserRead { attempt: u32, request_id: u64, result: Result<Poll<Option<String>>, String> },
+    NorthBrowserCancel,
     PasteToggle(bool),
     PasteEdited,
     PasteSubmit(String),
@@ -176,7 +226,11 @@ impl Event {
             | Self::SubmitFailed { attempt, .. }
             | Self::SubmitOffered { attempt, .. }
             | Self::RefreshSucceeded { attempt }
-            | Self::RefreshFailed { attempt, .. } => Some(*attempt),
+            | Self::RefreshFailed { attempt, .. }
+            | Self::NorthBrowserStarted { attempt, .. }
+            | Self::NorthBrowserTick { attempt }
+            | Self::NorthBrowserRequested { attempt, .. }
+            | Self::NorthBrowserRead { attempt, .. } => Some(*attempt),
             _ => None,
         }
     }
@@ -192,6 +246,15 @@ pub enum Effect {
     PollStop,
     Cancel { command: bool, attempt_id: String },
     Submit { attempt: u32, signin: Signin, value: String, answer: Option<Answer>, model: Option<String> },
+    NorthBrowserOpen {
+        attempt: u32,
+        base_url: String,
+    },
+    NorthBrowserPoll { attempt: u32 },
+    NorthBrowserRequest { attempt: u32, base_url: String },
+    NorthBrowserRead { attempt: u32, base_url: String, request_id: u64 },
+    NorthBrowserCancelRequest(u64),
+    NorthBrowserStop,
     Paste { attempt: u32, attempt_id: String, value: String },
     Refresh { attempt: u32, method: Method },
     /// Reloads the catalogs without reporting back, for a credential saved after the dialog moved on.
@@ -293,6 +356,27 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
         },
         State::Starting(s) => started(s, event),
         State::Entering(s, signin, _) => match event {
+            Event::NorthBrowserStart if s.north_browser() => {
+                let Some(base_url) = s.north_deployment() else {
+                    return (
+                        State::Entering(
+                            s.clone(),
+                            signin.clone(),
+                            Some(EntryError::rejected("North deployment URL is missing.")),
+                        ),
+                        vec![],
+                    );
+                };
+                let attempt = s.attempt + 1;
+                (
+                    State::NorthBrowser(s.at(attempt), signin.clone(), NorthPhase::Opening),
+                    vec![Effect::NorthBrowserOpen {
+                        attempt,
+                        base_url: base_url.to_owned(),
+                    }],
+                )
+            }
+            Event::NorthBrowserCancel => (State::Entering(use_north_token(s), signin.clone(), None), vec![]),
             Event::EntrySubmitted { value, model } => {
                 // Whitespace is significant in passwords.
                 let value = if s.north_password() { value } else { value.trim().to_owned() };
@@ -310,6 +394,62 @@ fn selected(state: &State, event: Event, catalog: Rc<Catalog>, at: u32) -> Trans
             }
             _ => same(state, vec![]),
         },
+        State::NorthBrowser(s, signin, phase) => {
+            use NorthPhase::*;
+            let attempt = s.attempt;
+            let wait = |next| (
+                State::NorthBrowser(s.clone(), signin.clone(), next),
+                vec![Effect::NorthBrowserPoll { attempt }],
+            );
+            let fail = |error| (
+                State::Entering(s.clone(), signin.clone(), Some(EntryError::rejected(error))),
+                phase.stop(),
+            );
+            let timeout = || fail("North browser sign-in timed out. Try again or paste a token.".to_owned());
+            match (*phase, event) {
+                (Opening, Event::NorthBrowserStarted { result, .. }) => match result {
+                    Ok(()) => wait(SigningIn(0)),
+                    Err(error) => fail(error),
+                },
+                (SigningIn(_), Event::NorthBrowserConfirm) => (
+                    State::NorthBrowser(s.clone(), signin.clone(), Confirming(0)),
+                    vec![],
+                ),
+                (SigningIn(179..), Event::NorthBrowserTick { .. })
+                | (Confirming(9..), Event::NorthBrowserTick { .. }) => timeout(),
+                (SigningIn(n), Event::NorthBrowserTick { .. }) => wait(SigningIn(n + 1)),
+                (Confirming(_), Event::NorthBrowserTick { .. }) => match s.north_deployment() {
+                    Some(url) => same(state, vec![Effect::NorthBrowserRequest { attempt, base_url: url.to_owned() }]),
+                    None => fail("North deployment URL is missing.".to_owned()),
+                },
+                (Confirming(n), Event::NorthBrowserRequested { result, .. }) => match result {
+                    Ok(request_id) => wait(Reading { polls: n + 1, request_id }),
+                    Err(error) => fail(error),
+                },
+                (Reading { request_id, .. }, Event::NorthBrowserTick { .. }) => match s.north_deployment() {
+                    Some(url) => same(state, vec![Effect::NorthBrowserRead { attempt, base_url: url.to_owned(), request_id }]),
+                    None => fail("North deployment URL is missing.".to_owned()),
+                },
+                (Reading { polls, request_id }, Event::NorthBrowserRead { request_id: id, result, .. }) if id == request_id => match result {
+                    Err(error) => fail(error),
+                    Ok(Poll::Ready(Some(value))) => (
+                        State::Submitting(s.at(attempt + 1), signin.clone()),
+                        vec![Effect::NorthBrowserStop, Effect::Submit {
+                            attempt: attempt + 1,
+                            signin: signin.clone(),
+                            value,
+                            answer: s.answer.clone(),
+                            model: None,
+                        }],
+                    ),
+                    Ok(_) if polls >= 9 => timeout(),
+                    Ok(Poll::Pending) => wait(Reading { polls: polls + 1, request_id }),
+                    Ok(Poll::Ready(None)) => wait(Confirming(polls + 1)),
+                },
+                (_, Event::NorthBrowserCancel) => (State::Entering(use_north_token(s), signin.clone(), None), phase.stop()),
+                _ => same(state, vec![]),
+            }
+        }
         State::Submitting(s, signin) => match event {
             Event::SubmitSucceeded { .. } => refresh(s, signin.clone()),
             Event::SubmitFailed { error, .. } => (State::Entering(s.clone(), signin.clone(), Some(EntryError::rejected(error))), vec![]),
@@ -396,6 +536,7 @@ pub fn sel(state: &State) -> Option<&Sel> {
         State::Form(s, _)
         | State::Starting(s)
         | State::Entering(s, ..)
+        | State::NorthBrowser(s, ..)
         | State::Submitting(s, _)
         | State::Waiting(s, _)
         | State::Refreshing(s, _)
@@ -407,7 +548,7 @@ pub fn sel(state: &State) -> Option<&Sel> {
 
 pub fn signin(state: &State) -> Option<&Signin> {
     match state {
-        State::Entering(_, s, _) | State::Submitting(_, s) | State::Waiting(_, s) | State::Refreshing(_, s) | State::Connected(_, s) => Some(s),
+        State::Entering(_, s, _) | State::NorthBrowser(_, s, _) | State::Submitting(_, s) | State::Waiting(_, s) | State::Refreshing(_, s) | State::Connected(_, s) => Some(s),
         _ => None,
     }
 }
@@ -433,9 +574,14 @@ pub fn submitting(state: &State) -> bool {
     matches!(state, State::Submitting(..) | State::Refreshing(..))
 }
 
+pub fn north_browser_waiting(state: &State) -> bool {
+    matches!(state, State::NorthBrowser(..))
+}
+
 /// A browser sign-in the user may be finishing: a stray backdrop press mustn't drop it.
 pub fn authorizing(state: &State) -> bool {
-    authorization(state).is_some() && matches!(state, State::Waiting(..) | State::Entering(..) | State::Submitting(..) | State::Refreshing(..))
+    north_browser_waiting(state)
+        || authorization(state).is_some() && matches!(state, State::Waiting(..) | State::Entering(..) | State::Submitting(..) | State::Refreshing(..))
 }
 
 fn select(catalog: Rc<Catalog>, index: usize, attempt: u32, answer: Option<Answer>) -> Transition {
@@ -545,16 +691,30 @@ fn refresh(s: &Sel, signin: Signin) -> Transition {
 pub fn cleanup(state: &State) -> Vec<Effect> {
     let signin = match state {
         State::Failed(_, _, Retry::Poll(s)) => Some(s),
-        State::Waiting(_, s) | State::Entering(_, s, _) | State::Submitting(_, s) => Some(s),
+        State::Waiting(_, s) | State::Entering(_, s, _) | State::NorthBrowser(_, s, _) | State::Submitting(_, s) => Some(s),
         _ => None,
     };
     let mut out = if matches!(state, State::Waiting(..)) { vec![Effect::PollStop] } else { vec![] };
+    if let State::NorthBrowser(_, _, phase) = state {
+        out.extend(phase.stop());
+    }
     match signin {
         Some(Signin::Browser { auth, .. } | Signin::Code { auth, .. }) => out.push(Effect::Cancel { command: false, attempt_id: auth.attempt.clone() }),
         Some(Signin::Command { attempt, .. }) => out.push(Effect::Cancel { command: true, attempt_id: attempt.clone() }),
         _ => {}
     }
     out
+}
+
+fn use_north_token(s: &Sel) -> Sel {
+    let mut next = s.at(s.attempt + 1);
+    if let Some(answer) = &mut next.answer {
+        answer.insert(
+            "authentication".to_owned(),
+            serde_json::Value::String("token".to_owned()),
+        );
+    }
+    next
 }
 
 fn saved_elsewhere(state: &State, event: &Event) -> bool {

@@ -59,7 +59,8 @@ pub fn body(d: &Dialog) -> Body {
         Step::Connect { copied, connect, .. } => {
             let screen = conn::screen(connect);
             // Match `selectBody` (`packages/app/src/providers/connect/dialog-machine.ts:432-439`, `opencode#66850`).
-            if p.id == CONSOLE && matches!(screen, Screen::Methods | Screen::Key) {
+            let installed = conn::catalog(connect).and_then(|c| c.integration.as_ref()).is_some_and(|i| i.installation.is_some());
+            if !installed && p.id == CONSOLE && matches!(screen, Screen::Methods | Screen::Key) {
                 let methods = conn::catalog(connect).map(|c| c.methods.as_slice()).unwrap_or_default();
                 let sign_in = methods.iter().position(|m| m.kind == MethodKind::Oauth);
                 let api_key = methods.iter().position(|m| m.kind == MethodKind::Key);

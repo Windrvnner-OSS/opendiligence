@@ -187,7 +187,7 @@ it.live("live access expansion only preserves revisions for add-only changes whe
 )
 
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
-test.each(["document_readers", "-document_readers"])(
+test.each(["document_readers,financial_modeling", "-document_readers"])(
   "Rune sidecar enforces project access with %s",
   async (flags) => {
     await using dir = await tmpdir()
@@ -207,7 +207,7 @@ test.each(["document_readers", "-document_readers"])(
         env: {
           ...process.env,
           OPENCODE_CLIENT: undefined,
-          OPENCODE_FLAGS: `${flags},live_access_expansion`,
+          OPENCODE_FLAGS: `${flags},live_access_expansion,${flags.startsWith("-") ? "-" : ""}deal_changes`,
           OPENDILIGENCE_INSTALLATION: file,
         },
         stderr: "pipe",

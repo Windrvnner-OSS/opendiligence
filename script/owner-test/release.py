@@ -14,7 +14,7 @@ import tempfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
-from package_metadata import PACKAGE_SUFFIXES, PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import ARCHIVE_CHECK, PACKAGE_SUFFIXES, PACKAGE_VERSION, SERVICE_VERSION, package_name
 
 REPO = "Windrvnner-OSS/opendiligence"
 HISTORICAL_TAG = "v0.1.0-beta"
@@ -197,7 +197,7 @@ def collect_packages(run_id, source, workspace, historical):
         if not historical:
             checks.update({
                 "Workbook helper corrected a cell, Office reopened the result, and a formula edit was refused",
-                "Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes",
+                ARCHIVE_CHECK,
             })
         require(checks <= set(report["checks"]), f"Incomplete installed verification for {target}")
         require((package_artifact / "SHA256SUMS").read_text() == f"{digest}  {filename}\n",

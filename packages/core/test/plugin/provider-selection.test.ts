@@ -85,6 +85,46 @@ test("Rune pins one login across restart and separates reinstalled profiles", as
   // Separate cold starts with a migrated SQLite file each, also on Windows CI.
 }, 150000)
 
+test.each(["deepseek", "custom"])(
+  "Connect pins the chosen %s deployment and login",
+  async (provider) => {
+    await using dir = await tmpdir()
+    const file = path.join(dir.path, "installation.json")
+    await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+    await launchCore(file, provider, 60000)
+    await launchCore(file, provider + "-restart", 60000)
+  },
+  150000,
+)
+
+test("Cohere lists chat models and sends only to the chosen V2 endpoint", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "cohere")
+})
+
+test("ZenMux keeps its separate Messages and Chat routes", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "zenmux")
+})
+
+test("Connect keeps Copilot Messages and Responses under the chosen deployment", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "copilot")
+})
+
+test("Google sends GenerateContent only for the chosen model and local tools", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "google")
+})
+
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")
   await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))

@@ -245,6 +245,11 @@ pub enum HostMsg {
         request_id: u64,
         #[serde(default)]
         partition: Option<String>,
+        /// Scoped listings require both the destination host and its request path.
+        #[serde(default)]
+        host: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
     },
     ProfileCookiesSet {
         request_id: u64,

@@ -2842,6 +2842,107 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/citation": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.citation",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": ["available", "stale", "unavailable"]
+                    },
+                    "directory": {
+                      "type": "string"
+                    },
+                    "visibility": {
+                      "type": "string",
+                      "enum": ["hidden", "unknown"]
+                    }
+                  },
+                  "required": ["status"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. Experimental: may change without compatibility guarantees.",
+        "summary": "Check a selected source and its cited location"
+      }
+    },
     "/api/experimental/session/{sessionID}/workbook/restore": {
       "post": {
         "tags": ["session"],
@@ -22388,7 +22489,13 @@
               "live_access_expansion": {
                 "type": "boolean"
               },
+              "financial_modeling": {
+                "type": "boolean"
+              },
               "workbook_editing": {
+                "type": "boolean"
+              },
+              "deal_changes": {
                 "type": "boolean"
               },
               "document_readers": {

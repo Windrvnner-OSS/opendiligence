@@ -50,6 +50,7 @@ export const CohereNorthPlugin = define({
               required: true,
               options: [
                 { value: "token", label: "Paste API token" },
+                ...(Installation.desktop ? [{ value: "browser", label: "Sign in with the integrated browser" }] : []),
                 { value: "password", label: "Email and password (requires basic authentication)" },
               ],
             },

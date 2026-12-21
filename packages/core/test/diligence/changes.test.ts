@@ -1,0 +1,170 @@
+import { expect } from "bun:test"
+import fs from "node:fs/promises"
+import path from "node:path"
+import { Effect, Layer, Schedule } from "effect"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { DealChanges } from "@opencode/core/diligence/changes"
+import { Watcher } from "@opencode/core/filesystem/watcher"
+import { Project } from "@opencode/core/project"
+import { KV } from "@opencode/core/kv"
+import { Database } from "@opencode/core/database/database"
+import { Bus } from "@opencode/core/bus"
+import { AbsolutePath } from "@opencode/core/schema"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { testEffect } from "../lib/effect"
+
+const it = testEffect(
+  Layer.merge(
+    AppNodeBuilder.build(LayerNode.group([Project.node, KV.node, Database.node, Bus.node])),
+    Watcher.testLayer,
+  ),
+)
+
+const room = Effect.gen(function* () {
+  const root = (yield* tmpdirScoped()).path
+  const projects = yield* Project.Service
+  const kv = yield* KV.Service
+  const project = yield* projects.resolve(AbsolutePath.make(root))
+  const select = (folders: string[], files: string[] = []) =>
+    projects.update({ projectID: project.id, selection: { folders, files } })
+  const write = (file: string, contents = "confidential") =>
+    Effect.promise(() => Bun.write(path.join(root, file), contents))
+  const changes = DealChanges.inventory(kv, project).pipe(
+    Effect.map((data) => data?.entries.filter((item) => item.change).map((item) => [item.path, item.change])),
+  )
+  const until = (count: number) =>
+    changes.pipe(
+      Effect.filterOrFail((items) => items?.length === count),
+      Effect.retry(Schedule.spaced("10 millis")),
+      Effect.timeout("10 seconds"),
+    )
+  return { root, project, select, write, changes, until }
+})
+
+it.live("opening a deal detects offline changes without a session and excludes archives and links", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const beacon = yield* room
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("VDR/Legal/Notice.pdf")
+    yield* beacon.write("VDR/Model.xlsx")
+    yield* atlas.select(["VDR", "99_ARCHIVE"])
+    yield* beacon.select(["VDR"])
+    for (const deal of [atlas, beacon]) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* DealChanges.track(deal.project)
+          expect(yield* deal.until(0)).toEqual([])
+        }),
+      )
+    }
+    yield* atlas.write("VDR/Model.xlsx", "revised confidential workbook")
+    yield* Effect.promise(() => fs.unlink(path.join(atlas.root, "VDR/Legal/Notice.pdf")))
+    yield* Effect.promise(() => fs.symlink(beacon.root, path.join(atlas.root, "VDR/link"), "junction"))
+    yield* atlas.write("VDR/Archive Policy/New.pdf")
+    yield* atlas.write("VDR/Legal/0. Archives/Old.pdf")
+    yield* atlas.write("99_ARCHIVE/Old.pdf")
+    yield* atlas.write("Private.txt")
+    yield* DealChanges.track(atlas.project)
+    expect((yield* atlas.until(3))?.sort()).toEqual([
+      ["VDR/Archive Policy/New.pdf", "added"],
+      ["VDR/Legal/Notice.pdf", "unavailable"],
+      ["VDR/Model.xlsx", "revised"],
+    ])
+    expect(yield* beacon.changes).toEqual([])
+    const inventory = yield* DealChanges.inventory(yield* KV.Service, atlas.project)
+    expect(JSON.stringify(inventory)).not.toContain("confidential")
+  }),
+)
+
+it.live("restoring a folder with unchanged files preserves their previous observations", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Initial.pdf")
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    yield* atlas.write("VDR/New.pdf")
+    const before = yield* refresh
+    expect(yield* atlas.changes).toEqual([["VDR/New.pdf", "added"]])
+
+    // Moving the folder leaves the files' own metadata intact.
+    const folder = path.join(atlas.root, "VDR")
+    const offline = path.join(atlas.root, "Offline")
+    yield* Effect.promise(() => fs.rename(folder, offline))
+    const missing = yield* refresh
+    expect(yield* atlas.changes).toEqual([
+      ["VDR/Initial.pdf", "unavailable"],
+      ["VDR/New.pdf", "unavailable"],
+    ])
+    expect(yield* refresh).toEqual(missing)
+    yield* Effect.promise(() => fs.rename(offline, folder))
+    expect(yield* refresh).toEqual(before)
+  }),
+)
+
+it.live("a replacement in a granted folder is revised and withdrawing the grant forgets missing paths", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const file = "VDR/forecast.txt"
+    const remove = Effect.promise(() => fs.unlink(path.join(atlas.root, file)))
+    yield* atlas.write(file)
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    yield* remove
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([[file, "unavailable"]])
+    yield* atlas.write(file, "replacement forecast")
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([[file, "revised"]])
+
+    yield* remove
+    yield* refresh
+    yield* atlas.select([])
+    expect(yield* refresh).toEqual([])
+    expect((yield* DealChanges.inventory(yield* KV.Service, atlas.project))?.entries).toEqual([])
+    yield* atlas.write(file)
+    yield* atlas.select(["VDR"])
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([[file, "newly_accessible"]])
+  }),
+)
+
+it.live("live subscriptions follow the selection and distinguish uploads from grants", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const watcher = yield* Watcher.Test
+    yield* atlas.write("VDR/Initial.pdf")
+    yield* atlas.write("Memo.txt")
+    yield* atlas.select(["VDR"], ["Memo.txt"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    expect(yield* watcher.subscriptions()).toContainEqual({ type: "directory", path: path.join(atlas.root, "VDR") })
+    expect(yield* watcher.subscriptions()).toContainEqual({
+      type: "entries",
+      path: atlas.root,
+      names: ["Memo.txt", "VDR"],
+    })
+    yield* atlas.write("VDR/Legal/New.pdf")
+    yield* atlas.write("Memo.txt", "revised")
+    yield* watcher.emit({ path: path.join(atlas.root, "VDR/Legal/New.pdf"), type: "create" })
+    yield* watcher.emit({ path: path.join(atlas.root, "Memo.txt"), type: "update" })
+    expect((yield* atlas.until(2))?.sort()).toEqual([
+      ["Memo.txt", "revised"],
+      ["VDR/Legal/New.pdf", "added"],
+    ])
+    yield* atlas.write("Fees/Schedule.pdf")
+    yield* atlas.select(["VDR", "Fees"], ["Memo.txt"])
+    expect(yield* atlas.until(3)).toContainEqual(["Fees/Schedule.pdf", "newly_accessible"])
+    yield* atlas.select(["Fees"])
+    expect(yield* atlas.until(1)).toEqual([["Fees/Schedule.pdf", "newly_accessible"]])
+    yield* atlas.write("VDR/After withdrawal.pdf")
+    yield* watcher.emit({ path: path.join(atlas.root, "VDR/After withdrawal.pdf"), type: "create" })
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([["Fees/Schedule.pdf", "newly_accessible"]])
+    yield* atlas.select(["Fees", "VDR"])
+    expect(yield* atlas.until(4)).toContainEqual(["VDR/After withdrawal.pdf", "newly_accessible"])
+  }),
+)

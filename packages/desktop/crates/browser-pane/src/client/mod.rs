@@ -294,8 +294,8 @@ pub struct BrowserHost {
     pub(crate) message_waker: Option<Waker>,
     shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
     pub(crate) socket_override: Option<PathBuf>,
-    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-    pub(crate) profile_dir: Option<PathBuf>,
+    #[cfg(feature = "engine")]
+    pub(crate) profile_dir: Option<Arc<crate::profile::Temporary>>,
     /// Capabilities advertised by the running (or last run) engine's `Ready`.
     pub(crate) caps: EngineCaps,
     next_tab_id: u64,
@@ -327,6 +327,8 @@ pub struct BrowserHost {
     pub(crate) download_save_requests: VecDeque<DownloadSaveRequest>,
     pub(crate) diagnostics: VecDeque<crate::find::PageDiagnostic>,
     pub(crate) profile_events: VecDeque<crate::cookies::ProfileEvent>,
+    /// Host-scoped cookie reads canceled by their caller; late engine replies must never be queued with values.
+    pub(crate) cancelled_profile_cookie_requests: HashSet<u64>,
     pub(crate) share_sign_ins: bool,
     /// Tab IDs closed by the engine (`EngineMsg::TabClosed`) paired with `fatal_close` (`true` only
     /// on unrecoverable proxy/context failure, never explicit `DropContext` of a suspended tab).
@@ -415,6 +417,7 @@ impl BrowserHost {
             message_waker: None,
             shell_shortcut: None,
             socket_override: None,
+            #[cfg(feature = "engine")]
             profile_dir: None,
             caps: EngineCaps::Unknown,
             next_tab_id: 1,
@@ -438,6 +441,7 @@ impl BrowserHost {
             download_save_requests: VecDeque::new(),
             diagnostics: VecDeque::new(),
             profile_events: VecDeque::new(),
+            cancelled_profile_cookie_requests: HashSet::new(),
             share_sign_ins: false,
             closed_tabs: VecDeque::new(),
             remote_proxies: HashMap::new(),

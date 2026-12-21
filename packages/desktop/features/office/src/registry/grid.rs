@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use office_protocol::{HyperlinkRegion, Request, SheetLayout};
 
-use super::{REGISTRY, Sheet, SheetFrame, State, Target, UI};
+use super::navigation::{self, Event};
+use super::{REGISTRY, SheetFrame, State, Target, UI};
 use crate::engine;
 use crate::sheet::pointer::PointerEvent;
 use crate::sheet::select::{self, Cell, Selection};
@@ -24,9 +25,8 @@ pub fn set_sheet(id: u64, sheet: usize) {
         if open.sheet.index == sheet {
             return;
         }
-        let ticket = open.sheet.ticket;
-        open.sheet = Sheet { index: sheet, ticket, shown_ticket: ticket, ratio: open.sheet.ratio, ..Sheet::default() };
-        engine::send(Request::Layout { doc_id: id, sheet }, None);
+        let effect = navigation::step(&mut doc.navigation, Event::Switch(sheet));
+        navigation::apply(id, &mut open.sheet, effect);
         doc.version += 1;
     });
 }
@@ -233,31 +233,41 @@ fn with_grid<R>(id: u64, f: impl FnOnce(&mut Grid, &SheetLayout) -> (R, Vec<Ask>
         let (out, asks) = f(&mut open.sheet.grid, &layout);
         send_asks(id, open.sheet.index, asks);
         if open.sheet.grid.selection != before {
+            navigation::step(&mut doc.navigation, Event::Cancel);
             doc.version += 1;
         }
         Some(out)
     })
 }
 
-pub fn scrolled(id: u64, scroll: [f32; 2], size: [f32; 2], header_w: f32, frozen: [f32; 2]) {
-    REGISTRY.with_borrow_mut(|r| {
-        let Some(doc) = r.docs.get_mut(&id) else { return };
-        let State::Open(open) = &mut doc.state else { return };
-        let grid = &mut open.sheet.grid;
-        let resized = grid.view.size != size || grid.view.header_w != header_w;
-        grid.view = crate::sheet::state::View { scroll, size, header_w, frozen };
+pub fn scrolled(id: u64, sheet: usize, scroll: [f32; 2], size: [f32; 2], header_w: f32, frozen: [f32; 2]) {
+    let viewport = REGISTRY.with_borrow_mut(|r| {
+        let doc = r.docs.get_mut(&id)?;
+        let State::Open(open) = &mut doc.state else { return None };
+        if open.sheet.index != sheet {
+            return None;
+        }
+        let view = &mut open.sheet.grid.view;
+        let resized = view.size != size || view.header_w != header_w;
+        *view = crate::sheet::state::View { scroll, size, header_w, frozen };
         let cells = [size[0] - header_w, size[1] - crate::sheet::HEADER_H];
+        let event = if cells[0] > 0.0 && cells[1] > 0.0 { Event::ViewportReady } else { Event::ViewportLost };
+        let effect = navigation::step(&mut doc.navigation, event);
+        let jumped = navigation::apply(id, &mut open.sheet, effect);
+        let grid = &mut open.sheet.grid;
         let layout = open.sheet.layout.as_ref().map_or([0.0; 2], |l| [l.width as f32, l.height as f32]);
         let near = (0..2).any(|i| scroll[i] + cells[i] > layout[i].max(grid.reach[i]) + cells[i] / 2.0);
         if near {
             grid.reach = [grid.reach[0].max(scroll[0] + cells[0]), grid.reach[1].max(scroll[1] + cells[1])];
         }
-        if near || resized {
+        if near || resized || jumped {
             doc.version += 1;
         }
+        Some([scroll[0], scroll[1], cells[0], cells[1]].map(f64::from))
     });
-    let (w, h) = (size[0] - header_w, size[1] - crate::sheet::HEADER_H);
-    show_sheet(id, [f64::from(scroll[0]), f64::from(scroll[1]), f64::from(w), f64::from(h)]);
+    if let Some(viewport) = viewport {
+        show_sheet(id, viewport);
+    }
 }
 
 pub fn pointer(id: u64, event: PointerEvent) -> (bool, Option<UiEffect>) {
@@ -286,14 +296,9 @@ fn follow_link(id: u64, cell: Cell, changed: &mut bool) -> Option<UiEffect> {
         let index = open.sheets.iter().position(|s| same_sheet_name(s, &sheet))?;
         *changed = true;
         doc.version += 1;
-        if index == open.sheet.index {
-            let asks = open.sheet.grid.go_to(target, &layout);
-            send_asks(id, index, asks);
-            return None;
-        }
-        let ticket = open.sheet.ticket;
-        open.sheet = Sheet { index, ticket, shown_ticket: ticket, ratio: open.sheet.ratio, target: Some(target), ..Sheet::default() };
-        engine::send(Request::Layout { doc_id: id, sheet: index }, None);
+        let event = Event::Link { from: open.sheet.index, to: index, cell: target };
+        let effect = navigation::step(&mut doc.navigation, event);
+        navigation::apply(id, &mut open.sheet, effect);
         None
     })
 }

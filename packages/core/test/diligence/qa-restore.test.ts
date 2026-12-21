@@ -24,7 +24,7 @@ const it = testEffect(
   ]),
 )
 
-it.live("keeps the previous recovery copy on transaction failure and retires committed copies on revocation", () =>
+it.live("keeps recovery across rollback and unrelated withdrawal until the bound log is revoked", () =>
   Effect.gen(function* () {
     const global = yield* Global.Service
     const kv = yield* KV.Service
@@ -36,7 +36,7 @@ it.live("keeps the previous recovery copy on transaction failure and retires com
     const qa = { file, sheet: "Questions", create: false }
     const selected = (yield* projects.update({
       projectID: project.id,
-      selection: { files: [file], folders: [], experimental: { qa } },
+      selection: { files: [file, "Notes.txt"], folders: [], experimental: { qa } },
     })).selection!
     const { experimental, ...access } = selected
     const scope = { ...access, qa: experimental!.qa, projectId: project.id, root: project.canonical }
@@ -70,7 +70,15 @@ it.live("keeps the previous recovery copy on transaction failure and retires com
         .sort()
     expect(readBackups()).toEqual(["first", "second"])
 
-    const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, scope, session, global.data))
+    const narrowed = (yield* projects.update({
+      projectID: project.id,
+      selection: { files: [file], folders: [] },
+    })).selection!
+    expect(narrowed.revision).not.toBe(scope.revision)
+    expect(narrowed.experimental?.qa).toEqual(scope.qa)
+    expect(readBackups()).toEqual(["first", "second"])
+    const authorized = { ...scope, ...narrowed, qa: narrowed.experimental!.qa }
+    const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, global.data))
     expect(current?.status).toBe("saved")
     yield* WorkbookRestore.retire(global.data, current?.previous)
     expect(readBackups()).toEqual(["second"])
@@ -144,5 +152,8 @@ test.each([
   await run("restart", 0)
   expect(await fs.promises.readFile(file)).toEqual(entry.recovered)
   expect(await readBackups()).toEqual([...entry.backups])
-  expect(await fs.promises.readdir(project)).toEqual(["Working.xlsx"])
+  expect((await fs.promises.readdir(project)).sort()).toEqual(["Archive", "Working.xlsx"])
+  const dirArchive = path.join(project, "Archive")
+  const copies = fs.readdirSync(dirArchive).map((name) => fs.readFileSync(path.join(dirArchive, name)))
+  expect(copies.sort(Buffer.compare)).toEqual(entry.scenario === "before-replace" ? [original] : [original, approved])
 })

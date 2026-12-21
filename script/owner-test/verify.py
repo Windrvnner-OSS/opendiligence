@@ -19,7 +19,7 @@ import time
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from package_metadata import PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import ARCHIVE_CHECK, PACKAGE_VERSION, SERVICE_VERSION, package_name
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -113,7 +113,7 @@ def probe_failure(stderr):
     for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
                   "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
                   "stop-recovered-service", "replace-installation", "damaged-installation",
-                  "credential-cleanup", "profile-cleanup"):
+                  "orphaned-installation", "credential-cleanup", "profile-cleanup"):
         if f"OPENDILIGENCE_SMOKE_STAGE={stage}" in text.splitlines():
             stages.append(stage)
     lines = re.findall(r"(service-smoke\.ts:|connection\.py\", line )(\d{1,3})\b", text)
@@ -597,11 +597,23 @@ def main():
             work = Path(directory).resolve()
             desktop, resources, installed = install(package, sys.platform, work, metadata)
             status["checks"].append(installed)
+            if sys.platform == "darwin":
+                for bundle in (resources / "engines/office/OpenCode Office Engine.app",
+                               resources / "engines/browser/OpenCode Browser Engine.app", resources.parent.parent):
+                    run(f"installed {bundle.name} signature", "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle)
+                status["checks"].append("Extracted app, Office and browser bundles passed deep strict signature verification")
             cli, office, workbook = verify_binaries(desktop, resources, metadata)
             status["checks"].append("Native executable architectures, versions and embedded SHA-256 pins matched")
             if sys.platform == "darwin":
                 check = invoke("backend integrity check", "/usr/bin/codesign", "--verify", cli)
                 status["backend_code_integrity"] = check.returncode == 0
+                import pdf_preview
+
+                engine = resources / "engines/browser/OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine"
+                preview = pdf_preview.check(engine, work / "pdf-profile")
+                status["pdf_renderer"] = preview
+                if all(preview.get(key) for key in ("ready", "pdf", "first", "internal", "link")):
+                    status["checks"].append("Installed private PDF renderer drew page one and followed an internal link and a clicked loopback URL")
             if sys.platform == "win32":
                 refused = invoke("detached argument check", desktop, "--spawn-detached", cli, "--version", data=b"G")
                 require(refused.returncode == 1 and refused.stdout.strip() == b"ERR 0 unverified service",
@@ -621,9 +633,11 @@ def main():
             with runner_keychain(Path(directory).resolve(), "connection"):
                 run("controlled installed-service chat", sys.executable, "-B", REPO / "script/owner-test/connection.py",
                     cli, office, timeout=180)
+            status["checks"].append("Setup offered built-in and custom providers and locked to the chosen connection")
             status["checks"].append("Installed service verified a manual model and used two cited sources in one chat")
-            status["checks"].append("Revocation preserved chat history and blocked continuation before provider dispatch")
-            status["checks"].append("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
+            status["checks"].append("Revocation retained history and allowed a fresh read of the remaining workbook in the same chat")
+            status["checks"].append(ARCHIVE_CHECK)
+            status["checks"].append("Code Mode computed two debt balances from selected terms without host tools or writes")
             sample = Path(directory).resolve() / "synthetic-qa.xlsx"
             original = create_workbook(sample)
             preview = run("installed desktop workbook open", desktop, "--office-check", sample, timeout=150)
@@ -641,6 +655,10 @@ def main():
             if sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
                 status["checks"].append("Both disposable Keychains removed and runner settings restored")
             status["checks"].append("Installed service passed fresh receipt and loopback lifecycle smoke")
+            status["checks"].append("Reset cleared an orphaned receipt and was refused for damaged and fresh installations")
+            if sys.platform == "darwin":
+                require(all(status["pdf_renderer"].get(key) for key in ("ready", "pdf", "first", "internal", "link")),
+                        "Installed private PDF renderer or its links failed")
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])
             if sys.platform == "win32" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":

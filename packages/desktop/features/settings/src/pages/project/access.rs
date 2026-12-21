@@ -185,14 +185,15 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
 }
 
 pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
-    let expansion = match s.live_access_expansion() {
-        Some(true) => "Adding access keeps chats and reviews running.",
-        Some(false) => "Adding access stops work in this project. Start a new chat to continue.",
-        None => "Adding access may stop work in this project.",
+    let live = s.live_access_expansion();
+    let changes = match live {
+        Some(true) => "Adding access keeps reviews running. Removing access cancels current and queued work in this project. You can continue in the same chat.",
+        Some(false) => "Changing access stops work in this project. Start a new chat to continue.",
+        None => "Changing access may stop work in this project.",
     };
     let body = col().w_full().py(16.0).gap(8.0)
         .child(text("Agent file access").font(TITLE).color(p.text))
-        .child(text(format!("Select what the agent can read. Folder access includes new files. {expansion} Removing access stops work in this project. You can still read past chats. Start a new chat to continue.")).font(COPY).color(p.muted).wrap());
+        .child(text(format!("Select what the agent can read. Folder access includes new files. {changes}")).font(COPY).color(p.muted).wrap());
     let settings = &s.settings_pages().project;
     if project.directory != settings.dir { return body; }
     let state = &settings.access;
@@ -258,7 +259,12 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             let confirm = button("Remove access", ButtonVariant::Danger)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Removing access to {} stops work in this project. Past chats stay readable. Start a new chat to continue.", item.name);
+            let next = match live {
+                Some(true) => "Your chats and unsent drafts stay here. You can continue with the remaining sources.",
+                Some(false) => "Past chats stay readable. Start a new chat to continue.",
+                None => "Past chats stay readable.",
+            };
+            let message = format!("Removing access to {} cancels current and queued work in this project. {next}", item.name);
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }
@@ -273,7 +279,29 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             .child(text(name).font(COPY).color(p.text).grow(1.0).truncate())
             .child(control)
     }));
-    col().w_full().child(log).child(access)
+    if cfg!(target_arch = "wasm32") || !s.is_live() {
+        return col().w_full().child(log).child(access);
+    }
+    let status = if matches!(state, Access::Saving(_)) {
+        "Saving access…"
+    } else if settings.failed.contains(&Field::Access) {
+        "Could not save file access. Retry before continuing."
+    } else if selection.files.is_empty() && selection.folders.is_empty() {
+        "No files shared. Turn on a file or folder to let the agent read it."
+    } else {
+        "Access saved. You can change it here at any time."
+    };
+    let done = (!s.is_settings_window()).then(|| {
+        button("Done", ButtonVariant::Neutral)
+            .disabled(!enabled || settings.failed.contains(&Field::Access))
+            .on_press(|s: &mut H, tx: &mut Tx| crate::toggle_settings(s, tx))
+            .build(&kit(p))
+            .key("project-access-done")
+    });
+    let footer = row().w_full().center_y().gap(12.0)
+        .child(text(status).font(COPY).color(p.muted).grow(1.0).wrap())
+        .children(done);
+    col().w_full().child(access.child(footer)).child(log)
 }
 
 fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {

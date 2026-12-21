@@ -1,0 +1,78 @@
+export * as DealChangesTool from "./deal-changes.js"
+
+import type { Context } from "@opencode/plugin/effect/plugin"
+import { ToolFailure } from "@opencode/ai/effect"
+import { Effect, Schema } from "effect"
+import path from "node:path"
+import { Database } from "../../database/database.js"
+import { DealChanges } from "../../diligence/changes.js"
+import { Diligence } from "../../diligence/scope.js"
+import { Environment } from "../../environment/index.js"
+import { FileAccess } from "../../file-access.js"
+import { Flag } from "../../flag.js"
+import { Location } from "../../location.js"
+import { Permission } from "../../permission.js"
+import { NonNegativeInt } from "../../schema.js"
+import { toolFailure } from "../runtime.js"
+
+const name = "deal_changes"
+
+export const Plugin = {
+  id: "opencode.tool.deal_changes",
+  effect: Effect.fn("DealChangesTool.Plugin")(function* (ctx: Context) {
+    if (!Diligence.desktop || !(yield* Flag.enabled("deal_changes"))) return
+    const location = yield* Location.Service
+    const environment = yield* Environment.Service
+    if (location.workspaceID || environment.id !== Environment.localID || location.project.id.startsWith("scratch-"))
+      return
+    const db = (yield* Database.Service).db
+    const permission = yield* Permission.Service
+    const access = yield* FileAccess.Service
+    const refresh = yield* DealChanges.track(location.project)
+    yield* ctx.tool
+      .transform((editor) =>
+        editor.add({
+          name,
+          options: { codemode: false },
+          description:
+            "Only when asked for changes, list the last locally observed change per path since tracking began. Times are observations, including offline changes detected on reopening. Use next as offset for another page. Newly accessible files may predate access. Verify revisions by reading current evidence.",
+          input: Schema.Struct({ offset: Schema.optional(NonNegativeInt) }),
+          execute: (input, call) =>
+            Effect.gen(function* () {
+              const scope = yield* Diligence.check(db, call.sessionID)
+              if (
+                call.automation ||
+                call.codemode ||
+                location.project.id !== scope.projectId ||
+                location.project.directory !== scope.root
+              )
+                return yield* new ToolFailure({ message: "Only the current deal is available on request." })
+              const requester = Permission.invocation(call)
+              yield* permission.assert({ action: name, resources: ["*"], ...requester })
+              const entries = (yield* refresh).filter((entry) => entry.change).sort((a, b) => b.at - a.at)
+              const offset = input.offset ?? 0
+              const page = entries.slice(offset, offset + 100)
+              const changes = []
+              for (const item of page) {
+                const absolute = path.resolve(scope.root, item.path)
+                const source = yield* access.resolve({ path: absolute })
+                if (
+                  source.environment.id !== Environment.localID ||
+                  source.absolute !== absolute ||
+                  source.externalDirectory
+                )
+                  continue
+                if (!(yield* permission.allows({ action: "read", resources: [source.resource], ...requester })))
+                  continue
+                changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
+              }
+              const current = yield* Diligence.check(db, call.sessionID)
+              if (current.revision !== scope.revision) return yield* Effect.interrupt
+              const next = offset + page.length
+              return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined }) }
+            }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
+        }),
+      )
+      .pipe(Effect.orDie)
+  }),
+}

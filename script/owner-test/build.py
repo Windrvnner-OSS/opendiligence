@@ -1,4 +1,4 @@
-"""Build one native package from a clean checkout. No signing or release steps."""
+"""Build one native package from a clean checkout. macOS bundles get ad-hoc signatures only; no publisher signing or release steps."""
 import hashlib
 import json
 import os
@@ -34,6 +34,26 @@ def output(*args, cwd=ROOT):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+MACHO = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"}
+
+
+def adhoc_sign(bundle):
+    # Without a bundle signature, a downloaded app reads as "damaged" to Gatekeeper. An ad-hoc one
+    # lets users choose Open Anyway. Sign inside-out: Mach-O files, then nested bundles, then the bundle.
+    walk = [(Path(top), dirs, files) for top, dirs, files in os.walk(bundle)]
+    files = [top / name for top, _, names in walk for name in names if not (top / name).is_symlink()]
+    nested = [top / name for top, dirs, _ in walk for name in dirs
+              if name.endswith((".app", ".framework")) and not (top / name).is_symlink()]
+    for path in [*filter(is_macho, files), *sorted(nested, key=lambda path: len(path.parts), reverse=True), bundle]:
+        run("codesign", "--force", "--sign", "-", path)
+    run("codesign", "--verify", "--deep", "--strict", bundle)
+
+
+def is_macho(path):
+    with path.open("rb") as stream:
+        return stream.read(4) in MACHO
 
 
 def verify_backend(backend):
@@ -129,12 +149,15 @@ def build(work, dest):
     os.environ.pop("OPENDILIGENCE_WORKBOOK_SHA256", None)
     renderer("office", work, engines)
     office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
-    os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
     engine = ROOT / "packages/core/workbook"
     run("cargo", "test", "--locked", cwd=engine)
     run("cargo", "build", "--release", "--locked", cwd=engine)
     helper = "opencode-workbook" + EXT
     shutil.copy2(engine / "target/release" / helper, office / helper)
+    # Signing rewrites the binaries, so it comes before the digests the service pins.
+    if MAC:
+        adhoc_sign(office.parent.parent)
+    os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
     os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / helper)
     cli = ROOT / "packages/cli"
     run("bun", "run", "build", "--single", "--skip-install", "--skip-web-ui", cwd=cli)
@@ -143,6 +166,8 @@ def build(work, dest):
     verify_backend(backend)
     os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
     renderer("browser", work, engines)
+    if MAC:
+        adhoc_sign(engines / "browser" / "OpenCode Browser Engine.app")
     fonts(engines)
     if WIN:
         run("pwsh", "-NoProfile", "-File", "script/owner-test/windows.ps1")

@@ -72,6 +72,12 @@ mod unpack;
 
 pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
+#[cfg(not(feature = "engine"))]
+impl BrowserHost {
+    pub fn temporary() -> Result<Self, &'static str> {
+        Err("The integrated browser is unavailable.")
+    }
+}
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{
     ExtensionLifecycleEvent, ExtensionOpenRequest, FILTER_READY_DEADLINE, FilterGateState,

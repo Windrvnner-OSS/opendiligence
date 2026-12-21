@@ -81,6 +81,7 @@ fn menu(s: &App, query: &str) -> Menu {
         .list(&s.tabs)
         .filter(|e| !crate::servers::registry::is_hidden(s, &e.tab.server))
         .filter(|e| e.prompted)
+        .filter(|e| !s.closed_tab_in_removed_project(&e.tab))
         .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| &*i.title)))
         .take(LIMIT)
         .collect();
@@ -105,6 +106,7 @@ fn menu(s: &App, query: &str) -> Menu {
         s.sessions
             .iter()
             .filter(|i| i.parent.is_none() && !listed.contains(i.id.as_str()) && matches(&i.title))
+            .filter(|i| !s.session_in_removed_project(i))
             // A snoozed session is listed once, under Snoozed.
             .filter(|i| !crate::tabs::snooze::holds(s, active, &i.id))
             .collect()

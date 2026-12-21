@@ -630,6 +630,8 @@ impl CookieController {
         &self,
         contexts: &ContextPool,
         partition: Option<&str>,
+        host: Option<String>,
+        path: Option<String>,
         request_id: u64,
         out_tx: Output,
     ) {
@@ -645,7 +647,14 @@ impl CookieController {
             let msg = match res {
                 Ok(cookies) => EngineMsg::ProfileCookies {
                     request_id,
-                    cookies,
+                    cookies: cookies
+                        .into_iter()
+                        .filter(|cookie| match (&host, &path) {
+                            (None, None) => true,
+                            (Some(host), Some(path)) => browser_policy::cookie_applies(host, path, &cookie.host, &cookie.path),
+                            _ => false,
+                        })
+                        .collect(),
                     error: None,
                 },
                 Err(err) => EngineMsg::ProfileCookies {

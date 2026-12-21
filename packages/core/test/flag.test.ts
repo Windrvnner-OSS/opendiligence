@@ -38,6 +38,7 @@ const every = (
   ...Record.map(ConfigFlag.registry, () => state),
   live_access_expansion: { enabled: false, source: "default" },
   workbook_editing: { enabled: false, source: "default" },
+  financial_modeling: { enabled: false, source: "default" },
   todo: { enabled: false, source: "default" },
   codemode_wait: { enabled: false, source: "default" },
   env_secrets: { enabled: false, source: "default" },
@@ -66,6 +67,7 @@ describe("Flag.resolve", () => {
     "idle_compaction",
     "live_access_expansion",
     "workbook_editing",
+    "financial_modeling",
   ] as const)("%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s", (key) => {
     expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
       enabled: false,

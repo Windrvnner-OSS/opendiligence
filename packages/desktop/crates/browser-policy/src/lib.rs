@@ -51,6 +51,26 @@ pub use workspace_root::{
 };
 use workspace_root::path_within_root;
 
+/// Chromium marks Domain cookies with a leading dot. Bare hosts are exact-only.
+/// Compare the encoded request path at slash boundaries (RFC 6265 §§5.1.3–4).
+pub fn cookie_applies(host: &str, path: &str, cookie_host: &str, cookie_path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(cookie_path) else { return false };
+    if !cookie_path.starts_with('/') || !(rest.is_empty() || cookie_path.ends_with('/') || rest.starts_with('/')) {
+        return false;
+    }
+    let Some(domain) = cookie_host.strip_prefix('.') else {
+        return !host.is_empty() && host.eq_ignore_ascii_case(cookie_host);
+    };
+    if domain.is_empty() || domain.starts_with('.') {
+        return false;
+    }
+    host.eq_ignore_ascii_case(domain)
+        || (host.parse::<std::net::IpAddr>().is_err()
+            && host.get(host.len().saturating_sub(domain.len() + 1)..)
+                .and_then(|suffix| suffix.strip_prefix('.'))
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(domain)))
+}
+
 /// Why a navigation was refused (`policy.ts:68-83`, `chromium.ts:442`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {

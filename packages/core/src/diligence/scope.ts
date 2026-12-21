@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util"
 import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
 import type { Session } from "@opencode/schema/session"
-import { eq } from "drizzle-orm"
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
@@ -21,7 +21,16 @@ type DB = Database.Interface["db"]
 type StoredSelection = typeof Project.StoredSelection.Type
 export type Scope = StoredSelection & { projectId: string; root: string }
 const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
-const sessionKey = (id: string) => "selection.session." + id
+const sessionPrefix = "selection.session."
+const sessionKey = (id: string) => sessionPrefix + id
+const paused = (revision: string) => "paused:" + revision
+
+// Never transfer a conversation across installations, logins or initial setup.
+function installedRevision(revision: string) {
+  const installation = Installation.current()
+  return installation ? JSON.stringify([installation.id, installation.connection?.credentialID, revision]) : revision
+}
+
 const get = (db: DB, key: string) =>
   db
     .select()
@@ -55,6 +64,7 @@ export const update = Effect.fn("Scope.update")(function* (
   project: Project.Info,
   input: Project.UpdateInput["selection"],
   liveAccessExpansion: boolean,
+  db: DB,
 ) {
   const key = selectionKey(project.id, project.canonical)
   const old = storedSelection(yield* kv.get(key))
@@ -79,10 +89,32 @@ export const update = Effect.fn("Scope.update")(function* (
   const revision = retire ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
+  // A withdrawn grant invalidates every old execution immediately, including
+  // orphaned restart claims. Only the banker's next prompt can reopen a lead.
+  if (desktop && liveAccessExpansion && removed && old) {
+    const prior = installedRevision(old.revision)
+    const leads = db
+      .select({ key: sql<string>`${sessionPrefix} || ${SessionTable.id}` })
+      .from(SessionTable)
+      .where(
+        and(
+          eq(SessionTable.project_id, project.id),
+          eq(SessionTable.directory, project.canonical),
+          isNull(SessionTable.workspace_id),
+          isNull(SessionTable.parent_id),
+        ),
+      )
+    yield* db
+      .update(KVTable)
+      .set({ value: paused(installedRevision(revision)) })
+      .where(and(inArray(KVTable.key, leads), or(eq(KVTable.value, prior), eq(KVTable.value, paused(prior)))))
+      .run()
+      .pipe(Effect.orDie)
+  }
   const next = selected(project, value)
-  // Revocation or rebinding invalidates Restore immediately. The caller
-  // removes the retired private copy only after the transaction commits.
-  if (retire || old?.qa?.revision !== qa?.revision) {
+  // Keep Restore across unrelated source changes. Only removing or
+  // rebinding the log retires its private copy after commit.
+  if (old?.qa?.revision !== qa?.revision) {
     const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
     const previous = yield* kv.get(backupKey)
     if (previous !== undefined) yield* kv.remove(backupKey)
@@ -105,16 +137,11 @@ function authorizedLog(selection: Selection, log: NonNullable<NonNullable<Select
   return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
 }
 
-const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
+export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
   const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
   const selected = storedSelection(value) ?? { folders: [], files: [], revision: key }
-  // Even a restored copy of an older DB must not rebind old chats or pre-setup queues.
-  const installation = Installation.current()
-  const revision = installation
-    ? JSON.stringify([installation.id, installation.connection?.credentialID, selected.revision])
-    : selected.revision
-  return { projectId, root, ...selected, revision }
+  return { projectId, root, ...selected, revision: installedRevision(selected.revision) }
 })
 
 // A conversation, its queued work and restored children share one binding across additions.
@@ -135,7 +162,8 @@ export const bind = Effect.fn("Scope.bind")(function* (
     .pipe(Effect.orDie)
 })
 
-export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID) {
+// Only explicit banker actions (a fresh prompt or Restore) can use a paused chat.
+export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID, purpose?: "chat") {
   const row = yield* db
     .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
     .from(SessionTable)
@@ -144,15 +172,27 @@ export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Sessi
     .pipe(Effect.orDie)
   if (!row || row.workspace) return
   const scope = yield* current(db, row.projectId, row.root)
-  if ((yield* get(db, sessionKey(id))) === scope.revision) return scope
+  const binding = yield* get(db, sessionKey(id))
+  if (binding === scope.revision || (purpose === "chat" && binding === paused(scope.revision))) return scope
 })
+
+export const reopen = (db: DB, id: Session.ID, scope: Scope) =>
+  db
+    .update(KVTable)
+    .set({ value: scope.revision })
+    .where(and(eq(KVTable.key, sessionKey(id)), eq(KVTable.value, paused(scope.revision))))
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
 
 export const check = (db: DB, id: Session.ID) =>
   scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
 
-// The session binding is immutable. During streaming only the saved revision can change.
+// Compare the operation’s original revision even after the chat has been reopened.
 export const isCurrent = (db: DB, scope: Scope) =>
   current(db, scope.projectId, scope.root).pipe(Effect.map((latest) => latest.revision === scope.revision))
+
+export const requireCurrent = (db: DB, scope: Scope) =>
+  isCurrent(db, scope).pipe(Effect.flatMap((ok) => (ok ? Effect.void : Effect.interrupt)))
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 
@@ -221,6 +261,7 @@ export const created = Effect.fn("Scope.created")(function* (kv: KV.Interface, s
 })
 
 export const toolNames = [
+  "deal_changes",
   "read",
   "glob",
   "grep",
@@ -229,6 +270,7 @@ export const toolNames = [
   "qa_inspect",
   "qa_propose",
   "qa_write",
+  "financial_model",
 ] as const
 
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
@@ -236,7 +278,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
-      if (name === "subagent") return selected && !reviewer
+      if (name === "subagent" || name === "deal_changes" || name === "financial_model") return selected && !reviewer
       if (name === "qa_inspect") return selected && !reviewer && workbook
       if (name === "qa_propose" || name === "qa_write") return selected && !reviewer && workbook && !!scope.qa
       return selected

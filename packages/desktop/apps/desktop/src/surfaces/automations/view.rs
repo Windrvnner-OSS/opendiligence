@@ -16,20 +16,35 @@ const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-
 const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
+enum EmptyState {
+    Unavailable,
+    Failed,
+    Loading,
+    NoCommand,
+    CanCreate,
+}
+
 pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
+    // The installed app keeps the navigation links but registers no scheduler or poll.
+    if crate::dirs::installed() && !s.kernel.slots.get(&AUTOMATIONS).fixture_mode {
+        return empty_page(s, p, EmptyState::Unavailable);
+    }
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
     let target = source::draft_target(s, selected);
 
     if all.is_empty() {
-        return col()
-            .key("automations-panel")
-            .w_full()
-            .h_full()
-            .min_h(0.0)
-            .child(empty_header(s, p))
-            .child(empty_state(s, p, target.is_some()));
+        let state = if source::is_failed(s) {
+            EmptyState::Failed
+        } else if source::is_loading(s) {
+            EmptyState::Loading
+        } else if target.is_some() {
+            EmptyState::CanCreate
+        } else {
+            EmptyState::NoCommand
+        };
+        return empty_page(s, p, state);
     }
 
     let w = panel_sz[0];
@@ -130,17 +145,18 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .child(parts::rule(p))
 }
 
-fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
-    let loading = source::is_loading(s);
-    let failed = source::is_failed(s);
-    let heading = if failed {
-        t!("automations.failed")
-    } else if loading {
-        t!("automations.loading")
-    } else {
-        t!("automations.empty.title")
+fn empty_page(s: &App, p: &Pal, state: EmptyState) -> El {
+    let (heading, description) = match state {
+        EmptyState::Unavailable => (
+            t!("rune.automations.unavailable.title"),
+            Some(t!("rune.automations.unavailable.description")),
+        ),
+        EmptyState::Failed => (t!("automations.failed"), None),
+        EmptyState::Loading => (t!("automations.loading"), None),
+        EmptyState::NoCommand => (t!("automations.empty.title"), None),
+        EmptyState::CanCreate => (t!("automations.empty.title"), Some(t!("automations.empty.description"))),
     };
-    let glyph = if loading {
+    let glyph = if matches!(state, EmptyState::Loading) {
         Loader::new().size(16.0).build(&kit(p))
     } else {
         icon(&super::CLOCK, 16.0).color(p.icon_muted)
@@ -150,8 +166,8 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         .gap(4.0)
         .items_center()
         .child(text(heading).font(EMPTY_TITLE).color(p.text).align(Align::Center).wrap());
-    if has_draft && !loading && !failed {
-        copy = copy.child(text(t!("automations.empty.description")).font(EMPTY_DESC).color(p.muted).align(Align::Center).wrap());
+    if let Some(description) = description {
+        copy = copy.child(text(description).font(EMPTY_DESC).color(p.muted).align(Align::Center).wrap());
     }
 
     let mut inner = col()
@@ -163,7 +179,14 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         .items_center()
         .child(col().w_full().gap(8.0).items_center().child(glyph).child(copy));
 
-    if has_draft && !loading && !failed {
+    if matches!(state, EmptyState::Unavailable) {
+        let back = button(t!("ui.common.back"), ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(super::toggle)
+            .build(&kit(p))
+            .key("automations-back");
+        inner = inner.child(back);
+    } else if matches!(state, EmptyState::CanCreate) {
         let cta = button(t!("automations.empty.cta"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .icon(&ic::PLUS)
@@ -173,5 +196,11 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         inner = inner.child(cta);
     }
 
-    col().w_full().grow(1.0).shrink().min_h(0.0).center().child(inner)
+    col()
+        .key("automations-panel")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(empty_header(s, p))
+        .child(col().w_full().grow(1.0).shrink().min_h(0.0).center().child(inner))
 }

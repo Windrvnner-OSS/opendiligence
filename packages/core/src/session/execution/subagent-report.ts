@@ -189,6 +189,7 @@ export const make = (deps: Deps) => {
     if (
       !(yield* deps.store.get(parentID)) ||
       CodeModeAgents.isStopping(report.recovery.childSessionID) ||
+      (deps.current && !(yield* deps.current(report.recovery.childSessionID))) ||
       (yield* hasInactiveWorkerAncestor(parentID))
     ) {
       yield* deps.jobs.completeBackground(report.notificationID)

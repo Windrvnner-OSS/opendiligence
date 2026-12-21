@@ -3190,7 +3190,9 @@ export type ConfigEntry =
           session_tools?: boolean
           all_flags?: boolean
           live_access_expansion?: boolean
+          financial_modeling?: boolean
           workbook_editing?: boolean
+          deal_changes?: boolean
           document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -4674,6 +4676,18 @@ export type ExperimentalSessionSkillInput = {
 }
 
 export type ExperimentalSessionSkillOutput = void
+
+export type ExperimentalSessionCitationInput = {
+  readonly sessionID: string
+  readonly file: string
+  readonly location?: string | undefined
+}
+
+export type ExperimentalSessionCitationOutput = {
+  status: "available" | "stale" | "unavailable"
+  directory?: string
+  visibility?: "hidden" | "unknown"
+}
 
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
 

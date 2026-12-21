@@ -75,8 +75,6 @@ pub struct State {
     pub fonts: appearance::Fields,
     /// Appearance's theme picker popover with swatches and live preview (`opencode#67752`).
     pub theme_picker: theme_picker::State,
-    /// About's wordmark, which scrambles each time the page shows.
-    pub wordmark: about::Wordmark,
     /// About's third-party notices dialog state.
     pub about_notices: about::NoticesState,
     pub shortcuts: shortcuts::State,
@@ -189,8 +187,6 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             #[cfg(target_arch = "wasm32")]
             opencode_ui::themes::retry_load();
         }
-        #[cfg(target_arch = "wasm32")]
-        Page::About => about::request_brush_on_open(host.waker()),
         Page::Servers => servers::load(host),
         Page::Worktrees => {
             host.settings_pages_mut().worktrees.filter = worktrees::Filter::All;
@@ -216,8 +212,6 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         host.settings_pages_mut().secrets.close_editor();
     }
     if host.settings_pages().page == Page::About {
-        let now = host.clock();
-        host.settings_pages_mut().wordmark.activate(false, now);
         about::close_notices(host);
     }
     host.settings_pages_mut().page = page;
@@ -228,17 +222,12 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     }
 }
 
-/// Navigates to `page` inside Settings, scrolling to top and starting the About scramble when appropriate.
+/// Navigates to `page` inside Settings, scrolling to the top.
 pub fn open_page(host: &mut dyn SettingsHost, page: Page, tx: &mut Tx) {
     tx.instant();
     tx.scroll_to_instant("settings", 0.0, 0.0);
     crate::search::leave(host);
-    let about = page == Page::About;
     show_page(host, page);
-    if about {
-        let now = host.clock();
-        host.settings_pages_mut().wordmark.activate(true, now);
-    }
 }
 
 /// `.settings-tab-header`: the title and its description, an action at the end.

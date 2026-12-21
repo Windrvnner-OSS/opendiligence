@@ -18,7 +18,7 @@ import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@opencode/schema/config"
-import { AI, ai, Message } from "@opencode/ai/effect"
+import { AI, ai, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
@@ -30,6 +30,7 @@ import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
+import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -94,6 +95,15 @@ const anthropicReply = (text: string) =>
   ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
+const gateway = "https://company.example/tenant/v1"
+const copilot = "https://company.example/tenant/copilot"
+const cohere = "https://company.example/tenant/v2"
+const command = "command-a-plus-05-2026"
+const zenmux = "https://zenmux.ai/api/v1"
+const mini = "minimax/minimax-m3.1-flash"
+const glm = "z-ai/glm-5.1"
+const google = "https://company.example/tenant/v1beta"
+const gemini = "gemini-2.5-flash-lite"
 const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
@@ -207,6 +217,36 @@ const it = testEffect(
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
+          if (req.url === gateway + "/models")
+            return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
+          if (req.url === copilot + "/models")
+            return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
+          if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
+          if (req.url === cohere + "/models")
+            return Response.json({ models: [{ name: "embed", endpoints: ["embed"] }], next_page_token: "more+1" })
+          if (req.url === cohere + "/models?page_token=more%2B1")
+            return Response.json({ models: [{ name: command, endpoints: ["chat"] }] })
+          if (req.url === cohere + "/chat")
+            return stream([
+              { type: "message-start" },
+              { type: "content-delta", index: 0, delta: { message: { content: { text: "OK" } } } },
+              { type: "content-end", index: 0 },
+              { type: "message-end", delta: { finish_reason: "COMPLETE" } },
+            ])
+          if (req.url === google + "/models") return Response.json({ models: [{ name: "models/" + gemini }] })
+          if (req.url.startsWith(google + "/models/")) {
+            const part = (text: string, end: object = {}) =>
+              "data: " +
+              JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text }] }, ...end }] }) +
+              "\n\n"
+            const body =
+              sent.filter((entry) => entry.url === req.url).length === 1
+                ? part("O") + part("", { finishReason: "CONTINUATION", continuationToken: "checkpoint" })
+                : part("K", { finishReason: "STOP" })
+            return new Response(body, {
+              headers: { "content-type": "text/event-stream" },
+            })
+          }
           if (req.url === base + "/v1/signin") {
             const { email, password } = JSON.parse(await req.text())
             if (password !== " synthetic password ") return Response.json({ message: password }, { status: 401 })
@@ -557,7 +597,9 @@ it.live("sidecar connection: " + scenario, () =>
         expect((yield* sessions.get(stopped))?.outcome).toBe("interrupted")
         expect(yield* sessions.inbox(stopped)).toHaveLength(1)
         expect((yield* sessions.get(id))?.outcome).toBe("interrupted")
-        expect(yield* sessions.context(id)).toContainEqual(expect.objectContaining({ type: "user", text: "Unanswered" }))
+        expect(yield* sessions.context(id)).toContainEqual(
+          expect.objectContaining({ type: "user", text: "Unanswered" }),
+        )
         expect(yield* sessions.inbox(id)).toHaveLength(1)
 
         const resume = "Resume the review in read-only mode"
@@ -1202,9 +1244,18 @@ it.live("sidecar connection: " + scenario, () =>
         expect(JSON.stringify(auto.last).split("After auto compaction")).toHaveLength(2)
         expect(auto.last.filter((m) => m.content === "Beacon opening")).toEqual([])
 
-        // Withdrawing the selection mid-request ends that chat at the existing scope boundary.
+        // Withdrawal stops the outstanding request and its queue while preserving this chat.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
+        // A one-shot generation is independent of the chat's running turn.
+        const held = hold("Pending summary")
+        const generation = yield* sessions
+          .generate({ sessionID: scoped.id, prompt: "Pending summary" })
+          .pipe(Effect.forkScoped)
+        yield* held.arrived
+        // An independently interrupted turn can leave a durable restart claim.
+        const claims = yield* SessionStore.Service
+        yield* claims.claim(id)
         onReply = async () => {
           await Effect.runPromise(
             sessions.prompt({ sessionID: scoped.id, text: "Queued", delivery: "queue", resume: false }),
@@ -1214,25 +1265,29 @@ it.live("sidecar connection: " + scenario, () =>
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
         expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
-        expect((yield* sessions.prompt({ sessionID: scoped.id, text: "Stale" }).pipe(Effect.result))._tag).toBe(
-          "Failure",
-        )
-        expect((yield* sessions.prompt({ sessionID: id, text: "Stale" }).pipe(Effect.result))._tag).toBe("Failure")
-        const current = yield* sessions.create({ location, model, title: "New selection" })
-        const narrowed = yield* ask(current.id, "New Atlas")
+        const narrowed = yield* ask(scoped.id, "New Atlas")
         expect(narrowed.turn.tools.map((t) => t.function.name)).toEqual(["question"])
-        expect(narrowed.last).toEqual([user("New Atlas")])
+        expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
+        expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
+        expect(narrowed.last).not.toContainEqual(user("Queued"))
         const history = JSON.stringify(yield* sessions.messages({ sessionID: scoped.id }))
         expect(history).toContain("Answer to Scoped opening")
         expect(history).not.toContain("Answer to Late Atlas")
-        expect(yield* sessions.inbox(scoped.id)).toHaveLength(1)
+        expect(yield* sessions.inbox(scoped.id)).toEqual([])
         const beforeRegrant = turns.length
         yield* projects.update({
           projectID: atlas.id,
           selection: { files: ["a.txt", "b.txt"], folders: ["Fees", "VDR"] },
         })
-        yield* sessions.resume(scoped.id)
         expect(turns).toHaveLength(beforeRegrant)
+        const regranted = yield* ask(scoped.id, "Read again")
+        expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
+        expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
+        expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
+        held.release()
+        yield* sessions.prompt({ sessionID: id, text: "Fresh input", resume: false })
+        expect((yield* Fiber.await(generation))._tag).toBe("Failure")
+        expect(yield* claims.listSuspended()).not.toContain(id)
         expect((yield* sessions.prompt({ sessionID: restoredReviewer, text: "Stale" }).pipe(Effect.result))._tag).toBe(
           "Failure",
         )
@@ -1296,6 +1351,84 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* ManualModels.list(kv)).toEqual(ids)
       }
     })
+    if (scenario.startsWith("deepseek") || scenario.startsWith("custom")) {
+      const provider = Integration.ID.make(scenario.split("-")[0])
+      const custom = provider === "custom"
+      if (!scenario.endsWith("-restart")) {
+        const choices = yield* integrations.list()
+        expect(choices.map((item) => item.id)).toContain(Integration.ID.make("custom"))
+        expect(choices.flatMap((item) => item.methods).every((m) => m.type === "key" || m.type === "oauth")).toBeTrue()
+        expect((yield* Installation.authorize("openai", "oauth", gateway).pipe(Effect.result))._tag).toBe("Failure")
+        for (const id of ["google", "groq", "deepseek", "openrouter", "opencode", "cohere-north"]) {
+          expect(choices.find((item) => item.id === id)?.methods).toContainEqual(
+            expect.objectContaining({ type: "key" }),
+          )
+        }
+        expect((yield* integrations.get(Integration.ID.make("deepseek")))?.metadata?.installation).toMatchObject({
+          baseURL: "https://api.deepseek.com",
+        })
+        for (const baseURL of [
+          "https://user@host.example",
+          "http://outside.example",
+          "https://host.example/?key=test",
+        ]) {
+          expect((yield* connect(provider, "fixture-key", { baseURL }).pipe(Effect.result))._tag).toBe("Failure")
+        }
+        expect(sent).toHaveLength(0)
+        yield* connect(provider, "fixture-key", { baseURL: gateway + "/" })
+        yield* replaceKeys(provider)
+      }
+      const saved = Installation.current()!.connection!
+      expect(saved).toMatchObject({ providerID: provider, baseURL: gateway, method: "key" })
+      expect((yield* integrations.list()).map((item) => item.id)).toEqual([provider])
+      const available = yield* eventually(models.available(), (rows) => rows.length > 0)
+      const selected = available.find((row) => row.id === (custom ? "my-chat" : "deepseek-v4-pro"))!
+      const resolved = yield* resolver.resolveModel(selected)
+      expect(resolved.model.api.baseURL).toBe(gateway)
+      const send = (key: string, baseURL = gateway) =>
+        Effect.tryPromise(() =>
+          resolved.fetch!(baseURL + "/chat/completions", {
+            method: "POST",
+            headers: { authorization: "Bearer " + key },
+            body: JSON.stringify({ model: resolved.model.id }),
+          }),
+        )
+      yield* send("third")
+      const count = sent.length
+      expect((yield* send("first").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send("third", "https://other.example").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
+      expect(sent).toHaveLength(count)
+      expect(sent.every((request) => request.url.startsWith(gateway + "/"))).toBeTrue()
+      yield* integrations.connection.remove(saved.credentialID)
+      expect((yield* integrations.get(provider))?.metadata?.installation).toMatchObject({
+        state: "unavailable",
+        baseURL: gateway,
+      })
+      expect((yield* send("third").pipe(Effect.result))._tag).toBe("Failure")
+      const signedOut = yield* Effect.promise(Installation.verified)
+      expect((yield* connect(provider, "invalid").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* connect(provider, "rotated", { baseURL: "https://other.example" }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect(yield* Effect.promise(Installation.verified)).toEqual(signedOut)
+      expect(yield* credentials.all()).toHaveLength(0)
+      yield* connect(provider, "rotated")
+      const restored = yield* Effect.promise(Installation.verified)
+      expect(restored?.id).toBe(signedOut?.id)
+      expect(restored?.connection).toMatchObject({
+        credentialID: saved.credentialID,
+        identity: saved.identity,
+        baseURL: gateway,
+        providerID: provider,
+      })
+      expect((yield* integrations.get(provider))?.metadata?.installation).toMatchObject({ state: "locked" })
+      expect(yield* credentials.all()).toMatchObject([{ id: saved.credentialID, value: { key: "rotated" } }])
+      expect((yield* send("third").pipe(Effect.result))._tag).toBe("Failure")
+      yield* connect(provider, "third")
+      return
+    }
     if (scenario === "anthropic-restart" || scenario === "anthropic-denied") {
       if (scenario === "anthropic-restart") {
         expect(yield* credentials.all()).toMatchObject([{ value: { key: "third" } }])
@@ -1318,7 +1451,9 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* kv.get("prior-session")).toBeUndefined()
       expect(sent).toHaveLength(0)
       expect(yield* integrations.get(Integration.ID.make("opencode"))).toMatchObject({
-        methods: [{ type: "key", form: [{ default: false }] }],
+        methods: [
+          { type: "key", form: [{ default: false }, { key: "baseURL", default: "https://opencode.ai/inference" }] },
+        ],
         metadata: { installation: { manualModels: true } },
       })
     }
@@ -1333,6 +1468,103 @@ it.live("sidecar connection: " + scenario, () =>
               .pipe(Effect.provide(AI.layer), Effect.flip),
           ),
         )
+    if (scenario === "cohere") {
+      yield* connect("cohere", "fixture-key", { baseURL: cohere })
+      const available = yield* eventually(models.available(), (rows) => rows.some((row) => row.id === command))
+      const resolved = yield* resolver.resolveModel(available.find((row) => row.id === command)!)
+      const reply = yield* ai
+        .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Reply OK" })
+        .pipe(Effect.provide(AI.layer))
+      expect(Message.text(reply.message)).toBe("OK")
+      yield* integrations.connection.addModel({
+        integrationID: Integration.ID.make("cohere"),
+        model: "command-a-03-2025",
+      })
+      expect(sent.every((entry) => entry.url.startsWith(cohere + "/"))).toBeTrue()
+      expect(sent.filter((entry) => entry.method === "POST").map((entry) => entry.url)).toEqual([
+        cohere + "/chat",
+        cohere + "/chat",
+      ])
+      expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer fixture-key")
+      expect(DiligenceSend.destinations({ providerID: "cohere", baseURL: gateway }, resolved.model)).toEqual([])
+      expect(
+        DiligenceSend.validBody(resolved.model, JSON.stringify({ model: command, connectors: [{ id: "web-search" }] })),
+      ).toBeFalse()
+      return
+    }
+    if (scenario === "google") {
+      yield* connect("google", "fixture-key", { baseURL: google })
+      const available = yield* eventually(models.available(), (rows) => rows.some((row) => row.id === gemini))
+      const resolved = yield* resolver.resolveModel(available.find((row) => row.id === gemini)!)
+      const endpoint = google + "/models/" + gemini + ":streamGenerateContent?alt=sse"
+      const tools = [
+        ToolDefinition.make({ name: "read", description: "Read a selected file", inputSchema: { type: "object" } }),
+      ]
+      const reply = yield* ai
+        .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "Reply OK", tools })
+        .pipe(Effect.provide(AI.layer))
+      expect(Message.text(reply.message)).toBe("OK")
+      expect(sent.filter((entry) => entry.url === endpoint)).toHaveLength(2)
+      const request = sent.at(-1)!
+      expect(request.url).toBe(endpoint)
+      expect(request.headers.get("x-goog-api-key")).toBe("fixture-key")
+      expect(yield* Effect.promise(() => request.json())).toMatchObject({
+        continuationToken: "checkpoint",
+        tools: [{ functionDeclarations: [{ name: "read" }] }],
+      })
+      const send = (url: string, tool: object) =>
+        Effect.tryPromise(() =>
+          resolved.fetch!(url, {
+            method: "POST",
+            headers: { "x-goog-api-key": "fixture-key" },
+            body: JSON.stringify({ contents: [], tools: [tool] }),
+          }),
+        )
+      const local = { functionDeclarations: [{ name: "read" }] }
+      const count = sent.length
+      expect((yield* send(endpoint, { ...local, googleSearch: {} }).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send(endpoint, { functionDeclarations: [{ name: "shell" }] }).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      )
+      expect((yield* send(endpoint.replace(gemini, "other"), local).pipe(Effect.result))._tag).toBe("Failure")
+      expect((yield* send(endpoint.replace(google, gateway), local).pipe(Effect.result))._tag).toBe("Failure")
+      expect(sent).toHaveLength(count)
+      return
+    }
+    if (scenario === "zenmux") {
+      expect(DiligenceSend.gatewayMessages("zenmux", gateway)).toBeUndefined()
+      expect(DiligenceSend.gatewayMessages("custom", zenmux)).toBeUndefined()
+      expect(DiligenceSend.gatewayMessages("ofox", "https://api.ofox.ai/v1")).toBe("https://api.ofox.ai/anthropic/v1")
+      expect(DiligenceSend.gatewayMessages("dothoosh", "https://gateway.dothoosh.com/v1")).toBe(
+        "https://gateway.dothoosh.com/anthropic/v1",
+      )
+      yield* connect("zenmux", "fixture-key", { baseURL: zenmux })
+      const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
+      yield* record(available.find((model) => model.id === mini)!)
+      yield* record(available.find((model) => model.id === glm)!)
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual([
+        "https://zenmux.ai/api/anthropic/v1/messages",
+        zenmux + "/chat/completions",
+      ])
+      return
+    }
+    if (scenario === "copilot") {
+      yield* connect("github-copilot", "fixture-key", { baseURL: copilot })
+      const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
+      yield* record(available.find((model) => model.id === "claude-sonnet-4.6")!)
+      yield* record(available.find((model) => model.id === "gpt-6-luna")!)
+      // An unlisted catalog model takes the same native route for its one setup probe.
+      yield* integrations.connection
+        .addModel({ integrationID: Integration.ID.make("github-copilot"), model: "claude-haiku-4.5" })
+        .pipe(Effect.flip)
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual([
+        copilot + "/v1/messages",
+        copilot + "/responses",
+        copilot + "/v1/messages",
+      ])
+      expect(sent.every((request) => request.url.startsWith(copilot + "/"))).toBeTrue()
+      return
+    }
     if (scenario === "chatgpt" || scenario === "chatgpt-manual") {
       const methodID = Integration.MethodID.make("chatgpt-token-sharing")
       const clientID = "oaiapp_issued"
@@ -1870,7 +2102,7 @@ it.live("sidecar connection: " + scenario, () =>
           type: "key",
           form: [
             { key: "baseURL", hidden: true, required: false, default: base },
-            { key: "authentication" },
+            { key: "authentication", options: [{ value: "token" }, { value: "browser" }, { value: "password" }] },
             { key: "email" },
           ],
         },

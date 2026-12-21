@@ -14,6 +14,7 @@ pub(super) fn recent_sessions(host: &dyn SwitcherHost, archived: bool, limit: us
         .sessions()
         .iter()
         .filter(|s| s.parent.is_none() && s.is_archived() == archived && !crate::is_automation(&s.title))
+        .filter(|s| !host.session_in_removed_project(s))
         .map(|s| (host.session_active_ms(s), s.id.as_str()))
         .collect();
     if limit < rows.len() {
@@ -34,7 +35,7 @@ pub(super) fn session_snapshot(host: &dyn SwitcherHost) -> Snapshot {
     let mut id_ends = Vec::with_capacity(root_count);
     let mut ends = Vec::with_capacity(root_count);
     let mut rows = Vec::with_capacity(root_count);
-    for s in host.sessions().iter().filter(|s| s.parent.is_none()) {
+    for s in host.sessions().iter().filter(|s| s.parent.is_none() && !host.session_in_removed_project(s)) {
         let (label, project) = labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| {
             let project = host.project_for_session(s).map_or(u32::MAX, |p| match projects.iter().position(|x| x.as_ref() == p.id) {
                 Some(i) => i as u32,

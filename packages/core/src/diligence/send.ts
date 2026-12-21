@@ -25,23 +25,91 @@ const decode = Schema.decodeUnknownOption(
       tools: Schema.optional(Schema.Array(tool)),
       web_search_options: absent,
       mcp_servers: absent,
+      connectors: absent,
       computer_use: absent,
     }),
   ),
 )
+
+// GenerateContent puts the model in the URL. Accept the native function declaration
+// format, rejecting hosted tools even when mixed into a local declaration group.
+const gemini = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      contents: Schema.Array(Schema.Unknown),
+      continuationToken: Schema.optionalKey(Schema.String),
+      systemInstruction: Schema.optionalKey(Schema.Unknown),
+      generationConfig: Schema.optionalKey(Schema.Unknown),
+      safetySettings: Schema.optionalKey(Schema.Unknown),
+      serviceTier: Schema.optionalKey(Schema.String),
+      toolConfig: Schema.optionalKey(
+        Schema.Struct({
+          functionCallingConfig: Schema.Struct({
+            mode: Schema.Literals(["AUTO", "NONE", "ANY"]),
+            allowedFunctionNames: Schema.optionalKey(Schema.Array(name)),
+          }),
+        }),
+      ),
+      tools: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            functionDeclarations: Schema.Array(
+              Schema.Struct({
+                name,
+                description: Schema.optionalKey(Schema.String),
+                parametersJsonSchema: Schema.optionalKey(Schema.Unknown),
+              }),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+  { onExcessProperty: "error" },
+)
+
+export function validBody(model: LanguageModel, body: string) {
+  if (model.api.name === "generate-content") return Option.isSome(gemini(body))
+  return Option.getOrUndefined(decode(body))?.model === model.id
+}
+
+// These gateways have two API roots on the same deployment. A custom base stays literal.
+const gateways = new Map([
+  ["zenmux", "https://zenmux.ai/api"],
+  ["dothoosh", "https://gateway.dothoosh.com"],
+  ["ofox", "https://api.ofox.ai"],
+])
+
+export function gatewayMessages(provider: string, base: string) {
+  const root = gateways.get(provider)
+  if (root && base === root + "/v1") return root + "/anthropic/v1"
+}
 
 export function destinations(connection: { providerID: string; baseURL: string }, model: LanguageModel) {
   const base = connection.baseURL
   const url = model.api.baseURL
   const api = model.api.name
   if (connection.providerID === "cohere-north") return url === base && api === "cohere-north" ? [base + "/v1/chat"] : []
+  if (api === "cohere-chat") return connection.providerID === "cohere" && url === base ? [base + "/chat"] : []
+  if (
+    api === "generate-content" &&
+    connection.providerID === "google" &&
+    url === base &&
+    /^[\w-][\w.-]*$/.test(model.id)
+  )
+    return [url + "/models/" + model.id + ":streamGenerateContent?alt=sse"]
   const zen = connection.providerID === "opencode"
   if (url === (zen ? base + "/openai/v1" : base)) {
     if (api === "responses") return [url + "/responses", url + "/responses/compact"]
-    if (api === "chat-completions" || (zen && api === "mistral-chat")) return [url + "/chat/completions"]
+    if (api === "chat-completions" || api === "mistral-chat") return [url + "/chat/completions"]
   }
   if (api === "messages" && zen && url === base + "/anthropic/v1") return [url + "/messages"]
+  if (api === "messages" && connection.providerID === "github-copilot")
+    return url === base + "/v1" ? [url + "/messages"] : []
   if (api === "messages" && connection.providerID === "anthropic" && url === base) return [url + "/messages?beta=true"]
+  if (api === "messages" && !zen && url === (gatewayMessages(connection.providerID, base) ?? base))
+    return [url + "/messages"]
+  if (api === "interactions" && !zen && url === base) return [url + "/interactions"]
   if (api === "interactions" && zen && url === base + "/google/v1beta") return [url + "/interactions"]
   return []
 }
@@ -88,8 +156,7 @@ export function guarded(
       const body = encoding
         ? new TextDecoder().decode(await Zstd.decompress(await request.clone().bytes()))
         : await request.clone().text()
-      const data = Option.getOrUndefined(decode(body))
-      if (data?.model !== model.id) throw new Error("Choose a model available on the saved connection.")
+      if (!validBody(model, body)) throw new Error("Choose a model available on the saved connection.")
       login.throwIfAborted()
       const token = await Effect.runPromise(current, { signal: request.signal })
       const authorized = token && (await Installation.verified())

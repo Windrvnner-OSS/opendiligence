@@ -265,6 +265,10 @@ impl ProjectsHost for App {
         if dir.is_empty() {
             return;
         }
+        if !self.settings_open() {
+            self.edit_project(&dir, tx);
+            return;
+        }
         self.open_settings_page(
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
             tx,
@@ -363,11 +367,41 @@ impl App {
     }
 
     pub fn other_projects(&self) -> Vec<&Project> {
-        other_projects(self)
+        let mut others = other_projects(self);
+        if crate::connect::installation::applies(self) {
+            // A removed deal should not reappear under Other projects. Choosing
+            // its folder again calls touch_project and clears the saved closed ID.
+            others.retain(|project| !self.is_project_closed(&project.id));
+        }
+        others
     }
 
     pub fn is_project_closed(&self, id: &str) -> bool {
         is_project_closed(self, id)
+    }
+
+    /// Keep history in storage while the project is absent from the installed app's lists.
+    pub(crate) fn session_in_removed_project(&self, session: &SessionInfo) -> bool {
+        if self.project_state.closed.is_empty() || !crate::connect::installation::applies(self) {
+            return false;
+        }
+        // A moved repository can retain its old ID on existing chats.
+        if let Some(project) = self.project_for_session(session) {
+            return self.is_project_closed(&project.id);
+        }
+        session.project != "global" && self.is_project_closed(&session.project)
+    }
+
+    /// Inbox can show a subagent or an archived chat without an open tab.
+    pub(crate) fn session_id_in_removed_project(&self, id: &str) -> bool {
+        if self.project_state.closed.is_empty() {
+            return false;
+        }
+        let root = self.root_of(id);
+        self.session_untracked(root)
+            .or_else(|| self.inbox_archived().iter().find(|s| s.id == root))
+            .or_else(|| self.session_untracked(id))
+            .is_some_and(|s| self.session_in_removed_project(s))
     }
 
     pub fn hide_project(&mut self, id: &str, tx: &mut Tx) {
@@ -383,9 +417,24 @@ impl App {
     /// Closes every open tab belonging to project `id` on `server` and hides the project from this
     /// client until it is used again (`closeProject`, `project-sessions.ts`, `opencode#69108`).
     pub fn close_project(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
-        let Some(proj_dir) = crate::servers::runtime::with_server(self, server, |s| s.project(id).map(|p| p.directory.clone())).flatten() else {
+        let installed = crate::connect::installation::applies(self);
+        let Some((proj_dir, busy)) = crate::servers::runtime::with_server(self, server, |s| {
+            let project = s.project(id)?;
+            // Hiding a tab does not interrupt work or answer a pending approval.
+            let busy = installed && (s.project_state.registering(server, &project.directory)
+                || s.sessions.iter().chain(s.inbox_archived()).any(|session| {
+                    s.project_for_session(session).map_or_else(|| session.project == id, |p| p.id == id || p.directory == project.directory)
+                        && (s.subtree_busy(&session.id) || s.stops.pending(&session.id)
+                            || s.family_requests(s.root_of(&session.id)) != (None, None))
+                }));
+            Some((project.directory.clone(), busy))
+        }).flatten() else {
             return;
         };
+        if busy {
+            crate::status_toast::say(self, "Project still in use", "Wait for work to finish or stop active chats before removing this project.");
+            return;
+        }
         let target_key = opencode_servers::home::same_directory_key(&proj_dir);
         let matching_uids: Vec<String> = self
             .tabs
@@ -393,15 +442,40 @@ impl App {
             .filter(|t| t.server == *server)
             .filter(|t| {
                 let face = crate::view::tab_strip::face(self, t);
-                face.project.is_some_and(|p| p.id == id || opencode_servers::home::same_directory_key(&p.directory) == target_key)
-                    || opencode_servers::home::same_directory_key(&t.directory) == target_key
+                face.project.map_or_else(
+                    || opencode_servers::home::same_directory_key(face.dir) == target_key,
+                    |p| p.id == id || opencode_servers::home::same_directory_key(&p.directory) == target_key,
+                )
             })
             .map(|t| t.uid())
             .collect();
-        for uid in matching_uids {
-            self.close_tab(&uid, tx);
+        // Navigate once, without activating another tab in the same deal mid-removal.
+        self.close_tabs_bulk(&matching_uids, tx);
+        crate::servers::runtime::with_server(self, server, |s| {
+            s.hide_project(id, tx);
+            if !installed {
+                return;
+            }
+            // Customize can otherwise start its next draft in the last visited folder.
+            if let Some((key, dir)) = &s.home_state().last_project
+                && key == server && s.project_at(dir).is_some_and(|p| s.is_project_closed(&p.id))
+            {
+                s.home_state_mut().last_project = None;
+            }
+            // Inbox opens chats without tabs. Leaving Inbox would create a tab for a
+            // removed chat, and Back could silently add its project again.
+            if let Route::Session { server: on, id } = &*s.route
+                && on == server && s.session_id_in_removed_project(id)
+            {
+                s.close_picker(false);
+                s.go_home(tx);
+                tx.blur();
+            }
+            s.forget_history(App::session_id_in_removed_project);
+        });
+        if installed {
+            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.");
         }
-        crate::servers::runtime::with_server(self, server, |s| s.hide_project(id, tx));
     }
 
     /// Opens Settings directly to project `id` on `server` (`opencode#69108`).
@@ -442,7 +516,11 @@ impl App {
     }
 
     pub fn open_project_dialog(&mut self, tx: &mut Tx) {
-        open_project_dialog(self, tx);
+        if crate::view::home::needs_deal(self) {
+            open_project_dialog_in_settings(self, tx);
+        } else {
+            open_project_dialog(self, tx);
+        }
     }
 
     pub fn open_project_dir(&mut self, raw_dir: &str, start_session: bool, tx: &mut Tx) {

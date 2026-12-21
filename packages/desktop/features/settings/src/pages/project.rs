@@ -26,7 +26,7 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{input_lift, list, setting};
 
-pub use menu::{options, options_with};
+pub use menu::{options, options_with, remove_item};
 
 /// A project page's tab (`SettingsProjectTab`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -141,7 +141,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
 /// The project's tab `tab`.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, dir: &str, tab: Tab) -> El {
     let Some(x) = project(s, dir).cloned() else {
-        return page(p, "settings-project-page", header(p, t!("rune.settings.project.menu"), ""), el());
+        return page(p, "settings-project-page", header(p, t!("rune.settings.project.menu"), dir), el());
     };
     match tab {
         Tab::General => general(s, p, &x),
@@ -235,7 +235,12 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
         rows.push(("settings-project-color", setting(p, "settings-project-color", t!("dialog.project.edit.color"), t!("project.settings.color.description"), colors)));
     }
     rows.push(("settings-project-auto-accept-permissions", setting(p, "settings-project-auto-accept-permissions", t!("command.permissions.autoaccept.enable"), t!("project.settings.autoAccept.description"), slots.auto_accept)));
-    rows.push(("settings-project-access", slots.access));
+    let access = ("settings-project-access", slots.access);
+    if cfg!(not(target_arch = "wasm32")) && s.is_live() {
+        rows.insert(0, access);
+    } else {
+        rows.push(access);
+    }
     if let Some(startup) = slots.startup {
         rows.push(("settings-project-startup", startup));
     }

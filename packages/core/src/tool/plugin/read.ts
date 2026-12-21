@@ -1,6 +1,9 @@
 export * as ReadTool from "./read.js"
 
 import { AppProcess } from "@opencode/util/process"
+import { Database } from "../../database/database.js"
+import { inArchive, isArchiveFolder } from "../../diligence/archive.js"
+import { checkHistoricalFile } from "../../diligence/history.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -49,6 +52,7 @@ export const Plugin = {
   id: "opencode.tool.read",
   effect: Effect.fn("ReadTool.Plugin")(function* (ctx: Context) {
     const scoped = yield* Diligence.access
+    const db = scoped && Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
@@ -68,7 +72,7 @@ export const Plugin = {
             : { codemode: false },
           description:
             scoped && flags.current().document_readers.enabled
-              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. PDFs with images or textless pages require PDF input for full review. Report unreviewed or ambiguous material."
+              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. An unrestricted PDF read may attach the entire PDF for visual review. Report unreviewed or ambiguous material."
               : description(false),
           input: Input,
           output: ReadToolFileSystem.Output,
@@ -80,19 +84,26 @@ export const Plugin = {
                 const scope = yield* scoped(context.sessionID)
                 const absolute = path.resolve(scope.root, input.path)
                 const root = absolute === scope.root
+                const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
+                const historical = inArchive(resource)
                 const validate = root
                   ? Effect.void
                   : Effect.tryPromise({
-                      try: () => Diligence.resolveRead(scope, absolute),
+                      try: () =>
+                        Diligence.resolveRead(
+                          scope,
+                          absolute,
+                          historical || isArchiveFolder(path.basename(resource)) ? "file" : undefined,
+                        ),
                       catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
                     })
                 yield* validate
+                if (db && historical) yield* checkHistoricalFile(db, context.sessionID, scope.root, resource)
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 yield* scoped(context.sessionID)
                 yield* validate
-                const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
                 const info =
                   !root && flags.current().document_readers.enabled
                     ? yield* target.environment.files.stat(target.absolute)
@@ -251,6 +262,7 @@ export const Plugin = {
                           ] as const)
                         : body(content),
                   metadata: {
+                    ...(notice && { extractionNotice: notice }),
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
                   },
@@ -261,6 +273,7 @@ export const Plugin = {
                 const message =
                   error instanceof ReadToolFileSystem.BinaryFileError ||
                   error instanceof ReadToolFileSystem.MediaIngestLimitError ||
+                  error instanceof ReadToolFileSystem.PdfExcerptError ||
                   error instanceof ReadToolFileSystem.PathKindError ||
                   error instanceof ReadToolFileSystem.DirectoryOffsetError
                     ? error.message

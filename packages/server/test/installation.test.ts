@@ -15,9 +15,15 @@ const setup = [
   "POST integration/openai/connect/oauth",
   "POST integration/openai/connect/oauth/attempt-1/complete",
   "POST integration/cohere-north/connect/key",
+  "POST integration/custom/connect/key",
+  "POST integration/deepseek/connect/key",
+  "GET integration/wafer.ai",
+  "GET integration/openai/connect/oauth/attempt-1",
+  "DELETE integration/openai/connect/oauth/attempt-1",
 ]
 const locked = [
   "GET experimental/project/project_1/workbook/sheets",
+  "GET experimental/session/ses_1/citation",
   "POST experimental/session/ses_1/workbook/restore",
   "GET project",
   "POST project",
@@ -61,6 +67,8 @@ const locked = [
   `GET experimental/media/${"a".repeat(64)}`,
   "GET experimental/job",
   "GET experimental/session/ses_1/context/usage",
+  "POST experimental/integration/custom/model",
+  "POST experimental/integration/wafer.ai/model/remove",
   "POST experimental/integration/opencode/model",
   "POST experimental/integration/opencode/model/remove",
   "DELETE credential/cred_1",
@@ -72,6 +80,8 @@ const locked = [
 const denied = [
   "POST experimental/project/project_1/workbook/sheets",
   "GET experimental/project/project_1/workbook/sheets/other",
+  "POST experimental/session/ses_1/citation",
+  "GET experimental/session/ses_1/citation/other",
   "POST session/ses_1/workbook/restore",
   "GET experimental/session/ses_1/workbook/restore",
   "POST experimental/session/ses_1/workbook",
@@ -125,7 +135,12 @@ const denied = [
   "GET experimental/machine",
   "GET experimental/automation",
   "POST pairing/connect",
-  "POST integration/custom/connect/key",
+  "POST integration/custom/connect/external",
+  "POST integration/../connect/key",
+  "POST integration/%2e%2e/connect/key",
+  "POST integration/custom/connect/key/other",
+  "DELETE integration/deepseek",
+  "GET integration/deepseek/connect/key",
   "POST session/ses_1/command",
   "GET command",
   "GET skill",
@@ -150,12 +165,13 @@ for (const [routes, duringSetup, afterLock] of [
 }
 
 // Installation binding is one-shot. Keep it out of other server tests in this process.
-test("installed service checks the receipt at startup and at dispatch and rejects browser origins", async () => {
+test("installed service enforces the receipt, rejects browser origins and continues a narrowed chat after restart", async () => {
   await using dir = await tmpdir()
   const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/installed.ts")], {
     cwd: dir.path,
     env: {
       ...process.env,
+      OPENCODE_FLAGS: "live_access_expansion",
       HOME: dir.path,
       XDG_DATA_HOME: dir.path,
       XDG_CONFIG_HOME: dir.path,

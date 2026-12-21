@@ -235,6 +235,7 @@ impl SwitcherHost for App {
     );
     crate::kernel::forward_app_methods! {
         fn view_runs(&self) -> u64;
+        fn session_in_removed_project(&self, session: &SessionInfo) -> bool;
         fn unarchive_session_locally(&mut self, id: &str);
         fn run_command(&mut self, id: &'static str, tx: &mut Tx);
         fn ensure_workspace_files(&mut self, session_id: &str);
@@ -255,7 +256,7 @@ impl SwitcherHost for App {
     }
 
     fn projects_version(&self) -> (u64, u64) {
-        (Tracked::id(&self.projects), Tracked::version(&self.projects))
+        (Tracked::id(&self.projects), Tracked::version(&self.projects).wrapping_add(Tracked::version(&self.project_state.closed)))
     }
 
     fn is_session_open(&self, id: &str) -> bool {

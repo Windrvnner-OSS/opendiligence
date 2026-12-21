@@ -3,7 +3,9 @@
 /// Every feature flag, in registry order.
 pub const FLAGS: &[&str] = &[
     "live_access_expansion",
+    "financial_modeling",
     "workbook_editing",
+    "deal_changes",
     "document_readers",
     "todo",
     "media_blob",
@@ -39,6 +41,7 @@ pub const FLAGS: &[&str] = &[
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "live_access_expansion",
+    "financial_modeling",
     "workbook_editing",
     "todo",
     "codemode_wait",

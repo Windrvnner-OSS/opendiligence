@@ -387,6 +387,7 @@ export function fetchModels(
   target: Pick<Target, "source" | "url" | "baseURL">,
   headers: Readonly<Record<string, string>>,
   app: App.Info,
+  beforeRequest: Effect.Effect<void, Error> = Effect.void,
 ): Effect.Effect<readonly Listed[], unknown> {
   const get = <S extends Schema.Top>(url: string, schema: S, params: Record<string, string> = {}) =>
     http
@@ -412,6 +413,7 @@ export function fetchModels(
         ),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
         Effect.timeout("15 seconds"),
+        (request) => beforeRequest.pipe(Effect.andThen(request)),
       )
   const url = target.url
   if (target.source.format === "openai")

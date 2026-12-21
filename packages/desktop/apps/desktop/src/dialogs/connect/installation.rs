@@ -2,7 +2,7 @@
 //! open the workspace. Drafts and queued prompts are already isolated at storage open.
 
 use opencode_i18n::t;
-use opencode_kit::integration::{InstallationState, Integration, MethodKind};
+use opencode_kit::integration::{InstallationState, Integration};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{El, Tx};
@@ -33,20 +33,13 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
     let (title, description, action, provider) = match connection(s) {
         Some((_, InstallationState::Setup { .. })) => (
             "Choose your connection",
-            "Connect before opening a project. You can switch models in a chat. Changing the provider, deployment or login requires reinstalling OpenDiligence.".to_owned(),
+            "Choose a provider or search for “Custom provider” to use your own endpoint. You can switch models in a chat. Changing the provider, endpoint or login requires reinstalling OpenDiligence.".to_owned(),
             t!("common.connect"),
             None,
         ),
-        Some((i, InstallationState::Unavailable { base_url, .. }))
-            if i.id != "cohere-north" && i.methods.iter().any(|m| m.kind == MethodKind::Key) => (
-            "Replace API key",
-            format!("{} · {base_url}\nEnter a new API key for this provider.", i.name),
-            "Replace API key",
-            Some(i.id.clone()),
-        ),
         Some((i, InstallationState::Unavailable { base_url, message })) => (
-            "Restore your connection",
-            format!("{} · {base_url}\n{}", i.name, message.as_deref().unwrap_or("Sign in with the original credential. A different login requires a reinstall.")),
+            "You’re signed out",
+            format!("{} · {base_url}\n{}", i.name, message.as_deref().unwrap_or("Sign in to reopen your projects and chats.")),
             t!("session.error.signedOut.signIn"),
             Some(i.id.clone()),
         ),

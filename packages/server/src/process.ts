@@ -271,32 +271,33 @@ function dispatch(
 export function localRoute(method: string, path: string, locked: boolean) {
   const get = method === "GET"
   if (get && /^\/api\/(info|event|integration|model|provider|agent|experimental\/flag)$/.test(path)) return true
-  if (
-    /^\/api\/integration\/(openai|anthropic|cohere-north|opencode)(\/connect\/(key|oauth(\/[\w-]+(\/complete)?)?))?$/.test(
-      path,
-    )
-  )
-    return true
+  // Integration.get and the installation policy decide which catalog entry is available.
+  // Match only the native key and browser sign-in operations, never command or external auth.
+  const integration =
+    /^\/api\/integration\/([\w-][\w.-]*)(?:\/connect\/(key|oauth)(?:\/([\w-]+)(\/complete)?)?)?$/.exec(path)
+  if (integration) {
+    const [, , kind, attempt, complete] = integration
+    if (!kind) return get
+    if (!attempt) return method === "POST"
+    return kind === "oauth" && (complete ? method === "POST" : get || method === "DELETE")
+  }
   if (!locked) return false
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
   if (get && /^\/api\/experimental\/media\/[a-f0-9]{64}$/.test(path)) return true
   // Only subagent jobs use the child session ID as their job ID.
   if (method === "POST" && /^\/api\/experimental\/job\/ses_[\w-]+\/cancel$/.test(path)) return true
+  if (get && /^\/api\/experimental\/session\/ses_[\w-]+\/citation$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/session\/ses_[\w-]+\/workbook\/restore$/.test(path)) return true
   // Rune waits for the active turn before a rewind or Stop take-back.
   if (method === "POST" && /^\/api\/experimental\/session\/[\w-]+\/wait$/.test(path)) return true
   if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
-  if (
-    method === "POST" &&
-    /^\/api\/experimental\/integration\/(openai|anthropic|cohere-north|opencode)\/model(\/remove)?$/.test(path)
-  )
-    return true
+  if (method === "POST" && /^\/api\/experimental\/integration\/[\w-][\w.-]*\/model(\/remove)?$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
   if (
     get &&
-    /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-]+|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/usage))$/.test(
+    /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/usage))$/.test(
       path,
     )
   )

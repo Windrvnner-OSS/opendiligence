@@ -181,6 +181,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Permission") {}
 
 interface Pending {
+  readonly revision?: string
   readonly request: Request
   readonly agent?: Agent.ID
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
@@ -333,7 +334,8 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const revision = db ? (yield* Diligence.check(db, request.sessionID)).revision : undefined
+          const item = { request, agent, deferred, revision }
           if (closed) {
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
@@ -396,6 +398,15 @@ const layer = Layer.effect(
       return (yield* evaluateInput(input)).effect === "allow"
     })
 
+    // A reopened chat can have exactly the same file names as an earlier
+    // selection. Each outstanding approval belongs to its original revision.
+    const current = (item: Pending) =>
+      db
+        ? Diligence.scopeFor(db, item.request.sessionID).pipe(
+            Effect.map((scope) => !!scope && scope.revision === item.revision),
+          )
+        : Effect.succeed(true)
+
     const reply = Effect.fn("Permission.reply")((input: ReplyInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
@@ -403,10 +414,7 @@ const layer = Layer.effect(
           if (!existing || (existing.request.action === "qa_write" && input.reply === "always"))
             return yield* new NotFoundError({ requestID: input.requestID })
           // A late approval must not save a project rule after this chat lost access.
-          const decision =
-            db && input.reply !== "reject" && !(yield* Diligence.scopeFor(db, existing.request.sessionID))
-              ? "reject"
-              : input.reply
+          const decision = input.reply !== "reject" && !(yield* current(existing)) ? "reject" : input.reply
           yield* bus.publish(Permission.Event.Replied, {
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
@@ -420,7 +428,7 @@ const layer = Layer.effect(
             )
             pending.delete(input.requestID)
             for (const [id, item] of pending) {
-              if (item.request.sessionID !== existing.request.sessionID) continue
+              if (item.request.sessionID !== existing.request.sessionID || item.revision !== existing.revision) continue
               if (item.request.source?.messageID !== existing.request.source?.messageID) continue
               yield* bus.publish(Permission.Event.Replied, {
                 sessionID: item.request.sessionID,
@@ -450,7 +458,7 @@ const layer = Layer.effect(
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
-            if (db && !(yield* Diligence.scopeFor(db, item.request.sessionID))) continue
+            if (!(yield* current(item))) continue
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )

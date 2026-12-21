@@ -756,6 +756,7 @@ impl App {
     /// else a fresh scratch folder when enabled, or the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
+        if home && view::home::needs_deal(self) { return self.open_project_dialog(tx); }
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);
         }

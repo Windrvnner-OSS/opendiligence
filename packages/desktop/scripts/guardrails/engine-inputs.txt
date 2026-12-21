@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 65
+revision 69
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -18,7 +18,7 @@ c590701ce14dcbb213fa23fee09670a5c4e460e3 apps/browser-engine/src/cdp_ledger/mod.
 16286d83744a60664c984ca79b409963dee5d144 apps/browser-engine/src/cdp_ledger/observer/events.rs
 8db0ed6ebc8d432c62001a88fcb21f694e550f97 apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
-d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
+37f9d450e7db68639e0bd9ac12065c7743b0f615 apps/browser-engine/src/cef_runtime.rs
 6ab066a87ba81da0585c0305a111e65ea0fac1d6 apps/browser-engine/src/clear_storage.rs
 112fcc271034c9874a366f50d8a5ba5716d88548 apps/browser-engine/src/clipboard_gate.rs
 7cc6d618cacf96f87c3c9768b7cdb7af97b8ad7f apps/browser-engine/src/context/extensions.rs
@@ -26,7 +26,7 @@ d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
 dc62c70cba103c0e68687c6d6a008894c5937d1e apps/browser-engine/src/context/mod.rs
 0c32381a847623eee7d5e9f721ae4e7d7604a3fe apps/browser-engine/src/context/prefs.rs
 7c2055de15918e09b79a49f20041ff038acc11bc apps/browser-engine/src/cookie_batch.rs
-ad740c4b87a394581adf64553d4ca9392295304b apps/browser-engine/src/cookies.rs
+724dffdfac59840bce5de03c17cca85c4dff2afe apps/browser-engine/src/cookies.rs
 efc6cc28eb94da52274181fa3968d39bd02847b3 apps/browser-engine/src/cpu_transport/mod.rs
 4ae9bdd04bd779c9c56a9cc20947748ad01d67d7 apps/browser-engine/src/cpu_transport/slot.rs
 99c53dc12173f0163b5bb155f7e892b42d372965 apps/browser-engine/src/d3d_frames.rs
@@ -51,7 +51,7 @@ bfc6e1af6cd3a5ca29f4785d819d8eb58c7fc41b apps/browser-engine/src/engine/lifecycl
 1c25a27503ece48a7dcda6489c0fd1142a5a4828 apps/browser-engine/src/engine/nav.rs
 3c38c0bd4dd517e4363c3578f420ddc030cdc5e1 apps/browser-engine/src/engine/open_tab.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
-24489df74f7757210676bc47bac8777befdd4d43 apps/browser-engine/src/engine/profile_cookies.rs
+3db1d15db7328534d4b3b1aa4a209d3dad3595d8 apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
 adf8f1af4c9b2a7873aeba9e0d7471caf4bd5160 apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
@@ -119,7 +119,7 @@ a150449b39b233c6f1ae7d32b8176769536cacbd apps/browser-engine/src/selection.rs
 6d9d1b790ef59af0dd7297cfe10f29e258c29315 apps/browser-engine/src/startup/mod.rs
 1bbbff66d43ca03abc42a035b01605645e18d2a4 apps/browser-engine/src/startup/temp.rs
 7102e33d4ff61237ed14bbac399059855b718999 apps/browser-engine/src/tab_client.rs
-318fb3c3abefbfb55f57e4da274e4dd496a0e78a apps/browser-engine/src/wire/mod.rs
+e389cab2c397cd251ab3f7c7e5b654692a35b9d9 apps/browser-engine/src/wire/mod.rs
 66fe012a00102695fa8cc0d0c3c19ff3051a0042 apps/browser-engine/src/wire/types.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 d1ab0cd5dd13349d293cd5277df1d9f2324f8348 crates/browser-extensions/src/icon.rs
@@ -131,7 +131,7 @@ e911c4764754d9d541ba4e4d734868a34429805a crates/browser-extensions/src/manifest.
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
 ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
-2fe05109d2874a1ad60db9eab16472136244c1f9 crates/browser-policy/src/lib.rs
+107236bcf9d315304312a49e496d360fe4e32263 crates/browser-policy/src/lib.rs
 a8cb5ad1a9072bcd52dec70d357f80ddd953d1f2 crates/browser-policy/src/local_fs/mod.rs
 d09c5d2c9c9e5e2a2fd7ba4e35b38026adfc780c crates/browser-policy/src/local_fs/unix.rs
 ea943696dec3cdc1b7e8f4b9cabd7542180229bc crates/browser-policy/src/local_fs/unix_mounts.rs

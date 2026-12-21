@@ -1,3 +1,4 @@
+import { Citation } from "@opencode/core/diligence/citation"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
@@ -57,6 +58,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
     const assets = yield* SessionAsset.Service
+    const citation = yield* Citation.make
     const restoreWorkbook = yield* WorkbookRestore.make
     const global = yield* Global.Service
     const locations = yield* LocationServiceMap.Service
@@ -500,6 +502,14 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 ),
               ),
           }
+        }),
+      )
+      .handle(
+        "session.citation",
+        Effect.fnUntraced(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          if (info.time.archived) return { status: "unavailable" as const }
+          return yield* citation(info.id, ctx.query).pipe(instances.provide(info), locationErrors)
         }),
       )
       .handle(

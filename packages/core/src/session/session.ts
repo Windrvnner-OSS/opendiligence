@@ -9,6 +9,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { Installation } from "../diligence/installation.js"
+import { Diligence } from "../diligence/scope.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { ShellResult } from "../shell/result.js"
@@ -188,13 +189,31 @@ export const make = Effect.fn("Session.make")(function* () {
             // Preparation, the staged revert commit and admission share one acquisition of the session's location
             // services, so projections see its config whoever called prompt.
             return yield* Effect.gen(function* () {
+              const access = Diligence.desktop ? yield* Diligence.scopeFor(database.db, sessionID, "chat") : undefined
               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
+              if (access && !(yield* Diligence.scopeFor(database.db, sessionID))) {
+                // Keep the prior worker fenced until its teardown is complete.
+                // A crash before this point leaves the chat paused on disk.
+                yield* restore(execution.awaitIdle(sessionID))
+                yield* admission.serialized(
+                  sessionID,
+                  Effect.gen(function* () {
+                    if (yield* Diligence.scopeFor(database.db, sessionID)) return
+                    yield* admission.discard(sessionID)
+                    // A prior turn may have stopped before acknowledging its restart claim.
+                    yield* store.release(sessionID)
+                    yield* Diligence.reopen(database.db, sessionID, access)
+                  }),
+                )
+              }
               // Commit a staged revert only after preparation succeeds, before admitting new work.
               if (session.revert) yield* SessionRevert.commit(bus, session)
               return yield* admission.admit({
                 id: messageID,
                 sessionID: session.id,
                 item,
+                // The selection may change while an attachment is staged or the event waits for SQLite.
+                commit: access && (() => Diligence.requireCurrent(database.db, access)),
               })
             }).pipe(
               instances.provide(session),

@@ -81,6 +81,7 @@ import { Watcher } from "../filesystem/watcher.js"
 import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
 import { EnvSecretTool } from "../tool/plugin/env-secret.js"
+import { DealChangesTool } from "../tool/plugin/deal-changes.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
 import { ClassifyTool } from "../tool/plugin/classify.js"
@@ -91,6 +92,7 @@ import { MachineTools } from "../tool/plugin/machine.js"
 import { McpEventTools } from "../tool/plugin/mcp-events.js"
 import { McpResourceTools } from "../tool/plugin/mcp-resource.js"
 import { OpenCodeTools } from "../tool/plugin/opencode.js"
+import { FinancialModelTool } from "../tool/plugin/financial-model.js"
 import { WorkbookTools } from "../tool/plugin/qa.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { ReadTool } from "../tool/plugin/read.js"
@@ -338,9 +340,11 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             ModelsDevPlugin,
             ...DesktopProviders,
             QuestionTool.Plugin,
+            FinancialModelTool.Plugin,
             WorkbookTools.Plugin,
             ReadTool.Plugin,
             GlobTool.Plugin,
+            DealChangesTool.Plugin,
             GrepTool.Plugin,
             SubagentTool.Plugin,
           ]

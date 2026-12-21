@@ -59,29 +59,6 @@ fn make_server_entry(
     ServerEntry { key, name, kind, connection, health, availability }
 }
 
-/// About uses the credits shipped with the app. Opening it never contacts GitHub.
-pub(crate) fn about_others() -> u32 { pages::about::FALLBACK_OTHERS }
-
-fn about_other_contributors(_: &App) -> u32 { about_others() }
-
-/// `--about-trace <file>` (proof runs): records wordmark letters on each tick while moving.
-fn trace_about_wordmark(now: f64, letters: &str) {
-    use std::io::Write;
-    thread_local! {
-        static ON: bool = crate::arg("--about-trace").is_some();
-        static OUT: std::cell::RefCell<Option<std::fs::File>> =
-            std::cell::RefCell::new(crate::arg("--about-trace").and_then(|p| std::fs::File::create(p).ok()));
-    }
-    if !ON.with(|o| *o) {
-        return;
-    }
-    OUT.with_borrow_mut(|f| {
-        if let Some(f) = f {
-            writeln!(f, "{{\"t\":{now:.6},\"letters\":\"{letters}\"}}").ok();
-        }
-    });
-}
-
 pub(crate) static SETTINGS_SCREEN: opencode_kernel::Slot<SettingsScreen> = opencode_kernel::Slot::new();
 pub(crate) static SETTINGS_PAGES: opencode_kernel::Slot<pages::State> = opencode_kernel::Slot::new();
 
@@ -248,12 +225,7 @@ impl SettingsHost for App {
     fn about_info(&self) -> AboutInfo {
         AboutInfo {
             version: crate::updater::display_version(self),
-            other_contributors: about_other_contributors(self),
         }
-    }
-
-    fn on_wordmark_tick(&mut self, now: f64, letters: &str) {
-        trace_about_wordmark(now, letters);
     }
 
     fn sync_catalogs(&mut self, dir: Option<&str>) {
@@ -359,9 +331,10 @@ impl SettingsHost for App {
         self.commands().iter().any(|c| c.id == id)
     }
 
-    fn hide_project(&mut self, id: &str, tx: &mut Tx) {
+    fn hide_project(&mut self, id: &str, tx: &mut Tx) -> bool {
         let server = crate::servers::runtime::active(self).clone();
         App::close_project(self, &server, id, tx);
+        self.is_project_closed(id)
     }
 
     fn project_avatar_image(&self, p: &Pal, project: &Project, size: f32) -> El {

@@ -24,6 +24,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import modeling
 from verify import ANSWER, EXPECTED_CELLS, QUESTION, SHEET, create_workbook, extract_cells
 
 
@@ -34,7 +35,7 @@ WORKBOOK = "synthetic-qa.xlsx"
 NOTES = "synthetic-notes.txt"
 WORKBOOK_PROMPT = "Read the approved workbook and cite the answer cell."
 NOTES_PROMPT = "Read the newly approved notes and cite the first line."
-REVOKED_PROMPT = "Continue after the source was revoked."
+REVOKED_PROMPT = "Read the remaining workbook again and cite its answer."
 EDITED_QUESTION = "Is the blue widget included in the base kit?"
 EDIT_PROMPT = f'Change {SHEET}!B2 to "{EDITED_QUESTION}" and save the workbook.'
 EDIT_RESULT = "The approved question was saved."
@@ -93,10 +94,16 @@ def conversation_reply(body, notes):
     user = next((item for item in reversed(messages) if item["role"] == "user"), None)
     if user is None:
         return None
+    if modeling.PROMPT in message_text(user):
+        return modeling.reply(body, messages[-1], tool_call, message_text)
     if EDIT_PROMPT in message_text(user):
         return edit_reply(body, messages[-1])
     prompt = json.dumps(user["content"])
-    if WORKBOOK_PROMPT in prompt:
+    if REVOKED_PROMPT in prompt:
+        source, call, marker = WORKBOOK, "fixture-remaining", f"Q&A!C2: {ANSWER}"
+        pattern = r"Q&A!C2: ([^\r\n<]+)"
+        citation = f"{WORKBOOK} Q&A!C2 after narrowing"
+    elif WORKBOOK_PROMPT in prompt:
         source, call, marker = WORKBOOK, "fixture-workbook", f"Q&A!C2: {ANSWER}"
         pattern = r"Q&A!C2: ([^\r\n<]+)"
         citation = f"{WORKBOOK} Q&A!C2"
@@ -274,13 +281,11 @@ def check_chat(api, project, requests, notes, original, office, process):
     require_reply(second, workbook_reply)
     require_reply(second, f"{notes} [{NOTES} line 1]")
     require(selection(WORKBOOK) != initial, "Revoking the added source did not retire the old chat binding")
-    before = requests.count("chat")
-    code, refusal = api(path + "/prompt", {"text": REVOKED_PROMPT})
-    require(code == 400 and "Project access changed" in json.dumps(refusal),
-            "Continuing the chat after revocation was not refused")
-    retained = expected(path + "/message", 200)["data"]
-    require(retained == second and requests.count("chat") == before,
-            "Revocation changed existing history or sent another provider request")
+    require(expected(path + "/message", 200)["data"] == second, "Revoking a source changed existing history")
+    continued = ask(REVOKED_PROMPT)
+    require_reply(continued, workbook_reply)
+    require_reply(continued, f"{notes} [{NOTES} line 1]")
+    require_reply(continued, f"{ANSWER} [{WORKBOOK} Q&A!C2 after narrowing]")
     workbook = project / WORKBOOK
     require(workbook.read_bytes() == original, "Reading the workbook changed its bytes")
 
@@ -304,7 +309,9 @@ def check_chat(api, project, requests, notes, original, office, process):
             and pending[0]["resources"][0] == WORKBOOK
             and f'{SHEET}!B2  "{QUESTION}" → "{EDITED_QUESTION}"' in pending[0]["resources"],
             "Analyze did not request one permission for the expected workbook edit")
-    require(workbook.read_bytes() == original, "Analyze changed workbook bytes before approval")
+    archive = project / "Archive"
+    require(workbook.read_bytes() == original and not archive.exists(),
+            "Analyze changed the log or created an archive before approval")
     expected(permission_path + "/" + pending[0]["id"] + "/reply", 204, {"decision": "once"})
 
     expected(f"/api/experimental/session/{chat}/wait", 204, method="POST")
@@ -317,19 +324,27 @@ def check_chat(api, project, requests, notes, original, office, process):
     ], "Analyze did not complete one inspect, proposal and approved save")
     saved = tools[-1]["state"]["metadata"]["restore"]
     require(saved["file"] == WORKBOOK, "Saved workbook did not expose the expected Restore action")
+    copies = list(archive.iterdir()) if archive.is_dir() else []
+    require(len(copies) == 1 and copies[0].suffix == ".xlsx" and copies[0].read_bytes() == original,
+            "The approved save did not archive the exact original workbook")
     changed = workbook.read_bytes()
     require(changed != original and extract_cells(office, changed) == {**EXPECTED_CELLS, f"{SHEET}!B2": EDITED_QUESTION},
             "Installed Office did not reopen the saved edit with the other cells intact")
 
     before = requests.count("chat")
+    selection(WORKBOOK, NOTES)
+    selection(WORKBOOK)
     restore = f"/api/experimental/session/{chat}/workbook/restore"
     payload = {"saveID": saved["id"]}
     require(expected(restore, 200, payload) == {"status": "restored"} and workbook.read_bytes() == original,
             "Restore did not recover the original workbook bytes")
     require(expected(restore, 200, payload) == {"status": "stale"} and workbook.read_bytes() == original,
             "Repeated Restore did not leave the recovered workbook intact")
+    require(copies[0].read_bytes() == original, "Restore changed the archive")
     require(expected(permission_path, 200)["data"] == [] and requests.count("chat") == before,
             "Restore left a permission request or contacted the provider")
+
+    modeling.check(project, selection, create_chat, expected, require_reply)
 
 
 def wait_for(action, message, process, timeout=15):
@@ -425,6 +440,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
 
         wait_for(lambda: listed("/api/integration", lambda entry: entry.get("id") == "cohere-north"),
                  "North integration did not become ready", process)
+        code, catalog = request(opener, origin, authorization, "/api/integration")
+        require(code == 200 and {"deepseek", "custom"} <= {item["id"] for item in catalog["data"]},
+                "Expected the installed provider catalog and a custom provider")
         code, _ = request(opener, origin, authorization, "/api/integration/cohere-north/connect/key", {
             "key": token,
             "answer": {"baseURL": f"https://127.0.0.1:{server.server_port}/synthetic", "authentication": "token"},
@@ -436,6 +454,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         wait_for(lambda: listed("/api/model", lambda entry: entry.get("id") == MODEL
                                and entry.get("providerID") == "cohere-north"),
                  "Installed service did not list the verified manual model", process)
+        code, catalog = request(opener, origin, authorization, "/api/integration")
+        require(code == 200 and {item["id"] for item in catalog["data"]} == {"cohere-north"},
+                "Installed setup still listed providers outside the installation")
         def api(path, payload=None, method=None):
             return request(opener, origin, authorization, path, payload, method)
 
@@ -465,6 +486,10 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
 
 
 def main():
+    # The installed backend writes app.opendiligence.desktop receipts to the OS credential store. On a personal
+    # computer an interrupted run can leave one behind and block the real installation.
+    require(os.environ.get("CI") in ("true", "1") or os.environ.get("OD_DISPOSABLE_CREDENTIAL_STORE") == "1",
+            "Run the connection smoke in CI, or set OD_DISPOSABLE_CREDENTIAL_STORE=1 in a disposable credential store")
     require(len(sys.argv) == 3, "Usage: connection.py /absolute/path/to/installed/opencode-cli /absolute/path/to/office-engine")
     cli, office = map(Path, sys.argv[1:])
     require(all(executable.is_absolute() and executable.is_file() for executable in (cli, office)),
@@ -490,8 +515,8 @@ def main():
             finally:
                 server.shutdown()
                 worker.join(timeout=5)
-    print("Installed North chat cited both sources and retained history after refusing continuation on revocation")
-    print("Installed Analyze saved an approved Q&A edit and Restore recovered the original bytes")
+    print("Installed North chat cited both sources and continued in the same chat after narrowing access")
+    print("Installed Analyze archived and saved an approved Q&A edit and Restore recovered the original bytes")
 
 
 if __name__ == "__main__":

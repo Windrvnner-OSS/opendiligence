@@ -21,6 +21,18 @@ const binary =
   backend ??
   path.join(directory, `${nodeBuild ? "opencode2-node" : "opencode"}${process.platform === "win32" ? ".exe" : ""}`)
 if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI at ${binary}`)
+// The compiled backend writes app.opendiligence.desktop receipts to the OS credential store. On a personal
+// computer an interrupted run can leave one behind and block the real installation, so only CI runners and
+// stores the caller declares disposable (such as CI's dbus-run-session keyring on Linux) are used.
+if (
+  !nodeBuild &&
+  process.env.CI !== "true" &&
+  process.env.CI !== "1" &&
+  process.env.OD_DISPOSABLE_CREDENTIAL_STORE !== "1"
+)
+  throw new Error(
+    "Run the backend smoke in CI, or set OD_DISPOSABLE_CREDENTIAL_STORE=1 in a disposable credential store",
+  )
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-smoke-")))
 // Only the hosted Mac verifier has a disposable native user and a test Keychain.
@@ -167,11 +179,40 @@ try {
     if (replacement.id === installation.id || replacement.profile !== path.join(home, ".opendiligence", replacement.id))
       throw new Error("Idle reinstall did not create a fresh installation profile")
 
+    if (process.platform === "linux") {
+      stage = "other-home"
+      const alternate = await fs.mkdtemp(path.join(root, "other-home-"))
+      const other = { ...env, HOME: alternate, USERPROFILE: alternate }
+      await runBackend(["--installation"], 1, other)
+      await runBackend(["--reset"], 1, other)
+      if ((await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))).id !== replacement.id)
+        throw new Error("Changing homes lost the original installation")
+    }
+
     stage = "damaged-installation"
     const marker = path.join(home, ".opendiligence", "installation.json")
     await fs.rename(marker, marker + ".saved")
     await runBackend(["--installation"], 1)
     await runBackend(["serve", "--service"], 1)
+    // A damaged installation keeps its data directory, so it can never be reset away.
+    await runBackend(["--reset"], 1)
+
+    stage = "orphaned-installation"
+    const directory = path.join(home, ".opendiligence")
+    await fs.rename(directory, path.join(root, "orphaned"))
+    if (process.platform === "linux") {
+      await fs.symlink(path.join(root, "missing"), directory, "dir")
+      await runBackend(["--installation"], 1)
+      await runBackend(["--reset"], 1)
+      await fs.unlink(directory)
+    }
+    if ((await runBackend(["--installation"])).stdout !== "orphaned")
+      throw new Error("Backend did not report a receipt without its data directory")
+    await runBackend(["serve", "--service"], 1)
+    if ((await runBackend(["--reset"])).stdout !== "new") throw new Error("Backend did not reset an orphaned receipt")
+    if ((await runBackend(["--installation"])).stdout !== "new")
+      throw new Error("Reset did not leave a fresh installation state")
+    await runBackend(["--reset"], 1)
   }
 } catch (cause) {
   failure = cause
@@ -237,8 +278,8 @@ async function ageLease(profile: string) {
   await fs.utimes(path.join(profile, leases[0], "heartbeat"), stale, stale)
 }
 
-async function runBackend(args: string[], expectedStatus = 0) {
-  const process = Bun.spawn([binary, ...args], { env, stdout: "pipe", stderr: "pipe", timeout: 15_000 })
+async function runBackend(args: string[], expectedStatus = 0, environment = env) {
+  const process = Bun.spawn([binary, ...args], { env: environment, stdout: "pipe", stderr: "pipe", timeout: 15_000 })
   const [stdout, stderr, status] = await Promise.all([
     new Response(process.stdout).text(),
     new Response(process.stderr).text(),

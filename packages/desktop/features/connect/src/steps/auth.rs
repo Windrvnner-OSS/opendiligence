@@ -195,7 +195,8 @@ fn entry_form<H: ConnectHost + 'static>(
     let field = if secure { field.secure() } else { field };
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let field = field.build(&kit(p)).key("connect-entry");
-    let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
+    let action = key_action(current(s)).unwrap_or_else(|| opencode_i18n::t!("common.continue"));
+    let mut cont = ui::button(action, ButtonVariant::Submit)
         .disabled(submitting)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
@@ -225,20 +226,29 @@ fn key_step_frame(p: &Pal, description: String, form: El) -> El {
     col().key("connect-key").px(8.0).gap(20.0).child(step_text(p, description)).child(form)
 }
 
-fn north_deployment(sel: &conn::Sel) -> Option<&str> {
-    match sel.catalog.integration.as_ref()?.installation.as_ref().map(|i| &i.state) {
-        Some(InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. }) => Some(base_url),
-        Some(InstallationState::Setup { .. }) | None => sel.answer.as_ref()?.get("baseURL")?.as_str(),
+fn key_action(c: &Conn) -> Option<&'static str> {
+    let sel = conn::sel(c)?;
+    let integration = sel.catalog.integration.as_ref()?;
+    if integration.id == "cohere-north" || conn::method(c)?.kind != opencode_kit::integration::MethodKind::Key {
+        return None;
     }
+    Some(match integration.installation.as_ref()?.state {
+        InstallationState::Locked { .. } => "Replace API key",
+        InstallationState::Unavailable { .. } => opencode_i18n::t!("session.error.signedOut.signIn"),
+        InstallationState::Setup { .. } => opencode_i18n::t!("common.connect"),
+    })
 }
 
 pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let c = current(s);
     let id = provider_id(s);
     if id == "cohere-north" {
-        let Some(entered) = conn::sel(c).and_then(north_deployment) else {
+        let Some(entered) = conn::sel(c).and_then(conn::Sel::north_deployment) else {
             return step_text(p, "Cannot verify the North API address. Reopen Connect and check the deployment URL.".into());
         };
+        if conn::sel(c).is_some_and(conn::Sel::north_browser) {
+            return north_browser(s, p, entered);
+        }
         // Core validates the deployment before it sends either secret; this only names the API address it uses.
         let instance = entered.trim_end_matches('/');
         let instance = instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/');
@@ -257,22 +267,38 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         return key_step_frame(p, description, form);
     }
     let name = crate::provider_name(s, &id);
+    let mut label = opencode_i18n::t!("provider.connect.apiKey.label", provider = name);
+    let mut description = opencode_i18n::t!("provider.connect.apiKey.description", provider = name);
+    if let Some(url) = destination(c)
+        && let Some(installation) = conn::catalog(c).and_then(|cat| cat.integration.as_ref()).and_then(|i| i.installation.as_ref())
+    {
+        description = match installation.state {
+            InstallationState::Locked { .. } => {
+                label = "New API key".to_owned();
+                format!("Replace your key for {name} at {url} without signing out. Your current key stays saved until the new one is verified.")
+            }
+            InstallationState::Unavailable { .. } => format!("Enter your original API key or a replacement for {name} at {url}. Once verified, it reopens your existing projects and chats."),
+            InstallationState::Setup { .. } => format!("Your API key will be sent to {url}. Connecting locks this installation to {name} and this endpoint."),
+        };
+    }
     let form = entry_form(
-        s, p, opencode_i18n::t!("provider.connect.apiKey.label", provider = name),
-        opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), conn::submitting(c), true, false, None,
+        s, p, label, opencode_i18n::t!("provider.connect.apiKey.placeholder"),
+        entry_error(c, false), conn::submitting(c), true, false, None,
     );
-    key_step_frame(p, opencode_i18n::t!("provider.connect.apiKey.description", provider = name), form)
+    key_step_frame(p, description, form)
 }
 
 /// Where a connection sends requests: North's API under the typed deployment, else the base the server reports.
 fn destination(c: &Conn) -> Option<String> {
     let sel = conn::sel(c)?;
     if sel.catalog.integration.as_ref().is_some_and(|i| i.id == "cohere-north") {
-        let instance = north_deployment(sel)?.trim_end_matches('/');
+        let instance = sel.north_deployment()?.trim_end_matches('/');
         return Some(format!("{}/api", instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/')));
     }
     match &sel.catalog.integration.as_ref()?.installation.as_ref()?.state {
-        InstallationState::Setup { base_url } => base_url.clone(),
+        InstallationState::Setup { base_url } => sel.answer.as_ref()
+            .and_then(|answer| answer.get("baseURL")?.as_str())
+            .map(str::to_owned).or_else(|| base_url.clone()),
         InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. } => Some(base_url.clone()),
     }
 }
@@ -308,7 +334,7 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut());
     let field = if let Some(message) = &error { field.description(message) } else { field };
     let summary = format!("{name} · {}", destination(c).unwrap_or_default());
-    let action = ui::button(opencode_i18n::t!("common.connect"), ButtonVariant::Submit)
+    let action = ui::button(key_action(c).unwrap_or_else(|| opencode_i18n::t!("common.connect")), ButtonVariant::Submit)
         .disabled(submitting)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
         .build(&kit(p))
@@ -320,6 +346,37 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .children(secret)
         .child(build_entry_form_layout(p, "Model ID".into(), field, error, None, action))
         .children(keyed.then(|| step_text(p, "Rune may send a short message to verify model access.".into())))
+
+}
+fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> El {
+    let busy = conn::submitting(current(s));
+    let error = entry_error(current(s), false);
+    let instance = deployment.trim_end_matches('/').strip_suffix("/api").unwrap_or(deployment.trim_end_matches('/'));
+    let open = if busy {
+        wait_button(p, "Connecting North account")
+    } else {
+        ui::button("Continue in integrated browser", ButtonVariant::Submit)
+            .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::NorthBrowserStart, tx))
+            .build(&kit(p))
+            .key("north-browser-sign-in")
+    };
+    let fallback = ui::button("Paste a token instead", ButtonVariant::Ghost)
+        .disabled(busy)
+        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::NorthBrowserCancel, tx))
+        .build(&kit(p))
+        .key("north-browser-manual");
+    let form = col()
+        .key("north-browser-auth")
+        .gap(16.0)
+        .child(step_text(
+            p,
+            format!(
+                "Sign in to {instance} in a temporary browser. When you choose Connect this account, OpenDiligence verifies and saves your North session token for API access."
+            ),
+        ))
+        .children(error.map(|message| text(message).key("north-browser-error").role("alert").font(BODY).color(p.danger).wrap()))
+        .child(row().w_full().center_y().gap(8.0).child(spacer()).child(fallback).child(open));
+    col().key("connect-north-browser").px(8.0).gap(20.0).child(form)
 }
 
 #[inline(never)]

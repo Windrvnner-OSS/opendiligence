@@ -578,6 +578,19 @@ pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/citation` (`citation`)
+pub fn experimental_session_citation(
+    input: &ExperimentalSessionCitationInput,
+) -> Call<ExperimentalSessionCitationOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/citation", call.param(&input.session_id));
+    call.query("file", &input.file);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/workbook/restore` (`restoreWorkbook`)
 pub fn experimental_session_restore_workbook(
     input: &ExperimentalSessionRestoreWorkbookInput,
@@ -2951,6 +2964,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 id: field(input, "id")?,
                 resume: field(input, "resume")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.citation" => Some((|| {
+            Ok(experimental_session_citation(&ExperimentalSessionCitationInput {
+                session_id: field(input, "sessionID")?,
+                file: field(input, "file")?,
+                location: field(input, "location")?,
             })
             .cast())
         })()),

@@ -591,6 +591,20 @@ export type ExperimentalSessionSkillOperation<E = never> = (
   input: ExperimentalSessionSkillInput,
 ) => Effect.Effect<ExperimentalSessionSkillOutput, E>
 
+export type ExperimentalSessionCitationInput = {
+  readonly sessionID: Session.ID
+  readonly file: string
+  readonly location?: string | undefined
+}
+export type ExperimentalSessionCitationOutput = {
+  readonly status: "available" | "stale" | "unavailable"
+  readonly directory?: string
+  readonly visibility?: "hidden" | "unknown"
+}
+export type ExperimentalSessionCitationOperation<E = never> = (
+  input: ExperimentalSessionCitationInput,
+) => Effect.Effect<ExperimentalSessionCitationOutput, E>
+
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: Session.ID; readonly saveID: string }
 export type ExperimentalSessionRestoreWorkbookOutput = {
   readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable"
@@ -1520,6 +1534,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
+  readonly citation: ExperimentalSessionCitationOperation<E>
   readonly restoreWorkbook: ExperimentalSessionRestoreWorkbookOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>

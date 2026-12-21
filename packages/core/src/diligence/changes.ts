@@ -1,0 +1,180 @@
+export * as DealChanges from "./changes.js"
+
+import fs from "node:fs/promises"
+import path from "node:path"
+import { Project } from "@opencode/schema/project"
+import { isDeepStrictEqual } from "node:util"
+import { Clock, Effect, FiberMap, Queue, Schema, Semaphore, Stream } from "effect"
+import { Bus } from "../bus.js"
+import { Watcher } from "../filesystem/watcher.js"
+import { Database } from "../database/database.js"
+import { KV } from "../kv.js"
+import { Diligence } from "./scope.js"
+import { inArchive, isArchiveFolder } from "./archive.js"
+
+const Observation = Schema.Struct({
+  stamp: Schema.String,
+  change: Schema.NullOr(Schema.Literals(["added", "revised", "newly_accessible"])),
+  at: Schema.Number,
+})
+const Entry = Schema.Union([
+  Schema.Struct({ path: Schema.String, ...Observation.fields }),
+  Schema.Struct({
+    path: Schema.String,
+    stamp: Schema.Null,
+    change: Schema.Literal("unavailable"),
+    at: Schema.Number,
+    // Older inventories discarded the last observation when a file went missing.
+    last: Schema.optionalKey(Observation),
+  }),
+])
+const Inventory = Schema.Struct({
+  files: Schema.Array(Schema.String),
+  folders: Schema.Array(Schema.String),
+  entries: Schema.Array(Entry),
+})
+const decode = Schema.decodeUnknownSync(Inventory)
+const key = (project: Project.Current) => JSON.stringify(["deal_changes", project.id, project.directory])
+export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.Interface, project: Project.Current) {
+  const saved = yield* kv.get(key(project))
+  if (saved !== undefined) return decode(saved)
+})
+
+// Only metadata goes into the deal's local inventory. Directory traversal never follows links.
+async function scan(scope: Diligence.Scope, signal: AbortSignal) {
+  const seen = new Map<string, string>()
+  const pending = [...scope.folders, ...scope.files]
+  while (pending.length && !signal.aborted) {
+    await Promise.all(
+      pending.splice(-16).map(async (file) => {
+        const absolute = await Diligence.resolveRead(scope, file).catch(() => undefined)
+        if (!absolute) return
+        const stat = await fs.lstat(absolute, { bigint: true }).catch(() => undefined)
+        if (stat?.isFile()) seen.set(file, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`)
+        if (!stat?.isDirectory()) return
+        const children = await fs.readdir(absolute, { withFileTypes: true }).catch(() => [])
+        for (const child of children) {
+          if (child.isFile() || (child.isDirectory() && !isArchiveFolder(child.name)))
+            pending.push(file + "/" + child.name)
+        }
+      }),
+    )
+  }
+  return seen
+}
+
+function selected(selection: Pick<Diligence.Scope, "files" | "folders">, file: string) {
+  const separator = file.indexOf("/")
+  return separator < 0 ? selection.files.includes(file) : selection.folders.includes(file.slice(0, separator))
+}
+
+function compare(
+  old: typeof Inventory.Type | undefined,
+  scope: Diligence.Scope,
+  seen: Map<string, string>,
+  at: number,
+) {
+  const previous = new Map(old?.entries.map((item) => [item.path, item]))
+  const entries: (typeof Entry.Type)[] = []
+  for (const [path, stamp] of seen) {
+    const before = previous.get(path)
+    previous.delete(path)
+    if (before?.stamp === stamp) {
+      entries.push(before)
+      continue
+    }
+    if (before?.change === "unavailable" && before.last?.stamp === stamp) {
+      entries.push({ path, ...before.last })
+      continue
+    }
+    const change = !old
+      ? null
+      : !selected(old, path)
+        ? "newly_accessible"
+        : before
+          ? "revised"
+          : "added"
+    entries.push({ path, stamp, at, change })
+  }
+  // Missing within a grant is reportable. Dropped grants must lose their paths entirely.
+  for (const item of previous.values()) {
+    if (!selected(scope, item.path) || inArchive(item.path)) continue
+    if (item.change === "unavailable") {
+      entries.push(item)
+      continue
+    }
+    const { path, ...last } = item
+    entries.push({ path, stamp: null, at, change: "unavailable", last })
+  }
+  return entries.sort((a, b) => a.path.localeCompare(b.path))
+}
+
+export const track = Effect.fn("DealChanges.track")(function* (project: Project.Current) {
+  const db = (yield* Database.Service).db
+  const kv = yield* KV.Service
+  const bus = yield* Bus.Service
+  const watcher = yield* Watcher.Service
+  const watches = yield* FiberMap.make<string>()
+  const updates = yield* Queue.sliding<void>(1)
+  const lock = yield* Semaphore.make(1)
+
+  const subscribe = Effect.fnUntraced(function* (scope: Diligence.Scope) {
+    const names = [...scope.files, ...scope.folders]
+    const targets: Watcher.WatchInput[] = []
+    if (names.length && (yield* Effect.promise(() => fs.realpath(scope.root).catch(() => undefined))) === scope.root) {
+      // A non-recursive parent watch also notices a selected folder being removed or restored.
+      targets.push({ type: "entries", path: scope.root, names })
+      for (const folder of scope.folders) {
+        const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, folder).catch(() => undefined))
+        if (absolute) targets.push({ type: "directory", path: absolute })
+      }
+    }
+    const next = new Map(targets.map((target) => [JSON.stringify(target), target]))
+    for (const [key] of watches) if (!next.has(key)) yield* FiberMap.remove(watches, key)
+    for (const [id, target] of next) {
+      if (yield* FiberMap.has(watches, id)) continue
+      const events = yield* watcher.subscribe(target)
+      yield* FiberMap.run(
+        watches,
+        id,
+        events.pipe(
+          Stream.filter((event) => !inArchive(path.relative(scope.root, event.path))),
+          Stream.runForEach(() => Queue.offer(updates, undefined)),
+        ),
+        { startImmediately: true },
+      )
+    }
+  })
+
+  const refresh = lock.withPermit(
+    Effect.gen(function* () {
+      const current = yield* Diligence.current(db, project.id, project.directory)
+      const folders = current.folders.filter((name) => !isArchiveFolder(name))
+      const files = [...current.files]
+      const scope = { ...current, folders }
+      yield* subscribe(scope)
+      const old = yield* inventory(kv, project)
+      if (!old && !files.length && !folders.length) return []
+      const seen = yield* Effect.promise((signal) => scan(scope, signal))
+      const entries = compare(old, scope, seen, yield* Clock.currentTimeMillis)
+      const next = { files, folders, entries }
+      if (!isDeepStrictEqual(current, yield* Diligence.current(db, project.id, project.directory))) return []
+      if (!isDeepStrictEqual(old, next)) yield* kv.set(key(project), next)
+      return entries
+    }),
+  )
+
+  const update = refresh.pipe(Effect.ignoreCause({ log: "Error", message: "Could not update the deal inventory" }))
+  yield* bus.subscribe(Project.Event.Updated).pipe(
+    Stream.filter(({ data }) => data.id === project.id && !!data.selection),
+    Stream.runForEach(() => update),
+    Effect.forkScoped({ startImmediately: true }),
+  )
+  yield* Stream.fromQueue(updates).pipe(
+    Stream.debounce("200 millis"),
+    Stream.runForEach(() => update),
+    Effect.forkScoped({ startImmediately: true }),
+  )
+  yield* update.pipe(Effect.forkScoped({ startImmediately: true }))
+  return refresh
+})
