@@ -52,11 +52,16 @@ impl CefRuntime {
         crate::mac_app::ensure_ns_application();
 
         #[cfg(target_os = "macos")]
-        let loader = {
+        let (loader, bundle, framework) = {
             let exe = std::env::current_exe().expect("current_exe");
             let loader = cef::library_loader::LibraryLoader::new(&exe, false);
             assert!(loader.load(), "failed to load Chromium Embedded Framework");
-            loader
+            // CEF defaults to the outermost .app. In an installed desktop package that
+            // is the host, while the renderer owns the framework, resources and helpers.
+            // Resolve from <engine>.app/Contents/MacOS/<exe> just as the loader does.
+            let bundle = exe.ancestors().nth(3).expect("browser engine app bundle");
+            let framework = bundle.join("Contents/Frameworks/Chromium Embedded Framework.framework");
+            (loader, bundle.to_owned(), framework)
         };
 
         let _ = cef::api_hash(sys::CEF_API_VERSION_LAST, 0);
@@ -114,6 +119,10 @@ impl CefRuntime {
         );
         let settings = Settings {
             browser_subprocess_path,
+            #[cfg(target_os = "macos")]
+            main_bundle_path: CefString::from(bundle.to_string_lossy().as_ref()),
+            #[cfg(target_os = "macos")]
+            framework_dir_path: CefString::from(framework.to_string_lossy().as_ref()),
             windowless_rendering_enabled: 1,
             external_message_pump: 1,
             no_sandbox,
