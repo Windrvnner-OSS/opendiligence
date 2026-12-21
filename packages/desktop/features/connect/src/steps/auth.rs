@@ -253,6 +253,9 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         let Some(entered) = conn::sel(c).and_then(north_deployment) else {
             return step_text(p, "Cannot verify the North API address. Reopen Connect and check the deployment URL.".into());
         };
+        if conn::sel(c).is_some_and(conn::Sel::north_browser) {
+            return north_browser(s, p, entered);
+        }
         // Core validates the deployment before it sends either secret; this only names the API address it uses.
         let instance = entered.trim_end_matches('/');
         let instance = instance.strip_suffix("/api").unwrap_or(instance).trim_end_matches('/');
@@ -350,6 +353,39 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .children(secret)
         .child(build_entry_form_layout(p, "Model ID".into(), field, error, None, action))
         .children(keyed.then(|| step_text(p, "Rune may send a short message to verify model access.".into())))
+
+}
+fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> El {
+    let busy = conn::north_browser_waiting(current(s)) || conn::submitting(current(s));
+    let error = entry_error(current(s), false);
+    let instance = deployment.trim_end_matches('/').strip_suffix("/api").unwrap_or(deployment.trim_end_matches('/'));
+    let open = if conn::north_browser_waiting(current(s)) {
+        wait_button(p, "Waiting for North sign-in")
+    } else if conn::submitting(current(s)) {
+        wait_button(p, "Connecting North account")
+    } else {
+        ui::button("Continue in integrated browser", ButtonVariant::Submit)
+            .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::NorthBrowserStart, tx))
+            .build(&kit(p))
+            .key("north-browser-sign-in")
+    };
+    let fallback = ui::button("Paste a token instead", ButtonVariant::Ghost)
+        .disabled(busy)
+        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::NorthBrowserCancel, tx))
+        .build(&kit(p))
+        .key("north-browser-manual");
+    let form = col()
+        .key("north-browser-auth")
+        .gap(16.0)
+        .child(step_text(
+            p,
+            format!(
+                "Sign in to {instance} in OpenDiligence's integrated browser. After North signs you in, OpenDiligence saves the session JWT as your North bearer credential."
+            ),
+        ))
+        .children(error.map(|message| text(message).key("north-browser-error").role("alert").font(BODY).color(p.danger).wrap()))
+        .child(row().w_full().center_y().gap(8.0).child(spacer()).child(fallback).child(open));
+    col().key("connect-north-browser").px(8.0).gap(20.0).child(form)
 }
 
 #[inline(never)]

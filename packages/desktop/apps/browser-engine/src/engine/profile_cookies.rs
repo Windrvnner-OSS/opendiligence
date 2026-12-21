@@ -14,8 +14,8 @@ use crate::wire::{EngineMsg, HostMsg};
 impl EngineManager {
     pub(super) fn handle_profile_cookies(&mut self, msg: HostMsg) {
         match msg {
-            HostMsg::ProfileCookiesList { request_id, partition } => {
-                self.cookies.list(&self.contexts, partition.as_deref(), request_id, self.out_tx.clone());
+            HostMsg::ProfileCookiesList { request_id, partition, host } => {
+                self.cookies.list(&self.contexts, partition.as_deref(), host.as_deref(), request_id, self.out_tx.clone());
             }
             HostMsg::ProfileCookiesSet {
                 request_id,

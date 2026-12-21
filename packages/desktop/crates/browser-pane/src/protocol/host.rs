@@ -245,6 +245,9 @@ pub enum HostMsg {
         request_id: u64,
         #[serde(default)]
         partition: Option<String>,
+        /// Returns cookies scoped to this host only; cookie values for other sites stay in the engine process.
+        #[serde(default)]
+        host: Option<String>,
     },
     ProfileCookiesSet {
         request_id: u64,
