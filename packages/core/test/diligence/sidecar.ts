@@ -500,6 +500,7 @@ it.live(
       const log = Workbook.log([
         {
           name: "Requests",
+          visibility: "visible",
           editable: true,
           internal: false,
           cells: {

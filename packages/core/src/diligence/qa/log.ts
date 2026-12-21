@@ -1,5 +1,6 @@
 export * as Workbook from "./log.js"
 
+import type { Project } from "@opencode/schema/project"
 import { Schema } from "effect"
 
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
@@ -24,6 +25,7 @@ export const Proposal = Schema.Struct({
 })
 export const Sheet = Schema.Struct({
   name: Schema.String,
+  visibility: Schema.Literals(["visible", "hidden", "veryHidden"]),
   editable: Schema.Boolean,
   internal: Schema.Boolean,
   cells: Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
@@ -37,9 +39,9 @@ export const headers = [
   "Status",
   "Priority",
   "Question / Request",
+  "Response Date",
   "Answer",
   "VDR Reference Folder / referenced file",
-  "Response Date",
 ]
 const fields = [
   "number",
@@ -49,9 +51,9 @@ const fields = [
   "status",
   "priority",
   "question",
+  "date",
   "answer",
   "reference",
-  "date",
 ] as const
 type Field = (typeof fields)[number]
 const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
@@ -79,6 +81,7 @@ export function blank(name = "Q&A") {
     [
       {
         name,
+        visibility: "visible",
         editable: true,
         internal: false,
         cells: Object.fromEntries(headers.map((v, i) => [String.fromCharCode(65 + i) + "1", v])),
@@ -93,32 +96,71 @@ const split = (cell: string) => {
   if (!match) throw new Error("Use one exact A1 cell.")
   return { col: match[1]!, row: Number(match[2]) }
 }
-export function log(book: readonly Sheet[], name?: string) {
+// Each row's text cells and the fields they head, by the banker's chosen headings or else the names above.
+function read(sheet: Sheet, chosen?: Project.Columns) {
+  const names = chosen ? fields.map((key) => [normalize(chosen[key] ?? ""), key] as const) : [...aliases]
+  const cells = Object.entries(sheet.cells).map(([address, value]) => ({ ...split(address), value }))
+  return Object.entries(Object.groupBy(cells, (c) => c.row)).map(([row, items]) => {
+    const texts = items!.flatMap(({ col, value }) =>
+      typeof value === "string" && value.trim() ? [{ column: col, text: value }] : [],
+    )
+    const pairs = texts.flatMap((cell) => {
+      const text = normalize(cell.text)
+      return names.flatMap(([name, key]) => (name === text ? [{ ...cell, key }] : []))
+    })
+    return { row: Number(row), items: items!, texts, pairs }
+  })
+}
+type Row = ReturnType<typeof read>[number]
+const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pair.key === key)
+const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
+
+function locate(rows: Row[], chosen: Project.Columns) {
+  const missing = (row?: Row) => fields.filter((key) => chosen[key] && !has(row, key))
+  // The closest row shows which heading was renamed or deleted.
+  const [first, second] = rows.toSorted((a, b) => missing(a).length - missing(b).length)
+  const [absent] = missing(first)
+  if (absent)
+    throw new Error(`The "${chosen[absent]}" heading is missing. Check the Q&A log columns in Project Settings.`)
+  if (second && !missing(second).length)
+    throw new Error(`Rows ${first!.row} and ${second.row} both contain the Q&A log headings. Remove one.`)
+  return first!
+}
+
+const hidden = {
+  visible: undefined,
+  hidden: "This sheet is hidden. Unhide it in Excel.",
+  veryHidden:
+    "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.",
+}
+export function log(book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
   const found = book.flatMap((sheet) => {
     if (name && sheet.name !== name) return []
-    const cells = Object.entries(sheet.cells).map(([address, value]) => ({ ...split(address), value }))
-    const rows = Object.entries(Object.groupBy(cells, (c) => c.row))
-    return rows.flatMap(([r, items]) => {
-      const pairs = items!.flatMap(({ col, value }) => {
-        const key = typeof value === "string" && aliases.get(normalize(value))
-        return key ? [[key, col] as const] : []
-      })
-      const columns: Partial<Record<Field, string>> = Object.fromEntries(pairs)
-      if (!columns.question || !(columns.answer || columns.number)) return []
-      if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
+    if (chosen && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
+    const rows = read(sheet, chosen)
+    const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen)] : []
+    return matches.map(({ row: header, pairs }) => {
+      const columns: Partial<Record<Field, string>> = Object.fromEntries(pairs.map((pair) => [pair.key, pair.column]))
+      const twice = pairs.find((pair, i) => pairs.findIndex((other) => other.key === pair.key) < i)
+      if (twice)
+        throw new Error(
+          chosen
+            ? `The "${chosen[twice.key]}" heading appears twice. Rename one in Excel.`
+            : "Clarify duplicate column headings.",
+        )
       const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
       const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "")
       const data = rows
-        .filter(([, items]) => items!.some((c) => c.value === null || String(c.value).trim()))
-        .map(([n]) => Number(n))
-        .filter((n) => n > Number(r))
+        .filter(({ items }) => items.some((c) => c.value === null || String(c.value).trim()))
+        .map(({ row }) => row)
+        .filter((n) => n > header)
       const questions = data.filter((n) => get("question", n).trim())
       const cover = [
         ...new Set(
           book.flatMap((source) =>
             Object.entries(source.cells).flatMap(([address, value]) => {
               const location = split(address)
-              if ((source === sheet && location.row >= Number(r)) || typeof value !== "string") return []
+              if ((source === sheet && location.row >= header) || typeof value !== "string") return []
               const label =
                 /^(project(?: name)?|target(?: company)?)\s*[:–—-]\s*(.+)$/i.exec(value.trim()) ??
                 /^(project)\s+(?!name\s*$)(.+)$/i.exec(value.trim())
@@ -135,19 +177,39 @@ export function log(book: readonly Sheet[], name?: string) {
           ),
         ),
       ].sort()
-      return [{ sheet, header: Number(r), columns, at, get, data, questions, cover }]
+      return { sheet, header, columns, at, get, data, questions, cover }
     })
   })
   if (found.length !== 1) throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
   return found[0]!
 }
-export function eligible(sheet: Sheet) {
-  if (!sheet.editable) return false
-  try {
-    log([sheet], sheet.name)
-    return true
-  } catch {
-    return false
+export function describe(sheet: Sheet) {
+  const rows = read(sheet).filter((row) => row.texts.length)
+  const [first, second] = rows.filter(recognized)
+  const header = first ?? rows.find((row) => row.texts.length >= 3)
+  const columns: Partial<Project.Columns> = Object.fromEntries(
+    fields.flatMap((key) => {
+      const [pair, other] = header?.pairs.filter((pair) => pair.key === key) ?? []
+      return pair && !other ? [[key, pair.text]] : []
+    }),
+  )
+  const reason =
+    hidden[sheet.visibility] ??
+    (!sheet.editable
+      ? "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
+      : second
+        ? `Rows ${first!.row} and ${second.row} both look like heading rows. Remove one, or choose the row.`
+        : !has(header, "question")
+          ? "No Question column was found. Choose the heading row and columns."
+          : undefined)
+  return {
+    name: sheet.name,
+    // The helper lists a hidden sheet as not editable.
+    usable: sheet.editable,
+    reason,
+    header: header?.row,
+    rows: rows.slice(0, 20).map(({ row, texts }) => ({ row, cells: texts })),
+    columns,
   }
 }
 

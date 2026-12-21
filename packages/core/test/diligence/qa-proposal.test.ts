@@ -3,6 +3,7 @@ import { Workbook } from "@opencode/core/diligence/qa/log"
 
 const sheet = {
   name: "Requests",
+  visibility: "visible" as const,
   editable: true,
   internal: false,
   cells: {
@@ -270,9 +271,9 @@ test("34 supplied matches stage only replies and dates across reordered, renumbe
   )
 })
 
-test("binding lists only editable sheets with one supported Q&A header as eligible", () => {
-  expect(Workbook.eligible(sheet)).toBe(true)
-  expect(Workbook.eligible({ ...sheet, editable: false })).toBe(false)
-  expect(Workbook.eligible({ ...sheet, cells: { A1: "Summary", B2: 550 } })).toBe(false)
-  expect(Workbook.eligible({ ...sheet, cells: { ...sheet.cells, G2: "Response" } })).toBe(false)
+test("binding without chosen columns needs an editable sheet with one supported Q&A header", () => {
+  expect(Workbook.describe(sheet)).toMatchObject({ usable: true, reason: undefined, header: 2 })
+  expect(Workbook.describe({ ...sheet, editable: false }).usable).toBe(false)
+  expect(() => Workbook.log([{ ...sheet, cells: { A1: "Summary", B2: 550 } }], sheet.name)).toThrow("unique Q&A sheet")
+  expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow("duplicate")
 })

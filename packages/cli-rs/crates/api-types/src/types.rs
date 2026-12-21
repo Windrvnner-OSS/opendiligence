@@ -8386,10 +8386,36 @@ pub struct ProjectCommands {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectColumns {
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub raised: Option<String>,
+    #[serde(default)]
+    pub party: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelectionExperimentalQa {
     pub file: String,
     pub sheet: String,
     pub create: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<ProjectColumns>,
     pub revision: String,
 }
 
@@ -8442,6 +8468,8 @@ pub struct ProjectUpdateInputSelectionExperimentalQa {
     pub file: String,
     pub sheet: String,
     pub create: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<ProjectColumns>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

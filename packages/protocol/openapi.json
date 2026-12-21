@@ -10048,6 +10048,9 @@
                                   },
                                   "create": {
                                     "type": "boolean"
+                                  },
+                                  "columns": {
+                                    "$ref": "#/components/schemas/Project.Columns"
                                   }
                                 },
                                 "required": ["file", "sheet", "create"],
@@ -28634,6 +28637,134 @@
         "required": ["id", "canonical", "time", "sandboxes"],
         "additionalProperties": false
       },
+      "Project.Columns": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raised": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "party": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "number",
+          "raised",
+          "party",
+          "category",
+          "status",
+          "priority",
+          "question",
+          "date",
+          "answer",
+          "reference"
+        ],
+        "additionalProperties": false
+      },
       "Project.Commands": {
         "type": "object",
         "properties": {
@@ -28695,6 +28826,9 @@
                   },
                   "create": {
                     "type": "boolean"
+                  },
+                  "columns": {
+                    "$ref": "#/components/schemas/Project.Columns"
                   },
                   "revision": {
                     "type": "string"

@@ -7,6 +7,7 @@ test("workbook pages keep different physical row offsets and stop independently"
     Workbook.log([
       {
         name: "Requests",
+        visibility: "visible",
         editable: true,
         internal: false,
         cells: Object.fromEntries([

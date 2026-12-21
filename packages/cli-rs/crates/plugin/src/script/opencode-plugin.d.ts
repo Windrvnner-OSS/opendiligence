@@ -3029,6 +3029,19 @@ declare module "opencode:plugin" {
     sandboxes: string[]
   }
 
+  export type ProjectColumns = {
+    number: string | null
+    raised: string | null
+    party: string | null
+    category: string | null
+    status: string | null
+    priority: string | null
+    question: string | null
+    date: string | null
+    answer: string | null
+    reference: string | null
+  }
+
   export type ProjectCommands = {
     start?: string
   }
@@ -3049,6 +3062,7 @@ declare module "opencode:plugin" {
         file: string
         sheet: string
         create: boolean
+        columns?: ProjectColumns
         revision: string
       }
     }
@@ -5887,6 +5901,7 @@ declare module "opencode:plugin" {
               file: string
               sheet: string
               create: boolean
+              columns?: ProjectColumns
             } | null
           }
         }

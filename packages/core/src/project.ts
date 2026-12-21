@@ -1,6 +1,6 @@
 export * as Project from "./project.js"
 
-import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
+import { Cache, Context, Duration, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
@@ -88,7 +88,12 @@ const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface,
     ),
   )
   return yield* Effect.try({
-    try: () => WorkbookEngine.sheets(output).map((sheet) => ({ name: sheet.name, eligible: Workbook.eligible(sheet) })),
+    try: () =>
+      WorkbookEngine.sheets(output).map((sheet) => ({
+        name: sheet.name,
+        eligible:
+          Workbook.describe(sheet).usable && Option.isSome(Option.liftThrowable(Workbook.log)([sheet], sheet.name)),
+      })),
     catch: () =>
       new WorkbookError({ message: "Could not inspect workbook sheets. Confirm the selected file opens in Excel." }),
   })
