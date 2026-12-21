@@ -66,7 +66,7 @@ Useful: `Sheet::effective_style(at)` and `Stylesheet::format_code_for(xf)` in `x
   - `The "Status" heading appears twice. Rename one in Excel.`
   - `Rows 3 and 9 both contain the Q&A log headings. Remove one.`
   - `The "Status" heading is chosen for two columns. Choose a different heading for each.`
-- `locate` is strict: the heading row is the one with the most chosen headings, ties going to the row with more text cells. Any other row with at least half of the chosen headings, each in the same column as in the heading row, is an error naming both rows, even if one of them is incomplete.
+- `locate` is strict: the heading row is the one with the most chosen headings, ties going to the row with more text cells. Any other row with at least half of the chosen headings, each in the same column as in the heading row, or with all of them (two or more) in any columns, is an error naming both rows, even if one of them is incomplete.
 - Returned and sent copies (`books` in `qa.ts`) of a log with `columns` are read with the same strict rule, using only the saved `number`, `question`, `date`, `answer` and `reference`. The other five are ignored. There is no fallback to recognized names. Without a sheet name, the copy must have exactly one visible sheet: `This copy has more than one sheet. Name the one with the replies.` Errors from a copy start with its file name. If the saved map has no Answer column, reading a returned copy is refused: `This log has no Answer column, so it can't take replies.`
 - `Workbook.describe(sheet)` replaces `eligible`: `{ name, usable, reason?, header?, rows: { row, cells: { column, text }[] }[], columns: Partial<Columns> }`.
   - `usable` is false only for hidden or protected sheets. `reason` can also accompany a usable sheet.
