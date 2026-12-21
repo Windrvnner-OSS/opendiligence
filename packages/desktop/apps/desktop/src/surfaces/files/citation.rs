@@ -107,7 +107,8 @@ impl Destination {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(super) static JUMP: Slot<Jump> = Slot::new();
-/// Workbooks this window has open from a citation. A closed one goes when the next opens.
+/// Workbooks this window has open from a citation. A closed one goes when the next opens, and the
+/// oldest past [`MAX_WORKBOOKS`]: its next citation reads the file once more.
 #[cfg(feature = "office")]
 pub(super) static WORKBOOKS: Slot<Vec<Workbook>> = Slot::new();
 
@@ -495,12 +496,31 @@ pub(crate) fn workbook_opened(
 ) {
     let open = app.kernel.slots.get_mut(&WORKBOOKS);
     open.retain(|w| opencode_feature_office::registry::version(w.doc) != 0);
+    if open.len() >= MAX_WORKBOOKS {
+        open.remove(0);
+    }
     open.push(Workbook {
         path,
         directory,
         version,
         doc,
     });
+    if open.capacity() > open.len() * 4 {
+        open.shrink_to(open.len() * 2);
+    }
+}
+
+#[cfg(feature = "office")]
+const MAX_WORKBOOKS: usize = 32;
+
+/// Heap bytes of the open workbooks' paths and versions, for the memory breakdown.
+#[cfg(feature = "office")]
+pub(crate) fn workbooks_bytes(app: &App) -> usize {
+    app.kernel.slots.try_untracked(&WORKBOOKS).map_or(0, |open| {
+        open.iter().fold(open.capacity() * size_of::<Workbook>(), |sum, w| {
+            sum + w.path.capacity() + w.directory.capacity() + w.version.len()
+        })
+    })
 }
 
 /// Moves the cited workbook to its cell when it's still open at `version`. Otherwise the jump
