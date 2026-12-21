@@ -54,7 +54,7 @@ test("finds columns by heading text after they move", () => {
   expect(log.get("answer", 6)).toBe("Uploaded.")
 })
 
-const repeated = Object.fromEntries(Object.entries(sheet.cells).map(([cell, value]) => [cell.replace("3", "9"), value]))
+const lower = Object.fromEntries(Object.entries(sheet.cells).map(([cell, value]) => [cell.replace("3", "40"), value]))
 test.each([
   [
     { cells: { ...sheet.cells, C3: "Answer" } },
@@ -62,7 +62,13 @@ test.each([
     'The "Seller Response" heading is missing. Check the Q&A log columns in Project Settings.',
   ],
   [{ cells: { ...sheet.cells, G3: "status " } }, columns, 'The "Status" heading appears twice. Rename one in Excel.'],
-  [{ cells: { ...sheet.cells, ...repeated } }, columns, "Rows 3 and 9 both contain the Q&A log headings. Remove one."],
+  [
+    // The title has as many chosen headings as the heading row.
+    { cells: { A1: "Questions", A3: "Q #", B3: "Question", C3: "Reply" } },
+    { ...columns, status: null },
+    'The "Questions" heading is missing.',
+  ],
+  [{ cells: { ...sheet.cells, ...lower } }, columns, "Rows 3 and 40 both contain the Q&A log headings. Remove one."],
   [
     {},
     { ...columns, priority: "Status" },
@@ -74,26 +80,50 @@ test.each([
   expect(() => Workbook.log([{ ...sheet, ...change }], sheet.name, columns)).toThrow(message)
 })
 
+test.each([
+  ["E3", "State"],
+  ["E40", ""],
+])("refuses a repeated heading row even if one copy of it was edited (%s)", (cell, value) => {
+  const cells = { ...sheet.cells, ...lower, [cell]: value }
+  expect(() => Workbook.log([{ ...sheet, cells }], sheet.name, columns)).toThrow("Rows 3 and 40 both contain")
+})
+
+const lists = { ...sheet, name: "Lists", visibility: "hidden" as const, editable: false, cells: {} }
+// The banker removed Status before sending. The seller added a column with a name the app knows.
+const returned = {
+  A1: "Project Alder",
+  A2: "Seller Response",
+  B2: "Questions",
+  C2: "Date Replied",
+  D2: "Q #",
+  E2: "VDR Ref",
+  F2: "Response",
+  A3: "4 March.",
+  B3: "Confirm the lease date.",
+  C3: "2026-12-18",
+  F3: "Final",
+}
 test("reads a returned copy with the log's own headings", () => {
-  const question = "Confirm the lease date."
-  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A5: 2, B5: question } }], sheet.name, columns)
-  const reply = (cells: Record<string, string>) => {
-    const book = [
-      { ...sheet, name: "Cover", cells: { A1: "Project Alder" } },
-      { ...sheet, name: "Lists", visibility: "hidden" as const, editable: false, cells: {} },
-      { ...sheet, name: "Return", cells },
-    ]
-    const returned = Workbook.log(book, undefined, columns, true)
-    return Workbook.prepare({ working, returned }, { transfers: [{ from: 2, to: 5 }] }).changes
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B5: returned.B3 } }], sheet.name, columns)
+  const read = (other: typeof lists | typeof sheet, name?: string) => {
+    const copy = Workbook.copy("Return.xlsx", [other, { ...sheet, name: "Return", cells: returned }], name, columns)
+    return Workbook.prepare({ working, returned: copy }, { transfers: [{ from: 3, to: 5 }] }).changes
   }
-  // The banker removed Status and Date Replied before sending.
-  expect(reply({ A1: "Seller Response", B1: "Questions", C1: "Q #", A2: "4 March.", B2: question })).toMatchObject([
+  const reply = [
     { cell: "C5", value: "4 March." },
-  ])
-  expect(reply({ A1: "Question", B1: "Answer", C1: "Response Date", A2: question, B2: "4 March." })).toMatchObject([
-    { cell: "C5", value: "4 March." },
-  ])
-  expect(() => reply({ A1: "Questions", B1: "Status", A2: question })).toThrow("Confirm a unique Q&A sheet")
+    { cell: "D5", value: "2026-12-18" },
+  ]
+  expect(read(lists)).toMatchObject(reply)
+  expect(read(sheet, "Return")).toMatchObject(reply)
+})
+
+test.each([
+  [[{ ...sheet, cells: { ...returned, C2: "Date of Response" } }], columns, 'The "Date Replied" heading is missing.'],
+  [[{ ...sheet, cells: { ...returned, A2: "Comments" } }], columns, 'The "Seller Response" heading is missing.'],
+  [[sheet, { ...sheet, name: "Return" }], columns, "This copy has more than one sheet. Name the one with the replies."],
+  [[sheet], undefined, "Confirm a unique Q&A sheet and headings in Project Settings."],
+])("names the copy and what stops it from being read (%#)", (book, columns, message) => {
+  expect(() => Workbook.copy("Return.xlsx", book, undefined, columns)).toThrow("Return.xlsx: " + message)
 })
 
 const headings = { A2: "Number", B2: "Question", A14: "ID", B14: "Request" }

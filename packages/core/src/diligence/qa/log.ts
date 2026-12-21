@@ -115,19 +115,23 @@ type Row = ReturnType<typeof read>[number]
 const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pair.key === key)
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
-// A returned or sent copy needs only Question and Answer. Bankers often remove other columns before sending.
-function locate(rows: Row[], chosen: Project.Columns, copy: boolean) {
-  const needed = copy ? (["question", "answer"] as const) : fields.filter((key) => chosen[key])
-  const missing = (row?: Row) => needed.filter((key) => !has(row, key))
-  // The closest row shows which heading was renamed or deleted.
-  const [first, second] = rows.toSorted((a, b) => missing(a).length - missing(b).length)
-  const [absent] = missing(first)
-  if (absent && copy) return []
-  if (absent)
-    throw new Error(`The "${chosen[absent]}" heading is missing. Check the Q&A log columns in Project Settings.`)
-  if (second && !missing(second).length)
-    throw new Error(`Rows ${first!.row} and ${second.row} both contain the Q&A log headings. Remove one.`)
-  return [first!]
+// The row with the most chosen headings. A second one is refused even if a heading was edited in either.
+function locate(rows: Row[], chosen: Project.Columns) {
+  const needed = fields.filter((key) => chosen[key])
+  const count = (row: Row) => needed.filter((key) => has(row, key)).length
+  const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
+  const [upper, lower] = rows.filter((row) => row === best || count(row) * 2 >= needed.length)
+  if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain the Q&A log headings. Remove one.`)
+  const pairs = best?.pairs ?? []
+  for (const key of needed) {
+    const [cell, other] = pairs.filter((pair) => pair.key === key)
+    const heading = `The "${chosen[key]}" heading`
+    if (!cell) throw new Error(`${heading} is missing. Check the Q&A log columns in Project Settings.`)
+    if (other) throw new Error(`${heading} appears twice. Rename one in Excel.`)
+    if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
+      throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
+  }
+  return best!
 }
 
 const hidden = {
@@ -136,28 +140,15 @@ const hidden = {
   veryHidden:
     "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.",
 }
-function find(book: readonly Sheet[], name?: string, chosen?: Project.Columns, copy = false) {
-  return book.flatMap((sheet) => {
+export function log(book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
+  const found = book.flatMap((sheet) => {
     if (name && sheet.name !== name) return []
-    if (chosen && !copy && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
+    if (chosen && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
     const rows = read(sheet, chosen)
-    const matches = !chosen ? rows.filter(recognized) : chosen.question ? locate(rows, chosen, copy) : []
+    const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen)] : []
     return matches.map(({ row: header, pairs }) => {
       const columns: Partial<Record<Field, string>> = Object.fromEntries(pairs.map((pair) => [pair.key, pair.column]))
-      const repeated = (by: "key" | "column") =>
-        pairs.find((pair, i) => pairs.findIndex((other) => other[by] === pair[by]) < i)?.key
-      const shared = repeated("column")
-      if (chosen && shared)
-        throw new Error(
-          `The "${chosen[shared]}" heading is chosen for two columns. Choose a different heading for each.`,
-        )
-      const twice = repeated("key")
-      if (twice)
-        throw new Error(
-          chosen
-            ? `The "${chosen[twice]}" heading appears twice. Rename one in Excel.`
-            : "Clarify duplicate column headings.",
-        )
+      if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
       const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
       const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "")
       const data = rows
@@ -190,12 +181,20 @@ function find(book: readonly Sheet[], name?: string, chosen?: Project.Columns, c
       return { sheet, header, columns, at, get, data, questions, cover }
     })
   })
-}
-export function log(book: readonly Sheet[], name?: string, chosen?: Project.Columns, copy = false) {
-  const own = find(book, name, chosen, copy)
-  const found = copy && !own.length ? find(book, name) : own
   if (found.length !== 1) throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
   return found[0]!
+}
+// Replies in a returned or sent copy are matched and copied by five columns. Bankers often remove the others.
+export function copy(file: string, book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
+  try {
+    const visible = book.filter((sheet) => sheet.visibility === "visible")
+    if (chosen && !name && visible.length > 1)
+      throw new Error("This copy has more than one sheet. Name the one with the replies.")
+    const ignored = { raised: null, party: null, category: null, status: null, priority: null }
+    return log(name ? book : visible, name, chosen && { ...chosen, ...ignored })
+  } catch (error) {
+    throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
+  }
 }
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
