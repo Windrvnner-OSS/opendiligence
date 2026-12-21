@@ -126,7 +126,7 @@ Reasons, exactly:
 
 **Files:** `packages/core/workbook/src/main.rs`, `packages/core/workbook/src/tests.rs`.
 
-**Produces:** an edit is no longer refused because the library skipped cells for lack of a clock. Those cells keep their formula and their saved result. Everything else in `edit` and `verify` stays as strict as now. A cell skipped for any other reason still refuses the edit, because Excel wouldn't recalculate it on opening.
+**Produces:** an edit is no longer refused because the library skipped cells for lack of a clock. Those cells keep their formula and their saved result. Everything else in `edit` and `verify` stays as strict as now. The test is whether Excel recalculates the cell when it opens the file: every skipped cell must be volatile, as `TODAY()` and `NOW()` formulas are. Any other skipped cell still refuses the edit.
 
 - [ ] **Step 1: Write a failing test**, one table: `=TODAY()-B2`, `=IF(D2="Open",TODAY()-B2,"")`, `=NETWORKDAYS(B2,TODAY())`, a cell that adds 1 to a `TODAY()` cell, and `=IF(G2="","",TODAY())` in a cell that depends on the edited one. Each edit and append saves, with formula and saved result unchanged. An unknown function next to a `TODAY()` cell is still refused.
 - [ ] **Step 2:** It fails with "Incomplete calculation after edit".
