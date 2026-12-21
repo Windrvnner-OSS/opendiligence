@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 69
+revision 70
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -131,13 +131,14 @@ e911c4764754d9d541ba4e4d734868a34429805a crates/browser-extensions/src/manifest.
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
 ffb5f1a3574f828ba1a74b4131e8b6cd90e95938 crates/browser-policy/src/download.rs
-107236bcf9d315304312a49e496d360fe4e32263 crates/browser-policy/src/lib.rs
-a8cb5ad1a9072bcd52dec70d357f80ddd953d1f2 crates/browser-policy/src/local_fs/mod.rs
-d09c5d2c9c9e5e2a2fd7ba4e35b38026adfc780c crates/browser-policy/src/local_fs/unix.rs
-ea943696dec3cdc1b7e8f4b9cabd7542180229bc crates/browser-policy/src/local_fs/unix_mounts.rs
-a260ccd48524d614242614eee24b9465d3403e54 crates/browser-policy/src/local_fs/windows.rs
-75417878741befdb4603ceeb4f5e97a9a5325664 crates/browser-policy/src/local_path.rs
+a453509d9868e9bf44a6826b05fec33ce0c934b3 crates/browser-policy/src/lib.rs
+6facc96f4386e90969dcd026da716aaf2885ce98 crates/browser-policy/src/local_fs/mod.rs
+b2b30e814857eb57878c207f9cac6904f99705fa crates/browser-policy/src/local_fs/unix.rs
+5e0b1c79b246177d49b9c5de5c5e949d16307111 crates/browser-policy/src/local_fs/unix_mounts.rs
+ae19c47d3d8870c1298d38344c036e596897c729 crates/browser-policy/src/local_fs/windows.rs
+654231199bf03605eb68b69b6505b981e4ef7adf crates/browser-policy/src/local_path.rs
 08f9a47f1bbc112c5035414eb15c6ba0892aaa65 crates/browser-policy/src/network.rs
 4c61a651fc8347ba785ed76afaa33c12a83e0981 crates/browser-policy/src/osc8_display.rs
 e04723e728f7a3879c791948aaf101207d3d18dc crates/browser-policy/src/preview.rs
-235a5c92237c77ec06749db67fe920562100f1e8 crates/browser-policy/src/workspace_root.rs
+02b783e876d3121aca3cfd320c453e8e0bea1c37 crates/browser-policy/src/shares.rs
+73d087303ad0d84c9ead47d8269cef13a2f030c3 crates/browser-policy/src/workspace_root.rs

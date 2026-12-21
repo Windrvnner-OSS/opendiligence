@@ -18,6 +18,9 @@
 //!   `/Network`, `/misc`, `/afs`, `/run/user/*/gvfs`) -> component-wise `openat(..., O_NOFOLLOW)`
 //!   from `/` verifying `fstat` (`S_ISDIR`/`S_ISREG`) and `fstatfs` (`MNT_LOCAL` on macOS,
 //!   non-network/non-autofs magic on Linux) at every step.
+//!
+//! While network shares are enabled ([`crate::shares`]), mounted shares, mapped drives and UNC
+//! paths on connected servers pass these checks; automount triggers and unknown servers never do.
 
 #[cfg(unix)]
 mod unix;
@@ -27,6 +30,8 @@ mod unix_mounts;
 pub use unix::{final_path_of, fstat_of};
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::mapped_servers;
 
 use std::fmt;
 

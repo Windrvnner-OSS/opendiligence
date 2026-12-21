@@ -22498,6 +22498,9 @@
               "deal_changes": {
                 "type": "boolean"
               },
+              "network_drives": {
+                "type": "boolean"
+              },
               "document_readers": {
                 "type": "boolean"
               },

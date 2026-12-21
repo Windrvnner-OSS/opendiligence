@@ -2,8 +2,13 @@
 //! namespaces, NTFS alternate data streams, reserved device names, control/bidi characters,
 //! Unix autofs mounts, and traversal segments BEFORE any filesystem call (`exists`, `metadata`,
 //! `canonicalize`, `GetDriveTypeW`, `ILCreateFromPathW`) or OS file-manager reveal.
+//!
+//! While network shares are enabled ([`crate::shares`]), a plain UNC path on a server this
+//! machine is already connected to passes; deciding that reads only the drive-letter table and
+//! never contacts a server.
 
 use crate::is_windows_device_name;
+use crate::shares::is_connected_unc;
 
 /// Prefix used by inline-code file links (`opencode_ui::style::CODE_LINK`).
 const CODE_LINK_PREFIX: &str = "opencode-code-path:";
@@ -27,8 +32,9 @@ pub fn is_unc_or_device_path_for(raw: &str, windows: bool) -> bool {
         return true;
     }
     // UNC (`\\server\share`, `//server/share`), mixed slashes (`\/`, `/\`), Win32 device namespace
-    // (`\\?\`, `\\.\`), and NT object namespace (`\??\`, `/??/`, `\??/`, `/??\`).
-    if has_unc_or_device_prefix(trimmed) || is_unc_file_uri(trimmed) {
+    // (`\\?\`, `\\.\`), and NT object namespace (`\??\`, `/??/`, `\??/`, `/??\`). A connected
+    // server's UNC path still gets every check below.
+    if (has_unc_or_device_prefix(trimmed) && !(windows && is_connected_unc(trimmed))) || is_unc_file_uri(trimmed) {
         return true;
     }
     // Never treat a `file:` URI as a local filesystem path on any platform.
@@ -85,7 +91,7 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
         return true;
     }
     let trimmed = href.trim();
-    if has_unc_or_device_prefix(trimmed) || is_unc_file_uri(trimmed) {
+    if (has_unc_or_device_prefix(trimmed) && !is_connected_unc(trimmed)) || is_unc_file_uri(trimmed) {
         return true;
     }
     let decoded = percent_decode_ascii(trimmed);
@@ -105,8 +111,9 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
 /// [`crate::verify_local_path`] (never UNC, never device namespace, never quotes/controls/bidi,
 /// never `..` traversal, never Unix autofs mounts).
 ///
-/// On Windows, requires an explicit `<drive>:\` or `<drive>:/` prefix. On Unix/macOS, requires a
-/// single leading `/` (never `//`). Callers MUST still run [`crate::verify_local_path`] before
+/// On Windows, requires an explicit `<drive>:\` or `<drive>:/` prefix, or a UNC path on a
+/// connected server while network shares are enabled. On Unix/macOS, requires a single leading `/`
+/// (never `//`). Callers MUST still run [`crate::verify_local_path`] before
 /// touching disk so mapped drives, `subst`-to-UNC, symlinks/junctions, and network mounts are
 /// rejected before any filesystem operation follows them.
 pub fn safe_local_reveal_path(raw: &str) -> Option<String> {
@@ -119,6 +126,9 @@ pub fn safe_local_reveal_path(raw: &str) -> Option<String> {
     }
     #[cfg(windows)]
     {
+        if is_connected_unc(raw) {
+            return Some(raw.to_owned());
+        }
         if !is_drive_prefix(&normalized) || normalized.as_bytes().get(2) != Some(&b'/') {
             return None;
         }

@@ -426,6 +426,13 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
             }
         }
     }
+    // Mapped drives and mounted shares count as local only while this machine's own server
+    // reports `network_drives` for a location it serves.
+    let local = matches!(&*s.source, Source::Live { server, .. } if server.is_local());
+    let server = crate::servers::runtime::active(s);
+    let on = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_)) && e.map().is_some_and(|m| m.get("network_drives") == Some(&true));
+    let entries = &s.kernel.slots.untracked(&FLAGS).entries;
+    browser_policy::set_network_shares(local && entries.iter().any(|(k, e)| &k.server == server && on(e)));
 }
 
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.

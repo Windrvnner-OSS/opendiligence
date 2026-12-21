@@ -53,10 +53,20 @@ pub(crate) fn pin_key(raw: &str) -> String {
     }
 }
 
+/// Pins made while network shares are enabled are kept apart from local-only pins, so a share
+/// folder refused before the server's flags arrived is resolved again once they enable it.
+fn table_key(raw: &str) -> String {
+    let key = pin_key(raw);
+    if key.is_empty() || !browser_policy::network_shares_enabled() {
+        return key;
+    }
+    format!("shares|{key}")
+}
+
 /// Returns the already-cached local workspace root pin status for `raw_dir` without touching
 /// disk or network, or `None` if `raw_dir` has not been pinned yet in this process.
 pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::LocalWorkspaceRoot> {
-    let key = pin_key(raw_dir);
+    let key = table_key(raw_dir);
     if key.is_empty() {
         return Some(browser_policy::LocalWorkspaceRoot::Unsafe);
     }
@@ -65,7 +75,7 @@ pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::
 }
 
 fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
-    let key = pin_key(raw_dir);
+    let key = table_key(raw_dir);
     if key.is_empty() {
         return PinnedRoot::Unsafe;
     }
@@ -97,7 +107,7 @@ fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
         return PinnedRoot::Unsafe;
     }
     if let PinnedRoot::Safe(ref physical) = resolved {
-        let phys_key = pin_key(physical);
+        let phys_key = table_key(physical);
         if !phys_key.is_empty() && phys_key != key && map.len() + 1 < MAX_PINNED_ROOTS {
             map.entry(phys_key).or_insert_with(|| PinnedRoot::Safe(physical.clone()));
         }

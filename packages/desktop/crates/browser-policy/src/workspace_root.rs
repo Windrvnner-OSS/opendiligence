@@ -219,6 +219,8 @@ pub fn resolve_local_workspace_root_status(root: &str, home: Option<&str>) -> Lo
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // A project folder the user opened on a server makes that server a connected one.
+        crate::shares::register_project_root(root);
         if is_unc_or_device_path(root) {
             return LocalWorkspaceRoot::Unsafe;
         }

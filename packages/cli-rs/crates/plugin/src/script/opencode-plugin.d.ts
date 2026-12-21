@@ -1478,6 +1478,7 @@ declare module "opencode:plugin" {
       financial_modeling?: boolean
       workbook_editing?: boolean
       deal_changes?: boolean
+      network_drives?: boolean
       document_readers?: boolean
       todo?: boolean
       media_blob?: boolean

@@ -75,11 +75,14 @@ fn is_local_mount(fd: i32) -> bool {
     let stfs = unsafe { stfs.assume_init() };
     #[cfg(target_os = "macos")]
     {
-        (stfs.f_flags & libc::MNT_LOCAL as u32) != 0
+        (stfs.f_flags & libc::MNT_LOCAL as u32) != 0 || super::unix_mounts::is_mounted_share_macos(&stfs)
     }
     #[cfg(target_os = "linux")]
     {
         let magic = stfs.f_type as u64;
+        if super::unix_mounts::is_mounted_share_magic(magic) {
+            return crate::shares::network_shares_enabled();
+        }
         !matches!(
             magic,
             0x6969 // NFS_SUPER_MAGIC

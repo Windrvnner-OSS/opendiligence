@@ -75,8 +75,12 @@ pub(super) fn is_safe_fixed_drive(path: &str, depth: u8) -> bool {
     let Some(nt_target) = query_dos_device(letter) else {
         return false;
     };
-    if nt_target.is_empty() || is_network_nt_device(&nt_target) {
+    if nt_target.is_empty() {
         return false;
+    }
+    // A mapped drive is already connected to its server.
+    if is_network_nt_device(&nt_target) {
+        return crate::shares::network_shares_enabled();
     }
     // `subst X: C:\dir` reports `\??\C:\dir`. Verify the underlying target recursively so
     // `subst X: C:\junction_to_unc` is refused before touching anything on `X:`.
@@ -88,7 +92,53 @@ pub(super) fn is_safe_fixed_drive(path: &str, depth: u8) -> bool {
     }
     let root = wide_nul(&format!("{letter}:\\"));
     // SAFETY: `root` is a valid NUL-terminated UTF-16 drive root string.
-    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+    let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
+    drive_type == DRIVE_FIXED || (drive_type == DRIVE_REMOTE && crate::shares::network_shares_enabled())
+}
+
+/// Servers that a drive letter maps to (`net use Z: \\server\share`), read from the drive-letter
+/// table without contacting any of them.
+pub(crate) fn mapped_servers() -> Vec<String> {
+    ('A'..='Z')
+        .filter_map(query_dos_device)
+        .filter_map(|target| network_target_host(&target))
+        .collect()
+}
+
+/// The server in a redirector target such as `\Device\LanmanRedirector\;Z:0000000000012345\nas\deals`,
+/// `\Device\Mup\;LanmanRedirector\;Z:0000000000012345\nas\deals` or `\??\UNC\nas\deals`.
+fn network_target_host(target: &str) -> Option<String> {
+    if !is_network_nt_device(target) {
+        return None;
+    }
+    let lower = target.to_ascii_lowercase();
+    let rest = match lower.strip_prefix(r"\??\unc\") {
+        Some(rest) => rest,
+        None => lower.strip_prefix(r"\device\")?.split_once('\\')?.1,
+    };
+    let host = rest.split('\\').find(|part| !part.is_empty() && !part.starts_with(';'))?;
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+/// Splits a native path into its root (`X:\` or `\\server\share\`) and the rest.
+fn split_root(native: &str) -> Option<(String, &str)> {
+    let b = native.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+        return Some((format!("{}:\\", (b[0] as char).to_ascii_uppercase()), &native[3..]));
+    }
+    crate::shares::unc_host(native)?;
+    let mut parts = native[2..].splitn(3, '\\');
+    let (host, share) = (parts.next()?, parts.next()?);
+    Some((format!(r"\\{host}\{share}\"), parts.next().unwrap_or("")))
+}
+
+/// Whether the root of `native` may be touched: a verified local (or, while network shares are
+/// enabled, mapped) drive, or a UNC path on a connected server.
+fn is_safe_root(native: &str, depth: u8, media: bool) -> bool {
+    if native.starts_with(r"\\") {
+        return crate::shares::is_connected_unc(native);
+    }
+    if media { is_safe_local_media_drive(native, depth) } else { is_safe_fixed_drive(native, depth) }
 }
 
 fn final_dos_path(handle: HANDLE) -> Option<String> {
@@ -100,6 +150,10 @@ fn final_dos_path(handle: HANDLE) -> Option<String> {
         return None;
     }
     let raw = String::from_utf16(&buf[..len]).ok()?;
+    // Files on a mapped drive or connected server resolve to `\\?\UNC\server\share\...`.
+    if raw.len() > 8 && raw.as_bytes()[..8].eq_ignore_ascii_case(br"\\?\UNC\") {
+        return crate::shares::network_shares_enabled().then(|| format!(r"\\{}", &raw[8..]));
+    }
     let dos = raw.strip_prefix(r"\\?\")?;
     let b = dos.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
@@ -268,11 +322,11 @@ fn walk_path(clean: &str, depth: u8, alias_hops: Option<u8>) -> Result<VerifiedL
         return Err(LocalPathError::SymlinkOrReparse);
     }
     let native = clean.replace('/', "\\");
-    if !is_safe_fixed_drive(&native, depth) {
+    if !is_safe_root(&native, depth, false) {
         return Err(LocalPathError::NonLocalDrive);
     }
-    let drive = format!("{}:\\", native.as_bytes()[0].to_ascii_uppercase() as char);
-    let segs: Vec<&str> = native[3..].split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
+    let (drive, rest) = split_root(&native).ok_or(LocalPathError::UnsafePath)?;
+    let segs: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
     let mut cur = PathBuf::from(&drive);
     if segs.is_empty() {
         let (file, info) = open_no_reparse(&cur)?;
@@ -342,8 +396,11 @@ fn is_safe_local_media_drive(path: &str, depth: u8) -> bool {
     let Some(nt_target) = query_dos_device(letter) else {
         return false;
     };
-    if nt_target.is_empty() || is_network_nt_device(&nt_target) {
+    if nt_target.is_empty() {
         return false;
+    }
+    if is_network_nt_device(&nt_target) {
+        return crate::shares::network_shares_enabled();
     }
     if let Some(subst_target) = nt_target.strip_prefix(r"\??\") {
         let Some(clean_subst) = safe_local_reveal_path(subst_target) else {
@@ -355,18 +412,20 @@ fn is_safe_local_media_drive(path: &str, depth: u8) -> bool {
     // SAFETY: `root` is a valid NUL-terminated UTF-16 drive root string.
     let drive_type = unsafe { GetDriveTypeW(root.as_ptr()) };
     if drive_type == DRIVE_REMOTE {
-        return false;
+        return crate::shares::network_shares_enabled();
     }
     matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE)
 }
 
 fn verify_local_media_dir(clean: &str, depth: u8) -> bool {
     let native = clean.replace('/', "\\");
-    if !is_safe_local_media_drive(&native, depth) {
+    if !is_safe_root(&native, depth, true) {
         return false;
     }
-    let drive = format!("{}:\\", native.as_bytes()[0].to_ascii_uppercase() as char);
-    let segs: Vec<&str> = native[3..].split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
+    let Some((drive, rest)) = split_root(&native) else {
+        return false;
+    };
+    let segs: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
     let mut cur = PathBuf::from(&drive);
     let Ok((root_file, root_info)) = open_no_reparse(&cur) else {
         return false;
@@ -409,11 +468,11 @@ fn walk_regular_file(clean: &str, depth: u8, hops: u8) -> Result<VerifiedLocalPa
         return Err(LocalPathError::TooManySymlinks);
     }
     let native = clean.replace('/', "\\");
-    if !is_safe_local_media_drive(&native, depth) {
+    if !is_safe_root(&native, depth, true) {
         return Err(LocalPathError::NonLocalDrive);
     }
-    let drive = format!("{}:\\", native.as_bytes()[0].to_ascii_uppercase() as char);
-    let segs: Vec<&str> = native[3..].split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
+    let (drive, rest) = split_root(&native).ok_or(LocalPathError::UnsafePath)?;
+    let segs: Vec<&str> = rest.split('\\').filter(|s| !s.is_empty() && *s != ".").collect();
     if segs.is_empty() {
         return Err(LocalPathError::NotRegularFile);
     }
@@ -451,7 +510,7 @@ fn walk_regular_file(clean: &str, depth: u8, hops: u8) -> Result<VerifiedLocalPa
             return Err(LocalPathError::NonLocalDrive);
         }
         if !final_path.as_bytes()[0].eq_ignore_ascii_case(&native.as_bytes()[0])
-            && !is_safe_local_media_drive(&final_path, depth + 1)
+            && !is_safe_root(&final_path, depth + 1, true)
         {
             return Err(LocalPathError::NonLocalDrive);
         }
