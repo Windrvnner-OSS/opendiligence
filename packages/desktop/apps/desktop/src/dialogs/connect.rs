@@ -111,8 +111,7 @@ impl ConnectHost for App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn open_north_browser(&mut self, base_url: &str, _tx: &mut Tx) -> Result<(), String> {
-        let (login_url, _) = north_browser_target(base_url)?;
-        north::open(self, &login_url)
+        north::open(self, &north_browser_target(base_url)?.login)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -122,23 +121,23 @@ impl ConnectHost for App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn request_north_browser_cookie(&mut self, base_url: &str) -> Result<u64, String> {
-        let (login_url, host) = north_browser_target(base_url)?;
-        if !north::can_confirm(self, &login_url) {
+        let target = north_browser_target(base_url)?;
+        if !north::can_confirm(self, &target.login) {
             return Err("Finish signing in at the selected North deployment before connecting.".to_owned());
         }
         let browser = self.kernel.slots.get_mut(&north::BROWSER);
         if !browser.engine_cookies() {
             return Err("The integrated browser cannot read North sign-in cookies. Paste a North API token instead.".to_owned());
         }
-        browser.request_profile_cookies_for_host(host)
+        browser.request_profile_cookies_for_host(target.host, target.api_path)
             .ok_or_else(|| "The integrated browser could not read the North sign-in. Paste a North API token instead.".to_owned())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn north_browser_cookie(&mut self, base_url: &str, request_id: u64) -> Result<std::task::Poll<Option<String>>, String> {
         const NORTH_AUTH_COOKIE: &str = "authToken";
-        let (login_url, host) = north_browser_target(base_url)?;
-        if !north::can_confirm(self, &login_url) {
+        let target = north_browser_target(base_url)?;
+        if !north::can_confirm(self, &target.login) {
             return Err("Finish signing in at the selected North deployment before connecting.".to_owned());
         }
         let result = self.kernel.slots.get_mut(&north::BROWSER)
@@ -158,18 +157,13 @@ impl ConnectHost for App {
         let now = crate::wall_ms() as f64 / 1000.0;
         let token = cookies
             .into_iter()
-            .find(|cookie| {
-                let domain = cookie
-                    .host
-                    .trim_start_matches('.')
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase();
-                let host = host.to_ascii_lowercase();
-                (host == domain || host.ends_with(&format!(".{domain}")))
-                    && cookie.name == NORTH_AUTH_COOKIE
+            .filter(|cookie| {
+                cookie.name == NORTH_AUTH_COOKIE
                     && cookie.secure
                     && cookie.expires.is_none_or(|expires| expires > now)
+                    && browser_policy::cookie_applies(&target.host, &target.api_path, &cookie.host, &cookie.path)
             })
+            .max_by_key(|cookie| cookie.path.len())
             .map(|cookie| cookie.value);
         Ok(std::task::Poll::Ready(token))
     }
@@ -381,7 +375,13 @@ impl ConnectHost for App {
     }
 }
 
-fn north_browser_target(base_url: &str) -> Result<(String, String), String> {
+struct NorthTarget {
+    login: String,
+    host: String,
+    api_path: String,
+}
+
+fn north_browser_target(base_url: &str) -> Result<NorthTarget, String> {
     let mut url = Url::parse(base_url.trim())
         .map_err(|_| "Enter a valid North HTTPS deployment URL.".to_owned())?;
     if url.scheme() != "https"
@@ -400,13 +400,11 @@ fn north_browser_target(base_url: &str) -> Result<(String, String), String> {
     } else {
         path
     };
-    let login_path = if prefix.is_empty() {
-        "/login".to_owned()
-    } else {
-        format!("{}/login", prefix.trim_end_matches('/'))
-    };
-    url.set_path(&login_path);
-    Ok((url.to_string(), host))
+    let prefix = prefix.trim_end_matches('/');
+    // All North API requests are below this directory, including the account check.
+    let api_path = format!("{prefix}/api/");
+    url.set_path(&format!("{prefix}/login"));
+    Ok(NorthTarget { login: url.to_string(), host, api_path })
 }
 
 impl App {

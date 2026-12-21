@@ -17,7 +17,7 @@ fn allowed(s: &App, login: &str) -> bool {
     match installation::connection(s) {
         Some((_, InstallationState::Setup { .. })) => true,
         Some((i, InstallationState::Locked { base_url, .. } | InstallationState::Unavailable { base_url, .. })) => {
-            i.id == "cohere-north" && north_browser_target(base_url).is_ok_and(|(target, _)| target == login)
+            i.id == "cohere-north" && north_browser_target(base_url).is_ok_and(|target| target.login == login)
         }
         None => false,
     }
@@ -68,7 +68,7 @@ pub(super) fn can_confirm(s: &App, login: &str) -> bool {
 }
 
 pub(super) fn view(s: &App, p: &Pal, base_url: &str) -> Option<(El, bool)> {
-    let (login, _) = north_browser_target(base_url).ok()?;
+    let login = north_browser_target(base_url).ok()?.login;
     let browser = s.kernel.slots.try_get(&BROWSER)?;
     let tab = browser.focused_tab()?;
     let status = browser.status();
@@ -80,6 +80,12 @@ pub(super) fn view(s: &App, p: &Pal, base_url: &str) -> Option<(El, bool)> {
     let origin = Url::parse(&tab.url).ok()?.origin().ascii_serialization();
     let header = text(format!("North sign-in · {origin}"))
         .font(BODY).color(p.text).wrap().px(16.0).py(12.0);
+    // CEF cancels native popups and sends only a destination. Opening it as a tab
+    // loses the opener relationship some sign-ins need and may leave the deployment.
+    let notice = (browser.has_popup_opens() || tab.prompts.popup.blocked().is_some()).then(|| {
+        text("This sign-in tried to open a pop-up. Continue in this window or choose Paste a token instead.")
+            .font(BODY).color(p.text).wrap().px(16.0).pb(12.0).role("alert")
+    });
     let page = if status == EngineStatus::Ready {
         browser.surface_el_with_read(
             "north-sign-in-page",
@@ -95,6 +101,6 @@ pub(super) fn view(s: &App, p: &Pal, base_url: &str) -> Option<(El, bool)> {
         col().grow(1.0).center().child(text("Opening North…").font(BODY).color(p.muted))
     };
     let surface = col().key("connect-focus-host").w_full().grow(1.0).min_h(0.0)
-        .focusable(true).tab_index(-1).child(header).child(page);
+        .focusable(true).tab_index(-1).child(header).children(notice).child(page);
     Some((surface, can_confirm(s, &login)))
 }
