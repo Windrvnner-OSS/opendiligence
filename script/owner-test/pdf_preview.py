@@ -71,7 +71,7 @@ def check(engine, directory, seconds=95):
         deadline = time.monotonic() + seconds
         child = subprocess.Popen([engine, "--socket", sock, "--lang", "en-US", "--cpu-frames"],
                                  start_new_session=True, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                 stdout=subprocess.PIPE, stderr=None)
         try:
             while not Path(sock).exists() and time.monotonic() < deadline and child.poll() is None:
                 time.sleep(0.1)
@@ -90,9 +90,13 @@ def check(engine, directory, seconds=95):
                     while time.monotonic() < deadline and not state["link"]:
                         raw = stream.readline(16_000_000)
                         if not raw:
+                            time.sleep(.3)
+                            state["eof"] = child.poll()
                             break
                         event = json.loads(raw)
                         kind = event["type"]
+                        if kind not in ("cpu_frame", "tab_update"):
+                            print("Renderer message", kind)
                         if kind == "ready" and not state["ready"]:
                             state["ready"] = True
                             send("open_tab", tab_id=1, url=root + "/fixture.pdf", width_pt=880, height_pt=740,
@@ -131,6 +135,7 @@ def check(engine, directory, seconds=95):
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait()
             server.shutdown()
+            state["exit_status"] = child.returncode
     return state
 
 
@@ -146,6 +151,9 @@ def installed(resources, work):
     ]
     types = {p.name: "link" if p.is_symlink() else "file" if p.is_file() else "missing" for p in paths}
     result = {"files": types, "version": (folder / "version").read_text().strip()}
+    print("Codesign results")
+    for file in (binary, framework / "Chromium Embedded Framework", contents.parent):
+        print(file.name, subprocess.run(["/usr/bin/codesign", "--verify", file]).returncode)
     result.update(check(binary, work / "pdf-profile"))
     return result
 
@@ -161,5 +169,11 @@ if __name__ == "__main__":
         verify.check_arch(desktop, "darwin")
         result = installed(resources, work)
         print(json.dumps(result))
+        if not result["first"]:
+            for file in (Path.home() / "Library/Logs/DiagnosticReports").glob("opencode-browser-engine*.ips"):
+                print("Diagnostic report for engine")
+                for line in file.read_text(errors="ignore").splitlines():
+                    if line.strip().startswith(('"exception"', '"termination"', '"asi"')):
+                        print(line[:800])
         if not all(result[key] for key in ["first", "internal", "link"]):
             raise SystemExit("Preview or link handling unavailable on the installed Mac")
