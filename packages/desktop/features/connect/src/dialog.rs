@@ -175,6 +175,7 @@ pub enum Effect {
     /// Shows every model the connection offers in the model list.
     Reveal(String),
     Connected(String),
+    KeyReplaced(String),
     Toast(String),
     /// Runs the composer, or a new session, with the model `provider:id` and optional variant.
     Apply { key: String, variant: Option<String> },
