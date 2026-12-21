@@ -165,7 +165,7 @@ pub fn apply_app_icon() {
     {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());
         if !bundled {
-            let icon: &[u8] = include_bytes!("../../../../assets/opendiligence/icon.icns");
+            let icon: &[u8] = include_bytes!("../../../../assets/opendiligence/art-512.png");
             rune::set_app_icon(icon).ok();
         }
     }

@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import platform
@@ -224,8 +225,9 @@ def install(package, system, work, metadata):
         bundle = plistlib.loads(plist.read_bytes())
         require(bundle.get("CFBundleIdentifier") == "app.opendiligence.desktop"
                 and bundle.get("CFBundleDisplayName") == "OpenDiligence"
+                and bundle.get("CFBundleIconFile") == "icon.icns"
                 and bundle.get("CFBundleShortVersionString") == version,
-                "Unexpected macOS bundle identity or version")
+                "Unexpected macOS bundle identity, icon or version")
         return contents / "MacOS" / "OpenDiligence", contents / "Resources", "App ZIP extracted with ditto"
     if system == "win32":
         check_arch(package, system)
@@ -254,6 +256,34 @@ def install(package, system, work, metadata):
     require(run("Installed Debian package version", "dpkg-query", "-W", "-f=${Version}", "opendiligence")
             == deb_version, "Installed Debian package version mismatch")
     return Path("/usr/bin/opendiligence"), Path("/usr/share/opendiligence"), "amd64 Debian package installed via apt"
+
+
+def verify_icon(package, desktop, resources, work, status):
+    art = REPO / "packages/desktop/apps/desktop/assets/opendiligence"
+    if sys.platform == "darwin":
+        probe = work / "file-icon"
+        run("compile file icon probe", "xcrun", "clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "AppKit",
+            Path(__file__).with_name("macos-icon.m"), "-o", probe)
+        images = run("macOS file icon comparison", probe, desktop.parents[2], art / "art-512.png")
+        status["macos_file_icons"] = dict(line.split() for line in images.splitlines())
+        status["checks"].append("macOS file icon matched the launcher artwork at 16 through 512 pixels before launch")
+    elif sys.platform == "win32":
+        ico = (art / "icon.ico").read_bytes()
+        count, = struct.unpack_from("<H", ico, 4)
+        require(count > 0, "Empty Windows icon")
+        for path in (package, desktop, resources / "opencode-desktop.dll"):
+            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+                for index in range(count):
+                    length, offset = struct.unpack_from("<II", ico, 6 + index * 16 + 8)
+                    require(binary.find(ico[offset:offset + length]) >= 0, f"Missing icon frame {index} in {path.name}")
+        require(digest(resources / "notification-icon.png") == digest(art / "art-512.png"), "Wrong notification icon")
+        status["checks"].append("Setup, EXE, DLL and notification icons matched the launcher artwork")
+    else:
+        for size in (16, 22, 24, 32, 48, 64, 128, 256, 512):
+            icon = resources.parent / f"icons/hicolor/{size}x{size}/apps/opendiligence.png"
+            source = art / ("art-512.png" if size == 512 else f"linux/{size}.png")
+            require(digest(icon) == digest(source), f"Wrong Linux icon at {size} pixels")
+        status["checks"].append("All nine installed hicolor icons matched the launcher artwork")
 
 
 def verify_binaries(desktop, resources, metadata):
@@ -597,6 +627,7 @@ def main():
             work = Path(directory).resolve()
             desktop, resources, installed = install(package, sys.platform, work, metadata)
             status["checks"].append(installed)
+            verify_icon(package, desktop, resources, work, status)
             if sys.platform == "darwin":
                 for bundle in (resources / "engines/office/OpenCode Office Engine.app",
                                resources / "engines/browser/OpenCode Browser Engine.app", resources.parent.parent):
