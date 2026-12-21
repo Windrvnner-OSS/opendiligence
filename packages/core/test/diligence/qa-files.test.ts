@@ -117,6 +117,106 @@ test.each(["working", "returned", "staged"] as const)(
   },
 )
 
+// A Mac's NFS client keeps returning what it knew of a file before a colleague's edit, times and content,
+// however the file is opened for reading. Flushing a handle opened for writing makes it ask the server.
+// Without write access, listing the folder refreshes the content alone.
+function rememberOnMac(file: string, writable: boolean) {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" })
+  const real = { lstat: fs.promises.lstat, open: fs.promises.open, readdir: fs.promises.readdir }
+  const known: { stat?: fs.BigIntStats; bytes?: Buffer } = {
+    stat: fs.lstatSync(file, { bigint: true }),
+    bytes: fs.readFileSync(file),
+  }
+  const lstat = async (target: fs.PathLike, options?: fs.StatOptions) =>
+    (String(target) === file && known.stat) || real.lstat(target, options)
+  const open = async (target: fs.PathLike, flags?: string | number, mode?: fs.Mode) => {
+    if (String(target) !== file) return real.open(target, flags, mode)
+    const write = flags === "r+" || (typeof flags === "number" && (flags & fs.constants.O_RDWR) !== 0)
+    if (write && !writable) throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+    const handle = await real.open(target, flags, mode)
+    const { stat, readFile, sync } = handle
+    return Object.assign(handle, {
+      stat: async (options: { bigint: true }) => known.stat ?? stat.call(handle, options),
+      readFile: async () => known.bytes ?? readFile.call(handle),
+      sync: async () => {
+        await sync.call(handle)
+        if (write) Object.assign(known, { stat: undefined, bytes: undefined })
+      },
+    })
+  }
+  const readdir = async (target: fs.PathLike, options: { withFileTypes: true }) => {
+    if (String(target) === path.dirname(file)) known.bytes = undefined
+    return real.readdir(target, options)
+  }
+  const spies = [
+    spyOn(fs.promises, "lstat").mockImplementation(lstat as typeof real.lstat),
+    spyOn(fs.promises, "open").mockImplementation(open as typeof real.open),
+    spyOn(fs.promises, "readdir").mockImplementation(readdir as typeof real.readdir),
+  ]
+  return () => {
+    spies.forEach((spy) => spy.mockRestore())
+    Object.defineProperty(process, "platform", platform)
+  }
+}
+// The Mac code path takes its workbook lock with Perl.
+const likeMac = test.skipIf(process.platform === "win32" || !fs.existsSync("/usr/bin/perl"))
+
+likeMac("a Mac's NFS share that repeats an edited file's old content does not hide the edit from a save", async () => {
+  await using temp = await tmpdir()
+  const { scope, pins, prepared, working } = await settled(temp.path)
+  const edit = async (check: () => Promise<unknown>) => {
+    const restore = rememberOnMac(working, true)
+    try {
+      fs.writeFileSync(working, "new")
+      await expect(check()).rejects.toThrow(changed)
+    } finally {
+      restore()
+    }
+  }
+  await edit(() => WorkbookFiles.settle(scope, pins, prepared))
+  expect(fs.readFileSync(working, "utf8")).toBe("new")
+
+  const current = [(await WorkbookFiles.read(scope, "room/Working.xlsx")).pin, pins[1]!]
+  const next = await WorkbookFiles.prepare(scope, current, Buffer.from("approved"))
+  const lock = await WorkbookFiles.settle(scope, current, next)
+  await edit(() => WorkbookFiles.commit(scope, current, next)).finally(() => lock?.close())
+  expect(fs.readFileSync(working, "utf8")).toBe("new")
+})
+
+likeMac("on a Mac's NFS share the content of a source without write access is still current", async () => {
+  await using temp = await tmpdir()
+  const { scope, pins, prepared, working, returned } = await settled(temp.path)
+  const restore = rememberOnMac(returned, false)
+  try {
+    fs.writeFileSync(returned, "other")
+    await expect(WorkbookFiles.settle(scope, pins, prepared)).rejects.toThrow(changed)
+  } finally {
+    restore()
+  }
+  expect(fs.readFileSync(working, "utf8")).toBe("old")
+})
+
+test("making a share report a file's current state changes neither the file nor its times", async () => {
+  await using temp = await tmpdir()
+  const { dest, original } = workbook(temp.path)
+  fs.utimesSync(dest, 100, 100)
+  const before = fs.lstatSync(dest, { bigint: true })
+  await Bun.sleep(20)
+  await WorkbookFiles.refresh(dest)
+  const after = fs.lstatSync(dest, { bigint: true })
+  expect([after.mtimeNs, after.ctimeNs, after.ino, after.size]).toEqual([
+    before.mtimeNs,
+    before.ctimeNs,
+    before.ino,
+    before.size,
+  ])
+  expect(fs.readFileSync(dest)).toEqual(original)
+  // A missing file is for the caller's own checks to report.
+  await WorkbookFiles.refresh(dest + ".missing")
+  expect(fs.readdirSync(temp.path)).toEqual(["Working.xlsx"])
+})
+
 test("the workbook is read last, after its sources and the staged copy", async () => {
   await using temp = await tmpdir()
   const { scope, pins, prepared, working, staged } = await settled(temp.path)

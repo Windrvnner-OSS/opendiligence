@@ -35,11 +35,22 @@ const exists = async (file: string) => (await lstat(file)) !== undefined
 // realpath may not, so compare the way Diligence.resolveRead does.
 const canonical = async (file: string) =>
   comparablePathKey(await fs.promises.realpath(file)) === comparablePathKey(file)
+const noFollow = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
 // Every read, and every last look at a file before one is replaced, opens it here. A share's client
-// may answer path lookups from memory, but opening a file usually makes it ask the server. Known gap:
-// a Mac's NFS client can keep returning an edited file's old times and content for about 5 s.
-const openCurrent = (file: string) =>
-  fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+// may answer path lookups from memory, but opening a file makes it ask the server.
+const openCurrent = (file: string) => fs.promises.open(file, fs.constants.O_RDONLY | noFollow)
+
+// Except a Mac's NFS client: it repeats an edited file's old times and content for up to a minute,
+// however the file is opened for reading. Flushing a handle opened for writing makes it ask the server,
+// without changing the file. Where that is refused, listing the folder refreshes the content, but not
+// always the times, so only a full read notices an edit then. The checks that follow report any problem.
+export async function refresh(file: string) {
+  await fs.promises
+    .open(file, fs.constants.O_RDWR | noFollow)
+    .then((handle) => handle.sync().finally(() => handle.close()))
+    .catch(() => fs.promises.readdir(path.dirname(file), { withFileTypes: true }))
+    .catch(() => undefined)
+}
 const maxNameBytes = 255
 
 export async function read(scope: Diligence.Scope, file: string, create = false, held?: fs.promises.FileHandle) {
@@ -70,6 +81,7 @@ async function locate(scope: Diligence.Scope, file: string, create: boolean) {
 }
 
 async function regularFile(absolute: string) {
+  if (process.platform === "darwin") await refresh(absolute)
   const stat = await fs.promises.lstat(absolute, { bigint: true })
   if (
     !stat.isFile() ||
@@ -155,9 +167,10 @@ export async function checkWritable(target: Pin) {
       throw new Locked(`${closeFirst} If nobody has it open, delete the lock file "${lock}" in the same folder.`)
   }
   await fs.promises.access(target.create ? folder : target.absolute, fs.constants.W_OK)
-  if (target.create || process.platform !== "win32") return
+  if (target.create || (process.platform !== "win32" && process.platform !== "darwin")) return
   // Office apps on Windows hold an open workbook without write sharing, locally and on a share,
-  // so opening it for writing notices one whose lock file is missing.
+  // so opening it for writing notices one whose lock file is missing. On a Mac, the last checks can
+  // rely on the workbook's times only if it opens for writing (see refresh).
   const handle = await fs.promises.open(target.absolute, "r+").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
     throw error
@@ -281,6 +294,7 @@ try {
 async function lockTarget(target: Pin) {
   // Windows refuses replacement of a workbook opened without delete sharing.
   if (target.create || process.platform === "win32") return
+  await regularFile(target.absolute)
   const handle = await openCurrent(target.absolute)
   // The child locks the same open file description. Closing our handle
   // releases it only after the final verification and replacement.
