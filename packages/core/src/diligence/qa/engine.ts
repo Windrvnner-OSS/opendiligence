@@ -52,7 +52,7 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
     const refused = reason(result.stderr.toString())
     if (refused)
       return yield* new ToolFailure({
-        message: `${refused}. The workbook is unchanged. Inspect the original and try again.`,
+        message: `${refused}. The workbook is unchanged. Change it in Excel, then inspect it again.`,
       })
     return yield* new ToolFailure({
       message: batch
