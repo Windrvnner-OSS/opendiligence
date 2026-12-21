@@ -214,9 +214,19 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
         if !key.starts_with("xl/worksheets/") || !key.ends_with(".xml") {
             continue;
         }
-        let next = updates.remove(key).context("Lost worksheet")?;
+        let mut next = updates.remove(key).context("Lost worksheet")?;
         if *data == next {
             continue;
+        }
+        // The library drops the mark of an array formula that gets a new result. Put back the original one.
+        let rewritten = worksheet_arrays(&next)?;
+        for [at, mark, range, text] in worksheet_arrays(data)? {
+            let cell = format!("<c r=\"{at}\"");
+            if !mark.is_empty() && rewritten.contains(&[at, String::new(), range, text]) {
+                next = std::str::from_utf8(&next)?
+                    .replacen(&cell, &format!("{cell} cm=\"{mark}\""), 1)
+                    .into_bytes();
+            }
         }
         ensure!(
             metadata(data)? == metadata(&next)?,
@@ -249,19 +259,23 @@ fn metadata(data: &[u8]) -> Result<Vec<u8>> {
     Ok(result)
 }
 
-// The cell, `cm` mark, range and text of each array formula in a worksheet. Without the mark, Excel no longer resizes a
-// formula that spills by itself.
 pub fn array_formulas(file: &[u8], part: &str) -> Result<Vec<[String; 4]>> {
     let parts = unpack(file)?;
     let (_, data) = parts
         .iter()
         .find(|(key, _)| key == part)
         .context("Missing worksheet")?;
+    worksheet_arrays(data)
+}
+
+// The cell, `cm` mark, range and text of each array formula in a worksheet. Without the mark, Excel no longer resizes a
+// formula that spills by itself.
+fn worksheet_arrays(data: &[u8]) -> Result<Vec<[String; 4]>> {
     let attribute = |node: &BytesStart, name: &str| -> Result<String> {
         let found = node.try_get_attribute(name)?;
         Ok(found.map_or(String::new(), |a| String::from_utf8_lossy(&a.value).into()))
     };
-    let mut reader = Reader::from_reader(data.as_slice());
+    let mut reader = Reader::from_reader(data);
     let mut formulas = Vec::new();
     let mut cell = Default::default();
     loop {

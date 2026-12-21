@@ -168,9 +168,11 @@ fn array_formulas_are_never_changed() {
     };
     let edited = resizes("INDIRECT(&quot;A1&quot;)", "Revised");
     let stale = resizes("INDIRECT(&quot;B1&quot;)", "Original");
+    let average = "AVERAGE(IF(A1:B1=&quot;Original&quot;,TODAY()-A2:B2))";
+    let count = "SUM(IF(A1:B1=&quot;Original&quot;,1,0))";
     let changed = Err("Example!C1 holds an array formula that this save would change");
     let spill = Err("Example!C1 would become #SPILL!");
-    let (mark, bad) = (r#" cm="1""#, r#" t="e""#);
+    let (mark, bad) = (r#" cm="2""#, r#" t="e""#);
     for (attributes, range, formula, saved, result) in [
         // The first two shrink. Excel only recalculates the third if B1 changes.
         ("", "C1:C3", &*edited, "0", changed),
@@ -180,9 +182,12 @@ fn array_formulas_are_never_changed() {
         ("", "C1", "TODAY()-A2:B2", "46366", changed),
         ("", "C1", "TODAY()-A2:A3", "46366", spill),
         ("", "C1", "MAX(TODAY()-A2:A3)", "46366", Ok("46377")),
-        // A new result loses the mark of a formula that spills by itself.
-        (mark, "C1", "TODAY()", "46366", changed),
-        (mark, "C1", "LEN(A1)", "8", changed),
+        // Excel marks these when they are typed without Ctrl+Shift+Enter. The first one spills into D1.
+        (mark, "C1:D1", "TODAY()-A2:B2", "46366", Ok("46377")),
+        (mark, "C1", "TODAY()-A2:B2", "46366", changed),
+        (mark, "C1", "MAX(TODAY()-A2:B2)", "46366", Ok("46377")),
+        (mark, "C1", average, "46366", Ok("46377")),
+        (mark, "C1", count, "2", Ok("1")),
         (mark, "C1", "TODAY()", "46377", Ok("46377")),
         (bad, "C1", "INDIRECT(&quot;D&quot;)", "#REF!", Ok("#REF!")),
     ] {
