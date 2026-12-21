@@ -326,3 +326,57 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         [false, true, true]
     );
 }
+
+#[test]
+fn leaves_today_formulas_for_excel_to_update() {
+    let number = |value| CellValue::Number { value };
+    let blank = CellValue::Text { value: "".into() };
+    let mut model = source().model().clone();
+    let set = |model: &mut WorkbookModel, a1, formula: &str, value: &CellValue| {
+        let cell = Cell {
+            formula: Some(formula.into()),
+            value: value.clone(),
+            style: None,
+        };
+        model.sheets[0].set_cell(CellRef::parse_a1(a1).unwrap(), cell);
+    };
+    let formulas = [
+        ("C1", "TODAY()-A1", number(7.)),
+        ("D1", "IF(A1>0,TODAY()-A1,\"\")", number(7.)),
+        ("E1", "NETWORKDAYS(A1,TODAY())", number(5.)),
+        ("F1", "C1+1", number(8.)),
+        // The edit changes A1 to 2, so this one is due a date.
+        ("G1", "IF(A1=1,\"\",TODAY())", blank.clone()),
+    ];
+    for (a1, formula, value) in &formulas {
+        set(&mut model, a1, formula, value);
+    }
+    let mut append = batch();
+    append.append = 1;
+    (append.changes[0].cell, append.changes[0].before) = ("A2".into(), json!(""));
+    for mut batch in [batch(), append] {
+        let bytes = edit(&package(model.clone()), &mut batch, false).unwrap();
+        let book = Workbook::open(&bytes).unwrap();
+        for (a1, formula, value) in &formulas {
+            let at = CellRef::parse_a1(a1).unwrap();
+            let cell = book.model().sheets[0].cell(at).unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(*formula));
+            assert_eq!(&cell.value, value);
+        }
+    }
+    // None of these lacks only TODAY() or NOW(). "21 Dec" lacks a year, which Excel wouldn't add on opening.
+    for formula in [
+        "UNKNOWN(A1)",
+        "\"21/12/2026\"+A1",
+        "TODAY()-\"21/12/2026\"",
+        "\"21 Dec\"+A1",
+    ] {
+        let mut model = model.clone();
+        set(&mut model, "H1", formula, &number(1.));
+        let error = edit(&package(model), &mut batch(), false).unwrap_err();
+        assert!(
+            error.to_string().starts_with("Incomplete calculation"),
+            "{formula}: {error}"
+        );
+    }
+}
