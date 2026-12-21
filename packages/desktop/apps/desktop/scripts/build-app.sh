@@ -49,7 +49,6 @@ APP_NAME=$PRODUCT_NAME
 EXE_NAME=$PRODUCT_NAME
 BUNDLE_ID=app.opendiligence.desktop
 ICON_DIR=$ROOT/apps/desktop/assets/opendiligence
-ICON_PATH=$ICON_DIR/icon.icns
 SQUIRREL_BRIDGE=0
 LEGACY_MACOS_TRAMPOLINE=0
 case "$EXE_NAME" in
@@ -65,6 +64,7 @@ case "${GITHUB_HEAD_REF:-}" in *thin-build*) PROFILE=release-thin ;; esac
 export OPENCODE_RUNE_BUNDLE_ASSETS=1
 
 case "$OPENCODE_RUNE_VERSION" in
+  0.1.1) BUILD=101.1 ;; # Distinguish the icon rebuild from the original bundle (101).
   0.0.0-dev-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION#0.0.0-dev-} ;;
   0.0.0-pr-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION##*-} ;;
   *) BUILD=$(printf '%s\n' "${OPENCODE_RUNE_VERSION%%-*}" | awk -F. '{ print ($1 * 10000) + ($2 * 100) + $3 }') ;;
@@ -623,7 +623,25 @@ if [ "$LEGACY_MACOS_TRAMPOLINE" = 1 ] && [ "$EXE_NAME" != opencode-desktop ]; th
   fi
   codesign --force --sign - "$legacy_exe"
 fi
-cp "$ICON_PATH" "$APP/Contents/Resources/icon.icns"
+# Finder requests different representations from the Dock. Let iconutil encode
+# the small legacy entries and every Retina size from the same launcher art.
+(
+  temp=$(mktemp -d "${TMPDIR:-/tmp}/opendiligence-icon.XXXXXX")
+  trap 'rm -rf "$temp"' EXIT
+  set_dir="$temp/icon.iconset"
+  mkdir "$set_dir"
+  for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+      pixels=$((size * scale))
+      src="$ICON_DIR/linux/$pixels.png"
+      if [ "$pixels" -ge 512 ]; then src="$ICON_DIR/art-$pixels.png"; fi
+      suffix=""
+      if [ "$scale" = 2 ]; then suffix="@2x"; fi
+      cp "$src" "$set_dir/icon_${size}x${size}$suffix.png"
+    done
+  done
+  /usr/bin/iconutil -c icns "$set_dir" -o "$APP/Contents/Resources/icon.icns"
+)
 # The stable app's Liquid Glass icon (macOS 26): Icon Composer's icon.icon compiled to Assets.car, which
 # CFBundleIconName names. Without actool, or when it fails, the app keeps the icon.icns above.
 ICON_NAME_ENTRY=""
@@ -668,7 +686,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>$ESC_NAME</string>
   <key>CFBundleIdentifier</key><string>$ESC_ID</string>
   <key>CFBundleExecutable</key><string>$ESC_EXE</string>
-  <key>CFBundleIconFile</key><string>icon</string>$ICON_NAME_ENTRY
+  <key>CFBundleIconFile</key><string>icon.icns</string>$ICON_NAME_ENTRY
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$OPENCODE_RUNE_VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
