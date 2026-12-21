@@ -128,11 +128,13 @@ def crash(d, cli):
     result = {"bun_version": probe.stdout.strip()[:40], "runs": {}}
     for name, extra in (("crash-shipped-env", {}), ("crash-do-not-track", {"DO_NOT_TRACK": "1"})):
         began = time.time()
-        with tempfile.TemporaryDirectory() as cwd:
-            # Reads address 0x10: a real segmentation fault / access violation inside the backend.
-            run = subprocess.run([cli, "-e", "require('bun:ffi').read.u8(16)"], cwd=cwd,
-                                 env=dict(base, BUN_BE_BUN="1", **extra), capture_output=True, text=True,
-                                 errors="replace", timeout=120)
+        # A folder of its own that is never deleted: the crash reporter's child process may still use it.
+        cwd = d / name
+        cwd.mkdir(exist_ok=True)
+        # Reads address 0x10: a real segmentation fault / access violation inside the backend.
+        run = subprocess.run([cli, "-e", "require('bun:ffi').read.u8(16)"], cwd=cwd,
+                             env=dict(base, BUN_BE_BUN="1", **extra), capture_output=True, text=True,
+                             errors="replace", timeout=120)
         time.sleep(30)  # leave time for a report upload, which may come from a child process
         phase(d, name, began, time.time())
         output = run.stdout + run.stderr
@@ -259,7 +261,7 @@ def build_engine(d):
 def stop(d):
     phases = [json.loads(line) for line in (d / "phases.jsonl").read_text().splitlines()] if (d / "phases.jsonl").exists() else []
     began = float((d / "started").read_text())
-    flows, dns = (mac_events(d) if MAC else windows_events(began))
+    flows, dns, local = (mac_events(d) if MAC else windows_events(began))
     names = {}
     for item in dns:
         for address in item.get("answers", []):
@@ -268,7 +270,7 @@ def stop(d):
     def phase_of(stamp):
         return next((p["name"] for p in phases if p["start"] - 1 <= stamp <= p["end"] + 1), "between-phases")
 
-    app_flows, app_dns, bun_report, dns_google, by_phase = Counter(), Counter(), Counter(), Counter(), {}
+    app_flows, app_dns, bun_report, dns_google, by_phase, lookups = Counter(), Counter(), Counter(), Counter(), {}, Counter()
     for flow in flows:
         stamp, process, proto, remote, port = flow
         where = phase_of(stamp)
@@ -282,6 +284,7 @@ def stop(d):
     for item in dns:
         where = phase_of(item["time"])
         by_phase.setdefault(where, set()).add(item["name"])
+        lookups[(where, item["process"], item["name"])] += 1
         if APP.search(item["process"]):
             app_dns[(where, item["process"], item["name"])] += 1
         if "bun.report" in item["name"]:
@@ -299,10 +302,13 @@ def stop(d):
         "bun_report": rows(bun_report, ("phase", "process", "kind", "detail")),
         "dns_google": rows(dns_google, ("phase", "process", "kind", "detail")),
         "dns_names_by_phase": {key: sorted(value) for key, value in sorted(by_phase.items())},
+        "dns_lookups_by_process": rows(lookups, ("phase", "process", "name")),
+        "app_local_events": dict(sorted(local.items())),
         "counts": {"flows": len(flows), "dns": len(dns)},
     }
     (d / "summary.json").write_text(json.dumps(summary, indent=2))
-    print(json.dumps({key: summary[key] for key in ("app_remote_flows", "app_dns_queries", "bun_report", "dns_google", "counts")}, indent=2))
+    print(json.dumps({key: summary[key] for key in ("app_remote_flows", "app_dns_queries", "bun_report", "dns_google",
+                                                    "app_local_events", "counts")}, indent=2))
     return 0
 
 
@@ -322,7 +328,7 @@ def mac_events(d):
     time.sleep(3)
     # "<epoch> (<iface>, proc <name>:<pid>:..., eproc <name>:<pid>:..., ..., out, ...) IP <src>.<port> > <dst>.<port>: ..."
     line_re = re.compile(r"^(\d+\.\d+) \((.*?)\) IP6? (\S+) > (\S+): (.*)$")
-    flows, dns, queries, samples = [], [], {}, []
+    flows, dns, queries, samples, local = [], [], {}, [], Counter()
     capture = d / "pktap.txt"
     for line in (capture.read_text(errors="replace").splitlines() if capture.exists() else []):
         match = line_re.match(line)
@@ -333,9 +339,11 @@ def mac_events(d):
         stamp, meta, src, dst, rest = match.groups()
         stamp = float(stamp)
         parts = [part.strip() for part in meta.split(",")]
-        if parts[0] == "lo0":
-            continue
         proc = next((re.sub(r":\d+(:.*)?$", "", part[5:]) for part in parts if part.startswith("proc ")), "?")
+        if parts[0] == "lo0":
+            if APP.search(proc):
+                local[proc] += 1
+            continue
         eproc = next((re.sub(r":\d+(:.*)?$", "", part[6:]) for part in parts if part.startswith("eproc ")), "")
         if proc == "?" and len(samples) < 20:
             samples.append("meta: " + meta[:160])
@@ -360,12 +368,12 @@ def mac_events(d):
             dns.append({"time": stamp, "process": process, "name": queries[reply.group(1)],
                         "answers": [remote_address(item) or item for item in answers]})
     (d / "parser-samples.txt").write_text("\n".join(samples))
-    return flows, dns
+    return flows, dns, local
 
 
 def windows_events(began):
     since = datetime.fromtimestamp(began - 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    images, flows, dns = {}, [], []
+    images, flows, dns, local = {}, [], [], Counter()
     query = f"*[System[(EventID=5156 or EventID=5157 or EventID=4688) and TimeCreated[@SystemTime>='{since}']]]"
     for event in wevtutil("Security", query):
         data, stamp = event_data(event), event_time(event)
@@ -375,6 +383,8 @@ def windows_events(began):
         app = Path(data.get("Application", "?").replace("\\", "/")).name
         address = remote_address(data.get("DestAddress", ""))
         if address is None:
+            if APP.search(app):
+                local[app] += 1
             continue
         proto = {"6": "tcp", "17": "udp"}.get(data.get("Protocol"), data.get("Protocol", "?"))
         flows.append((stamp, app, proto, address, int(data.get("DestPort", "0") or 0)))
@@ -387,7 +397,7 @@ def windows_events(began):
                    for item in data.get("QueryResults", "").split(";") if re.match(r"^[0-9a-fA-F:.]+$", item.strip())]
         dns.append({"time": event_time(event), "process": images.get(pid, f"pid {pid}"),
                     "name": data.get("QueryName", "?"), "answers": answers})
-    return flows, dns
+    return flows, dns, local
 
 
 def wevtutil(log, query):
