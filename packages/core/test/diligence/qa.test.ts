@@ -152,9 +152,9 @@ if (Diligence.desktop) {
     const dir = yield* tmpdirScoped()
     yield* Effect.promise(() => Bun.write(path.join(dir.path, log.file), JSON.stringify(sheets)))
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
-    const save = (qa?: (typeof log & { columns?: Columns }) | null) =>
+    const save = (qa?: (typeof log & { columns?: Columns }) | null, folders = ["Room"]) =>
       projects
-        .update({ projectID: project.id, selection: { files: [], folders: ["Room"], experimental: { qa } } })
+        .update({ projectID: project.id, selection: { files: [], folders, experimental: { qa } } })
         .pipe(Effect.map((saved) => saved.selection?.experimental?.qa))
     yield* save()
     return { projects, project, save }
@@ -194,13 +194,32 @@ if (Diligence.desktop) {
 
   it.live(`${checked} cannot replace a newer choice`, () =>
     Effect.gen(function* () {
-      const { save } = yield* setup
-      yield* save({ ...log, columns })
-      during = save(null)
-      const error = yield* save({ ...log, columns: { ...columns, status: null } }).pipe(Effect.flip)
-      expect(error).toMatchObject({ message: "The workbook selection changed. Choose the workbook again." })
-      during = Effect.void
-      expect(yield* save()).toBeUndefined()
+      const { projects, project, save } = yield* setup
+      const first = { ...log, columns }
+      const next = { ...log, columns: { ...columns, status: null } }
+      const both = ["Room", "Notes"]
+      const newer = [
+        { qa: null, folders: both },
+        { qa: first, folders: ["Room"] },
+        { qa: first, folders: [...both, "Fees"] },
+      ]
+      for (const { qa, folders } of newer) {
+        yield* save(first, both)
+        during = save(qa, folders)
+        const error = yield* save(next, both).pipe(Effect.flip)
+        expect(error).toMatchObject({ message: "The workbook selection changed. Choose the workbook again." })
+        during = Effect.void
+        const current = (yield* projects.list()).find((entry) => entry.id === project.id)?.selection
+        expect(current?.folders).toEqual(folders)
+        expect(current?.experimental?.qa).toEqual(qa ? { ...qa, revision: expect.any(String) } : undefined)
+      }
+      // The same choice sent twice is saved, in any folder order.
+      yield* save(first, both)
+      during = Effect.suspend(() => {
+        during = Effect.void
+        return save(next, both.toReversed())
+      })
+      expect(yield* save(next, both)).toMatchObject(next)
     }),
   )
 } else

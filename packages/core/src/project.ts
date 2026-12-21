@@ -406,7 +406,7 @@ const layer = Layer.effect(
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa
-        if (isDeepStrictEqual({ ...old, ...qa }, old)) return { project, old }
+        if (isDeepStrictEqual({ ...old, ...qa }, old)) return { project }
         if (qa.create && qa.columns)
           return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
@@ -426,7 +426,7 @@ const layer = Layer.effect(
             catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
           })
         }
-        return { project, old, pin: entry.pin }
+        return { project, pin: entry.pin }
       })
       const checked = yield* validateBinding
       const persist = Effect.gen(function* () {
@@ -434,7 +434,15 @@ const layer = Layer.effect(
           const saved = (yield* list()).find((project) => project.id === input.projectID)
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
-          if (!isDeepStrictEqual(checked.old, saved.selection?.experimental?.qa))
+          // This save replaces the log and the file access. Refuse it if either changed, unless it asks for the same.
+          const now = saved.selection
+          const asked = [
+            new Set(input.selection?.folders),
+            new Set(input.selection?.files),
+            { ...now?.experimental?.qa, ...qa },
+          ]
+          const stored = [new Set(now?.folders), new Set(now?.files), now?.experimental?.qa]
+          if (!isDeepStrictEqual(checked.project.selection, now) && !isDeepStrictEqual(asked, stored))
             return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
           if (checked.pin) {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
