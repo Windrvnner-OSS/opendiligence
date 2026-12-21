@@ -2058,7 +2058,7 @@ it.live("sidecar connection: " + scenario, () =>
           type: "key",
           form: [
             { key: "baseURL", hidden: true, required: false, default: base },
-            { key: "authentication" },
+            { key: "authentication", options: [{ value: "token" }, { value: "browser" }, { value: "password" }] },
             { key: "email" },
           ],
         },
