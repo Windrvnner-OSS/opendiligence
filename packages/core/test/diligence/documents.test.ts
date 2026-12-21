@@ -6,7 +6,8 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
+import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
@@ -304,6 +305,69 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
     )
     expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.media), ...refs.map((ref) => ref.output)])).toBe(true)
   }),
+)
+
+// Stands in for an Office engine that takes long: each run waits for `release`.
+const slowEngine = Effect.gen(function* () {
+  const proc = yield* AppProcess.Service
+  const release = yield* Deferred.make<void>()
+  const state = { runs: 0 }
+  const run: AppProcess.Interface["run"] = () =>
+    Effect.gen(function* () {
+      state.runs++
+      yield* Deferred.await(release)
+      return {
+        command: "engine",
+        exitCode: 0,
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", "42"]], []])),
+        stderr: Buffer.alloc(0),
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      }
+    })
+  return { proc: { ...proc, run }, release: Deferred.succeed(release, undefined), state }
+})
+
+it.live("finishes and keeps a slow workbook after the search that started it gives up", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const engine = yield* slowEngine
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/slow.xlsx")
+      yield* files.write(file, new TextEncoder().encode("slow"))
+      const extract = Documents.extract(engine.proc, files, file, "slow.xlsx")
+
+      const search = yield* extract.pipe(Effect.forkChild({ startImmediately: true }))
+      while (!engine.state.runs) yield* Effect.sleep("1 millis")
+      yield* Fiber.interrupt(search)
+      const next = yield* extract.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* engine.release
+      expect((yield* Fiber.join(next)).lines).toEqual([["Model!A1", "42"]])
+      expect((yield* extract).lines).toEqual([["Model!A1", "42"]])
+      expect(engine.state.runs).toBe(1)
+    }),
+  ),
+)
+
+it.live("runs at most four Office extractions at once", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const engine = yield* slowEngine
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const names = [1, 2, 3, 4, 5, 6].map((number) => `${number}.xlsx`)
+      yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
+      const reads = yield* Effect.forEach(names, (name) =>
+        Documents.extract(engine.proc, files, AbsolutePath.make(`/${name}`), name).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        ),
+      )
+      while (engine.state.runs < 4) yield* Effect.sleep("1 millis")
+      yield* Effect.sleep("20 millis")
+      expect(engine.state.runs).toBe(4)
+      yield* engine.release
+      expect((yield* Fiber.joinAll(reads)).map((doc) => doc.lines.length)).toEqual([1, 1, 1, 1, 1, 1])
+    }),
+  ),
 )
 
 it.live("reads again after a dropped connection instead of keeping the failure", () =>

@@ -4,7 +4,7 @@ import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
-import { Cache, Context, Duration, Effect, Exit, Schema } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Pdf } from "../pdf.js"
@@ -85,6 +85,9 @@ const engine = Effect.fn("Documents.engine")(function* (proc: AppProcess.Interfa
 const localSerial = Effect.clockWith((clock) => clock.currentTimeMillis).pipe(
   Effect.map((now) => (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569),
 )
+
+// Each engine run can take a gigabyte for a large workbook, and runs outlive the callers that started them.
+const engines = Semaphore.makeUnsafe(4)
 
 const office = Effect.fn("Documents.office")(function* (
   proc: AppProcess.Interface,
@@ -322,7 +325,7 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
     return yield* new ToolFailure({
       message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
     })
-  const [rows, warnings] = yield* office(proc, ext, bytes, numbers)
+  const [rows, warnings] = yield* office(proc, ext, bytes, numbers).pipe(engines.withPermit)
   return { rows, warnings, media: undefined }
 })
 
@@ -341,11 +344,16 @@ const snapshots = Effect.fnUntraced(function* (proc: AppProcess.Interface, files
     // Only the memory budget drops a kept extraction.
     { capacity: Number.POSITIVE_INFINITY, timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : 0) },
   )
-  return (version: Version) =>
-    Cache.get(cache, version).pipe(
+  return Effect.fnUntraced(function* (version: Version) {
+    const get = Cache.get(cache, version).pipe(
       Effect.tap(() => keep(id(version))),
       withoutParentSpan,
     )
+    if (path.extname(version[0]).toLowerCase() === ".pdf") return yield* get
+    // A search can give up before a large workbook is extracted. The extraction still finishes, within the engine's
+    // own time limit, so the next search finds it instead of starting over.
+    return yield* Fiber.join(yield* Effect.forkDetach(get, { startImmediately: true }))
+  })
 }, withoutParentSpan)
 type Snapshot = Effect.Success<ReturnType<typeof snapshot>>
 type Snapshots = Cache.Cache<Version, Snapshot, Effect.Error<ReturnType<typeof snapshot>>>
