@@ -14,6 +14,8 @@ use crate::wire_error::{WireError, WireKind};
 const REVERT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `FORK_TIMEOUT_MS = 30_000` (`packages/app/src/session/fork.ts`).
 const FORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Restoring a workbook reads and writes up to 20 MB several times, on a slow network share too.
+const WORKBOOK_RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Default HTTP GET timeout matching `Server::get` (`client.rs`).
 const SESSION_GET_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -84,6 +86,12 @@ impl Server {
     /// Waits for `session`'s active run to settle (`POST /api/experimental/session/:id/wait`).
     pub fn wait(&self, session: &str) -> Result<(), WireError> {
         self.write_within("POST", &format!("/api/experimental/session/{session}/wait"), None, REVERT_TIMEOUT).map(|_| ())
+    }
+
+    /// Undoes `session`'s last approved workbook save (`POST /api/experimental/session/:id/workbook/restore`).
+    pub fn restore_workbook(&self, session: &str, save: &str) -> Result<Value, WireError> {
+        let path = format!("/api/experimental/session/{session}/workbook/restore");
+        self.write_within("POST", &path, Some(serde_json::json!({ "saveID": save })), WORKBOOK_RESTORE_TIMEOUT)
     }
 
     /// Moves `session` to `directory` (`POST /api/session/:id/move`), waiting up to 30 s
