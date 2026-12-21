@@ -20,7 +20,7 @@ The goal is that a banker can use the Q&A log they already have, in whatever lay
 
 ## Non-goals
 
-- Adding a Q&A sheet to an existing workbook. A new log is always its own file (decided).
+- Adding a Q&A sheet to an existing workbook. A new log is always its own file.
 - The model choosing an existing workbook as the log. If it finds one, it tells the banker to choose it in Settings.
 - Status dropdowns, filter buttons, a frozen heading row, real Excel dates and a Target line in the template. These were offered and left out of the first draft.
 
@@ -54,7 +54,7 @@ B. A separate create step, then the usual prompt for questions. Rejected: two pr
 A. A new kind of proposal ("add a Status heading"). The app picks the cell. **Picked.**
 B. Let the model write any empty cell in the heading row. Rejected because it's harder to check.
 
-**Delivery.** One PR with one commit per part (decided by the owner). AGENTS.md asks for one logical change per PR, but this repo has no workflow that closes large PRs, and the parts work together.
+**Delivery.** One PR with one commit per part. AGENTS.md asks for one logical change per PR, but this repo has no workflow that closes large PRs, and the parts work together.
 
 ## Design
 
@@ -77,13 +77,13 @@ B. Let the model write any empty cell in the heading row. Rejected because it's 
 
 - Detection is more forgiving. Matching ignores case, spacing, punctuation and a plural "s", and the list of known names grows (for example "Questions", "Q #", "Q No.", "Query", "Seller Response"). If two columns match the same field, the sheet is no longer rejected: the field is left unset and Settings asks which one.
 - After a sheet is chosen, Settings shows the heading row it found and one dropdown per field (Number, Date of Question, Asking Party, Category, Status, Priority, Question, Answer, Reference, Response Date). Each dropdown offers the texts in that row, plus "Not in this sheet". Question is required. If no heading row was found, Settings first asks for the heading row from the sheet's first rows that contain text.
-- Saving stores a complete map: for every field, either the heading text the banker chose or "not in this sheet" (my call, so a banker's "not in this sheet" is never overridden by detection). It is part of the log setting (`schema/src/project.ts` `Log` and `SavedLog`, carried into `Diligence.Scope`). Project update validates it against the workbook, as it validates the sheet today (`project.ts:403-420`).
+- Saving stores a complete map: for every field, either the heading text the banker chose or "not in this sheet", so a banker's "not in this sheet" is never overridden by detection. It is part of the log setting (`schema/src/project.ts` `Log` and `SavedLog`, carried into `Diligence.Scope`). Project update validates it against the workbook, as it validates the sheet today (`project.ts:403-420`).
 - Reading the log finds the one row that contains all saved heading texts and locates each column by its text. Moving columns in Excel therefore keeps working. If a saved heading is renamed or deleted, the log reports which heading is missing and asks the banker to check the columns in Settings.
 - A saved log without a map behaves as today, with the more forgiving detection.
 
 ### 3. Standard template
 
-The template is a committed `.xlsx`, embedded in the build like other bundled files (for example `with { type: "file" }` in `packages/core/src/image/photon-wasm.bun.ts`). The owner called this layout a first draft. It is a file, so changing it later doesn't need code changes.
+The template is a committed `.xlsx`, embedded in the build like other bundled files (for example `with { type: "file" }` in `packages/core/src/image/photon-wasm.bun.ts`). This layout is a first draft. It is a file, so changing it later doesn't need code changes.
 
 | Item | Value |
 |---|---|
@@ -112,9 +112,9 @@ The template is a committed `.xlsx`, embedded in the build like other bundled fi
 
 - `qa_propose` accepts headings to add, by field. The app places each one in the next empty, visible, unmerged cell to the right of the last heading in the heading row, using the field's standard name. If that cell isn't usable, the proposal is refused with a reason.
 - Headings and the rows that use them can go in one proposal and one prompt. Headings are applied first.
-- Saving an approved heading also updates the saved column map for that field, because the approval is the banker's confirmation (my call). This includes a field set to "not in this sheet". The banker can move the column in Excel afterwards (see part 2).
-- Numbering (owner's decision: auto-number). Today, adding questions requires every existing question to have a unique whole number (`log.ts:311-319`), and the model can't edit the Number column (`log.ts:256`). When every existing question's Number cell is blank, because the column was just added or was never filled, the same proposal numbers them 1, 2, 3… in sheet row order, and new questions continue from there. Every number appears in the approval prompt. This needs a narrow exception to the edit rule for filling blank Number cells only.
-- When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is unavailable, and Settings names the rows to fix (my call).
+- Saving an approved heading also updates the saved column map for that field, because the approval is the banker's confirmation. This includes a field set to "not in this sheet". The banker can move the column in Excel afterwards (see part 2).
+- Numbering. Today, adding questions requires every existing question to have a unique whole number (`log.ts:311-319`), and the model can't edit the Number column (`log.ts:256`). When every existing question's Number cell is blank, because the column was just added or was never filled, the same proposal numbers them 1, 2, 3… in sheet row order, and new questions continue from there. Every number appears in the approval prompt. This needs a narrow exception to the edit rule for filling blank Number cells only.
+- When some questions are numbered and others aren't, or the numbers aren't whole numbers (for example "Q12" or "1.01"), the sheet can still be chosen. Adding questions is unavailable, and Settings names the rows to fix.
 
 ## Constraints
 
