@@ -13,6 +13,8 @@ use crate::{Kind, xlsx};
 #[derive(Default)]
 pub struct Text {
     rows: Vec<(String, String)>,
+    /// Sheets that were not read, or only in part.
+    incomplete: Vec<String>,
     coverage: Vec<String>,
     warnings: std::collections::BTreeSet<String>,
     bytes: usize,
@@ -215,12 +217,20 @@ impl Text {
         }
     }
 
-    /// Writes JSON `(rows, coverage)`: where the output stopped, then notes in order, then warnings.
+    /// Names a sheet that was not read, or only in part. One note lists them all.
+    pub fn incomplete(&mut self, sheet: String) {
+        self.incomplete.push(sheet);
+    }
+
+    /// Writes JSON `(rows, coverage)`: where the output stopped, incomplete sheets, then notes in order, then warnings.
+    /// Core shows only the first few, so what is missing comes first.
     pub fn finish(self, out: &mut dyn Write) -> Result<()> {
         let stopped = self.stopped.map(|label| {
             format!("Export stopped at the 16 MiB text limit before {label}; nothing from there on is covered.")
         });
-        let coverage: Vec<_> = stopped.into_iter().chain(self.coverage).chain(self.warnings).collect();
+        let incomplete = (!self.incomplete.is_empty())
+            .then(|| format!("Sheets that could not be read, or only in part: {}", self.incomplete.join(", ")));
+        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(self.warnings).collect();
         serde_json::to_writer(out, &(&self.rows, &coverage))?;
         Ok(())
     }

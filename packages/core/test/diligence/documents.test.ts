@@ -409,6 +409,56 @@ office("reads Excel's saved values and formulas from binary workbooks", () =>
   }),
 )
 
+office("keeps the values of a .xlsb sheet when some of its formulas cannot be read", () =>
+  Effect.gen(function* () {
+    // The reader fails on a CHOOSE with four choices. That used to drop every sheet with one.
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const doc = yield* extractFixture(files, "choose.xlsb")
+    expect(doc.lines.map(([label, value]) => [label, value.split(" [")[0]])).toEqual([
+      ["Assumptions!A1", "Scenario"],
+      ["Assumptions!B1", "2"],
+      ["Assumptions!C1", "4"],
+      ["Assumptions!A2", "Revenue"],
+      ["Assumptions!B2", "5000"],
+      ["Assumptions!A3", "Growth"],
+      ["Assumptions!B3", "0.2"],
+      ["Assumptions!A4", "Next year"],
+      ["Assumptions!B4", "6000"],
+      ["Assumptions!A5", "Half"],
+      ["Assumptions!B5", "2500"],
+      ["Assumptions!C5", "2"],
+      ["Cases!A1", "1"],
+      ["Cases!B1", "2"],
+      ["Cases!C1", "0.2"],
+      ["Cases!A2", "3"],
+      ["Cases!B2", "6"],
+      ["Cases!C2", "0.3"],
+      ["Other!A1", "1"],
+    ])
+    expect(shown(doc, "Assumptions!C1")).toContain("formula =B1*2;")
+    expect(shown(doc, "Assumptions!B4")).toContain("formula =B2*(1+B3);")
+    expect(shown(doc, "Cases!B2")).toContain("formula =A2*2;")
+    expect(shown(doc, "Cases!C2")).toBe("0.3 [formula not readable; verify result]")
+    expect(doc.notice).toContain(
+      "Some formulas could not be read, so a number shown without a formula can still be calculated, on: Assumptions",
+    )
+    expect(doc.notice).not.toContain("Assumptions, Cases")
+  }),
+)
+
+office("names every sheet of a binary workbook it could not read, however many", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "lost-sheets.xlsb")
+    expect(doc.lines).toEqual([
+      ["Cover!A1", "Project X"],
+      ["Cover!B1", "1"],
+    ])
+    expect(doc.notice).toStartWith(
+      "Partial review of lost-sheets.xlsb: Sheets that could not be read, or only in part: Assumptions, P&L, Balance Sheet, Cash Flow, Debt, DCF, LBO, Comps, Returns, Sensitivities",
+    )
+  }),
+)
+
 office("shows the result Excel saved for circular cells, labelled as not recalculated", () =>
   Effect.gen(function* () {
     const files = Environment.makeFiles(Environment.makeMemoryDriver())

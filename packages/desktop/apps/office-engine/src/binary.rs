@@ -7,11 +7,22 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
 
 use anyhow::Result;
-use calamine::{Data, Reader, SheetType, SheetVisible, Sheets, Xls, Xlsb};
+use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, Xlsb, XlsbError};
 use office_preview::extract::{Numbers, Text};
 
-// A cell's saved value and formula. A formula can come without a saved value.
-type Cell<'a> = (Option<&'a Data>, Option<&'a str>);
+/// A cell's saved value, and its formula: empty when the cell has one that calamine could not read. A formula can come
+/// without a saved value.
+type Cell = (Option<Data>, Option<String>);
+
+/// A sheet's used cells by zero-based row and column.
+#[derive(Default)]
+struct Sheet {
+    cells: BTreeMap<(u32, u32), Cell>,
+    /// Some cells could not be read.
+    partial: bool,
+    /// Some formulas could not be read, and calamine does not say in which cells.
+    lost_formulas: bool,
+}
 
 #[derive(Clone, Copy)]
 pub enum Format {
@@ -34,67 +45,146 @@ impl Format {
 
 pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write) -> Result<()> {
     let input = Cursor::new(bytes);
-    let mut workbook = match format {
-        Format::Xls => Sheets::Xls(Xls::new(input)?),
-        Format::Xlsb => Sheets::Xlsb(Xlsb::new(input)?),
-    };
-    let mut text = Text::default();
-    for note in [
-        "Values are Excel's saved results, not recalculated",
-        "Number formats are not applied",
-        "Hidden rows and columns are not marked",
-        "Comments are omitted",
-    ] {
-        text.note(note.into());
+    match format {
+        Format::Xls => {
+            let mut workbook = Xls::new(input)?;
+            let sheets = workbook.sheets_metadata().to_vec();
+            export(sheets, |name| xls(&mut workbook, name), numbers, out)
+        }
+        Format::Xlsb => {
+            let mut workbook = Xlsb::new(input)?;
+            let sheets = workbook.sheets_metadata().to_vec();
+            export(sheets, |name| xlsb(&mut workbook, name), numbers, out)
+        }
     }
-    'sheets: for sheet in workbook.sheets_metadata().to_vec() {
+}
+
+fn export<E>(
+    sheets: Vec<calamine::Sheet>,
+    mut read: impl FnMut(&str) -> Result<Sheet, E>,
+    numbers: Numbers,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut text = Text::default();
+    let mut unsupported = Vec::new();
+    let mut lost_formulas = Vec::new();
+    'sheets: for sheet in sheets {
         let visibility = match sheet.visible {
             SheetVisible::Visible => "",
             SheetVisible::Hidden => "[Hidden sheet] ",
             SheetVisible::VeryHidden => "[Very hidden sheet] ",
         };
         if sheet.typ != SheetType::WorkSheet {
-            text.note(format!("{}: Unsupported sheet", sheet.name));
+            unsupported.push(sheet.name);
             continue;
         }
-        let (Ok(values), Ok(formulas)) = (
-            workbook.worksheet_range(&sheet.name),
-            workbook.worksheet_formula(&sheet.name),
-        ) else {
-            text.note(format!("{}: Sheet could not be read", sheet.name));
+        let Ok(Sheet { cells, partial, lost_formulas: lost }) = read(&sheet.name) else {
+            text.incomplete(sheet.name);
             continue;
         };
-        // Used cells are relative to each range's first cell. Key both by absolute (row, column).
-        let mut cells: BTreeMap<(u32, u32), Cell<'_>> = BTreeMap::new();
-        let (row0, col0) = values.start().unwrap_or_default();
-        for (row, col, value) in values.used_cells() {
-            cells
-                .entry((row0 + row as u32, col0 + col as u32))
-                .or_default()
-                .0 = Some(value);
-        }
-        let (row0, col0) = formulas.start().unwrap_or_default();
-        for (row, col, formula) in formulas.used_cells() {
-            cells
-                .entry((row0 + row as u32, col0 + col as u32))
-                .or_default()
-                .1 = Some(formula.as_str());
-        }
         for ((row, col), (value, formula)) in cells {
-            let mut shown = value.map(|value| saved(value, numbers)).unwrap_or_default();
-            if let Some(formula) = formula.filter(|formula| !formula.is_empty()) {
+            let mut shown = value.map(|value| saved(&value, numbers)).unwrap_or_default();
+            if let Some(formula) = formula {
                 if shown.is_empty() {
                     shown = "[result unresolved]".into();
                 }
-                shown.push_str(&format!(" [formula ={formula}; verify result]"));
+                shown.push_str(&if formula.is_empty() {
+                    " [formula not readable; verify result]".into()
+                } else {
+                    format!(" [formula ={formula}; verify result]")
+                });
             }
-            let label = format!("{visibility}{}!{}{}", sheet.name, column(col), row + 1);
-            if !text.push(label, shown) {
+            if !text.push(format!("{visibility}{}!{}{}", sheet.name, column(col), row + 1), shown) {
                 break 'sheets;
             }
         }
+        if lost {
+            lost_formulas.push(sheet.name.clone());
+        }
+        if partial {
+            text.incomplete(sheet.name);
+        }
     }
+    // Every sheet is named, in few notes: Core shows only the first ones.
+    if !unsupported.is_empty() {
+        text.note(format!("Unsupported sheets, such as charts and macros: {}", unsupported.join(", ")));
+    }
+    if !lost_formulas.is_empty() {
+        text.note(format!(
+            "Some formulas could not be read, so a number shown without a formula can still be calculated, on: {}",
+            lost_formulas.join(", ")
+        ));
+    }
+    text.note("Values are Excel's saved results, not recalculated".into());
+    text.note("Number formats are not applied; hidden rows and columns are not marked; comments are omitted".into());
     text.finish(out)
+}
+
+fn xls(workbook: &mut Xls<Cursor<&[u8]>>, name: &str) -> Result<Sheet, XlsError> {
+    let (values, formulas) = (workbook.worksheet_range(name)?, workbook.worksheet_formula(name)?);
+    let mut sheet = Sheet::default();
+    // Used cells are relative to each range's first cell.
+    let (row0, col0) = values.start().unwrap_or_default();
+    for (row, col, value) in values.used_cells() {
+        sheet.cells.entry((row0 + row as u32, col0 + col as u32)).or_default().0 = Some(value.clone());
+    }
+    let (row0, col0) = formulas.start().unwrap_or_default();
+    for (row, col, formula) in formulas.used_cells() {
+        // calamine puts its error in the formula's place.
+        let formula = if formula.starts_with("Unrecognised formula ") { String::new() } else { formula.clone() };
+        sheet.cells.entry((row0 + row as u32, col0 + col as u32)).or_default().1 = Some(formula);
+    }
+    Ok(sheet)
+}
+
+// Reads cell by cell. calamine's whole-sheet readers give up on a sheet at the first formula they cannot parse, such as
+// a CHOOSE with any number of choices but three.
+fn xlsb(workbook: &mut Xlsb<Cursor<&[u8]>>, name: &str) -> Result<Sheet, XlsbError> {
+    let mut sheet = Sheet::default();
+    let mut values = workbook.worksheet_cells_reader(name)?;
+    sheet.partial = !each(
+        || values.next_cell(),
+        |cell| {
+            sheet.cells.insert(cell.get_position(), (Some(cell.get_value().clone().into()), None));
+        },
+    );
+    drop(values);
+    let mut filled = false;
+    let mut formulas = workbook.worksheet_cells_reader(name)?;
+    sheet.lost_formulas = !each(
+        || formulas.next_formula(),
+        |cell| {
+            filled |= cell.get_value().is_empty();
+            sheet.cells.entry(cell.get_position()).or_default().1 = Some(cell.get_value().clone());
+        },
+    );
+    drop(formulas);
+    // A filled-down formula is stored once and comes empty above. Only this call gives it to each cell, and only on a
+    // sheet whose own formulas all parse.
+    if filled
+        && !sheet.lost_formulas
+        && let Ok(formulas) = workbook.worksheet_cells_reader(name)?.formulas()
+    {
+        for cell in formulas {
+            sheet.cells.entry(cell.get_position()).or_default().1 = Some(cell.get_value().clone());
+        }
+    }
+    Ok(sheet)
+}
+
+// Reads records to the end of a sheet, past those calamine cannot use. False if there were any.
+fn each<T>(mut next: impl FnMut() -> Result<Option<T>, XlsbError>, mut found: impl FnMut(T)) -> bool {
+    let mut complete = true;
+    loop {
+        match next() {
+            Ok(Some(cell)) => found(cell),
+            Ok(None) => return complete,
+            // The file ends early or is damaged.
+            Err(XlsbError::Io(_)) => return false,
+            // Any other error is about one record, and the reader is past it.
+            Err(_) => complete = false,
+        }
+    }
 }
 
 // The saved value as stored. Full precision keeps every digit and a date's serial number.
