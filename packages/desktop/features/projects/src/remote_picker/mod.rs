@@ -61,7 +61,7 @@ impl Picker {
 
 pub struct Open {
     pub server: ServerKey,
-    /// `None` only for the Linux local-filesystem fallback when no live server handle exists.
+    /// `None` for the Linux local-filesystem fallback.
     conn: Option<Server>,
     pub title: String,
     /// The server's name, under the title (`directory-picker-subtitle`).
@@ -189,6 +189,14 @@ fn safe_local_dir(candidates: &[&str]) -> Option<std::path::PathBuf> {
     }
 }
 
+fn local_start(host: &dyn ProjectsHost) -> Option<std::path::PathBuf> {
+    let draft = host.draft_dir();
+    if crate::project_at(host, draft).is_some_and(|p| crate::is_project_closed(host, &p.id)) {
+        return safe_local_dir(&[host.home_dir()]);
+    }
+    safe_local_dir(&[draft, host.home_dir()])
+}
+
 fn is_portal_unavailable(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("xdg desktop portal")
@@ -203,19 +211,22 @@ fn open_dialog(
     host: &mut dyn ProjectsHost,
     server: &ServerKey,
     title: String,
-    allow_local_fs: bool,
+    local_fs: bool,
     tx: &mut Tx,
     on_pick: OnPick,
     on_cancel: Option<OnCancel>,
 ) -> bool {
-    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
-    let conn = entry
-        .as_ref()
-        .and_then(|e| host.server_client(&e.conn))
-        .or_else(|| (host.active_server() == *server).then(|| host.live_server().cloned()).flatten());
-    if conn.is_none() && !allow_local_fs {
-        return false;
-    }
+    // A missing local portal still calls for a local picker. The installed
+    // service's default location points into its private profile.
+    let conn = if local_fs {
+        None
+    } else {
+        let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
+        let Some(conn) = entry.as_ref().and_then(|e| host.server_client(&e.conn))
+            .or_else(|| (host.active_server() == *server).then(|| host.live_server().cloned()).flatten())
+        else { return false };
+        Some(conn)
+    };
     let (recent, git) = on_server(host, server, |h| {
         let mut seen = BTreeSet::new();
         // `[...projects.list(), ...sync.data.project]`: the server's projects in its own order, most
@@ -223,7 +234,8 @@ fn open_dialog(
         let mut all: Vec<&Project> = h.projects().iter().collect();
         all.sort_unstable_by(|a, b| b.active.cmp(&a.active).then_with(|| a.id.cmp(&b.id)));
         let recent = all.into_iter()
-            .filter(|p| p.id != "global" && !p.directory.is_empty() && seen.insert(clean_dir(&p.directory)))
+            .filter(|p| p.id != "global" && (!local_fs || !crate::is_project_closed(h, &p.id))
+                && !p.directory.is_empty() && seen.insert(clean_dir(&p.directory)))
             .take(10).cloned().collect();
         let git = h.projects().iter().filter(|p| project_git(&p.id)).map(|p| canonical(&p.directory)).collect();
         (recent, git)
@@ -242,7 +254,7 @@ fn open_dialog(
     let locate_job = match conn.clone() {
         Some(server_conn) => ProjectsJob::Remote { server: server_conn, request: RemoteRequest::Locate { attempt } },
         None => {
-            let start = safe_local_dir(&[host.draft_dir(), host.home_dir()])
+            let start = local_start(host)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "/".to_owned());
             let home = safe_local_dir(&[host.home_dir()])
@@ -277,7 +289,7 @@ pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: Str
     if local {
         // Explicit existing local directory prevents Windows `IFileOpenDialog` from failing with
         // "Location is not available" on missing/OneDrive-redirected default Desktop folders.
-        let directory = safe_local_dir(&[host.draft_dir(), host.home_dir()]);
+        let directory = local_start(host);
         let options = FileDialogOptions { title: title.clone(), directory, ..Default::default() };
         let fallback_server = server.clone();
         let fallback_title = title;
@@ -435,8 +447,7 @@ pub(crate) fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Opt
     Some(dirs)
 }
 
-/// Lists subdirectories of local `dir` for the Linux `xdg-desktop-portal` fallback when no live
-/// server handle is available.
+/// Lists subdirectories of local `dir` for the Linux `xdg-desktop-portal` fallback.
 pub(crate) fn read_local_dirs(dir: &str) -> Option<Vec<Dir>> {
     #[cfg(target_arch = "wasm32")]
     {
