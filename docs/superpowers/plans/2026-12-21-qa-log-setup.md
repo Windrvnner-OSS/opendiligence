@@ -124,15 +124,18 @@ Reasons, exactly:
 
 ### Task 3b: Logs with TODAY() formulas
 
-**Files:** `packages/core/workbook/src/main.rs`, `packages/core/workbook/src/tests.rs`.
+**Files:** `packages/core/workbook/src/main.rs`, `packages/core/workbook/src/tests.rs`, `packages/core/src/diligence/qa/engine.ts` and its test.
 
-**Produces:** an edit is no longer refused because the library skipped cells for lack of a clock. Those cells keep their formula and their saved result. Everything else in `edit` and `verify` stays as strict as now. The test is whether Excel recalculates the cell when it opens the file: every skipped cell must be volatile, as `TODAY()` and `NOW()` formulas are. Any other skipped cell still refuses the edit.
+**Produces:**
+- The batch carries `now`: the banker's local date and time as days since 1970-01-01, with a fraction. `engine.ts` adds it.
+- The helper gives the library that clock for the edit (`CalculationRequest.now_serial`) and for the independent recalculation in `verify`, so both must agree on every cell. This replaces the check for skipped volatile cells, and the block in `verify` that refuses a volatile result refreshed without a proposed input. A result may change only to what the independent recalculation gives. Any formula or value that differs from it still refuses the edit.
+- The text-only path is taken only when every changed formula result was text before and after.
 
-- [ ] **Step 1: Write a failing test**, one table: `=TODAY()-B2`, `=IF(D2="Open",TODAY()-B2,"")`, `=NETWORKDAYS(B2,TODAY())`, a cell that adds 1 to a `TODAY()` cell, and `=IF(G2="","",TODAY())` in a cell that depends on the edited one. Each edit and append saves, with formula and saved result unchanged. An unknown function next to a `TODAY()` cell is still refused.
-- [ ] **Step 2:** It fails with "Incomplete calculation after edit".
+- [ ] **Step 1: Write failing tests**, one table with results saved on an earlier day: `=TODAY()-B4`, `=IF(C4="Open",TODAY()-B4,"")`, `=IFERROR(TODAY()-B4,"")`, `=IF(F4="","",TODAY())`, a cell that adds 1 to a `TODAY()` cell, a `TODAY()` formula without a saved result, and a workbook set to manual calculation. For an answer, a status change from Open to Closed, and an append: every formula is unchanged and every result is right as of `now`. An unknown function is still refused.
+- [ ] **Step 2:** They fail.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `cargo test`, clippy and fmt are clean.
-- [ ] **Step 5:** Commit `fix(core): save Q&A logs that use TODAY formulas`.
+- [ ] **Step 4:** Both test suites, clippy, fmt and `bun run check` are clean.
+- [ ] **Step 5:** Commit `fix(core): keep TODAY formulas up to date when saving a Q&A log`.
 
 ---
 
