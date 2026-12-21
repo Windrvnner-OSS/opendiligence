@@ -11,8 +11,9 @@
   egress.py check DIR                 end the capture, write DIR/summary.json, and exit 1 on any failure
 
 The checks talk only to local stand-ins, so an OpenDiligence process (or a helper it started) that reaches
-any other address, or looks up any name, is a failure; so is any process reaching bun.report. Windows proxy
-auto-discovery lookups (wpad) are allowed: they fetch a proxy setting and send no user data.
+any other address, or looks up any name, is a failure; so is any process reaching bun.report. Two lookups are
+allowed because the name is fixed and carries no user data: Windows proxy auto-discovery (wpad), and the
+machine's own loopback address.
 
 macOS: tcpdump on the pktap interface tags each packet with its process and the process it acts for.
 Windows: the Filtering Platform connection audit, process creation audit (for parents) and DNS Client log.
@@ -43,6 +44,7 @@ WIN = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
 HERE = Path(__file__).resolve().parent
 APP = re.compile(r"opencode|opendiligence", re.I)
+ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
 SHELL_ENV = "packages/desktop/apps/desktop/src/workspace/servers/sidecar/shell_env.rs"
 PAGE_TITLE = "ODMARK-EGRESS-PAGE"
 ENGINE_SECONDS = 60
@@ -294,7 +296,7 @@ def check(d):
             bun_report[key] += 1
     for item in dns:
         key = (phase_of(item["time"]), item["process"], "dns", item["name"], "")
-        if item["app"] and not item["name"].lower().startswith("wpad"):
+        if item["app"] and not ALLOWED_NAMES.fullmatch(item["name"]):
             app_dns[key] += 1
         if "bun.report" in item["name"]:
             bun_report[key] += 1
