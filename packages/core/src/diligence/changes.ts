@@ -3,6 +3,7 @@ export * as DealChanges from "./changes.js"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Project } from "@opencode/schema/project"
+import { comparablePathKey } from "@opencode/util/path"
 import { isDeepStrictEqual } from "node:util"
 import { Clock, Effect, FiberMap, Queue, Schema, Semaphore, Stream } from "effect"
 import { Bus } from "../bus.js"
@@ -121,7 +122,9 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
   const subscribe = Effect.fnUntraced(function* (scope: Diligence.Scope) {
     const names = [...scope.files, ...scope.folders]
     const targets: Watcher.WatchInput[] = []
-    if (names.length && (yield* Effect.promise(() => fs.realpath(scope.root).catch(() => undefined))) === scope.root) {
+    // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
+    const real = names.length ? yield* Effect.promise(() => fs.realpath(scope.root).catch(() => undefined)) : undefined
+    if (real !== undefined && comparablePathKey(real) === comparablePathKey(scope.root)) {
       // A non-recursive parent watch also notices a selected folder being removed or restored.
       targets.push({ type: "entries", path: scope.root, names })
       for (const folder of scope.folders) {
