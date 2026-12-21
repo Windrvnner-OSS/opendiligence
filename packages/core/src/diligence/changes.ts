@@ -12,12 +12,22 @@ import { KV } from "../kv.js"
 import { Diligence } from "./scope.js"
 import { inArchive, isArchiveFolder } from "./archive.js"
 
-const Entry = Schema.Struct({
-  path: Schema.String,
-  stamp: Schema.NullOr(Schema.String),
-  change: Schema.NullOr(Schema.Literals(["added", "revised", "newly_accessible", "unavailable"])),
+const Observation = Schema.Struct({
+  stamp: Schema.String,
+  change: Schema.NullOr(Schema.Literals(["added", "revised", "newly_accessible"])),
   at: Schema.Number,
 })
+const Entry = Schema.Union([
+  Schema.Struct({ path: Schema.String, ...Observation.fields }),
+  Schema.Struct({
+    path: Schema.String,
+    stamp: Schema.Null,
+    change: Schema.Literal("unavailable"),
+    at: Schema.Number,
+    // Older inventories discarded the last observation when a file went missing.
+    last: Schema.optionalKey(Observation),
+  }),
+])
 const Inventory = Schema.Struct({
   files: Schema.Array(Schema.String),
   folders: Schema.Array(Schema.String),
@@ -73,9 +83,13 @@ function compare(
       entries.push(before)
       continue
     }
+    if (before?.change === "unavailable" && before.last?.stamp === stamp) {
+      entries.push({ path, ...before.last })
+      continue
+    }
     const change = !old
       ? null
-      : !selected(old, path) || before?.change === "unavailable"
+      : !selected(old, path)
         ? "newly_accessible"
         : before
           ? "revised"
@@ -85,7 +99,12 @@ function compare(
   // Missing within a grant is reportable. Dropped grants must lose their paths entirely.
   for (const item of previous.values()) {
     if (!selected(scope, item.path) || inArchive(item.path)) continue
-    entries.push(item.stamp === null ? item : { path: item.path, stamp: null, at, change: "unavailable" })
+    if (item.change === "unavailable") {
+      entries.push(item)
+      continue
+    }
+    const { path, ...last } = item
+    entries.push({ path, stamp: null, at, change: "unavailable", last })
   }
   return entries.sort((a, b) => a.path.localeCompare(b.path))
 }

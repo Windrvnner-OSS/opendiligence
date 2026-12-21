@@ -78,6 +78,60 @@ it.live("opening a deal detects offline changes without a session and excludes a
   }),
 )
 
+it.live("restoring a folder with unchanged files preserves their previous observations", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Initial.pdf")
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    yield* atlas.write("VDR/New.pdf")
+    const before = yield* refresh
+    expect(yield* atlas.changes).toEqual([["VDR/New.pdf", "added"]])
+
+    // Moving the folder leaves the files' own metadata intact.
+    const folder = path.join(atlas.root, "VDR")
+    const offline = path.join(atlas.root, "Offline")
+    yield* Effect.promise(() => fs.rename(folder, offline))
+    const missing = yield* refresh
+    expect(yield* atlas.changes).toEqual([
+      ["VDR/Initial.pdf", "unavailable"],
+      ["VDR/New.pdf", "unavailable"],
+    ])
+    expect(yield* refresh).toEqual(missing)
+    yield* Effect.promise(() => fs.rename(offline, folder))
+    expect(yield* refresh).toEqual(before)
+  }),
+)
+
+it.live("a replacement in a granted folder is revised and withdrawing the grant forgets missing paths", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const file = "VDR/forecast.txt"
+    const remove = Effect.promise(() => fs.unlink(path.join(atlas.root, file)))
+    yield* atlas.write(file)
+    yield* atlas.select(["VDR"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    yield* atlas.until(0)
+    yield* remove
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([[file, "unavailable"]])
+    yield* atlas.write(file, "replacement forecast")
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([[file, "revised"]])
+
+    yield* remove
+    yield* refresh
+    yield* atlas.select([])
+    expect(yield* refresh).toEqual([])
+    expect((yield* DealChanges.inventory(yield* KV.Service, atlas.project))?.entries).toEqual([])
+    yield* atlas.write(file)
+    yield* atlas.select(["VDR"])
+    yield* refresh
+    expect(yield* atlas.changes).toEqual([[file, "newly_accessible"]])
+  }),
+)
+
 it.live("live subscriptions follow the selection and distinguish uploads from grants", () =>
   Effect.gen(function* () {
     const atlas = yield* room
