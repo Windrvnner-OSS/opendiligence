@@ -24,8 +24,15 @@ if (!(await Bun.file(binary).exists())) throw new Error(`Missing compiled CLI at
 // The compiled backend writes app.opendiligence.desktop receipts to the OS credential store. On a personal
 // computer an interrupted run can leave one behind and block the real installation, so only CI runners and
 // stores the caller declares disposable (such as CI's dbus-run-session keyring on Linux) are used.
-if (!nodeBuild && !process.env.CI && process.env.OD_DISPOSABLE_CREDENTIAL_STORE !== "1")
-  throw new Error("Run the backend smoke in CI, or set OD_DISPOSABLE_CREDENTIAL_STORE=1 in a disposable credential store")
+if (
+  !nodeBuild &&
+  process.env.CI !== "true" &&
+  process.env.CI !== "1" &&
+  process.env.OD_DISPOSABLE_CREDENTIAL_STORE !== "1"
+)
+  throw new Error(
+    "Run the backend smoke in CI, or set OD_DISPOSABLE_CREDENTIAL_STORE=1 in a disposable credential store",
+  )
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-smoke-")))
 // Only the hosted Mac verifier has a disposable native user and a test Keychain.
