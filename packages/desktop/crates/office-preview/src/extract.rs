@@ -1,9 +1,10 @@
 //! One-shot text export for Core. No paths, rendering, link resolution or save operations.
+use std::collections::HashMap;
 use std::io::Write;
 
 use anyhow::Result;
 use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
-use betteroffice_xlsx::{XlsxAnchor, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility};
+use betteroffice_xlsx::{Workbook, XlsxAnchor, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility};
 use docx_edit::structured::{Block, BlockKind, ExportOptions, Inline, InlineKind, RevisionView, StoryKind, StorySelection, export_docx_structured};
 
 use crate::{Kind, xlsx};
@@ -36,6 +37,14 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             };
             let export = workbook.export_structured(&options)?.map_err(|e| anyhow::anyhow!("{e:?}"))?;
             let content = export.content;
+            // The calculation settles a circular cell at 0. Excel's own last result lets the agent check
+            // its loop against Excel's answer, so read it from a copy that is not recalculated.
+            let unsettled = |result: Option<XlsxFormulaResult>| matches!(result, Some(XlsxFormulaResult::Cycle | XlsxFormulaResult::Limited));
+            let saved = if content.sheets.iter().flat_map(|sheet| &sheet.cells).any(|cell| unsettled(cell.formula_result)) {
+                saved_results(bytes, &options, numbers)?
+            } else {
+                HashMap::new()
+            };
             for diagnostic in content.diagnostics {
                 use XlsxExportDiagnosticCode::*;
                 match diagnostic.code {
@@ -86,23 +95,13 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 let hidden_columns: Vec<_> = sheet.hidden_columns.iter().filter_map(|span| span.split_once(':')).collect();
                 for cell in sheet.cells {
                     let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
-                    let mut value = match (numbers, cell.value) {
-                        (Numbers::FullPrecision, XlsxExportValue::Number { value }) => {
-                            // A date is also a number. Keep the formatted date, units or scale alongside it.
-                            let mut raw = value.to_string();
-                            if !cell.display_text.is_empty() && raw != cell.display_text {
-                                raw.push_str(" [display: ");
-                                raw.push_str(&cell.display_text);
-                                raw.push(']');
-                            }
-                            raw
-                        }
-                        (Numbers::FullPrecision, XlsxExportValue::Unavailable { .. }) => "[value unavailable]".into(),
-                        _ => cell.display_text,
-                    };
+                    let mut value = shown(numbers, cell.value, cell.display_text);
                     if let Some(formula) = cell.formula {
                         // The export reports cache provenance, not a guarantee of formula freshness.
-                        if value.is_empty() || matches!(cell.formula_result, Some(XlsxFormulaResult::Cycle | XlsxFormulaResult::Limited | XlsxFormulaResult::Missing)) {
+                        if unsettled(cell.formula_result) && let Some(saved) = saved.get(&(sheet.name.clone(), a1.clone())) {
+                            text.warnings.insert("Circular or limited cells show Excel's saved result, not recalculated".into());
+                            value = format!("{saved} [Excel saved result, not recalculated]");
+                        } else if value.is_empty() || unsettled(cell.formula_result) || cell.formula_result == Some(XlsxFormulaResult::Missing) {
                             value = "[result unresolved]".into();
                         }
                         value.push_str(&format!(" [formula ={formula}; verify result]"));
@@ -151,6 +150,45 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     coverage.extend(text.warnings);
     serde_json::to_writer(out, &(&text.rows, &coverage))?;
     Ok(())
+}
+
+// A cell's text: the formatted value, or with full precision the raw number beside it.
+fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String) -> String {
+    match (numbers, value) {
+        (Numbers::FullPrecision, XlsxExportValue::Number { value }) => {
+            // A date is also a number. Keep the formatted date, units or scale alongside it.
+            let mut raw = value.to_string();
+            if !display_text.is_empty() && raw != display_text {
+                raw.push_str(" [display: ");
+                raw.push_str(&display_text);
+                raw.push(']');
+            }
+            raw
+        }
+        (Numbers::FullPrecision, XlsxExportValue::Unavailable { .. }) => "[value unavailable]".into(),
+        _ => display_text,
+    }
+}
+
+// The result Excel last saved for each formula cell that has one, by sheet name and A1.
+#[cold]
+#[inline(never)]
+fn saved_results(bytes: &[u8], options: &XlsxExportOptions, numbers: Numbers) -> Result<HashMap<(String, String), String>> {
+    let export = Workbook::open(bytes)?.export_structured(options)?.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(export
+        .content
+        .sheets
+        .into_iter()
+        .flat_map(|sheet| sheet.cells)
+        .filter_map(|cell| {
+            let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { return None };
+            if cell.formula.is_none() || cell.formula_result == Some(XlsxFormulaResult::Missing) {
+                return None;
+            }
+            let value = shown(numbers, cell.value, cell.display_text);
+            (!value.is_empty()).then_some(((sheet.name, a1), value))
+        })
+        .collect())
 }
 
 impl Text {

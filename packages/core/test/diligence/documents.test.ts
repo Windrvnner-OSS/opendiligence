@@ -261,3 +261,30 @@ office("reads Excel's saved values and formulas from binary workbooks", () =>
     expect(yield* Documents.locate(proc, files, file, "Supporting!C5")).toEqual({ status: "stale" })
   }),
 )
+
+office("shows the result Excel saved for circular cells, labelled as not recalculated", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const full = Effect.provideService(Documents.WorkbookNumbers, "full")
+    const value = (lines: ReadonlyArray<readonly [string, string]>, label: string) =>
+      lines.find(([cell]) => cell === label)?.[1]
+    const display = yield* extractFixture(files, "circular.xlsx")
+    expect(value(display.lines, "Debt!B1")).toMatch(
+      /^102\.564\d* \[Excel saved result, not recalculated\] \[formula =A1\*0\.1\+C1\*0\.05; verify result\]$/,
+    )
+    expect(value(display.lines, "Debt!C1")).toMatch(
+      /^51\.282\d* \[Excel saved result, not recalculated\] \[formula =B1\*0\.5;/,
+    )
+    expect(value(display.lines, "Debt!D1")).toBe("2000 [formula =A1*2; verify result]")
+    expect(display.notice).toContain("Circular or limited cells show Excel's saved result, not recalculated")
+
+    const exact = (yield* full(extractFixture(files, "circular.xlsx"))).lines
+    expect(value(exact, "Debt!B1")).toStartWith("102.56410256410257 ")
+    expect(value(exact, "Debt!C1")).toStartWith("51.282051282051285 ")
+    expect(exact).not.toEqual(display.lines)
+    expect((yield* full(extractFixture(files, "circular.xlsm"))).lines).toEqual(exact)
+
+    const unsaved = (yield* extractFixture(files, "circular-unsaved.xlsx")).lines
+    expect(value(unsaved, "Debt!B1")).toBe("[result unresolved] [formula =A1*0.1+C1*0.05; verify result]")
+  }),
+)
