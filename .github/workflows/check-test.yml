@@ -105,6 +105,14 @@ jobs:
             await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
           '
 
+      # The tests write thousands of small files and Git repositories to the temp folder. On C:, where Windows puts it,
+      # committing 2,000 files took 13 to 23 s; on the work drive, 1 s.
+      - name: Move the temp folder to the work drive
+        if: runner.os == 'Windows'
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         timeout-minutes: 20
         run: |
