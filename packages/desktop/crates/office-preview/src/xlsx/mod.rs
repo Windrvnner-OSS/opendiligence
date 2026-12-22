@@ -64,12 +64,22 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<Wor
     Ok(Workbook::open_recalculated(bytes, CalculationOptions { now_serial })?)
 }
 
+/// Whether the calculation gave every formula a result, with no circular cell left at 0.
+pub(crate) fn settled(workbook: &Workbook) -> bool {
+    let result = workbook.last_calculation();
+    !result.budget_exhausted && result.cycle_cells.is_empty() && result.limited_cells.is_empty()
+}
+
 impl Xlsx {
     /// Opens `bytes` and calculates its formulas as Desktop's engine does at open
     /// (`Session::open`), so formulas the file stored no result for show one; `now_serial` is the
     /// local time as a 1900-system serial, for `NOW()` and `TODAY()`.
+    ///
+    /// A calculation that did not settle puts a circular cell at 0, and everything that reads it
+    /// follows. Such a workbook shows the results Excel saved instead, as the extracted text does.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let workbook = open_workbook(bytes, now_serial)?;
+        let calculated = open_workbook(bytes, now_serial)?;
+        let workbook = if settled(&calculated) { calculated } else { Workbook::open_for_read(bytes)? };
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
