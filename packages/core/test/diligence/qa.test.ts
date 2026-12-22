@@ -138,8 +138,6 @@ const checked = "a log checked against the workbook"
 if (Diligence.desktop) {
   process.execPath = path.join(path.dirname(process.env.OPENDILIGENCE_INSTALLATION!), "bun")
   let during: Effect.Effect<unknown, unknown> = Effect.void
-  // The first line of what the workbook component got.
-  let batch = ""
   const helper = AppProcess.node.replace(
     Layer.effect(
       AppProcess.Service,
@@ -155,7 +153,6 @@ if (Diligence.desktop) {
                   during = Effect.void
                   return change
                 }).pipe(
-                  Effect.andThen(Effect.sync(() => (batch = options.stdin!.toString().split("\n")[0]!))),
                   Effect.orDie,
                   Effect.as({
                     command: "opencode-workbook",
@@ -572,7 +569,7 @@ if (Diligence.desktop) {
       expect((yield* selection)?.experimental?.qa?.columns).toEqual(added)
       waiting = Effect.void
 
-      // The date and TODAY() follow the banker's computer, here half an hour before midnight.
+      // The date follows the banker's computer, here half an hour before midnight.
       yield* save(choose.saved, both)
       const answering = yield* open
       const { inspection } = yield* answering("qa_inspect", {})
@@ -586,7 +583,6 @@ if (Diligence.desktop) {
         Effect.provideService(Clock.Clock, clock),
       )
       expect(proposed.changes).toMatchObject([{ value: "Response Date" }, edits[0], { value: { date: "2026-12-21" } }])
-      expect(JSON.parse(batch).now).toBeCloseTo(Date.UTC(2026, 11, 21, 23, 30) / 86400000, 6)
 
       // The chosen file is read again after the approval, without holding the database, and checked once more in the end.
       const ledgerFile = path.join(room.path, log.file)

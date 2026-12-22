@@ -39,7 +39,7 @@ fn edit(source: &[u8], cell: &str, before: &str, value: &str) -> Output {
         input,
         "{}",
         json!({
-            "sheet": "Example", "header": 0, "append": 0, "own": [], "now": 20808.75,
+            "sheet": "Example", "header": 0, "append": 0, "own": [],
             "changes": [{"cell": cell, "before": before, "value": value}]
         })
     )
@@ -89,7 +89,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             fixture(formula, "", ""),
             "C1",
             "Original",
-            "Refused: Example!C1 is a formula",
+            "Refused: Example!C1 is a formula. Clear it in Excel if the app should fill in this cell",
         ),
         (
             fixture("", r#" hidden="1""#, ""),
@@ -143,68 +143,30 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
 }
 
 #[test]
-fn dynamic_formulas_are_brought_up_to_date() {
-    // Excel recalculates these each time, so the last one changes even though the edit doesn't touch B1.
-    for (formula, saved, result) in [
-        (r#"INDIRECT(&quot;A1&quot;)"#, "Original", "Revised"),
-        ("OFFSET(B1,0,D1)", "Original", "Revised"),
-        (r#"INDIRECT(&quot;B1&quot;)"#, "Stale", "Original"),
-    ] {
-        let cells = format!(
-            r#"<c r="C1" t="str"><f>{formula}</f><v>{saved}</v></c><c r="D1"><v>-1</v></c>"#
-        );
-        let source = fixture(&cells, "", "");
-        let output = edit(&source, "A1", "Original", "Revised");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
-        assert!(
-            std::str::from_utf8(&parts[SHEET])
-                .unwrap()
-                .contains(&format!("<f>{formula}</f><v>{result}</v>"))
-        );
-    }
-}
-
-#[test]
 fn array_formulas_are_never_changed() {
     let resizes = |cell: &str, text: &str| {
         format!("IF({cell}=&quot;{text}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))")
     };
-    let edited = resizes("INDIRECT(&quot;A1&quot;)", "Revised");
-    let stale = resizes("INDIRECT(&quot;B1&quot;)", "Original");
     let average = "AVERAGE(IF(A1:B1=&quot;Original&quot;,TODAY()-A2:B2))";
     let count = "SUM(IF(A1:B1=&quot;Original&quot;,1,0))";
+    let grows = |range: &str| format!("IF(A1=&quot;Revised&quot;,{range},0)");
     let changed = Err("Example!C1 holds an array formula that this save would change");
     let spill = Err("Example!C1 would become #SPILL!");
     let (mark, bad) = (r#" cm="2""#, r#" t="e""#);
     for (attributes, range, formula, saved, result) in [
-        // The first two shrink. Excel only recalculates the third if B1 changes.
-        ("", "C1:C3", &*edited, "0", changed),
-        ("", "C1:C3", &stale, "0", changed),
+        // The first one shrinks. The second doesn't read A1.
+        ("", "C1:C3", &*resizes("A1", "Revised"), "0", changed),
         ("", "C1:C3", &resizes("B1", "Original"), "0", Ok("0")),
         // Grows into D1, or is blocked by C2.
-        ("", "C1", "TODAY()-A2:B2", "46366", changed),
-        ("", "C1", "TODAY()-A2:A3", "46366", spill),
-        ("", "C1", "MAX(TODAY()-A2:A3)", "46366", Ok("46377")),
-        // Excel marks these when they are typed without Ctrl+Shift+Enter. The first one spills into D1.
-        (mark, "C1:D1", "TODAY()-A2:B2", "46366", Ok("46377")),
-        (mark, "C1", "TODAY()-A2:B2", "46366", changed),
-        (mark, "C1", "MAX(TODAY()-A2:B2)", "46366", Ok("46377")),
-        (mark, "C1", average, "46366", Ok("46377")),
-        // A text that isn't a date leaves the library without a result. Excel had one.
-        (
-            mark,
-            "C1",
-            "MAX(TODAY()-DATEVALUE(A1:B1))",
-            "46366",
-            Ok("46366"),
-        ),
+        ("", "C1", &grows("A2:B2"), "0", changed),
+        ("", "C1", &grows("A2:A3"), "0", spill),
+        // Excel marks these when they are typed without Ctrl+Shift+Enter.
+        (mark, "C1", &grows("A2:B2"), "0", changed),
         (mark, "C1", count, "2", Ok("1")),
-        (mark, "C1", "TODAY()", "46377", Ok("46377")),
+        // Excel calculates these again when it opens the file, and changes their range if it has to.
+        ("", "C1", "TODAY()-A2:B2", "46366", Ok("46366")),
+        (mark, "C1:D1", "TODAY()-A2:B2", "46366", Ok("46366")),
+        (mark, "C1", average, "46366", Ok("46366")),
         (bad, "C1", "INDIRECT(&quot;D&quot;)", "#REF!", Ok("#REF!")),
     ] {
         let cell = |result| {

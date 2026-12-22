@@ -12,7 +12,6 @@ fn batch() -> Batch {
         header: 1,
         append: 0,
         own: Vec::new(),
-        now: 20_808.75,
         changes: vec![Change {
             cell: "A1".into(),
             before: json!(1),
@@ -67,15 +66,7 @@ fn rejects_extra_edits_even_when_the_writer_and_reopened_output_agree() {
     let check = |model| {
         let bytes = package(model);
         // Simulate an unintended edit made in memory before the writer saved.
-        let edited = Workbook::open(&bytes).unwrap();
-        verify(
-            original.model(),
-            &batch(),
-            edited.model(),
-            &bytes,
-            None,
-            None,
-        )
+        verify(original.model().clone(), &batch(), &bytes)
     };
     // A writer that missed recalculation would also omit the cache from its
     // change report. The reopened file still agrees with that stale writer.
@@ -120,40 +111,19 @@ fn accepts_dependent_calculation_and_preserves_other_sheets() {
 }
 
 #[test]
-fn volatile_results_change_only_to_the_recalculated_ones() {
+fn today_results_may_not_change() {
+    let mut original = source().model().clone();
     let at = CellRef::new(0, 1);
-    // Each with a result it must not get: the old one, or a new one if the library can't work it out.
-    for (formula, wrong) in [
-        ("TODAY()-A1", 2.),
-        ("RAND()", 2.),
-        ("A1+RAND()", 2.),
-        ("TODAY()-\"04/12/2026\"", 17.),
-    ] {
-        let mut original = source().model().clone();
-        original.sheets[0].cell_mut(at).unwrap().formula = Some(formula.into());
-        let bytes = edit(&package(original.clone()), &mut batch(), false).unwrap();
-        let saved = Workbook::open(&bytes).unwrap().model().clone();
-        let cell = saved.sheets[0].cell(at).unwrap();
-        assert_eq!(cell.formula.as_deref(), Some(formula));
-        let CellValue::Number { value } = cell.value else {
-            panic!("{formula} gave {:?}", cell.value)
-        };
-        // Also one from the day before, and the right one without its formula.
-        for (value, formula) in [
-            (wrong, Some(formula)),
-            (value - 1., Some(formula)),
-            (value, None),
-        ] {
-            let mut stray = saved.clone();
-            let cell = stray.sheets[0].cell_mut(at).unwrap();
-            cell.value = CellValue::Number { value };
-            cell.formula = formula.map(Into::into);
-            let bytes = package(stray);
-            let book = Workbook::open(&bytes).unwrap();
-            let now = Some(46_377.75);
-            let error = verify(&original, &batch(), book.model(), &bytes, now, None).unwrap_err();
-            assert_eq!(error.to_string(), "Refused: Unexpected change in Log!B1");
-        }
+    original.sheets[0].cell_mut(at).unwrap().formula = Some("TODAY()-A1".into());
+    let bytes = edit(&package(original.clone()), &mut batch(), false).unwrap();
+    let saved = Workbook::open(&bytes).unwrap().model().clone();
+    for (value, formula) in [(3, Some("TODAY()-A1")), (2, None)] {
+        let mut stray = saved.clone();
+        let cell = stray.sheets[0].cell_mut(at).unwrap();
+        cell.value = literal(&json!(value)).unwrap();
+        cell.formula = formula.map(Into::into);
+        let error = verify(original.clone(), &batch(), &package(stray)).unwrap_err();
+        assert_eq!(error.to_string(), "Refused: Unexpected change in Log!B1");
     }
 }
 
@@ -262,7 +232,12 @@ fn names_the_cell_it_cannot_write() {
     // O5 is merged into N5 and has no entry in the file.
     for (filter, cell, append, reason) in [
         ("E5:E7", "O5", 0, "O5 is hidden, merged or linked"),
-        ("E5:E7", "E7", 0, "E7 is a formula"),
+        (
+            "E5:E7",
+            "E7",
+            0,
+            "E7 is a formula. Clear it in Excel if the app should fill in this cell",
+        ),
         ("E5:E7", "F8", 1, row),
         ("E5:E7", "P5", 0, heading),
         // With a question in the same batch.
@@ -388,7 +363,6 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         header: 5,
         append: 1,
         own: Vec::new(),
-        now: 20_808.75,
         changes: [
             ("F8", json!({"days":days})),
             ("L8", json!({"days":days})),
@@ -450,7 +424,6 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         header: 5,
         append: 1,
         own: Vec::new(),
-        now: 20_808.75,
         changes: [
             ("E3", "Project []", json!("Project Alder")),
             ("E6", "", json!(1)),
@@ -508,23 +481,14 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
 }
 
 #[test]
-fn a_batch_without_the_time_is_refused() {
-    let batch = json!({"sheet":"Log","header":1,"append":0,"own":[],"changes":[]});
-    let error = serde_json::from_value::<Batch>(batch).err().unwrap();
-    assert_eq!(error.to_string(), "missing field `now`");
-}
-
-#[test]
 fn refuses_formulas_it_cannot_calculate() {
-    let incomplete = "Log!B1 has a formula the app can't calculate. Replace it with its value in Excel, \
-        or move the log to a separate workbook";
+    let incomplete = "Log!B1 has a formula the app can't calculate. If it uses dates typed as text, make them real \
+        dates in Excel and format those columns as dates. Otherwise move the log to a separate workbook in Excel";
     for (formula, refusal) in [
         ("UNKNOWN(A1)", incomplete),
-        ("TODAY()-UNKNOWN(A1)", incomplete),
         ("A1+B1", incomplete),
-        ("\"21/12/2026\"+A1", incomplete),
         ("\"21 Dec\"+A1", incomplete),
-        ("SUM(A1:CHOOSE(1,A1))", "Log!B1 would become #REF!"),
+        ("INDEX(A1:A1,A1)", "Log!B1 would become #REF!"),
     ] {
         let mut model = source().model().clone();
         let cell = model.sheets[0].cell_mut(CellRef::new(0, 1)).unwrap();
@@ -535,45 +499,6 @@ fn refuses_formulas_it_cannot_calculate() {
             format!("Refused: {refusal}"),
             "{formula}"
         );
-    }
-}
-
-#[test]
-fn tells_dates_and_numbers_from_other_texts() {
-    for text in [
-        "04/12/2026",
-        " 4.12.26",
-        "2026-12-04T10:00:00Z",
-        "04/12/2026 14:30 GMT",
-        "4 Dec 2026",
-        "Friday, 4 December 2026, 2:30 PM",
-        "Sept 2026",
-        ">=4/12",
-        "1,500",
-        "£5",
-        "12",
-    ] {
-        assert!(volatile::numeric(text), "{text}");
-    }
-    for text in [
-        "",
-        "Open",
-        "P1",
-        "No 5",
-        "3.1 Leases",
-        "14 days",
-        "Lease of 04/12/2026",
-        "Marketing 2",
-    ] {
-        assert!(!volatile::numeric(text), "{text}");
-    }
-    for (formula, holds) in [
-        ("COUNTIF(B1:B9,\">=01/12/2026\")+TODAY()", true),
-        ("=TODAY()-DATEVALUE(\"4 Dec 2026\")", true),
-        ("COUNTIF(G1:G9,\">14\")&\" of \"&TODAY()", false),
-        ("TEXT(TODAY(),\"dd/mm/yyyy\")&TEXT(A1,\"#,##0.00\")", false),
-    ] {
-        assert_eq!(volatile::ambiguous(formula), holds, "{formula}");
     }
 }
 
@@ -613,14 +538,7 @@ fn numbers_many_questions_in_one_save() {
 }
 
 #[test]
-fn keeps_today_formulas_up_to_date() {
-    let result = |value: &Value| match value {
-        Value::Null => CellValue::Empty,
-        Value::String(value) => CellValue::Text {
-            value: value.clone(),
-        },
-        value => literal(value).unwrap(),
-    };
+fn leaves_today_formulas_to_excel() {
     let edits = [
         (0, json!([{"cell":"F4","before":"","value":"Included."}])),
         (0, json!([{"cell":"C4","before":"Open","value":"Closed"}])),
@@ -629,122 +547,189 @@ fn keeps_today_formulas_up_to_date() {
             json!([{"cell":"A6","before":"","value":3},{"cell":"C6","before":"","value":"Open"}]),
         ),
     ];
-    for (date_system, today) in [(DateSystem::V1900, 46_377), (DateSystem::V1904, 44_915)] {
-        // The result saved 10 days ago, then the ones due after an answer, after closing the
-        // question and after adding one.
-        let formulas = [
-            ("G4", "TODAY()-B4", json!([7, 17, 17, 17])),
-            (
-                "H4",
-                "IF(C4=\"Open\",TODAY()-B4,\"\")",
-                json!([7, 17, "", 17]),
-            ),
-            (
-                "I4",
-                "IF(C4=\"Open\",\"\",TODAY())",
-                json!(["", "", today, ""]),
-            ),
-            // April or December, depending on the banker's settings. Only Excel can tell.
-            ("G5", "TODAY()-B5", json!([7, 7, 7, 7])),
-            ("J4", "IF(F4=\"\",\"\",TODAY())", json!(["", today, "", ""])),
-            ("K4", "IFERROR(TODAY()-B4,\"\")", json!([7, 17, 17, 17])),
-            ("L4", "G4+1", json!([8, 18, 18, 18])),
-            ("M4", "TODAY()-B4", json!([null, 17, 17, 17])),
-            ("N4", "NOW()-B4", json!([7.5, 17.75, 17.75, 17.75])),
-            // The library reads B5 as 12 April, or not at all. Neither that nor what follows from it may be saved.
-            ("H5", "TODAY()-DATEVALUE(B5)", json!([7, 7, 7, 7])),
-            ("I5", "IFERROR(TODAY()-VALUE(B5),\"\")", json!([7, 7, 7, 7])),
-            ("J5", "TODAY()", json!([today - 10, today, today, today])),
-            ("K5", "J5-DATEVALUE(B5)", json!([7, 7, 7, 7])),
-            ("L5", "AVERAGE(H5:I5)", json!([7, 7, 7, 7])),
-            (
-                "M5",
-                "TODAY()-DATEVALUE(B5)",
-                json!([null, null, null, null]),
-            ),
-            (
-                "N5",
-                "TODAY()-DATEVALUE(INDIRECT(\"B5\"))",
-                json!([7, 7, 7, 7]),
-            ),
-            (
-                "O4",
-                "TODAY()-DATEVALUE(\"04/12/2026\")",
-                json!([7, 7, 7, 7]),
-            ),
-            ("O5", "TODAY()-Cutoff", json!([7, 7, 7, 7])),
-            // This one doesn't read B5 once the question is closed.
-            (
-                "P4",
-                "IF(C4=\"Open\",TODAY()-DATEVALUE(B5),\"\")",
-                json!([7, 7, "", 7]),
-            ),
-            // Texts that aren't dates or numbers typed by the banker.
-            (
-                "P5",
-                "TEXT(TODAY()-B4,\"0\")&\" days\"",
-                json!(["7 days", "17 days", "17 days", "17 days"]),
-            ),
-            ("Q4", "COUNTIF(G4,\">14\")", json!([0, 1, 1, 1])),
-            // Filled down below the last question.
-            ("Q6", "IF(C6=\"\",\"\",TODAY()-B4)", json!(["", "", "", 17])),
-            ("Q7", "IF(C7=\"\",\"\",TODAY()-B4)", json!(["", "", "", ""])),
-        ];
-        // H4, I4 and G5 are also tried alone. With no new number elsewhere, the status change can be saved as text only.
-        for formulas in [&formulas[..]].into_iter().chain(formulas[1..4].chunks(1)) {
-            let mut sheet = Sheet::new("Log");
-            let mut set = |a1: &str, formula: Option<&str>, value: &Value| {
-                let cell = Cell {
-                    formula: formula.map(Into::into),
-                    value: result(value),
-                    style: None,
-                };
-                sheet.set_cell(CellRef::parse_a1(a1).unwrap(), cell);
-            };
-            set("A4", None, &json!(1));
-            set("B4", None, &json!(today - 17));
-            set("C4", None, &json!("Open"));
-            set("A5", None, &json!(2));
-            set("B5", None, &json!("04/12/2026"));
-            for (a1, formula, results) in formulas {
-                set(a1, Some(formula), &results[0]);
-            }
-            let mut parts = unzip_parts(&package(WorkbookModel {
-                sheets: vec![sheet],
-                defined_names: vec![DefinedName {
-                    name: "Cutoff".into(),
-                    formula: "DATEVALUE(\"04/12/2026\")".into(),
-                    local_sheet: None,
-                    hidden: false,
-                }],
-                date_system,
-                ..Default::default()
-            }))
+    // The results Excel saved. The library can't reach most of them.
+    let today = [
+        ("G4", "TODAY()-B4", json!(7)),
+        ("G5", "IF(C4=\"Open\",TODAY()-DATEVALUE(B5),\"\")", json!(9)),
+        ("G6", "IF(C6=\"\",\"\",TODAY()-B4)", json!("")),
+        ("G7", "IF(C7=\"\",\"\",TODAY()-B4)", json!("")),
+        ("H4", "IFERROR(NOW()-VALUE(B5),\"\")", json!(7.5)),
+        ("H5", "TODAY()-Cutoff", json!(7)),
+        ("I4", "TODAY()-UNKNOWN(A4)", json!(7)),
+        ("I5", "SUM(OFFSET(A4,0,0,COUNT(A4:A5)))+RAND()", json!(3.5)),
+        ("J5", "IFERROR(INDIRECT(\"Gone!A1\"),0)", json!(5)),
+        ("J4", "TODAY()-B4", Value::Null),
+    ];
+    // These only depend on one, so they follow the answer, the closed question and the new one.
+    let others = [
+        ("K4", "AVERAGE(G4:G5)", json!([8, 8, 8, 8])),
+        ("K5", "G4-DATEVALUE(B5)", json!([1, 1, 1, 1])),
+        (
+            "L4",
+            "IF(F4=\"\",G4,\"Answered\")",
+            json!([7, "Answered", 7, 7]),
+        ),
+        (
+            "L5",
+            "INDEX(A4:G5,1,3)",
+            json!(["Open", "Open", "Closed", "Open"]),
+        ),
+        (
+            "M4",
+            "C4&\" for \"&G4&\" days\"",
+            json!([
+                "Open for 7 days",
+                "Open for 7 days",
+                "Closed for 7 days",
+                "Open for 7 days"
+            ]),
+        ),
+        ("M5", "COUNTIF(C4:C9,\"Open\")", json!([1, 1, 0, 2])),
+    ];
+    let mut sheet = Sheet::new("Log");
+    let mut set = |a1: &str, formula: Option<&str>, value: &Value| {
+        let cell = Cell {
+            formula: formula.map(Into::into),
+            value: result(value),
+            style: None,
+        };
+        sheet.set_cell(CellRef::parse_a1(a1).unwrap(), cell);
+    };
+    for (a1, value) in [
+        ("A4", json!(1)),
+        ("B4", json!(46_360)),
+        ("C4", json!("Open")),
+        ("A5", json!(2)),
+        ("B5", json!("04/12/2026")),
+    ] {
+        set(a1, None, &value);
+    }
+    for (a1, formula, value) in &today {
+        set(a1, Some(formula), value);
+    }
+    for (a1, formula, results) in &others {
+        set(a1, Some(formula), &results[0]);
+    }
+    let log = package(WorkbookModel {
+        sheets: vec![sheet],
+        defined_names: vec![DefinedName {
+            name: "Cutoff".into(),
+            formula: "DATEVALUE(\"04/12/2026\")".into(),
+            local_sheet: None,
+            hidden: false,
+        }],
+        ..Default::default()
+    });
+    let cell = |file: &[u8], a1: &str| {
+        let parts = unzip_parts(file).unwrap();
+        let (_, xml) = (parts.iter())
+            .find(|(p, _)| p == "xl/worksheets/sheet1.xml")
             .unwrap();
-            let (_, xml) = parts
-                .iter_mut()
-                .find(|(p, _)| p == "xl/workbook.xml")
-                .unwrap();
-            // Excel won't update the results of this one when it opens.
-            *xml = std::str::from_utf8(xml)
-                .unwrap()
-                .replace("</sheets>", "</sheets><calcPr calcMode=\"manual\"/>")
-                .into_bytes();
-            let log = rezip_parts(&parts).unwrap();
-            for (i, (append, changes)) in edits.iter().enumerate() {
-                let mut batch = serde_json::from_value(
-                    json!({"sheet":"Log","header":3,"append":append,"own":[],"now":20808.75,"changes":changes}),
-                )
-                .unwrap();
-                let bytes = edit(&log, &mut batch, i == 1).unwrap();
-                let book = Workbook::open(&bytes).unwrap();
-                for (a1, formula, results) in formulas {
-                    let at = CellRef::parse_a1(a1).unwrap();
-                    let cell = book.model().sheets[0].cell(at).unwrap();
-                    assert_eq!(cell.formula.as_deref(), Some(*formula));
-                    assert_eq!(cell.value, result(&results[i + 1]), "{formula}, edit {i}");
-                }
-            }
+        let xml = std::str::from_utf8(xml).unwrap();
+        let start = xml.find(&format!("<c r=\"{a1}\"")).unwrap();
+        xml[start..start + xml[start..].find("</c>").unwrap()].to_owned()
+    };
+    for (i, (append, changes)) in edits.iter().enumerate() {
+        let batch = json!({"sheet":"Log","header":3,"append":append,"own":[],"changes":changes});
+        let bytes = edit(&log, &mut serde_json::from_value(batch).unwrap(), i == 1).unwrap();
+        for (a1, formula, _) in &today {
+            assert_eq!(cell(&bytes, a1), cell(&log, a1), "{formula}, edit {i}");
         }
+        let book = Workbook::open(&bytes).unwrap();
+        for (a1, formula, results) in &others {
+            let at = CellRef::parse_a1(a1).unwrap();
+            let cell = book.model().sheets[0].cell(at).unwrap();
+            assert_eq!(cell.formula.as_deref(), Some(*formula));
+            assert_eq!(cell.value, result(&results[i + 1]), "{formula}, edit {i}");
+        }
+    }
+}
+
+fn result(value: &Value) -> CellValue {
+    match value {
+        Value::Null => CellValue::Empty,
+        Value::String(value) => CellValue::Text {
+            value: value.clone(),
+        },
+        value => literal(value).unwrap(),
+    }
+}
+
+#[test]
+fn refuses_results_that_hang_on_a_text_date() {
+    let answer = |formula: &str, raised: &str| {
+        let mut sheet = Sheet::new("Log");
+        for (a1, value) in [
+            ("B2", raised),
+            ("E2", "Open"),
+            ("H2", "3.1.10"),
+            ("H3", "3.2"),
+        ] {
+            sheet.set_calculated_value(
+                CellRef::parse_a1(a1).unwrap(),
+                literal(&json!(value)).unwrap(),
+            );
+        }
+        let cell = Cell {
+            formula: Some(formula.into()),
+            value: result(&json!("")),
+            style: None,
+        };
+        sheet.set_cell(CellRef::parse_a1("G2").unwrap(), cell);
+        let log = package(WorkbookModel {
+            sheets: vec![sheet],
+            ..Default::default()
+        });
+        let mut batch = batch();
+        batch.changes = [
+            ("F2", "", json!(46_378)),
+            ("E2", "Open", json!("Closed")),
+            ("H4", "", json!("3.1.2")),
+        ]
+        .map(|(cell, before, value)| Change {
+            cell: cell.into(),
+            before: json!(before),
+            value,
+        })
+        .into();
+        let bytes = edit(&log, &mut batch, false).map_err(|error| error.to_string())?;
+        let book = Workbook::open(&bytes).unwrap();
+        Ok::<_, String>(
+            book.model().sheets[0]
+                .cell(CellRef::parse_a1("G2").unwrap())
+                .unwrap()
+                .value
+                .clone(),
+        )
+    };
+    for (formula, raised) in [
+        ("IF(F2=\"\",\"\",DAYS(F2,B2))", "04/12/2026"),
+        ("IF(F2=\"\",\"\",NETWORKDAYS(B2,F2))", "21.12.26"),
+        (
+            "IF(F2=\"\",\"\",DAYS(F2,RIGHT(B2,10)))",
+            "Received 04/12/2026",
+        ),
+        ("IF(F2=\"\",\"\",F2-B2)", "4 Dec 2026"),
+        // The library can't read either date, and the formula hides that.
+        ("IFERROR(F2-B2,\"\")", "04/12/2026"),
+        ("IFERROR(F2-B2,\"\")", "4 Dec 2026"),
+        ("IF(F2=\"\",\"\",F2-VALUE(B2))", "04/12/2026"),
+    ] {
+        let error = answer(formula, raised).unwrap_err();
+        assert!(error.starts_with("Refused: Log!G2 has a formula the app can't calculate. If it uses dates typed as text"), "{formula}: {error}");
+    }
+    for (formula, raised, value) in [
+        (
+            "IF(F2=\"\",\"Open\",\"Closed\")",
+            "04/12/2026",
+            json!("Closed"),
+        ),
+        ("IF(F2=\"\",\"\",DAYS(F2,B2))", "2026-12-04", json!(18)),
+        ("IF(F2=\"\",\"\",DAYS(F2,B2))", "4 Dec 2026", json!(18)),
+        ("B2&\" - \"&E2", "4 Dec 2026", json!("4 Dec 2026 - Closed")),
+        ("COUNTIF(E:E,\"Closed\")", "04/12/2026", json!(1)),
+        ("COUNTIF(H:H,\"3.1*\")", "04/12/2026", json!(2)),
+    ] {
+        assert_eq!(answer(formula, raised), Ok(result(&value)), "{formula}");
     }
 }

@@ -1,22 +1,22 @@
 //! A byte-only adapter. Core owns file access, permissions, backup and replacement.
 #![forbid(unsafe_code)]
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use betteroffice_xlsx::{
-    CalculationRequest, CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest,
-    EditStep, ErrorValue, RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook, WorkbookModel,
-    XlsxAnchor, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
+    CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, ErrorValue,
+    RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook, WorkbookModel, XlsxAnchor,
+    XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, HashSet},
-    hash::{BuildHasher, RandomState},
     io::{Read, Write},
 };
-use xlsx_calc::{graph::DepGraph, recalc_after_with_seed};
+use xlsx_calc::{functions::datetime::parse_entry_date, graph::DepGraph, recalc_after};
 use xlsx_model::{
-    FormatCode,
+    CellProvider, FormatCode,
     numfmt::{builtin_format_code, format_value},
 };
 
@@ -27,7 +27,6 @@ macro_rules! refuse {
 mod package;
 #[cfg(test)]
 mod tests;
-mod volatile;
 
 #[derive(Deserialize)]
 struct Batch {
@@ -36,8 +35,6 @@ struct Batch {
     append: u32,
     // The cells of the log's own headings.
     own: Vec<String>,
-    // The banker's local date and time, in days since 1970-01-01.
-    now: f64,
     changes: Vec<Change>,
 }
 #[derive(Deserialize)]
@@ -215,7 +212,7 @@ fn main() -> Result<()> {
 
 fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
-    let mut book = Workbook::open(bytes)?;
+    let book = Workbook::open(bytes)?;
     resolve_dates(book.model(), batch)?;
     let mut original = book.model().clone();
     let grown;
@@ -223,11 +220,22 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         && let Some(data) = package::grow(bytes, batch, &book, &mut original)?
     {
         grown = data;
-        book = Workbook::open(&grown)?;
         &grown
     } else {
         bytes
     };
+    // Excel calculates formulas with TODAY() and the like again when it opens the file. Until then they keep the result it
+    // saved, so take them out of the file, and put them back at the end.
+    let mut volatile = BTreeMap::<_, HashSet<_>>::new();
+    for (sheet, at) in DepGraph::build(&original).volatile_cells() {
+        volatile.entry(sheet.0).or_default().insert(at.to_a1());
+    }
+    let volatile = (volatile.into_iter())
+        .map(|(sheet, cells)| Ok((part(&book, sheet)?, cells)))
+        .collect::<Result<_>>()?;
+    let (bytes, formulas) = package::take_out(bytes, &volatile)?;
+    let mut book = Workbook::open(&bytes)?;
+    let before = book.model().clone();
     let (id, sheet) = book
         .model()
         .sheet_by_name(&batch.sheet)
@@ -241,8 +249,10 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         sheet_id: format!("sheet:{}", id.0),
         range: RangeAddress::A1 { a1: a1.into() },
     };
+    let source = original.sheet(id).context("Missing sheet")?;
     let mut values = BTreeMap::new();
     let mut ranges = Vec::new();
+    let mut seeds = Vec::new();
     for change in &batch.changes {
         let at = CellRef::parse_a1(&change.cell)
             .ok()
@@ -254,6 +264,15 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         {
             refuse!(
                 "{}!{} is hidden, merged or linked",
+                batch.sheet,
+                change.cell
+            );
+        }
+        if source.cell(at).is_some_and(|cell| cell.formula.is_some())
+            || source.array_formulas().any(|(_, range)| range.contains(at))
+        {
+            refuse!(
+                "{}!{} is a formula. Clear it in Excel if the app should fill in this cell",
                 batch.sheet,
                 change.cell
             );
@@ -276,6 +295,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 return Err(package::outside(batch, at));
             }
         }
+        seeds.push((id, at));
         ranges.push(target(&change.cell));
         values.insert((at.col, at.row), vec![literal(&change.value)?]);
     }
@@ -314,32 +334,25 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             batch.sheet
         );
     }
-    check_calculated(&book, &HashSet::new())?;
+    check_calculated(&book)?;
     for (range, change) in read.ranges.iter().zip(&batch.changes) {
-        let cell = &range.cells[0][0];
-        if cell.formula.is_some() {
-            refuse!("{}!{} is a formula", batch.sheet, change.cell);
-        }
-        ensure!(cell.value == literal(&change.before)?, "Changed target");
+        ensure!(
+            range.cells[0][0].value == literal(&change.before)?,
+            "Changed target"
+        );
     }
-    // The library takes a 1900 serial, even for a 1904 workbook.
-    let now = Some(batch.now + 25_569.0);
     let edits = EditRequest {
         expect_version: read.version,
         steps,
         source: Default::default(),
         history: Default::default(),
-        calculation: CalculationRequest { now_serial: now },
+        calculation: Default::default(),
     };
-    // Use one fresh random stream for this batch and its independent checks.
-    let seed = Some(RandomState::new().hash_one(()) as u32);
-    book.set_rand_seed(seed);
     // apply_edits already validates the entire plan before changing the model.
     book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    let mut saved = book.model().clone();
-    let kept = volatile::keep_saved(&original, &mut saved, now);
-    check_calculated(&book, &kept)?;
+    check_calculated(&book)?;
+    check_text_dates(&before, book.model(), &seeds)?;
     let calculation = book.last_calculation();
     // The library can't follow every range or keep every array formula in one cell, and Excel may not correct that.
     for changed in &calculation.changed {
@@ -352,14 +365,12 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             refuse!("{}!{at} would become {}", sheet.name, value.as_str());
         }
     }
-    let changed =
-        Vec::from_iter((calculation.changed.iter()).filter(|a| !kept.contains(&(a.sheet, a.cell))));
     let staged = if text_only
         // Even unchanged cached values can accompany an array resize.
-        && original.sheets.iter().zip(&book.model().sheets)
+        && before.sheets.iter().zip(&book.model().sheets)
             .all(|(before, after)| before.array_formulas().eq(after.array_formulas()))
-        && changed.iter().all(|a| {
-            [&original, book.model()].iter().all(|model| {
+        && calculation.changed.iter().all(|a| {
+            [&before, book.model()].iter().all(|model| {
                 model
                     .sheet(a.sheet)
                     .and_then(|s| s.cell(a.cell))
@@ -377,7 +388,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 formula_cache: false,
             });
         }
-        for changed in changed {
+        for changed in &calculation.changed {
             let cell = book
                 .sheet(changed.sheet)?
                 .cell(changed.cell)
@@ -401,18 +412,18 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 "Duplicate worksheet part"
             );
         }
-        package::replace_text(bytes, patches)?
+        package::replace_text(&bytes, patches)?
     } else {
-        package::preserve(bytes, book.save()?)?
+        package::preserve(&bytes, book.save()?)?
     };
     // The library rewrites an array formula that gets a new result, and can change its range or drop its mark.
-    for (sheet, id) in original.sheets.iter().zip(0..) {
+    for (sheet, id) in before.sheets.iter().zip(0..) {
         if sheet.array_formulas().next().is_none() {
             continue;
         }
         let part = part(&book, id)?;
         let after = package::array_formulas(&staged, &part)?;
-        for formula in package::array_formulas(bytes, &part)? {
+        for formula in package::array_formulas(&bytes, &part)? {
             if !after.contains(&formula) {
                 refuse!(
                     "{}!{} holds an array formula that this save would change",
@@ -422,38 +433,100 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             }
         }
     }
-    let mut results = BTreeMap::<_, Vec<_>>::new();
-    for (sheet, at) in kept {
-        if saved.sheet(sheet).and_then(|s| s.cell(at)) != book.sheet(sheet)?.cell(at) {
-            results.entry(sheet).or_default().push(at);
-        }
-    }
-    let results = (results.into_iter())
-        .map(|(sheet, cells)| Ok((part(&book, sheet.0)?, cells)))
-        .collect::<Result<_>>()?;
-    let staged = package::restore_results(bytes, staged, results)?;
-    verify(&original, batch, &saved, &staged, now, seed)?;
+    let staged = package::put_back(&staged, &formulas)?;
+    verify(original, batch, &staged)?;
     Ok(staged)
 }
 
-fn check_calculated(book: &Workbook, kept: &HashSet<(SheetId, CellRef)>) -> Result<()> {
+// Names a formula that the library can't calculate.
+fn check_calculated(book: &Workbook) -> Result<()> {
     let calculation = book.last_calculation();
-    let skipped = (calculation.unevaluated_cells.iter().map(|c| &c.address))
-        .filter(|a| !kept.contains(&(a.sheet, a.cell)));
-    if let Some(at) = skipped
+    if let Some(at) = (calculation.unevaluated_cells.iter().map(|c| &c.address))
         .chain(&calculation.cycle_cells)
         .chain(&calculation.limited_cells)
         .next()
     {
-        refuse!(
-            "{}!{} has a formula the app can't calculate. Replace it with its value in Excel, \
-             or move the log to a separate workbook",
-            book.sheet(at.sheet)?.name,
-            at.cell.to_a1()
-        );
+        return Err(uncertain(&book.sheet(at.sheet)?.name, at.cell));
     }
     ensure!(!calculation.budget_exhausted, "Incomplete calculation");
     Ok(())
+}
+
+// The library reads 04/12/2026 as 12 April, and some other dates typed as text not at all. Excel wouldn't correct a result
+// that hangs on one by itself, so the result must stay the same when these dates are written year first.
+fn check_text_dates(
+    before: &WorkbookModel,
+    after: &WorkbookModel,
+    seeds: &[(SheetId, CellRef)],
+) -> Result<()> {
+    let mut other = after.clone();
+    let mut dates = Vec::new();
+    for (sheet, source) in other.sheets.iter_mut().zip(&after.sheets) {
+        for (at, cell) in source.iter_cells() {
+            if let CellValue::Text { value } = &cell.value
+                && let Some(date) = year_first(value)
+            {
+                dates.push((value, date.clone()));
+                sheet.set_calculated_value(at, CellValue::Text { value: date });
+            }
+        }
+    }
+    let mut graph = DepGraph::build(&other);
+    recalc_after(&mut other, &mut graph, seeds, None);
+    // A result may also show the text itself. Start with the longest, as 14/12/2026 holds 4/12/2026.
+    dates.sort_by_key(|(text, _)| Reverse(text.len()));
+    let shown = |value: &CellValue| match value {
+        CellValue::Text { value } => CellValue::Text {
+            value: (dates.iter()).fold(value.clone(), |all, (text, date)| all.replace(*text, date)),
+        },
+        value => value.clone(),
+    };
+    let unread = CellValue::Error {
+        value: ErrorValue::Value,
+    };
+    let mut failed = Vec::new();
+    for (id, sheet) in (0..).map(SheetId).zip(&after.sheets) {
+        for (at, cell) in sheet.iter_cells().filter(|(_, c)| c.formula.is_some()) {
+            let value = other.value(id, at);
+            if value != cell.value && value != shown(&cell.value)
+                || cell.value == unread && !matches!(before.value(id, at), CellValue::Error { .. })
+            {
+                failed.push((id, at));
+            }
+        }
+    }
+    // Name the formula that reads the date, not one that depends on it.
+    let dependents: HashSet<_> = (failed.iter())
+        .flat_map(|&(id, at)| graph.dependents_of(id, at))
+        .collect();
+    let first = failed.iter().find(|cell| !dependents.contains(cell));
+    match first.or(failed.first()) {
+        Some(&(id, at)) => Err(uncertain(&after.sheets[id.0 as usize].name, at)),
+        None => Ok(()),
+    }
+}
+
+// The text with its date, such as 04/12/2026, written as 2026-12-04.
+fn year_first(text: &str) -> Option<String> {
+    let date = |text: &str| {
+        // A folder such as 3.1.10 isn't a date in 2010.
+        let value = parse_entry_date(text, true, DateSystem::V1900, None)
+            .filter(|&value| value >= 43_831.0 || !text.contains('.'))?;
+        let value = CellValue::Number { value };
+        Some(format_value(&value, "yyyy-mm-dd", DateSystem::V1900).text)
+    };
+    date(text).or_else(|| {
+        let word = text.split(' ').find(|word| date(word).is_some())?;
+        Some(text.replacen(word, &date(word)?, 1))
+    })
+}
+
+fn uncertain(sheet: &str, at: CellRef) -> Error {
+    anyhow!(
+        "Refused: {sheet}!{} has a formula the app can't calculate. If it uses dates typed as text, make them real dates in \
+         Excel and format those columns as dates. Otherwise move the log to a separate workbook in Excel",
+        at.to_a1()
+    )
 }
 
 fn part(book: &Workbook, sheet: u32) -> Result<String> {
@@ -482,21 +555,13 @@ fn part(book: &Workbook, sheet: u32) -> Result<String> {
 
 // Start with the source, including only the range extensions checked by grow.
 // The writer's own model can be internally consistent even after a stray edit.
-fn verify(
-    original: &WorkbookModel,
-    batch: &Batch,
-    saved: &WorkbookModel,
-    staged: &[u8],
-    now: Option<f64>,
-    seed: Option<u32>,
-) -> Result<()> {
+fn verify(mut expected: WorkbookModel, batch: &Batch, staged: &[u8]) -> Result<()> {
     let reopened = Workbook::open_for_read(staged)?;
-    ensure!(
-        reopened.model() == saved,
-        "Edited workbook failed round-trip verification"
-    );
-    let mut expected = original.clone();
     let mut graph = DepGraph::build(&expected);
+    // These keep their saved results.
+    for (sheet, at) in Vec::from_iter(graph.volatile_cells()) {
+        graph.set_formula(sheet, at, None);
+    }
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
@@ -517,8 +582,7 @@ fn verify(
         seeds.push((id, at));
     }
     // Check affected formulas even if the writer reported no cache changes.
-    recalc_after_with_seed(&mut expected, &mut graph, &seeds, now, seed);
-    volatile::keep_saved(original, &mut expected, now);
+    recalc_after(&mut expected, &mut graph, &seeds, None);
     if &expected != reopened.model() {
         for (before, after) in expected.sheets.iter().zip(&reopened.model().sheets) {
             if before == after {

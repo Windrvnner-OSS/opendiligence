@@ -9,7 +9,7 @@ use quick_xml::{
     escape::unescape,
     events::{BytesStart, Event},
 };
-use std::{collections::BTreeMap, ops::Range};
+use std::collections::{BTreeMap, HashSet};
 
 const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
     Save a copy without them in Excel";
@@ -264,60 +264,69 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     rezip_parts_preserving(&original, source).map_err(|e| anyhow!(e))
 }
 
-// Put back the original result of each of these formulas, by worksheet. Their formulas are the same in both files.
-pub fn restore_results(
-    source: &[u8],
-    saved: Vec<u8>,
-    results: BTreeMap<String, Vec<CellRef>>,
-) -> Result<Vec<u8>> {
-    if results.is_empty() {
-        return Ok(saved);
-    }
-    let original = BTreeMap::from_iter(unpack(source)?);
-    let mut parts = unpack(&saved)?;
-    for (part, cells) in results {
-        let before = original.get(&part).context("Missing worksheet")?;
-        let (_, data) = (parts.iter_mut())
-            .find(|(key, _)| *key == part)
-            .context("Missing worksheet")?;
-        let (from, to) = (cell_spans(before)?, cell_spans(data)?);
-        let mut spans = Vec::new();
-        for at in cells {
-            let to = to.get(&at.to_a1()).context("Missing result")?;
-            let from = from
-                .get(&at.to_a1())
-                .map_or(&[][..], |span| &before[span.clone()]);
-            spans.push((to.clone(), from));
+// The XML of a worksheet's cells, by worksheet and address.
+type Cells = BTreeMap<String, BTreeMap<String, String>>;
+
+// Leaves only the results of these formulas. Also returns the cells as they were.
+pub fn take_out(
+    file: &[u8],
+    volatile: &BTreeMap<String, HashSet<String>>,
+) -> Result<(Vec<u8>, Cells)> {
+    let mut taken = Cells::new();
+    let file = replace_cells(file, |part, at, cell| {
+        if !volatile.get(part).is_some_and(|cells| cells.contains(at)) {
+            return None;
         }
-        spans.sort_by_key(|(to, _)| to.start);
-        for (to, from) in spans.into_iter().rev() {
-            data.splice(to, from.iter().copied());
-        }
-    }
-    rezip_parts_preserving(&parts, &saved).map_err(|e| anyhow!(e))
+        (taken.entry(part.into()).or_default()).insert(at.into(), cell.into());
+        let start = cell.find("<f")?;
+        let tag = start + cell[start..].find('>')? + 1;
+        let end = match cell[..tag].ends_with("/>") {
+            true => tag,
+            false => tag + cell[tag..].find("</f>")? + 4,
+        };
+        Some(cell[..start].to_owned() + &cell[end..])
+    })?;
+    Ok((file, taken))
 }
 
-fn cell_spans(data: &[u8]) -> Result<BTreeMap<String, Range<usize>>> {
-    let mut reader = Reader::from_reader(data);
-    let mut spans = BTreeMap::new();
-    loop {
-        let start = reader.buffer_position() as usize;
-        let event = reader.read_event()?;
-        let (Event::Start(node) | Event::Empty(node)) = &event else {
-            if matches!(event, Event::Eof) {
-                return Ok(spans);
+pub fn put_back(file: &[u8], taken: &Cells) -> Result<Vec<u8>> {
+    replace_cells(file, |part, at, _| taken.get(part)?.get(at).cloned())
+}
+
+fn replace_cells(
+    file: &[u8],
+    mut replace: impl FnMut(&str, &str, &str) -> Option<String>,
+) -> Result<Vec<u8>> {
+    let mut parts = unpack(file)?;
+    for (part, data) in &mut parts {
+        if !part.starts_with("xl/worksheets/") || !part.ends_with(".xml") {
+            continue;
+        }
+        let mut reader = Reader::from_reader(data.as_slice());
+        let mut next = Vec::new();
+        let mut copied = 0;
+        loop {
+            let start = reader.buffer_position() as usize;
+            match reader.read_event()? {
+                Event::Eof => break,
+                Event::Start(node) if node.local_name().as_ref() == b"c" => {
+                    let at = attribute(&node, "r")?;
+                    reader.read_to_end(node.name())?;
+                    let end = reader.buffer_position() as usize;
+                    if let Some(cell) = replace(part, &at, std::str::from_utf8(&data[start..end])?)
+                    {
+                        next.extend_from_slice(&data[copied..start]);
+                        next.extend_from_slice(cell.as_bytes());
+                        copied = end;
+                    }
+                }
+                _ => {}
             }
-            continue;
-        };
-        if node.local_name().as_ref() != b"c" {
-            continue;
         }
-        let at = attribute(node, "r")?;
-        if matches!(event, Event::Start(_)) {
-            reader.read_to_end(node.name())?;
-        }
-        spans.insert(at, start..reader.buffer_position() as usize);
+        next.extend_from_slice(&data[copied..]);
+        *data = next;
     }
+    rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))
 }
 
 fn metadata(data: &[u8]) -> Result<Vec<u8>> {
