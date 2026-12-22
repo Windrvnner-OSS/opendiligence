@@ -48,6 +48,19 @@ type Listings = Map<string, { stamp: string; names: readonly string[] }>
 // SameDeal recognises a file by this stamp, and relies on a copy never having the same one.
 export const stampOf = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
 
+// For a file it just wrote to a share, a Mac can report its own guess at the times, a moment off.
+// Shares count in steps of 100 ns and that guess is finer, which tells the two apart.
+function sameTime(a: string, b: string) {
+  if (a === b) return true
+  const [one, two] = [BigInt(a), BigInt(b)]
+  return (one % 100n === 0n) !== (two % 100n === 0n) && Math.abs(Number(one - two)) < 1_000_000_000
+}
+
+export function sameStamp(a: string, b: string) {
+  const [one, two] = [a.split(":"), b.split(":")]
+  return one[0] === two[0] && sameTime(one[1]!, two[1]!) && sameTime(one[2]!, two[2]!) && one[3] === two[3]
+}
+
 // Only metadata goes into the deal's local inventory. Directory traversal never follows links.
 // With `reuse`, a folder whose own times are unchanged since the last scan is not listed again,
 // so checking a network share costs one stat per file and folder.
@@ -105,12 +118,9 @@ function compare(
   for (const [path, stamp] of seen) {
     const before = previous.get(path)
     previous.delete(path)
-    if (before?.stamp === stamp) {
-      entries.push(before)
-      continue
-    }
-    if (before?.change === "unavailable" && before.last?.stamp === stamp) {
-      entries.push({ path, ...before.last })
+    const last = before?.change === "unavailable" ? before.last : before
+    if (last && sameStamp(last.stamp, stamp)) {
+      entries.push({ path, at: last.at, change: last.change, stamp })
       continue
     }
     const change = !old ? null : !selected(old, path) ? "newly_accessible" : before ? "revised" : "added"
