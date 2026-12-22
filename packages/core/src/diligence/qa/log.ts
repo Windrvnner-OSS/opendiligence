@@ -17,8 +17,7 @@ export const Proposal = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         question: text,
-        row: Schema.optional(row),
-        number: Schema.optional(row),
+        number: Schema.optional(Schema.Union([row, text])),
         priority: Schema.optional(text),
         category: Schema.optional(text),
         reference: Schema.optional(text),
@@ -29,17 +28,21 @@ export const Proposal = Schema.Struct({
   ),
   transfers: Schema.optional(Schema.Array(Schema.Struct({ from: row, to: row, sent: Schema.optional(row) }))),
 })
+const Cells = Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number])))
 export const Sheet = Schema.Struct({
   name: Schema.String,
   visibility: Schema.Literals(["visible", "hidden", "veryHidden"]),
   editable: Schema.Boolean,
   internal: Schema.Boolean,
-  // The last row with content in a hidden row or column, or 0. The app never sees that content.
-  lastHidden: Schema.Number,
-  // The merged cells and the formula cells that have a value.
+  // The totals rows of tables. Their cells are left out below.
+  totals: Schema.Array(Schema.Number),
+  // The merged cells that have a value, and every formula cell.
   merged: Schema.Array(Schema.String),
   formulas: Schema.Array(Schema.String),
-  cells: Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
+  // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers, and the
+  // model never sees them.
+  hidden: Cells,
+  cells: Cells,
 })
 type Sheet = typeof Sheet.Type
 const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
@@ -69,9 +72,10 @@ export function blank() {
     visibility: "visible",
     editable: true,
     internal: false,
-    lastHidden: 0,
+    totals: [],
     merged: [],
     formulas: [],
+    hidden: {},
   } as const
   return log([{ ...sheet, name: Template.sheet, cells }])
 }
@@ -111,10 +115,17 @@ const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pa
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
 // The row with the most chosen headings. A second one is refused even if a heading was edited in either.
-function locate(rows: Row[], chosen: Project.Columns, advice: string, lastHidden: number) {
-  const needed = fields.filter((key) => chosen[key])
-  const count = (row: Row) => needed.filter((key) => has(row, key)).length
+function locate(
+  rows: Row[],
+  chosen: Project.Columns,
+  advice: string,
+  hidden: Sheet["hidden"],
+  required: readonly Field[],
+) {
+  const wanted = fields.filter((key) => chosen[key])
+  const count = (row: Row) => wanted.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
+  const needed = wanted.filter((key) => required.includes(key) || has(best, key))
   const pairs = best?.pairs ?? []
   const repeated = (row: Row) =>
     row.pairs.some((cell) => pairs.some((pair) => pair.key === cell.key && pair.column === cell.column))
@@ -128,7 +139,8 @@ function locate(rows: Row[], chosen: Project.Columns, advice: string, lastHidden
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
     if (!cell) {
-      const unhide = lastHidden >= (best?.row ?? 1) ? "If its column is hidden, unhide it in Excel. " : ""
+      const same = (value: unknown) => normalize(`${value}`) === normalize(chosen[key]!)
+      const unhide = Object.values(hidden).some(same) ? "If its column is hidden, unhide it in Excel. " : ""
       throw new Error(`${heading} is missing. ${unhide}${advice}`)
     }
     if (other) throw new Error(`${heading} appears twice. Rename one in Excel.`)
@@ -162,6 +174,7 @@ export function log(
   chosen?: Project.Columns,
   advice = "Add or restore it in Excel, or check the Q&A log columns in Project Settings.",
   renamed = "If it was renamed, choose the log again in Project Settings.",
+  required: readonly Field[] = fields,
 ) {
   if (name && !book.some((sheet) => sheet.name === name))
     throw new Error(`The workbook has no sheet named "${name}". ${renamed}`)
@@ -176,7 +189,7 @@ export function log(
     const matches = !chosen
       ? read(evidence[i]!).filter(recognized)
       : chosen.question
-        ? [locate(rows, chosen, advice, sheet.lastHidden)]
+        ? [locate(rows, chosen, advice, sheet.hidden, required)]
         : []
     return matches.map(({ row: header, pairs }) => {
       const { columns, at, get } = access(sheet, Object.fromEntries(pairs.map((pair) => [pair.key, pair.column])))
@@ -187,11 +200,7 @@ export function log(
         const value = original.cells[col + header] ?? ""
         return { col, value: String(value).trim() ? value : null }
       })
-      const data = rows
-        .filter(({ items }) => items.some((c) => c.value === null || String(c.value).trim()))
-        .map(({ row }) => row)
-        .filter((n) => n > header)
-      const questions = data.filter((n) => get("question", n).trim())
+      const questions = rows.map(({ row }) => row).filter((n) => n > header && get("question", n))
       const cover = [
         ...new Set(
           evidence.flatMap((source) =>
@@ -214,13 +223,14 @@ export function log(
           ),
         ),
       ].sort()
-      return { sheet, header, headings, columns, at, get, data, questions, cover }
+      return { sheet, header, headings, columns, at, get, questions, cover }
     })
   })
   if (found.length !== 1) throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
   return found[0]!
 }
-// Replies in a returned or sent copy are matched and copied by five columns. Bankers often remove the others.
+// Replies in a returned or sent copy are matched and copied by five columns. Bankers often remove the others, and a copy
+// needs only two of the five.
 export function copy(file: string, book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
   if (chosen && !chosen.answer) throw new Error("This log has no Answer column, so it can't take replies.")
   try {
@@ -229,7 +239,10 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
       throw new Error("This copy has more than one sheet. Name the one with the replies.")
     const ignored = { raised: null, party: null, category: null, status: null, priority: null }
     const columns = chosen && { ...chosen, ...ignored }
-    return log(name ? book : visible, name, columns, undefined, "Name the sheet with the replies.")
+    return log(name ? book : visible, name, columns, undefined, "Name the sheet with the replies.", [
+      "question",
+      "answer",
+    ])
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
@@ -286,72 +299,93 @@ type Log = ReturnType<typeof log>
 type Change = { cell: string; value: string | number | { date: string }; before: string | number; source?: string }
 
 // Some workbooks can't hold a date before 1904, and here it is a typo.
+const isExact = (date: string) =>
+  date >= "1904" &&
+  /^\d{4}-\d\d-\d\d$/.test(date) &&
+  Number.isFinite(Date.parse(date)) &&
+  new Date(date).toISOString().slice(0, 10) === date
 function checkDate(date: string, location: string) {
-  if (
-    date < "1904" ||
-    !/^\d{4}-\d\d-\d\d$/.test(date) ||
-    !Number.isFinite(Date.parse(date)) ||
-    new Date(date).toISOString().slice(0, 10) !== date
-  )
-    throw new Error(`${location} has an unclear date. Confirm the exact date as YYYY-MM-DD.`)
+  if (!isExact(date)) throw new Error(`${location} has an unclear date. Confirm the exact date as YYYY-MM-DD.`)
+}
+
+// The number after the last one: 7 gives the largest whole number + 1, Q09 gives Q10 and 1.01 gives 1.02. Numbers in use
+// are skipped. Only the banker knows what follows others, such as a real number 1.1.
+function nextNumber(used: readonly (string | number)[]) {
+  const last = used.at(-1) ?? 0
+  const largest = used.reduce<number>((max, n) => (Number.isSafeInteger(n) ? Math.max(max, Number(n)) : max), 0)
+  const text = typeof last === "string" ? last.trim() : Number.isSafeInteger(last) ? `${largest}` : ""
+  const digits = /\d+$/.exec(text)?.[0]
+  if (!digits) return undefined
+  const taken = new Set(used.map((n) => normalize(`${n}`)))
+  let value = BigInt(digits)
+  let next: string
+  do next = text.slice(0, -digits.length) + `${++value}`.padStart(digits.length, "0")
+  while (taken.has(normalize(next)))
+  return typeof last === "string" ? next : Number(next)
 }
 
 // The lead identifies the two rows. Never select a row by its position or displayed number.
+// Returns the cells to write, or a short reason to leave the reply out.
 function transfer(working: Log, returned: Log, sent: Log | undefined, from: number, to: number, prior?: number) {
-  const location = `Returned row ${from} → working row ${to}${sent ? ` (sent row ${prior ?? "missing"})` : ""}`
-  const same = (a: Log, r: number, b: Log, s: number) =>
-    ["question", "reference"].every((key) => normalize(a.get(key as Field, r)) === normalize(b.get(key as Field, s)))
-  const unique = (log: Log, r: number) =>
-    log.questions.includes(r) && log.questions.filter((n) => same(log, n, log, r)).length === 1
+  const reply = returned.get("answer", from)
+  if (!reply) return []
+  const only = (log: Log, test: (n: number) => boolean) => {
+    const found = log.questions.filter(test)
+    return found.length === 1 ? found[0] : undefined
+  }
+  // The one row of b with the same request as row r of a.
+  const match = (a: Log, r: number, b: Log) => {
+    const same = (key: Field, n: number) => normalize(a.get(key, r)) === normalize(b.get(key, n))
+    const referenced = a.columns.reference && b.columns.reference
+    return only(b, (n) => same("question", n) && (!referenced || same("reference", n)))
+  }
   const original = sent ?? working
   const previous = sent ? prior : to
-  if (
-    !previous ||
-    !unique(original, previous) ||
-    !unique(working, to) ||
-    !unique(returned, from) ||
-    !same(returned, from, original, previous)
-  )
-    throw new Error(
-      `${location} is unmatched or has a duplicate. Confirm one matching request and reference in each copy.`,
-    )
-  if (!working.cover.length && !normalize(returned.get("reference", from)))
-    throw new Error(
-      `${location} has no cover details or matching document reference. Confirm the deal from the workbook covers or provide a return with the request reference.`,
-    )
-  if (sent && !same(sent, previous, working, to)) {
+  if (!previous || match(returned, from, original) !== previous || match(original, previous, returned) !== from)
+    return "no single matching question"
+  if (sent && match(sent, previous, working) !== to) {
     const ref = working.get("reference", to)
-    if (
-      !ref ||
-      ref !== sent.get("reference", previous) ||
-      working.get("number", to) !== sent.get("number", previous) ||
-      [working, sent].some((log) => log.questions.filter((n) => log.get("reference", n) === ref).length !== 1)
-    )
-      throw new Error(
-        `${location} has a locally edited request without a unique shared reference and number. Confirm the correct exchange before transferring.`,
-      )
+    const cited = (log: Log) => only(log, (n) => log.get("reference", n) === ref)
+    const renumbered = working.get("number", to) !== sent.get("number", previous)
+    if (!ref || renumbered || cited(working) !== to || cited(sent) !== previous)
+      return "the question changed since the sent copy"
   }
-  const reply = returned.get("answer", from)
-  const date = returned.get("date", from)
-  if (!reply.trim()) return []
-  if (date) checkDate(date, location)
   const keys = ["answer", "date"] as const
-  if (keys.some((k) => working.get(k, to) && working.get(k, to) !== returned.get(k, from)))
-    throw new Error(
-      `${location} conflicts with an existing reply or date. Keep the existing exchange and ask which reply is current.`,
-    )
   if (sent && keys.some((k) => sent.get(k, previous) && sent.get(k, previous) !== working.get(k, to)))
-    throw new Error(`${location} has changed since the sent copy. Confirm the current exchange before transferring.`)
-  return keys.flatMap((key) => {
-    const value = returned.get(key, from)
-    if (!value || working.get(key, to) === value) return []
-    if (!working.at(key, to))
-      throw new Error(
-        `${location} has no ${Template.columns[key]} column. Inspect the log without the return, add the heading, save, then compare again.`,
-      )
-    const source = `${returned.sheet.name}!${returned.at(key, from)} Q${returned.get("number", from)} → local Q${working.get("number", to)} · ${working.get("question", to)} · ${working.get("reference", to)}`
-    return [{ cell: working.at(key, to), value, source }]
+    return "the log's reply changed since the sent copy"
+  const { cells, formulas } = working.sheet
+  const answer = working.at("answer", to)
+  const recorded = working.get("answer", to)
+  if (recorded && recorded !== reply) return "the log has another answer"
+  if (!recorded && (cells[answer] === null || formulas.includes(answer))) return `${answer} is merged or a formula`
+  const dated = working.at("date", to)
+  const date = formulas.includes(dated) ? "" : returned.get("date", from)
+  const usable = dated && cells[dated] !== null && isExact(date)
+  const recordedDate = working.get("date", to)
+  if (usable && recordedDate && recordedDate !== date) return "the log has another date"
+  const source = (key: Field, note?: string | false) => {
+    const numbers = [returned.get("number", from), working.get("number", to)].filter(Boolean).join(" → ")
+    const asked = [numbers && `No. ${numbers}`, working.get("question", to), working.get("reference", to), note]
+    return [`${returned.sheet.name}!${returned.at(key, from)}`, ...asked].filter(Boolean).join(" · ")
+  }
+  const left = date && !usable && !recordedDate && `date "${date}" left out`
+  return [
+    ...(recorded ? [] : [{ cell: answer, value: reply, source: source("answer", left) }]),
+    ...(usable && !recordedDate ? [{ cell: dated, value: date, source: source("date") }] : []),
+  ]
+}
+
+// Such as "rows 7 and 9, column H". A column with a visible cell isn't hidden, so its hidden cells are in hidden rows.
+function whereHidden(sheet: Sheet, hidden: ReturnType<typeof split>[]) {
+  const visible = new Set(Object.keys(sheet.cells).map((cell) => split(cell).col))
+  const row = new Set(hidden.flatMap((cell) => (visible.has(cell.col) ? [cell.row] : [])).sort((a, b) => a - b))
+  const column = new Set(hidden.flatMap((cell) => (row.has(cell.row) ? [] : [cell.col])).sort(byColumn))
+  const places = Object.entries({ row, column }).flatMap(([name, found]) => {
+    const all = [...found].map(String)
+    const shown = all.length > 9 ? [...all.slice(0, 8), `${all.length - 8} more`] : all
+    return all.length ? `${name}${all.length > 1 ? "s" : ""} ${new Intl.ListFormat("en-GB").format(shown)}` : []
   })
+  return places.join(", ")
 }
 
 export function prepare(
@@ -359,60 +393,74 @@ export function prepare(
   input: typeof Proposal.Type,
   today: string,
 ) {
-  const blank = working.questions.length > 0 && working.questions.every((row) => !working.get("number", row))
-  if (working.sheet.lastHidden >= working.header && (input.headings?.length || (input.append?.length && blank)))
-    throw new Error(
-      "This sheet has hidden rows or columns with content. Unhide them, or clear the filter, in Excel first.",
-    )
+  const { sheet, header } = working
+  const cells = { ...sheet.cells, ...sheet.hidden }
+  const formulas = new Set(sheet.formulas)
+  const hidden = Object.keys(sheet.hidden)
+    .map(split)
+    .filter(({ row }) => row >= header)
+  // What is unusual about the batch, for the model and the approval prompt.
+  const notes: string[] = []
+  if (hidden.length && (input.append?.length || input.headings?.length))
+    notes.push(`Hidden in this sheet: ${whereHidden(sheet, hidden)}`)
   const changes: Change[] = []
   const columns = { ...working.columns }
   const untitled = working.headings.find(
     ({ col, value }) =>
-      typeof value !== "string" && working.questions.some((row) => whole(Number(working.sheet.cells[col + row]))),
+      typeof value !== "string" && working.questions.some((row) => whole(Number(sheet.cells[col + row]))),
   )
-  let end = working.headings.findLast((cell) => cell.value !== null)!.col
+  const titled = working.headings.filter((cell) => cell.value !== null)
+  let end = [...titled, ...hidden].toSorted((a, b) => byColumn(a.col, b.col)).at(-1)!.col
   for (const key of input.headings ?? []) {
     const value = Template.columns[key]
-    const used = columns[key] ?? working.headings.find((cell) => normalize(`${cell.value}`) === normalize(value))?.col
-    if (used)
+    const same = (text: unknown) => normalize(`${text}`) === normalize(value)
+    const used = columns[key] ?? working.headings.find((cell) => same(cell.value))?.col
+    const unseen = hidden.find(({ col, row }) => row === header && same(cells[col + row]))?.col
+    if (used || unseen)
       throw new Error(
-        `${working.sheet.name}!${used}${working.header} is already the ${value} heading. The banker can check the Q&A log columns in Project Settings.`,
+        `${sheet.name}!${used ?? unseen}${header} is already the ${value} heading. ${used ? "" : "Unhide its column in Excel. "}The banker can check the Q&A log columns in Project Settings.`,
       )
     if (key === "number" && untitled)
       throw new Error(
-        `Column ${untitled.col} has numbers but no heading in row ${working.header}. Give it one in Excel. If these are the question numbers, also choose it in Project Settings.`,
+        `Column ${untitled.col} has numbers but no heading in row ${header}. Give it one in Excel. If these are the question numbers, also choose it in Project Settings.`,
       )
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)
     while (working.headings.some((cell) => cell.col === end))
     if (end === "XFE") throw new Error("There is no free column to the right.")
     columns[key] = end
-    changes.push({ cell: end + working.header, value, before: "" })
+    changes.push({ cell: end + header, value, before: "" })
   }
   // The rest of the batch can use the new columns.
-  const w = { ...working, ...access(working.sheet, columns) }
-  if (!w.sheet.editable) throw new Error(locked)
+  const w = { ...working, ...access({ ...sheet, cells }, columns) }
+  if (!sheet.editable) throw new Error(locked)
   if (
     (returned && (create || input.edits || input.append || input.headings)) ||
     (!returned && (input.transfers || sent))
   )
     throw new Error("Use only inspected transfers for a return.")
-  if (
-    [returned, sent].some(
-      (log) => log && (log.cover.length !== w.cover.length || log.cover.some((v, i) => v !== w.cover[i])),
-    )
-  )
+  if (returned && !w.columns.answer)
     throw new Error(
-      `Hold the entire return${input.transfers?.[0] ? ` from returned row ${input.transfers[0].from}` : ""}. The deal or target evidence is missing or differs. Compare the cover details and select the correct working, returned and sent copies.`,
+      "This log has no Answer column, so it can't take replies. Inspect the log without the return, add the heading, save, then compare again.",
     )
+  for (const [name, copy] of Object.entries({ returned, sent })) {
+    if (!copy) continue
+    const same = ["project", "target"].map((kind) => {
+      const [ours, theirs] = [w, copy].map((log) => log.cover.filter((deal) => deal.startsWith(kind)))
+      return ours!.length && theirs!.length ? ours!.some((deal) => theirs!.includes(deal)) : undefined
+    })
+    if (same.includes(false))
+      throw new Error(`The log and the ${name} copy name different deals. Select the correct workbooks.`)
+    if (!same.includes(true)) notes.push(`Deal not checked: the log or the ${name} copy doesn't name it`)
+  }
   const targets = new Set<string>()
   const dates = [w.columns.raised, w.columns.date]
   const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number, source?: string) => {
-    const before = w.sheet.cells[cell] ?? ""
-    if (!cell || String(value).trim() === "" || w.sheet.cells[cell] === null || targets.has(cell))
+    const before = cells[cell] ?? ""
+    if (!cell || String(value).trim() === "" || cells[cell] === null || targets.has(cell))
       throw new Error(
-        `${w.sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
+        `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
       )
     targets.add(cell)
     if (before === value) return
@@ -425,9 +473,6 @@ export function prepare(
     if (!project) throw new Error("This log is new. Supply project, the name for its title, such as Alder.")
     add("E3", `Project ${project}`)
   }
-  // A formula without a result yet, filled down to take over its row.
-  const fillsItself = (cell: string) => w.sheet.cells[cell] === ""
-  const revised = new Map<number, string>()
   const edits = input.edits ?? []
   for (const edit of edits) {
     const { col, row } = split(edit.cell)
@@ -439,104 +484,82 @@ export function prepare(
     if (field === "date") checkDate(edit.value, edit.cell)
     if ((field === "answer" || field === "date") && w.get(field, row) && w.get(field, row) !== edit.value)
       throw new Error(`${edit.cell} already records an exchange. Preserve it and append a follow-up.`)
-    if (field === "question" && normalize(edit.value) !== normalize(w.get(field, row))) revised.set(row, edit.value)
     add(edit.cell, edit.value)
     if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)
-    const blank = !w.get("date", row) && !fillsItself(date)
+    const blank = !w.get("date", row) && !formulas.has(date)
     if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
-  const destinations = new Set<number>()
-  const sources = new Set<number>()
   for (const t of input.transfers ?? []) {
-    if (destinations.has(t.to))
-      throw new Error(`Working row ${t.to} was selected twice. Confirm one returned exchange for that row.`)
-    if (sources.has(t.from))
-      throw new Error(`Returned row ${t.from} was selected twice. Confirm one working row for that reply.`)
     if (t.sent !== undefined && !sent)
       throw new Error(
         `Returned row ${t.from} refers to sent row ${t.sent}. Inspect the sent workbook or remove the sent row.`,
       )
-    destinations.add(t.to)
-    sources.add(t.from)
-    for (const c of transfer(w, returned!, sent, t.from, t.to, t.sent)) add(c.cell, c.value, c.source)
+    const reply = transfer(w, returned!, sent, t.from, t.to, t.sent)
+    if (typeof reply === "string") notes.push(`Not copied: returned row ${t.from} · ${reply}`)
+    else for (const c of reply) add(c.cell, c.value, c.source)
   }
-  const last = w.questions.at(-1) ?? w.header
-  const numbers = new Set<number>()
-  let largest = 0
-  // Compare the final wording without rejecting unrelated, pre-existing repeats.
-  const seen = new Map(w.questions.filter((n) => !revised.has(n)).map((n) => [normalize(w.get("question", n)), n]))
-  const checkQuestion = (question: string, row: number) => {
-    const value = normalize(question)
-    const duplicate = seen.get(value)
-    if (duplicate !== undefined)
-      throw new Error(
-        `Request at row ${row} duplicates row ${duplicate}. Confirm which request to keep or supply distinct wording.`,
-      )
-    seen.set(value, row)
-  }
-  for (const [row, question] of revised) checkQuestion(question, row)
   if (input.append?.length) {
-    if (!w.columns.number || !w.columns.status)
+    const located = Object.keys(cells)
+      .map((cell) => ({ cell, ...split(cell) }))
+      .sort((a, b) => a.row - b.row)
+    const questions = located
+      .filter(({ col, row }) => col === w.columns.question && row > header && w.get("question", row))
+      .map(({ row }) => row)
+    const last = questions.at(-1) ?? header
+    // A formula filled down from the last question, or prepared in an empty log, isn't content.
+    const below = located.filter(({ cell, col, row }) => {
+      if (row <= last || (formulas.has(cell) && formulas.has(col + Math.max(last, header + 1)))) return false
+      return cells[cell] === null || String(cells[cell]).trim()
+    })
+    const blocked = below.find(({ cell }) => !(cell in sheet.hidden))
+    if (blocked)
       throw new Error(
-        "Adding questions needs Number and Status columns. If the sheet has them under other names, the banker can choose them in Project Settings. Otherwise propose the missing ones in headings.",
+        `${sheet.name}!${blocked.cell} has content below the last question. Move or delete it in Excel first.`,
       )
-    const blocked = w.data.find((n) => !w.questions.includes(n))
-    if (blocked !== undefined)
-      throw new Error(
-        `Workbook row ${blocked} contains a footer or other cells outside the request list. Select a log with a clear append boundary.`,
-      )
-    const gap = w.questions.findIndex((n, i) => n !== w.header + i + 1)
-    if (gap !== -1 && input.append.some((entry) => entry.row === undefined || entry.number === undefined))
-      throw new Error(
-        `Workbook row ${w.header + gap + 1} is a gap. Confirm the exact append rows after row ${last} and the unused request numbers.`,
-      )
-    const numbered = w.questions.map((row, i) => ({ row, number: blank ? i + 1 : Number(w.get("number", row)) }))
-    const other = numbered.filter(({ number }) => !whole(number))
-    if (other.length) {
-      const rows = new Intl.ListFormat("en-GB").format(other.map(({ row }) => String(row)))
-      throw new Error(
-        `Adding questions needs whole numbers in the Number column. ${other.length > 1 ? `Rows ${rows} aren't` : `Row ${rows} isn't`} numbered.`,
-      )
-    }
-    for (const { row, number } of numbered) {
-      if (numbers.has(number))
-        throw new Error(
-          `Request row ${row} repeats number ${number}. Resolve the numbering in the workbook and compare again.`,
-        )
-      numbers.add(number)
-      largest = Math.max(largest, number)
-      if (blank) add(w.at("number", row), number)
-    }
-  }
-  for (const [i, entry] of (input.append ?? []).entries()) {
-    const row = last + i + 1
-    if ((entry.row !== undefined && entry.row !== row) || row > 1048576)
-      throw new Error(
-        `Cannot append at row ${entry.row ?? row}. Confirm the first available row after the request list.`,
-      )
-    const number = entry.number ?? largest + 1
-    if (!whole(number) || numbers.has(number))
-      throw new Error(
-        `Append row ${row} has an invalid or duplicate request number. Confirm an unused positive whole number.`,
-      )
-    numbers.add(number)
-    largest = Math.max(largest, number)
-    checkQuestion(entry.question, row)
-    if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
-    add(w.at("number", row), number)
-    add(w.at("status", row), "Open")
-    const raised = entry.raised ?? (w.columns.raised && !fillsItself(w.at("raised", row)) ? fallback : undefined)
-    for (const [key, value] of Object.entries({ ...entry, raised })) {
-      if (key === "row" || key === "number" || value === undefined) continue
-      const cell = w.at(key as Field, row)
-      if (!cell)
-        throw new Error(
-          `Append row ${row} has no ${key} heading. Propose it in headings if the sheet has none, or omit the optional field.`,
-        )
-      add(cell, value)
+    const start = (below.at(-1)?.row ?? last) + 1
+    if (sheet.totals.includes(start)) notes.push(`The totals row moves down to row ${start + input.append.length}`)
+    const used = questions.flatMap((row) => (w.get("number", row) ? [cells[w.at("number", row)]!] : []))
+    if (!used.length)
+      for (const [i, row] of questions.entries()) {
+        const cell = w.at("number", row)
+        if (cell && cells[cell] !== null && !formulas.has(cell)) add(cell, i + 1)
+        used.push(i + 1)
+      }
+    for (const [i, entry] of input.append.entries()) {
+      const row = start + i
+      const number = entry.number ?? nextNumber(used)
+      if (used.some((n) => normalize(`${n}`) === normalize(`${number}`)))
+        throw new Error(`Question number ${number} is already in use. Supply another, or leave it out.`)
+      if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
+      const values = { number, status: "Open", ...entry, raised: entry.raised ?? fallback }
+      for (const [key, value] of Object.entries(values)) {
+        const cell = w.at(key as Field, row)
+        const supplied = entry[key as keyof typeof entry] !== undefined
+        if (!cell && supplied)
+          throw new Error(
+            `Append row ${row} has no ${key} heading. Propose it in headings if the sheet has none, or omit the optional field.`,
+          )
+        const filled = formulas.has(cell) && ["number", "status", "raised"].includes(key)
+        if (filled && supplied) notes.push(`${sheet.name}!${cell} keeps its formula instead of ${value}`)
+        if (!cell || filled) continue
+        if (key === "number" && value === undefined)
+          throw new Error(
+            `The last question number is ${used.at(-1)}, so the app can't tell the next one. Ask the banker, then supply number.`,
+          )
+        if (value !== undefined) add(cell, value)
+      }
+      if (number !== undefined) used.push(number)
     }
   }
-  const own = Object.values(working.columns).map((col) => col + working.header)
-  return { changes, header: w.header, own, append: input.append?.length ?? 0 }
+  const asked = new Map(w.questions.map((row) => [row, w.get("question", row)]))
+  const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)
+  for (const { cell, value } of written) asked.set(split(cell).row, String(value))
+  for (const change of written) {
+    const { row } = split(change.cell)
+    const twin = [...asked].find(([n, text]) => n !== row && normalize(text) === normalize(asked.get(row)!))
+    if (twin) change.source = `Same question as row ${twin[0]}`
+  }
+  const own = Object.values(working.columns).map((col) => col + header)
+  return { changes, header, own, append: input.append?.length ?? 0, notes }
 }

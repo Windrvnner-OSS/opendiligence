@@ -6,7 +6,8 @@ const sheet = {
   visibility: "visible" as const,
   editable: true,
   internal: false,
-  lastHidden: 0,
+  hidden: {},
+  totals: [],
   merged: [],
   formulas: [],
   cells: {
@@ -92,7 +93,7 @@ test.each([
   ],
   [
     // Status is in a hidden column, which ends in the heading row.
-    { cells: { ...sheet.cells, E3: "" }, lastHidden: 3 },
+    { cells: { ...sheet.cells, E3: "" }, hidden: { E3: "Status" } },
     columns,
     'The "Status" heading is missing. If its column is hidden, unhide it in Excel. Add or restore it in Excel, or check',
   ],
@@ -148,10 +149,16 @@ test("reads a returned copy with the log's own headings", () => {
   ]
   expect(read(lists)).toMatchObject(reply)
   expect(read(sheet, "Return")).toMatchObject(reply)
+  // Only the question and the answer are needed. The date has another heading here.
+  const { D2, E2, F2, F3, ...short } = returned
+  const copy = Workbook.copy("Return.xlsx", [{ ...sheet, cells: { ...short, C2: "Sent on" } }], undefined, columns)
+  expect(copy.columns).toEqual({ answer: "A", question: "B" })
+  const { changes } = Workbook.prepare({ working, returned: copy }, { transfers: [{ from: 3, to: 5 }] }, "2026-12-22")
+  expect(changes).toMatchObject([reply[0]!])
 })
 
 test.each([
-  [[{ ...sheet, cells: { ...returned, C2: "Date of Response" } }], columns, 'The "Date Replied" heading is missing.'],
+  [[{ ...sheet, cells: { ...returned, B2: "Points" } }], columns, 'The "Questions" heading is missing.'],
   [[{ ...sheet, cells: { ...returned, A2: "Comments" } }], columns, 'The "Seller Response" heading is missing.'],
   [[sheet, { ...sheet, name: "Return" }], columns, "This copy has more than one sheet. Name the one with the replies."],
   [[sheet], undefined, "Confirm a unique Q&A sheet and headings in Project Settings."],

@@ -20,7 +20,7 @@ test.skipIf(process.platform === "win32")("saves through the real tool on a slow
 
 // The installed component is beside the Office engine.
 const office = process.env.OPENDILIGENCE_OFFICE_ENGINE
-test.skipIf(process.platform === "win32" || !office)("saves a log with formulas through the real tool", async () =>
+test.skipIf(process.platform === "win32" || !office)("saves real logs through the real tool", async () =>
   save(await fs.readFile(path.join(path.dirname(office!), "opencode-workbook"))),
 )
 
@@ -61,14 +61,12 @@ async function save(installed?: Buffer) {
       bun,
       "test",
       "--define",
-      "OPENDILIGENCE_BACKEND:true",
-      "--define",
       `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify(Hash.sha256(helper))}`,
       "--preload",
       "./test/diligence/preload.ts",
       "--timeout",
       "25000",
-      ...(installed ? ["-t", "formula"] : []),
+      ...(installed ? ["-t", "real log"] : []),
       "./test/diligence/qa-save-sidecar.ts",
     ],
     {
@@ -77,7 +75,7 @@ async function save(installed?: Buffer) {
         ...process.env,
         OPENCODE_FLAGS: "workbook_editing",
         OPENDILIGENCE_INSTALLATION: installation,
-        FORMULAS: installed && "1",
+        INSTALLED: installed && "1",
       },
       stderr: "pipe",
     },

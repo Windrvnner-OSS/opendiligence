@@ -503,7 +503,8 @@ it.live(
           visibility: "visible",
           editable: true,
           internal: false,
-          lastHidden: 0,
+          hidden: {},
+          totals: [],
           merged: [],
           formulas: [],
           cells: {

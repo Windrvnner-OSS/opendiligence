@@ -26,6 +26,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Model } from "@opencode/schema/model"
+import type { Columns } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -68,17 +69,19 @@ const it = testEffect(
   ),
 )
 
-const book = (rows: Record<string, string | number>) =>
+const book = (rows: Record<string, string | number>, change = {}) =>
   JSON.stringify([
     {
       name: "Requests",
       visibility: "visible",
       editable: true,
       internal: false,
-      lastHidden: 0,
+      hidden: {},
+      totals: [],
       merged: [],
       formulas: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
+      ...change,
     },
   ])
 
@@ -143,17 +146,26 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array) {
   const approve = permission.forSession(sessionID).pipe(
     Effect.filterOrFail((requests) => requests.length > 0),
     Effect.retry(Schedule.spaced("5 millis")),
-    Effect.flatMap(([request]) => permission.reply({ requestID: request!.id, reply: "once" })),
+    Effect.flatMap(([request]) =>
+      permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!.resources)),
+    ),
   )
-  const save = Effect.fnUntraced(function* (cell: string, value: string) {
-    const { inspection } = (yield* call("qa_inspect", {})).data
-    const { proposal } = (yield* call("qa_propose", { inspection, edits: [{ cell, value }] })).data
-    yield* Effect.forkScoped(approve)
-    return yield* call("qa_write", { proposal })
+  const propose = Effect.fnUntraced(function* (input: object, roles = {}) {
+    const { inspection } = (yield* call("qa_inspect", roles)).data
+    const { proposal, notes } = (yield* call("qa_propose", { inspection, ...input })).data
+    const prompt = yield* Effect.forkScoped(approve)
+    return { ...(yield* call("qa_write", { proposal })), notes, prompt: yield* Fiber.join(prompt) }
   })
   return {
     select,
-    save,
+    propose,
+    // Sets the log up again with the banker's own headings.
+    map: (columns: Columns) =>
+      projects.update({
+        projectID: project.id,
+        selection: { files: ["Notes.txt"], folders: ["Deal"], experimental: { qa: { ...qa, columns } } },
+      }),
+    save: (cell: string, value: string) => propose({ edits: [{ cell, value }] }),
     message: sessions.prompt({ sessionID, text: "Thanks.", resume: false }),
     restore: (id: string) => Effect.flatMap(WorkbookRestore.make, (restore) => restore(sessionID, id)),
     // Everything a save leaves behind.
@@ -264,6 +276,68 @@ const interfere = Effect.fnUntraced(function* (
   return { first: first.restore!.id, second: yield* Fiber.await(saving), created: held.created }
 })
 
+// With the installed component these logs are real files with the same cells.
+const source = (file: string, sheet: object) =>
+  process.env.INSTALLED ? fs.readFileSync(path.join(import.meta.dir, file)) : book({}, sheet)
+
+it.live("real log: adds questions below a filter, with sections, its own numbers and no Status", () =>
+  Effect.gen(function* () {
+    const cells = {
+      ...{ A1: "Project Alder", A3: "ID", B3: "Request", C3: "Response", D3: "Days open" },
+      ...{ A4: "Corporate", A5: "Q01", B5: "Provide the articles.", D5: 21 },
+      ...{ A7: "Tax", A8: "Q08", B8: "Provide the 2025 tax return.", D8: 19, D10: "" },
+    }
+    // The filter hides the answered requests. The formula for the days is filled down.
+    const hidden = { A6: "Q02", B6: "Provide the board minutes.", C6: "VDR 1.2", A9: "Q09", B9: "Any audits?" }
+    const formulas = ["D5", "D6", "D8", "D9", "D10"]
+    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, formulas }))
+    const append = [{ question: "Provide the 2025 tax return." }, { question: "Confirm the tax residence." }]
+    const { prompt } = yield* room.propose({ append }, { evidence: "tax" })
+    expect(prompt.slice(2)).toEqual([
+      "Hidden in this sheet: rows 6 and 9",
+      'Requests!A10  "" → "Q10"',
+      'Requests!B10  "" → "Provide the 2025 tax return."  ·  Same question as row 8',
+      'Requests!A11  "" → "Q11"',
+      'Requests!B11  "" → "Confirm the tax residence."',
+    ])
+  }),
+)
+
+it.live("real log: copies the good replies from a return with few headings and no title", () =>
+  Effect.gen(function* () {
+    const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Replied", F1: "Folder" }
+    const cells = {
+      ...{ A2: 1, B2: "Provide the schedule.", F2: "VDR 1", A3: 2, B3: "Provide the ledger.", F3: "VDR 2" },
+      ...{ A4: 3, B4: "Provide the leases.", F4: "VDR 3" },
+    }
+    const replies = {
+      ...{ A1: "Question", B1: "Answer", C1: "Replied" },
+      ...{ A2: "Provide the ledger.", B2: "Uploaded.", C2: "2026-12-18" },
+      ...{ A3: "Provide the schedule.", B3: "See VDR 1.4.", C3: "18.12." },
+      ...{ A4: "Provide all leases.", B4: "To follow." },
+    }
+    const room = yield* dealWith(source("log.xlsx", { cells: { ...headings, ...cells } }))
+    const returned = source("return.xlsx", { name: "Replies", cells: replies })
+    yield* Effect.sync(() => fs.writeFileSync(path.join(room.folder, "Return.xlsx"), returned))
+    const none = { raised: null, party: null, category: null, priority: null }
+    const own = { number: "Number", question: "Question", answer: "Answer", status: "Status" }
+    yield* room.map({ ...none, ...own, date: "Replied", reference: "Folder" })
+    const transfers = Object.entries({ 2: 3, 3: 2, 4: 4 }).map(([from, to]) => ({ from: Number(from), to }))
+    const { notes, prompt } = yield* room.propose({ transfers }, { returned: "Deal/Return.xlsx" })
+    expect(notes).toEqual([
+      "Deal not checked: the log or the returned copy doesn't name it",
+      "Not copied: returned row 4 · no single matching question",
+    ])
+    expect(prompt.slice(2)).toEqual([
+      "Deal/Return.xlsx",
+      ...notes,
+      'Requests!C3  "" → "Uploaded."  ·  Replies!B2 · No. 2 · Provide the ledger. · VDR 2',
+      'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
+      'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
+    ])
+  }),
+)
+
 it.live("Stop while the copy is staged leaves nothing behind and saves nothing", () =>
   Effect.gen(function* () {
     const room = yield* deal
@@ -367,8 +441,8 @@ for (const held of ["staging", "replacing"] as const)
     }),
   )
 
-const installed = process.env.FORMULAS ? it.live : it.live.skip
-installed("a save keeps every formula as it is and has Excel calculate them", () =>
+const installed = process.env.INSTALLED ? it.live : it.live.skip
+installed("real log: a save keeps every formula as it is and has Excel calculate them", () =>
   Effect.gen(function* () {
     const source = path.join(import.meta.dir, "formulas.xlsx")
     const read = (file: string) =>

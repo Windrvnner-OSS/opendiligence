@@ -128,12 +128,41 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let XlsxAnchor::Sheet { sheet: id } = sheet.anchor else {
             bail!("Unknown sheet")
         };
-        let mut cells = serde_json::Map::new();
+        let model = &book.model().sheets[id.index as usize];
+        let totals = (book.model().tables.iter())
+            .filter(|table| table.sheet.0 == id.index)
+            .filter_map(|table| {
+                let mut range = table.range;
+                range.start.row = table.totals_range()?.0;
+                Some(range)
+            })
+            .collect::<Vec<_>>();
+        let in_totals = |at| totals.iter().any(|range| range.contains(at));
+        let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
         let (mut merged, mut formulas) = (Vec::new(), Vec::new());
+        // The app needs hidden cells only to find free rows, columns and numbers, so a date stays a number.
+        for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
+            if cell.formula.is_some() {
+                formulas.push(at.to_a1());
+            } else if cell.value == CellValue::Empty {
+                continue;
+            }
+            if model.row_hidden(at.row) || model.col_hidden(at.col) {
+                let value = match &cell.value {
+                    CellValue::Text { value } => json!(value),
+                    CellValue::Number { value } => json!(value),
+                    _ => Value::Null,
+                };
+                hidden.insert(at.to_a1(), value);
+            }
+        }
         for cell in sheet.cells {
             let XlsxAnchor::Cell { a1, .. } = cell.anchor else {
                 bail!("Unknown cell")
             };
+            if in_totals(CellRef::parse_a1(&a1).ok().context("Invalid address")?) {
+                continue;
+            }
             let value = match cell.value {
                 _ if cell.merge.as_ref().is_some_and(|merge| !merge.origin) => Value::Null,
                 XlsxExportValue::Empty if cell.formula.is_none() && cell.merge.is_none() => {
@@ -155,9 +184,6 @@ fn catalog(book: &Workbook) -> Result<Value> {
             if !value.is_null() && cell.merge.is_some() {
                 merged.push(a1.clone());
             }
-            if !value.is_null() && cell.formula.is_some() {
-                formulas.push(a1.clone());
-            }
             cells.insert(a1, value);
         }
         let internal = !sheet.hidden_columns.is_empty()
@@ -168,21 +194,15 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .any(|s| s.visibility != XlsxSheetVisibility::Visible);
         let entry = &read.sheets[id.index as usize];
         let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
-        // The app can't see hidden cells, so it needs to know how far down they have content.
-        let model = &book.model().sheets[id.index as usize];
-        let last_hidden = model
-            .iter_cells()
-            .filter(|(at, _)| model.row_hidden(at.row) || model.col_hidden(at.col))
-            .filter(|(_, cell)| cell.formula.is_some() || cell.value != CellValue::Empty)
-            .map(|(at, _)| at.row + 1)
-            .max()
-            .unwrap_or(0);
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"lastHidden":last_hidden,"merged":merged,"formulas":formulas,"cells":cells}));
+        let totals = (totals.iter())
+            .flat_map(|range| range.start.row + 1..=range.end.row + 1)
+            .collect::<Vec<_>>();
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"totals":totals,"merged":merged,"formulas":formulas,"hidden":hidden,"cells":cells}));
     }
     // The export leaves out hidden sheets. Put them back in workbook order.
     for (i, sheet) in read.sheets.iter().enumerate() {
         if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"lastHidden":0,"merged":[],"formulas":[],"cells":{}}));
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"cells":{}}));
         }
     }
     Ok(sheets.into())

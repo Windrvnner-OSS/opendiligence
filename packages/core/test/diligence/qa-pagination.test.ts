@@ -10,7 +10,8 @@ test("workbook pages keep different physical row offsets and stop independently"
         visibility: "visible",
         editable: true,
         internal: false,
-        lastHidden: 0,
+        hidden: {},
+        totals: [],
         merged: [],
         formulas: [],
         cells: Object.fromEntries([

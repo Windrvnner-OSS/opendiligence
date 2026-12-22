@@ -103,27 +103,77 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"lastHidden":0,"merged":[],"formulas":[],"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"cells":{}})
         );
     }
 }
 
 #[test]
-fn marks_the_last_hidden_row_with_content() {
-    let hidden = |row: Option<u32>, col: Option<u32>| {
-        let mut model = Workbook::open(LOG).unwrap().model().clone();
-        let sheet = &mut model.sheets[1];
-        sheet.row_heights.extend(row.map(|row| (row - 1, 0.0)));
-        sheet.col_widths.extend(col.map(|col| (col, 0.0)));
-        let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
-        sheets[1]["lastHidden"].clone()
+fn keeps_hidden_content_and_totals_out_of_the_cells() {
+    let read = |bytes: &[u8]| {
+        let sheets = catalog(&Workbook::open(bytes).unwrap()).unwrap();
+        let shown =
+            ["E6", "E7", "K6", "K7", "N5"].map(|cell| sheets[1]["cells"].get(cell).is_some());
+        json!([
+            sheets[1]["hidden"],
+            sheets[1]["formulas"],
+            sheets[1]["totals"],
+            shown
+        ])
     };
-    // Row 7 has a formula and a question. Rows and columns without content don't count.
-    assert_eq!(hidden(None, None), 0);
-    assert_eq!(hidden(Some(9), Some(20)), 0);
-    assert_eq!(hidden(Some(6), None), 6);
-    assert_eq!(hidden(None, Some(4)), 7);
-    assert_eq!(hidden(Some(6), Some(5)), 6);
+    let hide = |row: u32, col: u32| {
+        let mut model = Workbook::open(LOG).unwrap().model().clone();
+        model.sheets[1].row_heights.insert(row - 1, 0.0);
+        model.sheets[1].col_widths.insert(col, 0.0);
+        read(&package(model))
+    };
+    // Rows and columns without content don't count.
+    assert_eq!(
+        hide(9, 20),
+        json!([{}, ["E7"], [], [true, true, true, true, true]])
+    );
+    // The formula in E7 has no result. Column K has the questions.
+    let hidden = json!({"E7": null, "K5": "Question / Request", "K6": "First question", "K7": "Second question"});
+    assert_eq!(
+        hide(7, 10),
+        json!([hidden, ["E7"], [], [true, false, false, false, true]])
+    );
+
+    // A table over the numbers only, with row 7 as its totals.
+    let mut parts = unzip_parts(LOG).unwrap();
+    for (name, from, to) in [
+        (
+            "xl/worksheets/sheet2.xml",
+            "</worksheet>",
+            r#"<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></tableParts></worksheet>"#,
+        ),
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#,
+        ),
+    ] {
+        let (_, xml) = parts.iter_mut().find(|(part, _)| part == name).unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replace(from, to)
+            .into_bytes();
+    }
+    for (name, xml) in [
+        (
+            "xl/tables/table1.xml",
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="E5:E7" totalsRowCount="1"><tableColumns count="1"><tableColumn id="1" name="Number"/></tableColumns></table>"#,
+        ),
+        (
+            "xl/worksheets/_rels/sheet2.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#,
+        ),
+    ] {
+        parts.push((name.into(), xml.into()));
+    }
+    // K7 is beside the table.
+    let shown = json!([{}, [], [7], [true, false, true, true, true]]);
+    assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
 }
 
 #[test]
@@ -133,9 +183,9 @@ fn reads_formula_values_and_merged_headings() {
         let sheets = catalog(book).unwrap();
         ["merged", "formulas"].map(|key| sheets[sheet][key].clone())
     };
-    // Only cells with a value are marked. The formula in E7 has none.
+    // The formula in E7 has no value.
     let log = Workbook::open(LOG).unwrap();
-    assert_eq!(marks(&log, 1), [json!(["N5"]), json!([])]);
+    assert_eq!(marks(&log, 1), [json!(["N5"]), json!(["E7"])]);
     assert_eq!(marks(&source(), 0), [json!([]), json!(["B1"])]);
     let mut model = source().model().clone();
     assert_eq!(cells(&source(), 0), json!({"A1": 1.0, "B1": 2.0}));
@@ -382,7 +432,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"lastHidden":0,"merged":[],"formulas":[],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"totals":[],"merged":[],"formulas":[],"hidden":{},"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"
