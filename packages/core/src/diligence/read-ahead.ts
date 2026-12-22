@@ -10,6 +10,7 @@ import { FileAccess } from "../file-access.js"
 import { Flag } from "../flag.js"
 import { Location } from "../location.js"
 import { Ripgrep } from "../ripgrep.js"
+import { RipgrepBinary } from "../ripgrep/binary.js"
 import { ignored } from "./archive.js"
 import { Documents } from "./documents.js"
 import { SavedText } from "./saved-text.js"
@@ -30,11 +31,14 @@ export const Plugin = {
     const db = (yield* Database.Service).db
     const proc = yield* AppProcess.Service
     const ripgrep = yield* Ripgrep.Service
+    const binary = yield* RipgrepBinary.Service
     const access = yield* FileAccess.Service
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
 
     const read = Effect.gen(function* () {
+      // The app ships ripgrep. Without a copy, only a search downloads one.
+      if (!(yield* binary.installed)) return
       const scope = yield* Diligence.current(db, deal, location.project.directory)
       const removals = store.removals(deal)
       const files = yield* ripgrep.glob({

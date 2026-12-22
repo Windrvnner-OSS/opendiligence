@@ -196,7 +196,7 @@ export const Plugin = {
           limit: options.limit - hits.length,
         })
         if (!matches.length) return
-        // ripgrep counts lines over all documents together. Its byte offsets leave out a leading byte order mark.
+        // ripgrep counts lines and bytes over all documents together.
         const end = { line: 0, offset: 0 }
         const parts = documents.map((document) => {
           const labels = Documents.lines(document.labels)
@@ -213,7 +213,7 @@ export const Plugin = {
               ...match,
               entry: FileSystem.Entry.make({ path: part.file, type: "file" }),
               line,
-              offset: Math.max(0, match.offset - part.start.offset),
+              offset: match.offset - part.start.offset,
               text: part.labels[line - 1]! + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
             }
           }),

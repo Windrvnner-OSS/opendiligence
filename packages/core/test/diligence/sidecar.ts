@@ -1001,25 +1001,18 @@ it.live("a search covers every file of a large deal, whose documents were read w
     const lead = yield* sessions.create({ location })
     const selected = yield* context.select(lead.id)
     const steps: Tool.Metadata[] = []
-    const call = (input: { pattern: string; include?: string; limit?: number }) =>
+    const call = (input: { pattern: string; include?: string }) =>
       selected.tools.execute({
         ...toolIdentity,
         sessionID: lead.id,
         progress: (metadata) => Effect.sync(() => steps.push(metadata)),
         call: { type: "tool-call", name: "grep", id: "grep", input },
       })
-    for (const marker of ["clause 0.", "clause 999.", "clause 2099."]) {
-      const found = yield* call({ pattern: `^${marker.replace(".", "\\.")}$` })
-      expect(found.output).toMatchObject([{ line: 1, text: expect.stringContaining(marker) }])
-      expect(JSON.stringify(found.content)).not.toContain("Partial")
-    }
-
     // Every look at this clock is a second later, so each step of the search is worth reporting.
     const clock = yield* Clock.Clock
     const time = { seconds: 0 }
     const later = () => clock.currentTimeMillisUnsafe() + ++time.seconds * 1_000
-    steps.length = 0
-    yield* call({ pattern: "in no file" }).pipe(
+    const found = yield* call({ pattern: "^clause (0|999|2099)\\.$|PINEAPPLE" }).pipe(
       Effect.provideService(Clock.Clock, {
         sleep: (duration) => clock.sleep(duration),
         currentTimeMillisUnsafe: later,
@@ -1030,6 +1023,13 @@ it.live("a search covers every file of a large deal, whose documents were read w
         monotonicTimeNanos: clock.monotonicTimeNanos,
       }),
     )
+    const matches = (type: string) =>
+      (found.output as FileSystem.Match[])
+        .filter((match) => match.entry.path.endsWith(type))
+        .map((match) => `${match.entry.path}:${match.line}: ${match.text.trimEnd()}`)
+        .toSorted()
+    expect(matches(".txt")).toEqual([0, 2099, 999].map((number) => `Large/${number}.txt:1: clause ${number}.`))
+    expect(JSON.stringify(found.content)).not.toContain("Partial")
     const total = 2_102
     expect(steps.length).toBeGreaterThan(1)
     expect(steps.at(-1)).toEqual({ searched: total, total })
@@ -1038,13 +1038,8 @@ it.live("a search covers every file of a large deal, whose documents were read w
     )
     if (!readers) return
 
-    const documents = yield* call({ pattern: "PINEAPPLE" })
-    expect(documents.output).toMatchObject(
-      ["a.pdf", "b.pdf"].map((name) => ({
-        entry: { path: `Large/${name}` },
-        line: 1,
-        text: expect.stringContaining("Page 1"),
-      })),
+    expect(matches(".pdf")).toEqual(
+      ["a.pdf", "b.pdf"].map((name) => `Large/${name}:1: Page 1: The secret word is PINEAPPLE`),
     )
     expect(documentReads.length).toBe(reads)
 
@@ -1054,11 +1049,11 @@ it.live("a search covers every file of a large deal, whose documents were read w
     expect(rest.output).toHaveLength(2)
     expect(JSON.stringify(rest.content)).toContain("Unreviewed Large/vanishing.pdf")
 
-    // Documents are searched together. Each match still names its own file and line, also after a byte order mark.
+    // Documents are searched together. Each match still names its own file and line.
     const rows = yield* Effect.promise(stored)
     yield* Effect.forEach(
       [
-        ["a.pdf", "Cell 1\nCell 2\nCell 3\n", "\uFEFFDate\nother\nneedle in a\n"],
+        ["a.pdf", "Cell 1\nCell 2\nCell 3\n", "Date\nother\nneedle in a\n"],
         ["b.pdf", "Cell 1\nCell 2\n", "needle in b\nneedle, too\n"],
       ] as const,
       ([name, labels, values]) =>
@@ -1070,7 +1065,7 @@ it.live("a search covers every file of a large deal, whose documents were read w
           removals: saved.removals(project.id),
         }),
     )
-    expect((yield* call({ pattern: "^needle" })).output).toMatchObject([
+    expect((yield* call({ pattern: "^needle", include: "*.pdf" })).output).toMatchObject([
       { entry: { path: "Large/a.pdf" }, line: 3, text: "Cell 3: needle in a" },
       { entry: { path: "Large/b.pdf" }, line: 1, text: "Cell 1: needle in b" },
       { entry: { path: "Large/b.pdf" }, line: 2, text: "Cell 2: needle, too" },

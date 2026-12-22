@@ -316,7 +316,7 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
 )
 
 // Stands in for an Office engine that takes long: each run waits for `release`.
-const slowEngine = Effect.fnUntraced(function* (dated = false) {
+const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42") {
   const proc = yield* AppProcess.Service
   const release = yield* Deferred.make<void>()
   const state = { runs: 0 }
@@ -327,7 +327,7 @@ const slowEngine = Effect.fnUntraced(function* (dated = false) {
       return {
         command: "engine",
         exitCode: 0,
-        stdout: Buffer.from(JSON.stringify([[["Model!A1", "42"]], [], dated])),
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", value]], [], dated])),
         stderr: Buffer.alloc(0),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -353,6 +353,21 @@ it.live("finishes and keeps a slow workbook after the search that started it giv
       expect((yield* Fiber.join(next)).lines).toEqual([["Model!A1", "42"]])
       expect((yield* extract).lines).toEqual([["Model!A1", "42"]])
       expect(engine.state.runs).toBe(1)
+    }),
+  ),
+)
+
+// A search looks at many documents as one text, where ripgrep only skips a byte order mark at the very start.
+it.live("leaves out a byte order mark at the start of a document", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const engine = yield* slowEngine(false, "\uFEFFneedle")
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/marked.docx")
+      yield* files.write(file, new TextEncoder().encode("PK"))
+      yield* engine.release
+      const { values } = yield* Documents.text(engine.proc, files, file, "marked.docx")
+      expect(values.toString()).toBe("needle\n")
     }),
   ),
 )

@@ -318,8 +318,14 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   version: Version,
 ) {
   const { rows, warnings, visual, dated } = yield* contents(proc, files, version)
+  // A byte order mark would keep `^` from matching: ripgrep skips it only at the start of all documents it is given.
   const block = (column: 0 | 1) =>
-    Buffer.from(rows.map((row) => row[column].replace(/[\r\n\0]+/g, " ") + "\n").join(""))
+    Buffer.from(
+      rows
+        .map((row) => row[column].replace(/[\r\n\0]+/g, " ") + "\n")
+        .join("")
+        .replace(/^\uFEFF/, ""),
+    )
   return { labels: block(0), values: block(1), warnings, visual, dated }
 })
 
