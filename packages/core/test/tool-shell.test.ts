@@ -1484,8 +1484,7 @@ describe("ShellTool", () => {
           yield* runQuietShells(shell)
           const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
           expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "kept" } })
-          // The resumed call read it, so now it is evictable.
-          yield* runQuietShells(shell)
+          // The resumed call read it and released it, which evicts it: the quiet shells already filled the cap.
           expect(yield* shell.get(shellID).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
         }),
       )

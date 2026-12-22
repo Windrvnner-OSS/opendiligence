@@ -1,7 +1,7 @@
 name: check-test
 
-# Pull requests run the fast tier: the affected unit tests on Linux. The full tier — unit tests on Windows and the
-# compiled builds on both OSes — runs on pushes to dev and on full manual runs.
+# Pull requests run the fast tier: the affected unit tests on Linux. The full tier adds unit tests on Windows, on
+# pushes to dev and on full manual runs. The compiled builds do not run in this repository (see build-web).
 # A manual dispatch with `packages` set runs only those packages’ unit tests on Linux.
 on:
   push:
@@ -202,7 +202,9 @@ jobs:
 
   build-web:
     name: build web
-    if: ${{ !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    # Upstream only: OpenDiligence does not ship this bundle (script/owner-test/build.py passes --skip-web-ui).
+    # `build` below embeds the bundle, so it is skipped too.
+    if: ${{ github.repository == 'anomalyco/opencode' && !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:

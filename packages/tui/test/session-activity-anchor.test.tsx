@@ -5,6 +5,7 @@ import { Global } from "@opencode/util/global"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { until } from "./fixture/turn"
 
 type Setup = Awaited<ReturnType<typeof createTestRenderer>>
 
@@ -130,9 +131,9 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
   )
   try {
     await Promise.race([ready.promise, task])
-    await setup.waitForFrame((frame) =>
-      frame.includes(history === messages ? "Turn 5 answer" : history === tall ? "Tall answer" : "1 command"),
-    )
+    // The transcript needs a request and a highlight worker's reply, which no number of frames bounds.
+    const loaded = history === messages ? "Turn 5 answer" : history === tall ? "Tall answer" : "1 command"
+    await until(() => setup.captureCharFrame().includes(loaded))
     await setup.waitForVisualIdle({ quietFrames: 3 })
     await run(setup)
   } finally {

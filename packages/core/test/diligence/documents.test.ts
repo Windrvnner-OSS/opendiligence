@@ -1,15 +1,126 @@
 import { expect } from "bun:test"
+import { crc32, deflateRawSync } from "node:zlib"
 import { Documents } from "@opencode/core/diligence/documents"
 import { Environment } from "@opencode/core/environment/index"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
+import { withEnv } from "../fixture/env"
+import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
 const office = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.live : it.live.skip
+
+// Writes an Office fixture into a memory file system and extracts it.
+function extractFixture(files: Environment.Files, name: string) {
+  return Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const file = AbsolutePath.make(`/${name}`)
+    const bytes = yield* Effect.promise(() => Bun.file(new URL(`../fixtures/office/${name}`, import.meta.url)).bytes())
+    yield* files.write(file, bytes)
+    return yield* Documents.extract(proc, files, file, name)
+  })
+}
+
+// One cell's extracted text.
+function shown(doc: { readonly lines: ReadonlyArray<readonly [string, string]> }, label: string) {
+  return doc.lines.find(([cell]) => cell === label)?.[1]
+}
+
+// Writes a generated workbook into a memory file system and extracts it.
+function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>, names?: string) {
+  return Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make(`/${name}`)
+    yield* files.write(file, workbook(sheets, names))
+    return yield* Documents.extract(proc, files, file, name)
+  })
+}
+
+// A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
+// fixture.
+function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "") {
+  const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
+  const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+  const each = (part: (index: number, name: string) => string) => sheets.map(([name], i) => part(i + 1, name)).join("")
+  return zip([
+    [
+      "[Content_Types].xml",
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${each((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${type}.worksheet+xml"/>`)}</Types>`,
+    ],
+    [
+      "_rels/.rels",
+      `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    ],
+    [
+      "xl/workbook.xml",
+      `<workbook xmlns="${main}" xmlns:r="${office}"><sheets>${each((i, name) => `<sheet name="${name}" sheetId="${i}" r:id="rId${i}"/>`)}</sheets>${names && `<definedNames>${names}</definedNames>`}</workbook>`,
+    ],
+    [
+      "xl/_rels/workbook.xml.rels",
+      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}</Relationships>`,
+    ],
+    ...sheets.map(
+      ([, rows], i) =>
+        [
+          `xl/worksheets/sheet${i + 1}.xml`,
+          `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
+        ] as const,
+    ),
+  ])
+}
+
+// Deflated entries and a central directory: enough of a zip for an Office package.
+function zip(entries: ReadonlyArray<readonly [string, string]>) {
+  const local: Buffer[] = []
+  const directory: Buffer[] = []
+  let offset = 0
+  for (const [name, text] of entries) {
+    const data = Buffer.from(text)
+    const packed = deflateRawSync(data)
+    // Version 2.0, deflate, 2024-01-01, CRC-32, sizes and name length, shared by the local header and the directory.
+    const fields = Buffer.alloc(26)
+    fields.writeUInt16LE(20, 0)
+    fields.writeUInt16LE(8, 4)
+    fields.writeUInt16LE(0x5821, 8)
+    fields.writeUInt32LE(crc32(data), 10)
+    fields.writeUInt32LE(packed.length, 14)
+    fields.writeUInt32LE(data.length, 18)
+    fields.writeUInt16LE(Buffer.byteLength(name), 22)
+    const header = Buffer.alloc(30)
+    header.writeUInt32LE(0x04034b50, 0)
+    fields.copy(header, 4)
+    const entry = Buffer.alloc(46)
+    entry.writeUInt32LE(0x02014b50, 0)
+    entry.writeUInt16LE(20, 4)
+    fields.copy(entry, 6)
+    entry.writeUInt32LE(offset, 42)
+    local.push(header, Buffer.from(name), packed)
+    directory.push(entry, Buffer.from(name))
+    offset += header.length + Buffer.byteLength(name) + packed.length
+  }
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(
+    directory.reduce((size, part) => size + part.length, 0),
+    12,
+  )
+  end.writeUInt32LE(offset, 16)
+  return new Uint8Array(Buffer.concat([...local, ...directory, end]))
+}
+
+// Zero-based column index to letters: 0 is A, 26 is AA.
+function column(index: number): string {
+  return (index < 26 ? "" : column(Math.floor(index / 26) - 1)) + String.fromCharCode(65 + (index % 26))
+}
 
 function longPdf() {
   const line = "A\\351".repeat(50)
@@ -63,6 +174,261 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
   }),
 )
 
+it.live("reads a whole document as one text when the modeling tool asks for it", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    const paged = yield* Documents.read(proc, files, file, "long.pdf", {})
+    if (paged.output.type !== "text") throw new Error("Expected extracted PDF text")
+    expect(paged.output.next).toBeDefined()
+    const whole = yield* Documents.read(proc, files, file, "long.pdf", {}).pipe(
+      Effect.provideService(Documents.WholeText, true),
+    )
+    if (whole.output.type !== "text") throw new Error("Expected extracted PDF text")
+    expect(whole.output.next).toBeUndefined()
+    expect(whole.output.oversized).toBeUndefined()
+    expect(whole.output.content).toBe("Page 1: " + ("Aé".repeat(50) + " ").repeat(560) + "FINAL MARKER")
+    expect(whole.attachment).toBeUndefined()
+  }),
+)
+
+// Counts byte reads, as a slow network share would feel them, and can drop the next one.
+function countedFiles() {
+  const files = Environment.makeFiles(Environment.makeMemoryDriver())
+  const state = { reads: 0, drop: false }
+  const counted: Environment.Files = {
+    ...files,
+    read: (file, range) => {
+      state.reads++
+      if (!state.drop) return files.read(file, range)
+      state.drop = false
+      return Effect.fail(new Environment.Failed({ path: file, cause: new Error("share disconnected") }))
+    },
+  }
+  return { files: counted, state }
+}
+
+it.live("extracts a document once and again only after it changes", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    const first = yield* Documents.read(proc, files, file, "long.pdf", {})
+    if (first.output.type !== "text" || first.output.next === undefined) throw new Error("Expected a paged PDF read")
+    const reads = state.reads
+    yield* Documents.read(proc, files, file, "long.pdf", { offset: first.output.next })
+    yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(state.reads).toBe(reads)
+
+    yield* files.write(file, new Uint8Array([...longPdf(), 10]))
+    yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(state.reads).toBeGreaterThan(reads)
+  }),
+)
+
+it.live("shares one extraction between concurrent readers of a file", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    const docs = yield* Effect.all(
+      [1, 2, 3].map(() => Documents.extract(proc, files, file, "long.pdf")),
+      { concurrency: "unbounded" },
+    )
+    expect(docs.map((doc) => doc.lines.at(-1)?.[1].endsWith("FINAL MARKER"))).toEqual([true, true, true])
+    // One extraction: the PDF reader's first chunk and the whole file.
+    expect(state.reads).toBe(2)
+  }),
+)
+
+it.live("keeps recent extractions within the memory budget and always the latest", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const [a, b] = ["a.pdf", "b.pdf"]
+    yield* files.write(AbsolutePath.make(`/${a}`), longPdf())
+    yield* files.write(AbsolutePath.make(`/${b}`), longPdf())
+    const extract = (name: string) => Documents.extract(proc, files, AbsolutePath.make(`/${name}`), name)
+    // With no budget, only the most recently used extraction stays.
+    const latest = (name: string) => extract(name).pipe(Effect.provideService(Documents.MemoryBudget, 0))
+
+    yield* extract(a)
+    const once = state.reads
+    yield* extract(b)
+    yield* extract(a)
+    yield* extract(b)
+    expect(state.reads).toBe(2 * once)
+
+    yield* latest(a)
+    yield* latest(a)
+    expect(state.reads).toBe(2 * once)
+    yield* latest(b)
+    expect(state.reads).toBe(3 * once)
+    yield* latest(a)
+    expect(state.reads).toBe(4 * once)
+  }),
+)
+
+// Whether everything a caller held is garbage. The collector may need a few turns of the event loop.
+const collected = Effect.fnUntraced(function* (refs: ReadonlyArray<WeakRef<object>>) {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
+    Bun.gc(true)
+    if (refs.every((ref) => ref.deref() === undefined)) return true
+  }
+  return false
+})
+
+it.live("frees dropped extractions and what readers made of kept ones", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const names = ["a.pdf", "b.pdf", "c.pdf"]
+    yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), longPdf()))
+    // Only the latest extraction stays. Each is read whole, as the modeling tool does.
+    const refs = yield* Effect.forEach(names, (name) =>
+      Effect.gen(function* () {
+        const file = AbsolutePath.make(`/${name}`)
+        const { output } = yield* Documents.read(proc, files, file, name, {}).pipe(
+          Effect.provideService(Documents.WholeText, true),
+        )
+        const { media } = yield* Documents.extract(proc, files, file, name)
+        return { output: new WeakRef(output), media: new WeakRef(media!) }
+      }).pipe(Effect.provideService(Documents.MemoryBudget, 0)),
+    )
+    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.media), ...refs.map((ref) => ref.output)])).toBe(true)
+  }),
+)
+
+// Stands in for an Office engine that takes long: each run waits for `release`.
+const slowEngine = Effect.gen(function* () {
+  const proc = yield* AppProcess.Service
+  const release = yield* Deferred.make<void>()
+  const state = { runs: 0 }
+  const run: AppProcess.Interface["run"] = () =>
+    Effect.gen(function* () {
+      state.runs++
+      yield* Deferred.await(release)
+      return {
+        command: "engine",
+        exitCode: 0,
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", "42"]], []])),
+        stderr: Buffer.alloc(0),
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      }
+    })
+  return { proc: { ...proc, run }, release: Deferred.succeed(release, undefined), state }
+})
+
+it.live("finishes and keeps a slow workbook after the search that started it gives up", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const engine = yield* slowEngine
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/slow.xlsx")
+      yield* files.write(file, new TextEncoder().encode("slow"))
+      const extract = Documents.extract(engine.proc, files, file, "slow.xlsx")
+
+      const search = yield* extract.pipe(Effect.forkChild({ startImmediately: true }))
+      while (!engine.state.runs) yield* Effect.sleep("1 millis")
+      yield* Fiber.interrupt(search)
+      const next = yield* extract.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* engine.release
+      expect((yield* Fiber.join(next)).lines).toEqual([["Model!A1", "42"]])
+      expect((yield* extract).lines).toEqual([["Model!A1", "42"]])
+      expect(engine.state.runs).toBe(1)
+    }),
+  ),
+)
+
+it.live("runs at most four Office extractions at once", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const engine = yield* slowEngine
+      const { files, state } = countedFiles()
+      const names = [1, 2, 3, 4, 5, 6].map((number) => `${number}.xlsx`)
+      yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
+      const reads = yield* Effect.forEach(names, (name) =>
+        Documents.extract(engine.proc, files, AbsolutePath.make(`/${name}`), name).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        ),
+      )
+      while (engine.state.runs < 4) yield* Effect.sleep("1 millis")
+      yield* Effect.sleep("20 millis")
+      expect(engine.state.runs).toBe(4)
+      // Waiting files are not loaded yet: each can be hundreds of megabytes.
+      expect(state.reads).toBe(4)
+      yield* engine.release
+      expect((yield* Fiber.joinAll(reads)).map((doc) => doc.lines.length)).toEqual([1, 1, 1, 1, 1, 1])
+    }),
+  ),
+)
+
+it.effect("a share that stops answering gives its place to the next file", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const memory = Environment.makeFiles(Environment.makeMemoryDriver())
+    const files: Environment.Files = { ...memory, read: () => Effect.never }
+    const names = [1, 2, 3, 4, 5].map((number) => `${number}.docx`)
+    yield* Effect.forEach(names, (name) => memory.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
+    const reads = yield* Effect.forEach(names, (name) =>
+      Documents.extract(proc, files, AbsolutePath.make(`/${name}`), name).pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      ),
+    )
+    yield* TestClock.adjust("5 minutes")
+    yield* TestClock.adjust("5 minutes")
+    expect((yield* Fiber.joinAll(reads)).map((error) => error.message)).toEqual(
+      names.map((name) => `Unreviewed ${name}: ${Environment.unavailableMessage}`),
+    )
+  }),
+)
+
+it.live("says that a file is locked or its share is unavailable, not that it is unreadable", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+    const failing = (code: string) => () =>
+      Effect.fail(new Environment.Failed({ path: file, cause: Object.assign(new Error(code), { code }) }))
+    const message = (broken: Partial<Environment.Files>) =>
+      Documents.extract(proc, { ...files, ...broken }, file, "long.pdf").pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      )
+    const unavailable = `Unreviewed long.pdf: ${Environment.unavailableMessage}`
+    expect(yield* message({ read: failing("EBUSY") })).toBe(unavailable)
+    expect(yield* message({ stat: failing("ETIMEDOUT") })).toBe(unavailable)
+    expect(yield* message({ read: failing("EINVAL") })).toBe("Unreviewed long.pdf: Unreadable or unsupported document.")
+  }),
+)
+
+it.live("reads again after a dropped connection instead of keeping the failure", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files, state } = countedFiles()
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+
+    state.drop = true
+    const failed = yield* Documents.extract(proc, files, file, "long.pdf").pipe(Effect.flip)
+    expect(failed.message).toStartWith("Unreviewed long.pdf:")
+    const doc = yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(doc.lines.at(-1)?.[1]).toEndWith("FINAL MARKER")
+  }),
+)
+
 it.live("checks physical text and Slack lines on every click and skips the reader's past-EOF tail", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -110,5 +476,413 @@ it.live("checks PDF page numbers against the current PDF, independent of extract
     expect(yield* Documents.locate(proc, files, file, "L1")).toEqual({ status: "stale" })
     yield* files.write(file, new TextEncoder().encode("Unreadable"))
     expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "stale" })
+  }),
+)
+
+it.live("recognizes Office files it cannot read and refuses them clearly", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    expect(Documents.supports("Model.xltx")).toBe(true)
+    for (const name of ["Memo.doc", "Deck.ppt"]) {
+      expect(Documents.supports(name)).toBe(true)
+      const file = AbsolutePath.make(`/${name}`)
+      yield* files.write(file, new TextEncoder().encode("untrusted fallback"))
+      const failure = yield* Documents.extract(proc, files, file, name).pipe(Effect.flip)
+      expect(failure.message).toBe(`Unreviewed ${name}: Unsupported Office format.`)
+    }
+  }),
+)
+
+it.live("says when a workbook's format is too old to read", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    // The first record of an Excel 4.0 file. Later versions keep the workbook inside an OLE file.
+    const file = AbsolutePath.make("/old.xls")
+    yield* files.write(file, new Uint8Array([0x09, 0x04, 0x06, 0x00, 0x00, 0x00, 0x10, 0x00]))
+    const failure = yield* Documents.extract(proc, files, file, "old.xls").pipe(Effect.flip)
+    expect(failure.message).toBe(
+      "Unreviewed old.xls: Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+    )
+  }),
+)
+
+office("reads macro-enabled packages and templates like their base formats", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const extract = (name: string) => extractFixture(files, name).pipe(Effect.map((doc) => doc.lines))
+    for (const [base, variants] of [
+      ["circular.xlsx", ["circular.xlsm", "circular.xltx", "circular.xltm"]],
+      ["memo.docx", ["memo.docm"]],
+      ["deck.pptx", ["deck.pptm"]],
+    ] as const) {
+      const expected = yield* extract(base)
+      expect(expected.length).toBeGreaterThan(0)
+      for (const variant of variants) expect(yield* extract(variant)).toEqual(expected)
+    }
+    const full = yield* extract("circular.xlsx").pipe(Effect.provideService(Documents.WorkbookNumbers, "full"))
+    expect(yield* extract("circular.xlsm").pipe(Effect.provideService(Documents.WorkbookNumbers, "full"))).toEqual(full)
+    expect(yield* Documents.locate(proc, files, AbsolutePath.make("/circular.xlsm"), "Debt!A1")).toEqual({
+      status: "available",
+    })
+  }),
+)
+
+office("reads Excel's saved values and formulas from binary workbooks", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const full = Effect.provideService(Documents.WorkbookNumbers, "full")
+    // The same cells as the .xlsx, with every formula's text marked approximate.
+    const approximate = (doc: { readonly lines: ReadonlyArray<readonly [string, string]> }) =>
+      doc.lines.map(([label, value]) => [label, value.replace("[formula =", "[approximate formula =")] as const)
+    const xls = yield* extractFixture(files, "model.xls")
+    expect(xls.lines).toEqual(approximate(yield* extractFixture(files, "model.xlsx")))
+    expect((yield* full(extractFixture(files, "model.xls"))).lines).toEqual(
+      approximate(yield* full(extractFixture(files, "model.xlsx"))),
+    )
+    expect(xls.notice).toContain("Values are Excel's saved results, not recalculated")
+    expect(xls.notice).toContain("Number formats are not applied")
+
+    expect((yield* extractFixture(files, "financial-model.xls")).lines).toEqual([
+      ["Forecast!A1", "1234.6"],
+      ["Forecast!A2", "0.123456"],
+      ["Forecast!A3", "2024-01-01"],
+      ["Forecast!A4", "2469.2 [approximate formula =A1*2; verify result]"],
+      ["[Hidden sheet] Supporting!C4", "74"],
+    ])
+    expect((yield* full(extractFixture(files, "financial-model.xls"))).lines).toContainEqual([
+      "Forecast!A3",
+      "45292 [display: 2024-01-01]",
+    ])
+    const file = AbsolutePath.make("/financial-model.xls")
+    expect(yield* Documents.locate(proc, files, file, "Supporting!C4")).toEqual({
+      status: "available",
+      visibility: "hidden",
+    })
+    expect(yield* Documents.locate(proc, files, file, "Supporting!C5")).toEqual({ status: "stale" })
+  }),
+)
+
+office("keeps the values of a .xlsb sheet when some of its formulas cannot be read", () =>
+  Effect.gen(function* () {
+    // The reader fails on a CHOOSE with four choices. That used to drop every sheet with one.
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const doc = yield* extractFixture(files, "choose.xlsb")
+    expect(doc.lines.map(([label, value]) => [label, value.split(" [")[0]])).toEqual([
+      ["Assumptions!A1", "Scenario"],
+      ["Assumptions!B1", "2"],
+      ["Assumptions!C1", "4"],
+      ["Assumptions!A2", "Revenue"],
+      ["Assumptions!B2", "5000"],
+      ["Assumptions!A3", "Growth"],
+      ["Assumptions!B3", "0.2"],
+      ["Assumptions!A4", "Next year"],
+      ["Assumptions!B4", "6000"],
+      ["Assumptions!A5", "Half"],
+      ["Assumptions!B5", "2500"],
+      ["Assumptions!C5", "2"],
+      ["Cases!A1", "1"],
+      ["Cases!B1", "2"],
+      ["Cases!C1", "0.2"],
+      ["Cases!A2", "3"],
+      ["Cases!B2", "6"],
+      ["Cases!C2", "0.3"],
+      ["Other!A1", "1"],
+    ])
+    expect(shown(doc, "Assumptions!C1")).toContain("approximate formula =B1*2;")
+    expect(shown(doc, "Assumptions!B4")).toContain("approximate formula =B2*(1+B3);")
+    expect(shown(doc, "Cases!B2")).toContain("approximate formula =A2*2;")
+    expect(shown(doc, "Cases!C2")).toBe("0.3 [formula not readable; verify result]")
+    expect(doc.notice).toContain(
+      "Some formulas could not be read, so a number shown without a formula can still be calculated, on: Assumptions",
+    )
+    expect(doc.notice).not.toContain("Assumptions, Cases")
+  }),
+)
+
+office("leaves out formula text of a binary workbook that is wrong and marks the rest approximate", () =>
+  Effect.gen(function* () {
+    // The reader shows =SUM(Q1:Q3!B5) as one sheet, and an array constant and a table reference as SUM().
+    const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "approximate.xlsb")
+    expect(doc.lines).toEqual([
+      ["Tot!A1", "60 [approximate formula =SUM('Q1'!B5:B5); verify result]"],
+      ["Tot!B1", "6 [formula not readable; verify result]"],
+      ["Tot!C1", "7 [formula not readable; verify result]"],
+      ["Q1!B5", "10"],
+      ["Q2!B5", "20"],
+      ["Q3!B5", "30"],
+    ])
+    expect(doc.notice).toContain(
+      "Formula text is approximate: a link to another workbook can look like one inside this workbook, a sum across sheets can show only the first sheet, and a table or array can be missing",
+    )
+  }),
+)
+
+office("shows a negative date or duration as its number, and reads around a stray far-away cell", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "edges.xlsb")
+    expect(doc.lines).toEqual([
+      ["Dates!A1", "2024-01-01"],
+      ["Dates!B1", "-1"],
+      ["Dates!C1", "36:00:00"],
+      ["Dates!D1", "-0.0625"],
+      ["Data!A1", "Revenue"],
+      ["Data!B1", "5000"],
+      ["Data!GS1048576", "1"],
+    ])
+  }),
+)
+
+office("names every sheet of a binary workbook it could not read, however many", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "lost-sheets.xlsb")
+    expect(doc.lines).toEqual([
+      ["Cover!A1", "Project X"],
+      ["Cover!B1", "1"],
+    ])
+    expect(doc.notice).toStartWith(
+      "Partial review of lost-sheets.xlsb: Sheets that could not be read, or only in part: Assumptions, P&L, Balance Sheet, Cash Flow, Debt, DCF, LBO, Comps, Returns, Sensitivities",
+    )
+  }),
+)
+
+office("shows the result Excel saved for circular cells, labelled as not recalculated", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const full = Effect.provideService(Documents.WorkbookNumbers, "full")
+    const display = yield* extractFixture(files, "circular.xlsx")
+    expect(shown(display, "Debt!B1")).toMatch(
+      /^102\.564\d* \[Excel saved result, not recalculated\] \[formula =A1\*0\.1\+C1\*0\.05; verify result\]$/,
+    )
+    expect(shown(display, "Debt!C1")).toMatch(
+      /^51\.282\d* \[Excel saved result, not recalculated\] \[formula =B1\*0\.5;/,
+    )
+    expect(shown(display, "Debt!D1")).toBe("2000 [formula =A1*2; verify result]")
+
+    const exact = yield* full(extractFixture(files, "circular.xlsx"))
+    expect(shown(exact, "Debt!B1")).toStartWith("102.56410256410257 ")
+    expect(shown(exact, "Debt!C1")).toStartWith("51.282051282051285 ")
+    expect(exact.lines).not.toEqual(display.lines)
+    expect((yield* full(extractFixture(files, "circular.xlsm"))).lines).toEqual(exact.lines)
+
+    const unsaved = yield* extractFixture(files, "circular-unsaved.xlsx")
+    expect(shown(unsaved, "Debt!B1")).toBe("[result unresolved] [formula =A1*0.1+C1*0.05; verify result]")
+  }),
+)
+
+const loopNote =
+  "Circular reference or calculation limit: every formula shows the result Excel last saved, not a recalculated one, and TODAY() and NOW() are as of that save"
+
+office("takes every figure of a workbook with a circular reference from Excel's saved calculation", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    // A debt model with interest on average debt. Recalculated, the loop settles at 0, so leverage was 0.0x, interest
+    // cover #DIV/0! and equity value 1,600.0.
+    const saved = " [Excel saved result, not recalculated] [formula ="
+    const display = yield* extractFixture(files, "circular-model.xlsx")
+    expect(shown(display, "Model!B6")).toBe(`895.2${saved}B2-B5; verify result]`)
+    expect(shown(display, "Model!B7")).toBe(`4.5x${saved}B6/B1; verify result]`)
+    expect(shown(display, "Model!B8")).toBe(`2.1x${saved}B1/B4; verify result]`)
+    expect(shown(display, "Summary!B1")).toBe(`895.2${saved}Model!B6; verify result]`)
+    expect(shown(display, "Summary!B2")).toBe(`704.8${saved}8*Model!B1-Model!B6; verify result]`)
+    expect(shown(display, "Summary!B3")).toBe('PASS [formula =IF(Model!B7<5,"PASS","BREACH"); verify result]')
+    expect(shown(display, "Summary!B4")).toBe(`7.0${saved}B2/100; verify result]`)
+    expect(display.notice).toStartWith(`Partial review of circular-model.xlsx: ${loopNote}`)
+
+    const full = yield* extractFixture(files, "circular-model.xlsx").pipe(
+      Effect.provideService(Documents.WorkbookNumbers, "full"),
+    )
+    expect(shown(full, "Model!B7")).toStartWith("4.47619047619048 [display: 4.5x] [Excel saved result")
+    expect(shown(full, "Model!B8")).toStartWith("2.1 [display: 2.1x] [Excel saved result")
+    expect(shown(full, "Summary!B2")).toStartWith("704.761904761905 [display: 704.8] [Excel saved result")
+    expect(full.notice).toContain(loopNote)
+  }),
+)
+
+office("keeps text results and dates of a workbook with a circular reference as Excel saved them", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractWorkbook("covenant.xlsx", [
+      [
+        "Debt",
+        '<row r="1"><c r="A1"><f>100+B1*0.5</f><v>200</v></c><c r="B1"><f>A1*1</f><v>200</v></c><c r="C1"><v>5</v></c></row>',
+      ],
+      [
+        "Tests",
+        '<row r="1"><c r="A1" t="str"><f>IF(Debt!A1&lt;150,"PASS","BREACH")</f><v>BREACH</v></c><c r="B1"><f>TODAY()</f><v>45292</v></c><c r="C1"><f>Debt!C1*2</f><v>10</v></c></row>',
+      ],
+    ])
+    expect(shown(doc, "Tests!A1")).toBe(
+      'BREACH [Excel saved result, not recalculated] [formula =IF(Debt!A1<150,"PASS","BREACH"); verify result]',
+    )
+    expect(shown(doc, "Tests!B1")).toBe(
+      "45292 [Excel saved result, not recalculated] [formula =TODAY(); verify result]",
+    )
+    expect(shown(doc, "Tests!C1")).toBe("10 [formula =Debt!C1*2; verify result]")
+    expect(doc.notice).toContain(loopNote)
+  }),
+)
+
+office("leaves formulas of a workbook with a circular reference unresolved when Excel saved no result", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractWorkbook("unsaved.xlsx", [
+      [
+        "Debt",
+        '<row r="1"><c r="A1"><v>1000</v></c><c r="B1"><f>A1*0.1+C1*0.05</f></c><c r="C1"><f>B1*0.5</f></c><c r="D1"><f>A1-B1</f></c></row>',
+      ],
+      [
+        "Summary",
+        '<row r="1"><c r="A1"><f>Debt!D1/100</f></c><c r="B1" t="str"><f>IF(Debt!B1&gt;1,"BREACH","PASS")</f></c><c r="C1"><v>7</v></c></row>',
+      ],
+    ])
+    expect(doc.lines).toEqual([
+      ["Debt!A1", "1000"],
+      ["Debt!B1", "[result unresolved] [formula =A1*0.1+C1*0.05; verify result]"],
+      ["Debt!C1", "[result unresolved] [formula =B1*0.5; verify result]"],
+      ["Debt!D1", "[result unresolved] [formula =A1-B1; verify result]"],
+      ["Summary!A1", "[result unresolved] [formula =Debt!D1/100; verify result]"],
+      ["Summary!B1", '[result unresolved] [formula =IF(Debt!B1>1,"BREACH","PASS"); verify result]'],
+      ["Summary!C1", "7"],
+    ])
+    expect(doc.notice).toContain(
+      "Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them",
+    )
+  }),
+)
+
+office("reads every saved result of a large workbook with a circular reference, in row order", () =>
+  Effect.gen(function* () {
+    // 1,500 rows of 50 cells take more than one BetterOffice export.
+    const rows = Array.from({ length: 1500 }, (_, i) => i + 1)
+    const doc = yield* extractWorkbook("loops.xlsx", [
+      ["Loop", '<row r="1"><c r="A1"><f>10+B1*0.5</f><v>20</v></c><c r="B1"><f>A1*1</f><v>20</v></c></row>'],
+      [
+        "Model",
+        rows
+          .map(
+            (row) =>
+              `<row r="${row}">${Array.from({ length: 49 }, (_, i) => `<c r="${column(i)}${row}"><v>${row * 100 + i}</v></c>`).join("")}<c r="AX${row}"><f>Loop!A1*A${row}</f><v>${row * 2000}</v></c></row>`,
+          )
+          .join(""),
+      ],
+    ])
+    expect(doc.lines.slice(2)).toEqual(
+      rows.flatMap((row) => [
+        ...Array.from({ length: 49 }, (_, i) => [`Model!${column(i)}${row}`, String(row * 100 + i)] as const),
+        [
+          `Model!AX${row}`,
+          `${row * 2000} [Excel saved result, not recalculated] [formula =Loop!A1*A${row}; verify result]`,
+        ],
+      ]),
+    )
+  }),
+)
+
+office("reads every cell of a workbook larger than one engine export, in row order", () =>
+  Effect.gen(function* () {
+    // 3,000 rows of 50 cells. One BetterOffice export of a workbook like this stopped at row 630.
+    const rows = Array.from({ length: 3000 }, (_, i) => i + 1)
+    const values = Array.from({ length: 48 }, (_, i) => i + 1)
+    const doc = yield* extractWorkbook("model.xlsx", [
+      [
+        "Model",
+        rows
+          .map(
+            (row) =>
+              `<row r="${row}"><c r="A${row}" t="inlineStr"><is><t>Line ${row}</t></is></c>${values.map((col) => `<c r="${column(col)}${row}"><v>${row * 100 + col}</v></c>`).join("")}<c r="AX${row}"><f>B${row}*2</f></c></row>`,
+          )
+          .join(""),
+      ],
+    ])
+    expect(doc.lines).toEqual(
+      rows.flatMap((row) => [
+        [`Model!A${row}`, `Line ${row}`],
+        ...values.map((col) => [`Model!${column(col)}${row}`, String(row * 100 + col)] as const),
+        [`Model!AX${row}`, `${(row * 100 + 1) * 2} [formula =B${row}*2; verify result]`],
+      ]),
+    )
+    expect(doc.notice).not.toContain("Export stopped")
+  }),
+)
+
+office("reads every sheet of a many-tab model in order", () =>
+  Effect.gen(function* () {
+    const tabs = Array.from({ length: 50 }, (_, i) => `Tab ${i + 1}`)
+    const doc = yield* extractWorkbook(
+      "tabs.xlsx",
+      tabs.map(
+        (tab, i) =>
+          [
+            tab,
+            `<row r="1"><c r="A1" t="inlineStr"><is><t>${tab}</t></is></c><c r="B1"><v>${i + 1}</v></c></row>`,
+          ] as const,
+      ),
+    )
+    expect(doc.lines).toEqual(
+      tabs.flatMap((tab, i) => [
+        [`${tab}!A1`, tab],
+        [`${tab}!B1`, String(i + 1)],
+      ]),
+    )
+  }),
+)
+
+office("names a sheet that passes an export limit and reads the sheets after it", () =>
+  Effect.gen(function* () {
+    // One export lists at most 100,000 runs of hidden rows and other records besides cells.
+    const doc = yield* extractWorkbook("hidden.xlsx", [
+      ["First", '<row r="1"><c r="A1"><v>1</v></c></row>'],
+      [
+        "Ledger",
+        '<row r="1" hidden="1"><c r="A1"><v>2</v></c></row>' +
+          Array.from({ length: 100_000 }, (_, i) => `<row r="${2 * i + 3}" hidden="1"/>`).join("") +
+          '<row r="200003"><c r="A200003"><v>2</v></c></row>',
+      ],
+      ["Last", '<row r="1"><c r="A1"><v>3</v></c></row>'],
+    ])
+    expect(doc.lines).toEqual([
+      ["First!A1", "1"],
+      ["Last!A1", "3"],
+    ])
+    expect(doc.notice).toStartWith(
+      "Partial review of hidden.xlsx: Sheets that could not be read, or only in part: Ledger",
+    )
+  }),
+)
+
+office("reads a workbook with more defined names than one export lists", () =>
+  Effect.gen(function* () {
+    const names = Array.from({ length: 100_001 }, (_, i) => `<definedName name="old_${i}">#REF!</definedName>`)
+    const doc = yield* extractWorkbook(
+      "names.xlsx",
+      [["Model", '<row r="1"><c r="A1"><v>1</v></c></row>']],
+      names.join(""),
+    )
+    expect(doc.lines).toEqual([["Model!A1", "1"]])
+  }),
+)
+
+office("stops at the 16 MiB output limit with a note instead of failing", () =>
+  Effect.gen(function* () {
+    // 600 cells of 32,000 characters: more text than Core reads from the engine.
+    const text = "x".repeat(32_000)
+    const doc = yield* extractWorkbook("notes.xlsx", [
+      [
+        "Notes",
+        Array.from(
+          { length: 600 },
+          (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${text}</t></is></c></row>`,
+        ).join(""),
+      ],
+    ])
+    const kept = doc.lines.length
+    expect(kept).toBeGreaterThan(400)
+    expect(kept).toBeLessThan(600)
+    expect(doc.lines.at(-1)).toEqual([`Notes!A${kept}`, text])
+    expect(doc.notice).toContain(
+      `Export stopped at the 16 MiB text limit before Notes!A${kept + 1}; nothing from there on is covered.`,
+    )
   }),
 )

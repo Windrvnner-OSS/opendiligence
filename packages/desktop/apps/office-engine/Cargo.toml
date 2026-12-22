@@ -13,6 +13,8 @@ test = false
 
 [dependencies]
 anyhow = "1"
+# Reads Excel's saved values and formulas from binary workbooks (.xls, .xlsb), which BetterOffice cannot open.
+calamine = { version = "0.40", default-features = false }
 office-preview = { path = "../../crates/office-preview" }
 office-protocol = { path = "../../crates/office-protocol" }
 pollster = "0.4"

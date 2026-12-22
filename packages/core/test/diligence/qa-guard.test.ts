@@ -56,4 +56,5 @@ test("an incomplete search blocks proposed questions until a narrower inspection
   )
   const output = await new Response(child.stderr).text()
   expect(await child.exited, output).toBe(0)
-})
+  // The child loads all of Core: up to 38s on a busy Windows runner. Its own 25s limit reports a hang.
+}, 60_000)

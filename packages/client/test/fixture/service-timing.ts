@@ -1,8 +1,9 @@
 import { type EnsureTiming, withEnsureTiming } from "../../src/service-timing"
 
 const timing: Partial<EnsureTiming> = {
+  // requestTimeout keeps the product's value, so a slow answer on a busy runner doesn't count as none. Tests about a
+  // service that never answers pass their own.
   pollInterval: 20,
-  requestTimeout: 100,
   spawnDelay: 200,
   maxSpawnDelay: 1_200,
   stopPollInterval: 5,
