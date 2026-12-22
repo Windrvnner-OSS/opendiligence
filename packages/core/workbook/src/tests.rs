@@ -498,7 +498,8 @@ fn new_questions_extend_tables_and_filters() {
         let moved = total.replace(&format!("\"{col}7\""), &format!("\"{col}10\""));
         cells.insert(format!("{col}10"), moved);
     }
-    for from in ["G6", "H6", "I6", "J6"] {
+    // I6 is empty.
+    for from in ["G6", "H6", "I5", "J6"] {
         for row in ["7", "8", "9"] {
             fill(cells, from, row);
         }
@@ -555,13 +556,25 @@ fn new_questions_extend_tables_and_filters() {
     let table = part(TABLES, "xl/tables/table2.xml").replace("H6", "H7");
     assert_eq!(part(&file, "xl/tables/table2.xml"), table);
 
-    // An empty table that is prepared with one formula.
-    let file = ask(TABLES, "Empty", 1, 2..=4).unwrap();
+    // An emptied table with one prepared formula, one that only the table has, and one for the wrong row.
+    let file = add("Empty", 1, 2..=2, 3..=4);
     let mut expected = formulas(TABLES);
     let cells = expected.get_mut("xl/worksheets/sheet5.xml").unwrap();
     // G4 has a text.
     fill(cells, "G2", "3");
+    for row in 2..=4 {
+        let formula = "Empty[[#This Row],[Status]]&amp;\" / \"&amp;Empty[[#This Row],[Answer]]";
+        cells.insert(
+            format!("H{row}"),
+            format!("<c r=\"H{row}\"><f>{formula}</f></c>"),
+        );
+    }
     assert_eq!(formulas(&file), expected);
+    let table = part(TABLES, "xl/tables/table3.xml").replace("I2", "I4");
+    assert_eq!(
+        part(&file, "xl/tables/table3.xml"),
+        table.replace(" insertRow=\"1\"", "")
+    );
 
     // An empty log with formulas already in place.
     let mut sheet = Sheet::new("Log");
@@ -621,7 +634,7 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
     let source = part(CONTINUED, "xl/worksheets/sheet1.xml");
     let empty = source.find("<row r=\"6\"").unwrap();
     let mut sheet = source[..empty].replace("A1:F7", "A1:F9");
-    for (row, style) in [(5, 6), (6, 7), (7, 5), (8, 8), (9, 8)] {
+    for (row, style) in [(5, 1), (6, 6), (7, 5), (8, 5), (9, 5)] {
         sheet += &format!(
             "<row r=\"{row}\"><c r=\"A{row}\"><f>ROW()-ROW(Log[[#Headers],[Number]])</f></c>\
              <c r=\"B{row}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">New</t></is></c>\
@@ -633,21 +646,13 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
     assert_eq!(part(&file, "xl/worksheets/sheet1.xml"), sheet);
     let table = part(CONTINUED, "xl/tables/table1.xml").replace("A1:C4", "A1:C9");
     assert_eq!(part(&file, "xl/tables/table1.xml"), table);
-    // Only the date format of the question above. E6 keeps its own look, and E7 has its own date format, which E8 and E9
-    // share.
-    let dated = |look: &str| format!("<xf {look} numFmtId=\"14\" applyNumberFormat=\"1\"");
-    let plain =
-        dated(r#"fontId="0" fillId="0" borderId="0" pivotButton="0" quotePrefix="0" xfId="0""#)
-            + "/>";
-    let own = dated(
-        r#"fontId="0" fillId="3" borderId="0" applyAlignment="1" pivotButton="0" quotePrefix="0" xfId="0""#,
-    ) + "><alignment horizontal=\"left\"/></xf>";
+    // Only the date format of the question above. E6 keeps its own look, E7 has its own date format, and the others use
+    // a format that the file has.
+    let own = "<xf fontId=\"0\" fillId=\"3\" borderId=\"0\" applyAlignment=\"1\" pivotButton=\"0\" \
+        quotePrefix=\"0\" xfId=\"0\" numFmtId=\"14\" applyNumberFormat=\"1\"><alignment horizontal=\"left\"/></xf>";
     let styles = (part(CONTINUED, "xl/styles.xml"))
-        .replace("<cellXfs count=\"6\">", "<cellXfs count=\"9\">")
-        .replace(
-            "</cellXfs>",
-            &[&plain, &own, &plain.replace("14", "165"), "</cellXfs>"].concat(),
-        );
+        .replace("<cellXfs count=\"6\">", "<cellXfs count=\"7\">")
+        .replace("</cellXfs>", &(own.to_owned() + "</cellXfs>"));
     assert_eq!(part(&file, "xl/styles.xml"), styles);
 
     // A number that was asked for, an array formula that already covers the new row, and questions without a date.
@@ -664,6 +669,14 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             "<c r=\"E4\" s=\"2\"/>",
         )
         .replacen("</row>", "<c r=\"G1\" s=\"1\"/></row>", 1)
+        .replace(
+            "</row><row r=\"6\">",
+            "<c r=\"H4\" s=\"5\"/></row><row r=\"6\">",
+        )
+        .replace(
+            "</row><row r=\"7\">",
+            "<c r=\"H6\" s=\"1\"/></row><row r=\"7\">",
+        )
         .into_bytes();
     let [_, question, status, date] = row(5, 4);
     let days = date.1.clone();
@@ -671,18 +684,19 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
     let file = add(&rezip_parts(&parts).unwrap(), 1, cells);
     let sheet = part(&file, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains("<c r=\"A5\"><v>9</v></c>") && !sheet.contains("<c r=\"D5\""));
-    assert!(sheet.contains("<c r=\"E5\" s=\"6\"><v>46378</v></c>"));
+    assert!(sheet.contains("<c r=\"E5\" s=\"1\"><v>46378</v></c>"));
 
-    // Later dates for older questions, and one in a column where only the heading has a date format.
-    let dates = ["E3", "E4", "G4"].map(|cell| (cell.into(), days.clone()));
+    // Later dates for older questions, one in a column where only the heading has a date format, and one above the
+    // first question with a date format.
+    let dates = ["E3", "E4", "G4", "H2"].map(|cell| (cell.into(), days.clone()));
     let file = add(&file, 0, dates.into());
     let sheet = part(&file, "xl/worksheets/sheet1.xml");
-    assert!(sheet.contains("<c r=\"E3\" s=\"7\"><v>46378</v></c>"));
-    assert!(sheet.contains("<c r=\"E4\" s=\"8\"><v>46378</v></c>"));
+    assert!(sheet.contains("<c r=\"E3\" s=\"1\"><v>46378</v></c>"));
+    assert!(sheet.contains("<c r=\"E4\" s=\"3\"><v>46378</v></c>"));
     assert!(sheet.contains("<c r=\"G4\" t=\"inlineStr\">"));
-    let own =
-        dated(r#"fontId="0" fillId="2" borderId="0" pivotButton="0" quotePrefix="0" xfId="0""#);
-    assert!(part(&file, "xl/styles.xml").contains(&(plain + &own + "/></cellXfs>")));
+    assert!(sheet.contains("<c r=\"H2\" s=\"5\"><v>46378</v></c>"));
+    let styles = part(CONTINUED, "xl/styles.xml");
+    assert_eq!(part(&file, "xl/styles.xml"), styles);
 }
 
 // Other apps can put a prefix before every tag, leave out the addresses, and save blank cells with an empty text.

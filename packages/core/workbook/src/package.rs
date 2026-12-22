@@ -103,7 +103,6 @@ pub fn prepare(
     let prior = last
         .checked_sub(batch.append)
         .context("Missing prior row")?;
-    let first = prior.max(batch.header);
     let blank = |cell: &Cell| match &cell.value {
         CellValue::Empty => cell.formula.is_none(),
         CellValue::Text { value } => cell.formula.is_none() && value.trim().is_empty(),
@@ -124,12 +123,16 @@ pub fn prepare(
     let taken = taken.entry(part.clone()).or_default();
     let cells = &mut expected.sheets[id.0 as usize];
     let mut added = Vec::new();
-    // Each formula to copy to a new row, with its style there.
+    // Each formula for a new row: where it comes from and goes to, and its style there.
     let mut copies = Vec::new();
     for table in expected.tables.iter_mut().filter(|t| t.sheet == id) {
         let end = table.range.end.row - table.totals_rows;
         let by = missing(table.range, end);
-        if by == 0 {
+        let rows = CellRange::new(
+            table.range.start,
+            CellRef::new(end + by, table.range.end.col),
+        );
+        if !(changes.iter()).any(|&(at, _)| at.row > prior && rows.contains(at)) {
             continue;
         }
         let below = CellRef::new(end + 1, table.range.start.col);
@@ -139,14 +142,16 @@ pub fn prepare(
             CellRef::new(last + table.totals_rows, table.range.end.col),
         );
         let links = sheet.hyperlinks.iter().map(|link| &link.range);
-        if let Some(range) = sheet.merges.iter().chain(links).find(|r| r.overlaps(&path)) {
+        if by > 0
+            && let Some(range) = sheet.merges.iter().chain(links).find(|r| r.overlaps(&path))
+        {
             refuse!(
                 "{}!{} is hidden, merged or linked",
                 batch.sheet,
                 range.to_a1()
             );
         }
-        if table.totals_rows > 0 {
+        if by > 0 && table.totals_rows > 0 {
             // A formula that is filled down beside the table belongs to the new questions.
             let stays = |&(at, cell): &(CellRef, &Cell)| {
                 at.row > end
@@ -230,43 +235,49 @@ pub fn prepare(
                 key.starts_with("xl/tables/") && String::from_utf8_lossy(data).contains(&name)
             })
             .context("Missing table source")?;
-        let text = std::str::from_utf8(xml)?;
-        for (column, col) in text
-            .split("tableColumn ")
-            .skip(1)
-            .zip(table.range.start.col..)
-        {
-            let from = CellRef::new(first, col);
-            let source = (cells.cell(from)).filter(|cell| cell.formula.is_some());
-            if let Some(source) = source
-                && column.contains("calculatedColumnFormula")
-            {
-                copies.extend(
-                    (end + 1..=last)
-                        .map(|row| CellRef::new(row, col))
-                        .filter(|&to| !changes.contains(&(to, None)))
-                        .map(|to| (from, to, source.style)),
-                );
+        // Excel marks an emptied table until it has a row.
+        let text = std::str::from_utf8(xml)?.replace(" insertRow=\"1\"", "");
+        for (column, col) in (text.split("tableColumn ").skip(1)).zip(table.range.start.col..) {
+            let Some((_, own)) = column.split_once("calculatedColumnFormula") else {
+                continue;
+            };
+            // The table's own formula is right in every row if it has no address.
+            let own = (own.strip_prefix('>'))
+                .and_then(|own| quick_xml::escape::unescape(own.split('<').next()?).ok())
+                .filter(|own| parse_formula(own).is_ok_and(|own| references(&own).is_empty()));
+            for to in (prior + 1..=last).map(|row| CellRef::new(row, col)) {
+                if changes.iter().any(|&(at, _)| at == to) {
+                    continue;
+                }
+                let mut above = (batch.header..to.row)
+                    .rev()
+                    .map(|row| CellRef::new(row, col));
+                let source = above.find_map(|from| {
+                    let cell = cells.cell(from)?;
+                    Some((from, to, cell.formula.clone()?, cell.style))
+                });
+                let own = || Some((to, to, own.as_deref()?.into(), cells.effective_style(to)));
+                copies.extend(source.or_else(own));
             }
         }
-        *xml = lengthen(text, by)?.into_bytes();
+        *xml = lengthen(&text, by)?.into_bytes();
         table.range.end.row += by;
     }
-    let own: Vec<_> = (changes.iter())
-        .filter_map(|&(to, row)| {
-            let from = CellRef::new(row? as u32 - 1, to.col);
-            Some((from, to, cells.effective_style(to)))
-        })
-        .collect();
-    for (from, to, style) in own.into_iter().chain(copies) {
+    for &(to, row) in &changes {
+        if let Some(row) = row {
+            let from = CellRef::new(row as u32 - 1, to.col);
+            let formula = (cells.cell(from)).and_then(|cell| cell.formula.clone());
+            let formula = formula.context("Missing formula")?;
+            copies.push((from, to, formula, cells.effective_style(to)));
+        }
+    }
+    for (from, to, formula, style) in copies {
         if cells.cell(to).is_some_and(|cell| !blank(cell))
             || cells.array_formulas().any(|(_, range)| range.contains(to))
         {
             continue;
         }
-        let formula =
-            (cells.cell(from).and_then(|cell| cell.formula.as_ref())).context("Missing formula")?;
-        let formula = translate_formula(formula, from, to)?;
+        let formula = translate_formula(&formula, from, to)?;
         let a1 = to.to_a1();
         let style_mark = style
             .map(|style| format!(" s=\"{style}\""))
@@ -298,35 +309,37 @@ pub fn prepare(
         );
         added.push(to);
     }
-    // A date takes the number format of the last question above that shows one, and only that: colours and borders often
-    // mark answered questions.
-    let mut formats = BTreeMap::new();
+    // A date takes the number format of the nearest question above that shows one, or else below, and only that: colours
+    // and borders often mark answered questions.
     for change in &batch.changes {
         let (at, days) = (change.at()?, change.value["days"].as_i64());
         let Some(days) = days.filter(|_| !shows_dates(&expected.styles, cells, at)) else {
             continue;
         };
-        let mut rows = (batch.header..at.row).map(|row| CellRef::new(row, at.col));
-        let Some(above) = rows.rfind(|&above| shows_dates(&expected.styles, cells, above)) else {
+        let above = (batch.header..at.row)
+            .rev()
+            .map(|row| CellRef::new(row, at.col));
+        let below = (cells.iter_cells())
+            .map(|(cell, _)| cell)
+            .filter(|cell| cell.col == at.col && cell.row > at.row);
+        let near = (above.chain(below)).find(|&at| shows_dates(&expected.styles, cells, at));
+        let Some(near) = near else {
             continue;
         };
         let styles = &mut expected.styles.cell_xfs;
-        let [own, dated] = [at, above].map(|at| cells.effective_style(at).unwrap_or(0));
-        let number = (styles[dated as usize].num_fmt_id).context("Missing number format")?;
-        let style = match formats.get(&(own, number)) {
-            Some(&style) => style,
-            None => {
-                let mut format = styles[own as usize].clone();
-                format.num_fmt_id = Some(number);
-                let (_, xml) = (parts.iter_mut())
-                    .find(|(key, _)| key.ends_with("/styles.xml"))
-                    .context("Missing styles")?;
-                *xml = add_format(std::str::from_utf8(xml)?, own, number)?.into_bytes();
-                styles.push(format);
-                formats.insert((own, number), styles.len() as u32 - 1);
-                styles.len() as u32 - 1
-            }
-        };
+        let [own, dated] = [at, near].map(|at| cells.effective_style(at).unwrap_or(0));
+        let mut format = styles[own as usize].clone();
+        format.num_fmt_id = styles[dated as usize].num_fmt_id;
+        let equal = styles.iter().position(|other| *other == format);
+        let style = equal.unwrap_or(styles.len()) as u32;
+        if equal.is_none() {
+            let (_, xml) = (parts.iter_mut())
+                .find(|(key, _)| key.ends_with("/styles.xml"))
+                .context("Missing styles")?;
+            let number = format.num_fmt_id.context("Missing number format")?;
+            *xml = add_format(std::str::from_utf8(xml)?, own, number)?.into_bytes();
+            styles.push(format);
+        }
         let mut cell = cells.cell(at).cloned().unwrap_or_default();
         cell.style = Some(style);
         cells.set_cell(at, cell);
