@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test"
 import { Service, type EnsureReason } from "../src/promise/service"
-import {
-  expectNotListening,
-  serviceFixture,
-  stopSignal,
-} from "./fixture/service-fixture"
+import { expectNotListening, serviceFixture, stopSignal } from "./fixture/service-fixture"
 import { accelerate } from "./fixture/service-timing"
 
 const ensure = accelerate(Service.ensure)
@@ -106,7 +102,8 @@ test("reports a failed registered service", async () => {
 
 test("retains a contender failure until the deadline while its survivor stalls", async () => {
   await using fixture = await serviceFixture()
-  const deadline = 500
+  // Both processes have to start within it.
+  const deadline = 1_500
   const started = Date.now()
   const pending = ensure(
     { file: fixture.registration, version: "test", command: fixture.command("controlled") },
@@ -129,7 +126,7 @@ test("recovers when an unresponsive contender is evicted after a prior failure",
   await using fixture = await serviceFixture()
   const pending = ensure(
     { file: fixture.registration, version: "test", command: fixture.command("controlled") },
-    { spawnDelay: 50 },
+    { spawnDelay: 50, requestTimeout: 100 },
   )
   const [first, second] = await fixture.waitForStarts(2)
   await fixture.release(second, "hang")
@@ -187,4 +184,3 @@ test("stop escalates when the registration disappears before the process exits",
   expect(await Bun.file(registration).exists()).toBe(false)
   await existing.exited
 })
-
