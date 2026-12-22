@@ -5,7 +5,7 @@ import { Global } from "@opencode/util/global"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
-import { waitForHighlightedFrame } from "./fixture/frame"
+import { untilFrame } from "./fixture/frame"
 
 // The whole-app fixture needs the package's 30-second budget for its cold app import.
 test.each([
@@ -82,7 +82,7 @@ test.each([
     )
     try {
       await Promise.race([ready.promise, task])
-      await waitForHighlightedFrame(setup, (frame) => frame.includes("Turn 59 answer"))
+      await untilFrame(setup, (frame) => frame.includes("Turn 59 answer"))
       await setup.waitForVisualIdle({ quietFrames: 3 })
       const recorder = new TestRecorder(setup.renderer)
       recorder.rec()
