@@ -1,13 +1,18 @@
 import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
+import path from "node:path"
 import { Documents } from "@opencode/core/diligence/documents"
+import { SavedText } from "@opencode/core/diligence/saved-text"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
+import { Global } from "@opencode/util/global"
 import { Deferred, Effect, Fiber } from "effect"
 import { withEnv } from "../fixture/env"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 
@@ -300,16 +305,16 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
         const { output } = yield* Documents.read(proc, files, file, name, {}).pipe(
           Effect.provideService(Documents.WholeText, true),
         )
-        const { media } = yield* Documents.extract(proc, files, file, name)
-        return { output: new WeakRef(output), media: new WeakRef(media!) }
+        const { lines } = yield* Documents.extract(proc, files, file, name)
+        return { output: new WeakRef(output), lines: new WeakRef(lines) }
       }).pipe(Effect.provideService(Documents.MemoryBudget, 0)),
     )
-    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.media), ...refs.map((ref) => ref.output)])).toBe(true)
+    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.lines), ...refs.map((ref) => ref.output)])).toBe(true)
   }),
 )
 
 // Stands in for an Office engine that takes long: each run waits for `release`.
-const slowEngine = Effect.gen(function* () {
+const slowEngine = Effect.fnUntraced(function* (rows = [["Model!A1", "42"]]) {
   const proc = yield* AppProcess.Service
   const release = yield* Deferred.make<void>()
   const state = { runs: 0 }
@@ -320,7 +325,7 @@ const slowEngine = Effect.gen(function* () {
       return {
         command: "engine",
         exitCode: 0,
-        stdout: Buffer.from(JSON.stringify([[["Model!A1", "42"]], []])),
+        stdout: Buffer.from(JSON.stringify([rows, []])),
         stderr: Buffer.alloc(0),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -332,7 +337,7 @@ const slowEngine = Effect.gen(function* () {
 it.live("finishes and keeps a slow workbook after the search that started it gives up", () =>
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
     Effect.gen(function* () {
-      const engine = yield* slowEngine
+      const engine = yield* slowEngine()
       const files = Environment.makeFiles(Environment.makeMemoryDriver())
       const file = AbsolutePath.make("/slow.xlsx")
       yield* files.write(file, new TextEncoder().encode("slow"))
@@ -353,7 +358,7 @@ it.live("finishes and keeps a slow workbook after the search that started it giv
 it.live("runs at most four Office extractions at once", () =>
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
     Effect.gen(function* () {
-      const engine = yield* slowEngine
+      const engine = yield* slowEngine()
       const { files, state } = countedFiles()
       const names = [1, 2, 3, 4, 5, 6].map((number) => `${number}.xlsx`)
       yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
@@ -392,6 +397,109 @@ it.effect("a share that stops answering gives its place to the next file", () =>
       names.map((name) => `Unreviewed ${name}: ${Environment.unavailableMessage}`),
     )
   }),
+)
+
+// Each run of the app opens the saved text again, and its file system starts without any extraction in memory.
+const launch = <A, E, R>(
+  data: string,
+  use: (app: ReturnType<typeof countedFiles> & { readonly store: SavedText.Interface }) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const store = yield* SavedText.Service
+    const { files, state } = countedFiles()
+    // The file's time only changes when a test changes it.
+    const stat: Environment.Files["stat"] = (file) =>
+      files.stat(file).pipe(Effect.map((info) => ({ ...info, mtimeMs: 1_000 })))
+    return yield* use({ store, state, files: { ...files, stat } })
+  }).pipe(
+    Effect.provide(AppNodeBuilder.build(SavedText.node, [Global.node.replace(Global.layerWith({ data }))])),
+    Effect.scoped,
+  )
+
+const openPdf = (data: string, name: string, deal: string, bytes = longPdf()) =>
+  launch(data, ({ files, state, store }) =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const file = AbsolutePath.make(`/${name}`)
+      yield* files.write(file, bytes)
+      const doc = yield* Documents.extract(proc, files, file, name, { store, deal })
+      expect(doc.lines.at(-1)?.[1].endsWith("FINAL MARKER")).toBe(true)
+      return state.reads
+    }),
+  )
+
+it.live("reads a saved document again after a restart only if it changed", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(2)
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
+    expect(yield* openPdf(data, "long.pdf", "atlas", new Uint8Array([...longPdf(), 10]))).toBe(2)
+  }),
+)
+
+it.live("deletes the saved text of a removed deal and keeps the others", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* openPdf(data, "atlas.pdf", "atlas")
+    yield* openPdf(data, "beacon.pdf", "beacon")
+    yield* launch(data, ({ store }) => store.remove("atlas"))
+    expect(yield* openPdf(data, "beacon.pdf", "beacon")).toBe(0)
+    expect(yield* openPdf(data, "atlas.pdf", "atlas")).toBe(2)
+  }),
+)
+
+it.live("starts over when the saved text is damaged", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* openPdf(data, "long.pdf", "atlas")
+    const saved = [...new Bun.Glob("**/*.db").scanSync(data)]
+    expect(saved).toHaveLength(1)
+    yield* Effect.promise(() => Bun.write(path.join(data, saved[0]!), "damaged ".repeat(1_000)))
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(2)
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
+  }),
+)
+
+it.live("attaches the original of a saved PDF that has more than text", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const data = (yield* tmpdirScoped()).path
+    yield* openPdf(data, "long.pdf", "atlas")
+    const doc = yield* launch(data, ({ files, store }) =>
+      Effect.gen(function* () {
+        const file = AbsolutePath.make("/long.pdf")
+        yield* files.write(file, longPdf())
+        return yield* Documents.read(proc, files, file, "long.pdf", {}, { store, deal: "atlas" })
+      }),
+    )
+    expect(doc.notice).toContain("Vector drawings on page 1 are outside extracted text")
+    expect(Buffer.from(doc.attachment!.bytes).equals(Buffer.from(longPdf()))).toBe(true)
+  }),
+)
+
+it.effect("reads a saved workbook again on another day only if it uses the date", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const data = (yield* tmpdirScoped()).path
+      const open = (value: string) =>
+        launch(data, ({ files, store }) =>
+          Effect.gen(function* () {
+            const engine = yield* slowEngine([["Model!A1", value]])
+            yield* engine.release
+            const file = AbsolutePath.make(`/${value.length}.xlsx`)
+            yield* files.write(file, new Uint8Array([1]))
+            yield* Documents.extract(engine.proc, files, file, "Model.xlsx", { store, deal: "atlas" })
+            return engine.state.runs
+          }),
+        )
+      const plain = "42 [formula =SUM(B1:B2); verify result]"
+      const dated = "46377 [formula =TODAY()+30; verify result]"
+      expect([yield* open(plain), yield* open(dated)]).toEqual([1, 1])
+      expect([yield* open(plain), yield* open(dated)]).toEqual([0, 0])
+      yield* TestClock.adjust("1 day")
+      expect([yield* open(plain), yield* open(dated)]).toEqual([0, 1])
+    }),
+  ),
 )
 
 it.live("says that a file is locked or its share is unavailable, not that it is unreadable", () =>
