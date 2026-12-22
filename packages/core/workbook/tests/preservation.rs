@@ -76,7 +76,11 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             "Refused: Example!D1 is a formula. Clear it in Excel if the app should fill in this cell",
         ),
         (
-            fixture("", r#" hidden="1""#, ""),
+            fixture(
+                "",
+                "",
+                r#"<cols><col min="1" max="1" width="9" hidden="1"/></cols>"#,
+            ),
             "A1",
             "Original",
             "Refused: Example!A1 is hidden, merged or linked",
@@ -148,7 +152,9 @@ fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
         ),
         (&[], calc, calc.to_owned()),
     ] {
-        let mut parts = unzip_parts(&fixture(&(formulas.concat() + rest), "", "")).unwrap();
+        // The app may write into a hidden row.
+        let source = fixture(&(formulas.concat() + rest), r#" hidden="1""#, "");
+        let mut parts = unzip_parts(&source).unwrap();
         let (_, workbook) = (parts.iter_mut())
             .find(|(name, _)| name == "xl/workbook.xml")
             .unwrap();

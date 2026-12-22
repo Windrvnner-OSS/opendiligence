@@ -7,6 +7,7 @@ edition = "2024"
 [dependencies]
 betteroffice-xlsx = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", default-features = false }
 betteroffice-opc = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
+betteroffice-xlsx-calc = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
 betteroffice-xlsx-model = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
 serde = {version = "1", features=["derive"]}
 quick-xml="0.41"

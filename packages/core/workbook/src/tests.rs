@@ -1,9 +1,11 @@
 use super::*;
 use betteroffice_xlsx::{Cell, CellRange, Sheet};
 use ooxml_opc::{rezip_parts, unzip_parts};
+use std::collections::BTreeMap;
 use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
+const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
 fn batch() -> Batch {
@@ -273,93 +275,171 @@ fn names_the_cell_it_cannot_write() {
     write("S5:T7", "P5", 0).unwrap();
 }
 
+// Adds a question in each of the rows.
+fn ask(
+    file: &[u8],
+    sheet: &str,
+    header: u32,
+    rows: std::ops::RangeInclusive<u32>,
+) -> Result<Vec<u8>> {
+    let cells = |row| {
+        [
+            (format!("A{row}"), json!(row)),
+            (format!("C{row}"), json!("New & open")),
+            (format!("E{row}"), json!("Open")),
+        ]
+    };
+    let mut batch = Batch {
+        sheet: sheet.into(),
+        header,
+        append: rows.clone().count() as u32,
+        own: Vec::new(),
+        changes: (rows.flat_map(cells))
+            .map(|(cell, value)| Change {
+                cell,
+                before: json!(""),
+                value,
+            })
+            .collect(),
+    };
+    edit(file, &mut batch, false)
+}
+
+#[test]
+fn new_questions_extend_tables_and_filters() {
+    let formulas = |file: &[u8]| package::take_out(file).unwrap().1;
+    let part = |file: &[u8], name: &str| {
+        let parts = unzip_parts(file).unwrap();
+        let (_, xml) = parts.into_iter().find(|(part, _)| part == name).unwrap();
+        String::from_utf8(xml).unwrap()
+    };
+    let add = |sheet, header, once, twice| {
+        let file = ask(TABLES, sheet, header, once).unwrap();
+        ask(&file, sheet, header, twice).unwrap()
+    };
+    // The formula of the last question in a new row. Excel works out the result.
+    let fill = |cells: &mut BTreeMap<String, String>, from: &str, row: &str| {
+        let cell = &cells[from];
+        let cell = cell[..cell.find("<v>").unwrap()].replace(" t=\"str\"", "") + "</c>";
+        cells.insert(from[..1].to_owned() + row, cell.replace(&from[1..], row));
+    };
+
+    // A table with formula columns and a totals row.
+    let file = add("Q&A", 3, 7..=7, 8..=9);
+    let mut expected = formulas(TABLES);
+    let cells = expected.get_mut("xl/worksheets/sheet1.xml").unwrap();
+    for col in ["C", "G", "J"] {
+        let total = cells.remove(&format!("{col}7")).unwrap();
+        let moved = total.replace(&format!("\"{col}7\""), &format!("\"{col}10\""));
+        cells.insert(format!("{col}10"), moved);
+    }
+    for from in ["G6", "H6", "I6", "J6"] {
+        for row in ["7", "8", "9"] {
+            fill(cells, from, row);
+        }
+    }
+    assert_eq!(formulas(&file), expected);
+    let table = part(&file, "xl/tables/table1.xml");
+    assert_eq!(
+        table.replace("J10", "J7").replace("J9", "J6"),
+        part(TABLES, "xl/tables/table1.xml")
+    );
+    let book = Workbook::open(&file).unwrap();
+    let cell = |a1| book.model().sheets[0].cell(CellRef::parse_a1(a1).unwrap());
+    let total = cell("A10").unwrap();
+    assert_eq!(total.value, literal(&json!("Total")).unwrap());
+    // The new questions don't look like totals.
+    assert_ne!(cell("A9").unwrap().style, total.style);
+    assert!(cell("F7").is_none() && cell("F10").is_some());
+
+    // A sorted filter, above formulas with a result that are filled down, and a cell with only a space.
+    let file = add("Sorted & filtered", 1, 5..=5, 6..=8);
+    assert_eq!(formulas(&file), formulas(TABLES));
+    let sheet = part(&file, "xl/worksheets/sheet2.xml");
+    assert!(sheet.contains(r#"<autoFilter ref="A1:G8"><sortState ref="A1:G4">"#));
+    let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$G$8");
+    assert_eq!(part(&file, "xl/workbook.xml"), names);
+
+    // A table with two rows to spare. Excel fills only column G by itself.
+    let file = add("Spare", 1, 5..=5, 6..=7);
+    let mut expected = formulas(TABLES);
+    fill(
+        expected.get_mut("xl/worksheets/sheet3.xml").unwrap(),
+        "G6",
+        "7",
+    );
+    assert_eq!(formulas(&file), expected);
+    let table = part(TABLES, "xl/tables/table2.xml").replace("H6", "H7");
+    assert_eq!(part(&file, "xl/tables/table2.xml"), table);
+
+    // An empty log with formulas already in place.
+    let mut sheet = Sheet::new("Log");
+    for row in 1..=3 {
+        let (formula, value) = (Some("1+1".into()), CellValue::Number { value: 2. });
+        let cell = Cell {
+            formula,
+            value,
+            style: None,
+        };
+        sheet.set_cell(CellRef::new(row, 6), cell);
+    }
+    let sheets = vec![sheet];
+    let log = package(WorkbookModel {
+        sheets,
+        ..Default::default()
+    });
+    ask(&log, "Log", 1, 2..=2).unwrap();
+}
+
 #[test]
 fn names_what_stops_new_questions() {
-    let add = |cells: &str, filter: &str, table: &str| {
-        let mut parts = unzip_parts(LOG).unwrap();
-        for (name, xml) in &mut parts {
-            let text = std::str::from_utf8(xml).unwrap();
-            *xml = match &**name {
-                "xl/worksheets/sheet2.xml" => text
-                    .replace("</sheetData>", &format!("{cells}</sheetData>{filter}"))
-                    .replace(
-                        "</worksheet>",
-                        r#"<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></tableParts></worksheet>"#,
-                    ),
-                "[Content_Types].xml" => text.replace(
-                    "</Types>",
-                    r#"<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#,
-                ),
-                _ => continue,
-            }
-            .into_bytes();
-        }
-        let columns = "EFGHIJKLM".chars().zip(1..);
-        let columns = columns.map(|(name, id)| {
-            let formula = table
-                .contains("calculated")
-                .then_some("<calculatedColumnFormula>1</calculatedColumnFormula>");
-            format!(
-                r#"<tableColumn id="{id}" name="{name}">{}</tableColumn>"#,
-                formula.unwrap_or_default()
-            )
-        });
-        let (range, attributes) = table.split_once(' ').unwrap_or((table, ""));
-        let xml = format!(
-            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Requests" displayName="Requests" ref="{range}" {attributes}><tableColumns count="9">{}</tableColumns></table>"#,
-            columns.collect::<String>()
-        );
-        parts.push(("xl/tables/table1.xml".into(), xml.into_bytes()));
-        parts.push((
-            "xl/worksheets/_rels/sheet2.xml.rels".into(),
-            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#.to_vec(),
-        ));
-        let mut batch = batch();
-        (batch.sheet, batch.header, batch.append) = ("Q&A".into(), 5, 1);
-        (batch.changes[0].cell, batch.changes[0].before) = ("E8".into(), json!(""));
-        edit(&rezip_parts(&parts).unwrap(), &mut batch, false)
-    };
-    let boundary = |range: &str| {
-        format!(
-            "The table or filter in Q&A!{range} must run from the headings in row 5 to the last question in row 7. \
-             Change its range or remove it in Excel, or move it to another sheet if it isn't part of the log"
-        )
-    };
-    let sorted = "The filter in Q&A!E5:M7 is sorted, or another app saved it. \
-        Turn the filter off and on again in Excel";
-    let header = "The table in Q&A!E5:M7 has a totals row or no header row. Change that in Excel, under Table Design";
-    let calculated = "The table in Q&A!E5:M7 has a column that Excel fills with a formula, which the app can't extend. \
-        Convert the table to a range in Excel, under Table Design";
-    let below = "Q&A!K9 has content below the last question. \
-        Unhide it if it is hidden, then move or delete it in Excel";
-    let total = r#"<row r="9" hidden="1"><c r="K9"><v>2</v></c></row>"#;
-    let sort = r#"<autoFilter ref="E5:M7"><sortState ref="E6:M7"/></autoFilter>"#;
-    for (cells, filter, table, refusal) in [
-        (total, "", "E5:M7", below.to_owned()),
-        ("", "", "E5:M9", boundary("E5:M9")),
-        ("", "", "E4:M7", boundary("E4:M7")),
+    let below = "has content below the last question. Unhide it if it is hidden, then move or delete it in Excel";
+    let moves = "uses an address in Q&A!A3:J7, a table whose totals row has to move down. \
+        Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design";
+    let (end, sheet) = ("</row></sheetData>", "sheet1");
+    for (part, from, to, refusal) in [
+        // Below the totals row, even if it is filled down, and beside it.
         (
-            "",
-            r#"<autoFilter ref="E5:M8"/>"#,
-            "E5:M7",
-            boundary("E5:M8"),
+            sheet,
+            end,
+            r#"</row><row r="9" hidden="1"><c r="G9"><f>1+1</f><v>2</v></c></row></sheetData>"#,
+            format!("Q&A!G9 {below}"),
         ),
-        ("", sort, "E5:M7", sorted.to_owned()),
-        ("", "", "E5:M7 totalsRowCount=\"1\"", header.to_owned()),
-        ("", "", "E5:M7 headerRowCount=\"0\"", header.to_owned()),
         (
-            "",
-            "",
-            "E5:M7 comment=\"calculated\"",
-            calculated.to_owned(),
+            sheet,
+            end,
+            r#"<c r="K7"><v>2</v></c></row></sheetData>"#,
+            format!("Q&A!K7 {below}"),
+        ),
+        (
+            sheet,
+            "</sheetData>",
+            r#"</sheetData><mergeCells count="1"><mergeCell ref="A7:B7"/></mergeCells>"#,
+            "Q&A!A7:B7 is hidden, merged or linked".into(),
+        ),
+        // Formulas that would miss the new rows, or read a question instead of a total.
+        (
+            sheet,
+            "Requests[Question]",
+            "C4:C6",
+            format!("Q&A!C7 {moves}"),
+        ),
+        (
+            "sheet4",
+            "Requests[[#Totals],[Question]]",
+            "'Q&amp;A'!C7",
+            format!("Cover!A2 {moves}"),
         ),
     ] {
-        let error = add(cells, filter, table).unwrap_err();
+        let mut parts = unzip_parts(TABLES).unwrap();
+        let name = format!("xl/worksheets/{part}.xml");
+        let (_, xml) = parts.iter_mut().find(|(part, _)| *part == name).unwrap();
+        let text = std::str::from_utf8(xml).unwrap();
+        assert!(text.contains(from));
+        *xml = text.replace(from, to).into_bytes();
+        let error = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 7..=7).unwrap_err();
         assert_eq!(error.to_string(), format!("Refused: {refusal}"));
     }
-    let blank = r#"<row r="9"><c r="K9" t="str"><f>IF(E9="","",1)</f><v></v></c></row>"#;
-    let book = Workbook::open(&add(blank, "", "E5:M7").unwrap()).unwrap();
-    assert_eq!(book.model().tables[0].range.to_a1(), "E5:M8");
 }
 
 #[test]

@@ -231,18 +231,13 @@ fn main() -> Result<()> {
 fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
     let book = Workbook::open(bytes)?;
-    resolve_dates(book.model(), batch)?;
     let mut original = book.model().clone();
-    let grown;
-    let bytes = if batch.append > 0
-        && let Some(data) = package::grow(bytes, batch, &book, &mut original)?
-    {
-        grown = data;
-        &grown
-    } else {
-        bytes
-    };
-    let (bytes, formulas) = package::take_out(bytes)?;
+    let (mut bytes, mut formulas) = package::take_out(bytes)?;
+    let mut added = Vec::new();
+    if batch.append > 0 {
+        (bytes, added) = package::grow(&bytes, batch, &book, &mut original, &mut formulas)?;
+    }
+    resolve_dates(&original, batch)?;
     let mut book = Workbook::open(&bytes)?;
     let (id, sheet) = book
         .model()
@@ -265,8 +260,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         let at = CellRef::parse_a1(&change.cell)
             .ok()
             .context("Invalid address")?;
-        if sheet.row_hidden(at.row)
-            || sheet.col_hidden(at.col)
+        if sheet.col_hidden(at.col)
             || sheet.merges.iter().any(|r| r.contains(at))
             || sheet.hyperlinks.iter().any(|l| l.range.contains(at))
         {
@@ -306,6 +300,10 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         ranges.push(target(&change.cell));
         texts.extend((change.value.as_str()).map(|text| ((at.row, at.col), text)));
         values.insert((at.col, at.row), vec![literal(&change.value)?]);
+    }
+    // put_back needs a cell to replace.
+    for at in added {
+        values.insert((at.col, at.row), vec![CellValue::Number { value: 0. }]);
     }
     // The library takes a limited number of steps, so write neighbouring cells of a column in one.
     let mut runs = Vec::<(CellRange, Vec<_>)>::new();
