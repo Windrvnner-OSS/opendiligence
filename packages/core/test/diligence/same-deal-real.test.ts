@@ -204,19 +204,48 @@ for (const [name, by] of [["Old", SERVER], ["Fresh", FIRST]] as const)
       yield* Effect.promise(() => compare(name, first.canonical, second.canonical))
       const found = yield* open(path.join(SECOND, "deal", name))
       show(`${name} opened`, found)
+      expect(found).toEqual({ directory: first.canonical, status: "unchanged", previous: [] })
     }),
   )
 
-it.live("Rename: what a rename changes", () =>
-  Effect.gen(function* () {
-    const at = (name: string) => path.join(FIRST, "deal", name)
-    yield* write(at("Ren"))
-    const states: Record<string, string>[] = [yield* Effect.promise(() => stampsOf(at("Ren")))]
-    yield* Effect.sleep("3 seconds")
-    states.push(yield* Effect.promise(() => stampsOf(at("Ren"))))
-    yield* Effect.promise(() => fs.rename(at("Ren"), at("Ren-1")))
-    states.push(yield* Effect.promise(() => stampsOf(at("Ren-1"))))
-    for (const file of Object.keys(states[0]!)) show(`Ren ${file} [at once, 3 s later, after rename]`, states.map((state) => state[file]))
+it.live("Link: whether a link works on this share", () =>
+  Effect.promise(async () => {
+    const at = path.join(FIRST, "deal", "link-target")
+    await fs.mkdir(at, { recursive: true })
+    const link = path.join(FIRST, "deal", "link")
+    const code = (work: Promise<unknown>) => work.then(() => "ok", (error) => error.code)
+    show("Link [make, follow, delete]", [
+      await code(fs.symlink(at, link, "junction")),
+      await code(fs.stat(link)),
+      await code(fs.unlink(link)),
+    ])
+  }),
+)
+
+it.live("Guess: which times are guessed, and for how long", () =>
+  Effect.promise(async () => {
+    const at = (root: string, name: string) => path.join(root, "deal", "Guess", name)
+    await fs.mkdir(path.join(FIRST, "deal", "Guess"), { recursive: true })
+    await Bun.write(at(FIRST, "plain.txt"), "plain")
+    await fs.copyFile(path.join(import.meta.dir, "same-deal.test.ts"), at(FIRST, "copied.txt"))
+    await fs.writeFile(at(FIRST, "again.txt"), "one")
+    await fs.writeFile(at(FIRST, "again.txt"), "two!")
+    const began = Date.now()
+    for (const wait of [0, 5, 15, 20, 25]) {
+      await Bun.sleep(wait * 1000)
+      for (const name of ["plain.txt", "copied.txt", "again.txt"]) {
+        const times = async (root: string) => {
+          const stat = await fs.lstat(at(root, name), { bigint: true })
+          return [stat.mtimeNs, stat.ctimeNs]
+        }
+        const [mine, theirs] = [await times(FIRST), await times(SECOND)]
+        show(`Guess ${name} after ${Math.round((Date.now() - began) / 1000)} s: mine minus share, ns [modified, changed]`, [
+          String(mine[0]! - theirs[0]!),
+          String(mine[1]! - theirs[1]!),
+          String(mine[1]! % 100n),
+        ])
+      }
+    }
   }),
 )
 
@@ -230,5 +259,6 @@ it.live("Gone: the first address disconnects", () =>
     show("Gone disconnect", [drop.exitCode, drop.stderr.toString().trim()])
     const found = yield* open(path.join(SECOND, "deal", "Gone"))
     show("Gone opened", found)
+    expect(found).toMatchObject({ status: "moved", previous: [{ projectID: first.id }] })
   }),
 )
