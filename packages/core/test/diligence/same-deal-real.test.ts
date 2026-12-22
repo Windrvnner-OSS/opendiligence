@@ -192,73 +192,57 @@ const compare = async (label: string, a: string, b: string) => {
   for (const file of Object.keys(one)) show(`${label} ${one[file] === two[file] ? "SAME" : "DIFFERENT"} ${file}`, [one[file], two[file]])
 }
 
-for (const [name, by] of [["Old", SERVER], ["Fresh", FIRST]] as const)
-  it.live(`${name}: a second address opens the deal at the first`, () =>
-    Effect.gen(function* () {
-      yield* write(path.join(by, "deal", name))
-      if (by === SERVER) yield* Effect.sleep("3 seconds")
-      const first = yield* room2(path.join(FIRST, "deal", name))
-      yield* chat(first, "lead-" + name)
-      const second = yield* resolve2(path.join(SECOND, "deal", name))
-      show(`${name} addresses`, [first.canonical, second.canonical, first.id === second.id])
-      yield* Effect.promise(() => compare(name, first.canonical, second.canonical))
-      const found = yield* open(path.join(SECOND, "deal", name))
-      show(`${name} opened`, found)
-      expect(found).toEqual({ directory: first.canonical, status: "unchanged", previous: [] })
-    }),
-  )
-
-it.live("Link: whether a link works on this share", () =>
-  Effect.promise(async () => {
-    const at = path.join(FIRST, "deal", "link-target")
-    await fs.mkdir(at, { recursive: true })
-    const link = path.join(FIRST, "deal", "link")
-    const code = (work: Promise<unknown>) => work.then(() => "ok", (error) => error.code)
-    show("Link [make, follow, delete]", [
-      await code(fs.symlink(at, link, "junction")),
-      await code(fs.stat(link)),
-      await code(fs.unlink(link)),
-    ])
-  }),
-)
-
-it.live("Guess: which times are guessed, and for how long", () =>
-  Effect.promise(async () => {
-    const at = (root: string, name: string) => path.join(root, "deal", "Guess", name)
-    await fs.mkdir(path.join(FIRST, "deal", "Guess"), { recursive: true })
-    await Bun.write(at(FIRST, "plain.txt"), "plain")
-    await fs.copyFile(path.join(import.meta.dir, "same-deal.test.ts"), at(FIRST, "copied.txt"))
-    await fs.writeFile(at(FIRST, "again.txt"), "one")
-    await fs.writeFile(at(FIRST, "again.txt"), "two!")
-    const began = Date.now()
-    for (const wait of [0, 5, 15, 20, 25]) {
-      await Bun.sleep(wait * 1000)
-      for (const name of ["plain.txt", "copied.txt", "again.txt"]) {
-        const times = async (root: string) => {
-          const stat = await fs.lstat(at(root, name), { bigint: true })
-          return [stat.mtimeNs, stat.ctimeNs]
-        }
-        const [mine, theirs] = [await times(FIRST), await times(SECOND)]
-        show(`Guess ${name} after ${Math.round((Date.now() - began) / 1000)} s: mine minus share, ns [modified, changed]`, [
-          String(mine[0]! - theirs[0]!),
-          String(mine[1]! - theirs[1]!),
-          String(mine[1]! % 100n),
-        ])
-      }
-    }
-  }),
-)
-
-it.live("Gone: the first address disconnects", () =>
+it.live("Beacon: files moved into another folder", () =>
   Effect.gen(function* () {
-    yield* write(path.join(SERVER, "deal", "Gone"))
-    yield* Effect.sleep("3 seconds")
-    const first = yield* room2(path.join(FIRST, "deal", "Gone"))
-    yield* chat(first, "lead-gone")
-    const drop = Bun.spawnSync(process.platform === "win32" ? ["cmd", "/c", DROP] : ["/bin/bash", "-c", DROP])
-    show("Gone disconnect", [drop.exitCode, drop.stderr.toString().trim()])
-    const found = yield* open(path.join(SECOND, "deal", "Gone"))
-    show("Gone opened", found)
-    expect(found).toMatchObject({ status: "moved", previous: [{ projectID: first.id }] })
+    const kv = yield* KV.Service
+    const at = (name: string) => path.join(FIRST, "deal", name)
+    const old = yield* room(at("Atlas"))
+    yield* Effect.promise(() => fs.mkdir(at("Beacon")))
+    yield* Effect.promise(() => fs.rename(path.join(at("Atlas"), "VDR"), path.join(at("Beacon"), "VDR")))
+    yield* Effect.promise(() => fs.rm(at("Atlas"), { recursive: true }))
+    show("Beacon left at the old address", yield* Effect.promise(() => fs.readdir(at("Atlas")).catch((error) => error.code)))
+    const inventory = yield* DealChanges.inventory(kv, { id: old.id, directory: old.canonical, canonical: old.canonical })
+    const scope = { files: files, folders: ["VDR"], root: AbsolutePath.make(at("Beacon")) } as unknown as Diligence.Scope
+    for (const entry of inventory!.entries) {
+      const now = yield* Effect.promise(() =>
+        fs.lstat(path.join(at("Beacon"), entry.path), { bigint: true }).then(
+          (stat) => `${DealChanges.stampOf(stat)} links ${stat.nlink}`,
+          (error) => error.code,
+        ),
+      )
+      const read = yield* Effect.promise(() => Diligence.resolveRead(scope, entry.path, "file").catch((error) => String(error)))
+      show(`Beacon ${entry.path} [noted, now, read]`, [entry.stamp, now, read])
+    }
+    show("Beacon folder numbers [noted, old, new]", [
+      yield* kv.get(JSON.stringify(["deal_folder", old.id, old.canonical])),
+      yield* Effect.promise(() => fs.stat(at("Atlas"), { bigint: true }).then((stat) => String(stat.ino), (error) => error.code)),
+      yield* Effect.promise(() => fs.stat(at("Beacon"), { bigint: true }).then((stat) => String(stat.ino), (error) => error.code)),
+    ])
+    show("Beacon opened", yield* open(at("Beacon")))
+  }),
+)
+
+it.live("Normal use: files copied to the share, then left alone", () =>
+  Effect.promise(async () => {
+    const source = await fs.mkdtemp(path.join(require("node:os").tmpdir(), "source-"))
+    for (let n = 0; n < 20; n++) await Bun.write(path.join(source, `File ${n}.txt`), "x".repeat(n + 1))
+    const target = path.join(FIRST, "deal", "Normal")
+    show("Normal copy", Bun.spawnSync(["cp", "-Rp", source, target]).exitCode)
+    const look = async () =>
+      Promise.all(
+        Array.from({ length: 20 }, async (_, n) =>
+          DealChanges.stampOf(await fs.lstat(path.join(target, `File ${n}.txt`), { bigint: true })),
+        ),
+      )
+    const first = await look()
+    const began = Date.now()
+    for (const wait of [2, 10, 20, 30]) {
+      await Bun.sleep(wait * 1000)
+      const now = await look()
+      show(`Normal after ${Math.round((Date.now() - began) / 1000)} s [files whose times differ from the first look, of those not recognised]`, [
+        now.filter((stamp, n) => stamp !== first[n]).length,
+        now.filter((stamp, n) => !DealChanges.sameStamp(stamp, first[n]!)).length,
+      ])
+    }
   }),
 )

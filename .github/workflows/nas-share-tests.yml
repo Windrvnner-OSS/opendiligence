@@ -113,6 +113,15 @@ jobs:
           echo "SERVER=$base" >> "$GITHUB_ENV"
           echo "SHARE=/Volumes/ProbeShare" >> "$GITHUB_ENV"
 
+      - name: Close look
+        timeout-minutes: 5
+        working-directory: packages/core
+        run: |
+          set +e
+          export FIRST="$SHARE" SECOND="$COLLEAGUE" TMPDIR="$RUNNER_TEMP"
+          bun test --timeout=100000 test/diligence/same-deal-real.test.ts 2>&1 | grep -aE "^REAL|^\((pass|fail)|^error" | cut -c1-600
+          true
+
       - name: The whole same-deal suite with its deals on the share
         if: always()
         timeout-minutes: 6
