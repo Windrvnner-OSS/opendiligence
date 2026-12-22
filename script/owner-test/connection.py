@@ -290,7 +290,8 @@ def check_chat(api, project, requests, notes, original, office, process):
     require(workbook.read_bytes() == original, "Reading the workbook changed its bytes")
 
     sheets = expected(f"/api/experimental/project/{project_id}/workbook/sheets?" + urlencode({"file": WORKBOOK}), 200)
-    require(sheets["sheets"] == [{"name": SHEET, "eligible": True}], "The fixture was not offered as a Q&A log")
+    require([(s["name"], s["usable"], s.get("reason")) for s in sheets["sheets"]] == [(SHEET, True, None)],
+            "The fixture was not offered as a Q&A log")
     binding = {"file": WORKBOOK, "sheet": SHEET, "create": False}
     bound = expected(project_path, 200, {
         "selection": {"files": [WORKBOOK], "folders": [], "experimental": {"qa": binding}},
