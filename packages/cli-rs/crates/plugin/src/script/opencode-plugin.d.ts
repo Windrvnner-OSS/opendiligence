@@ -5438,9 +5438,7 @@ declare module "opencode:plugin" {
             second?: number
             rows: Array<{
               row: number
-              cells: Array<{
-                text: string
-              }>
+              cells: string[]
               columns: {
                 number?: string | null
                 raised?: string | null

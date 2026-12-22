@@ -5213,7 +5213,7 @@ export type ExperimentalProjectWorkbookSheetsOutput = {
     second?: number
     rows: Array<{
       row: number
-      cells: Array<{ text: string }>
+      cells: Array<string>
       columns: {
         number?: string | null
         raised?: string | null

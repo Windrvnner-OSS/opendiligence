@@ -294,11 +294,7 @@ test("recognizes known headings and leaves the rest to the banker", () => {
     [3, { status: "Status", date: "Date Replied" }],
     [4, {}],
   ])
-  expect(found.rows[2]?.cells).toEqual([
-    { text: "Please provide the schedule." },
-    { text: "Uploaded." },
-    { text: "Closed" },
-  ])
+  expect(found.rows[2]?.cells).toEqual(["Please provide the schedule.", "Uploaded.", "Closed"])
   // Neither of two matching columns is picked.
   const twice = Workbook.describe({ ...sheet, cells: { ...sheet.cells, G3: "Response Date" } })
   expect(twice.rows[1]?.columns).toEqual({ status: "Status" })
@@ -311,7 +307,7 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   })
   expect(low).toMatchObject({ reason: undefined, header: 30 })
   expect(low.rows).toHaveLength(21)
-  expect(low.rows.at(-1)?.cells.map((cell) => cell.text)).toEqual(["Question", "Status", "Owner"])
+  expect(low.rows.at(-1)?.cells).toEqual(["Question", "Status", "Owner"])
   const lower = Workbook.describe({ ...sheet, cells: { ...sheet.cells, A8: "ID", B8: "Question" } })
   expect(lower.header).toBe(8)
   expect(lower.rows.at(-1)?.columns).toEqual({ number: "ID", question: "Question" })

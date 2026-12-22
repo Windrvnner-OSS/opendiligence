@@ -59,7 +59,7 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
             rows: Schema.Array(
               Schema.Struct({
                 row: PositiveInt,
-                cells: Schema.Array(Schema.Struct({ text: Schema.String })),
+                cells: Schema.Array(Schema.String),
                 columns: Project.Columns.mapFields(Struct.map(Schema.optionalKey)),
               }),
             ),

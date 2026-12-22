@@ -262,7 +262,7 @@ export function describe(sheet: Sheet) {
         // A field that two columns match is left to the banker.
         const single = pairs.filter(({ key }) => pairs.filter((pair) => pair.key === key).length === 1)
         const columns: Partial<Project.Columns> = Object.fromEntries(single.map(({ key, text }) => [key, text]))
-        return { row, cells: texts.map(({ text }) => ({ text })), columns }
+        return { row, cells: texts.map((cell) => cell.text), columns }
       }),
   }
 }

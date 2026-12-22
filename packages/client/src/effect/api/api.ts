@@ -2135,7 +2135,7 @@ export type ExperimentalProjectWorkbookSheetsOutput = {
     readonly second?: number | undefined
     readonly rows: ReadonlyArray<{
       readonly row: number
-      readonly cells: ReadonlyArray<{ readonly text: string }>
+      readonly cells: ReadonlyArray<string>
       readonly columns: {
         readonly number?: string | null
         readonly raised?: string | null

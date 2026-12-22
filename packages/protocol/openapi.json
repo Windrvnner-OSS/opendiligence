@@ -10161,14 +10161,7 @@
                                 "cells": {
                                   "type": "array",
                                   "items": {
-                                    "type": "object",
-                                    "properties": {
-                                      "text": {
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": ["text"],
-                                    "additionalProperties": false
+                                    "type": "string"
                                   }
                                 },
                                 "columns": {

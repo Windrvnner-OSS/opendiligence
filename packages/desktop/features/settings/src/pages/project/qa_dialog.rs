@@ -154,8 +154,8 @@ fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
     let rows = sheet.rows.iter_mut().rev().map(|row| {
         let found = saved.iter().filter_map(|(field, heading)| {
             let Some(heading) = heading else { return Some((field.clone(), None)) };
-            let cell = row.cells.iter().find(|cell| same(&cell.text, heading))?;
-            Some((field.clone(), Some(cell.text.clone())))
+            let cell = row.cells.iter().find(|cell| same(cell, heading))?;
+            Some((field.clone(), Some(cell.clone())))
         });
         (found.collect::<LogColumns>(), row)
     });
@@ -336,7 +336,7 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
     out.push(select(s, p, "Heading row", rows.collect(), sheet.header.map(Pick::Row), on));
     let cells = heading_row(sheet).map_or(&[][..], |row| &row.cells);
     out.extend(FIELDS.iter().map(|&(field, label)| {
-        let headings = cells.iter().map(|cell| (Pick::Column(field, Some(cell.text.clone())), one_line(&cell.text)));
+        let headings = cells.iter().map(|cell| (Pick::Column(field, Some(cell.clone())), one_line(cell)));
         let options = std::iter::once((Pick::Column(field, None), "Not in this sheet".to_owned())).chain(headings);
         let current = chosen(sheet, field).map(|heading| Pick::Column(field, heading.clone()));
         select(s, p, label, options.collect(), current, on)

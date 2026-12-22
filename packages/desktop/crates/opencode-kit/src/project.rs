@@ -390,13 +390,8 @@ pub struct SheetCandidate {
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct HeadingRow {
     pub row: u32,
-    pub cells: Vec<HeadingCell>,
+    pub cells: Vec<String>,
     pub columns: LogColumns,
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-pub struct HeadingCell {
-    pub text: String,
 }
 
 /// Fields edited in Project Settings. A saved sidebar placeholder has no live selection yet.
