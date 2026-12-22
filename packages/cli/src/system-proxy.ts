@@ -1,0 +1,193 @@
+export * as SystemProxy from "./system-proxy"
+
+import { dlopen } from "bun:ffi"
+import { BlockList, isIP } from "node:net"
+import { Installation } from "@opencode/server/installation"
+
+/** The proxy this computer is set to use, as its own network settings give it. */
+export interface Settings {
+  readonly http?: string
+  readonly https?: string
+  /** Hosts that skip the proxy: names and addresses with `*`, subnets, or `<local>` for names without a dot. */
+  readonly bypass: readonly string[]
+  /** A setup script or SOCKS proxy is set instead, which requests can't use. */
+  readonly unsupported?: boolean
+}
+
+/** Sends each request the way the computer's settings say at that moment: a laptop changes networks while this runs. */
+export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
+  return Object.assign(
+    async (input: Request | URL | string, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (!/^https?:$/.test(url.protocol) || loopback(url)) return send(input, init)
+      const settings = await read()
+      const proxy = choose(url, settings)
+      return send(input, proxy ? { ...init, proxy } : init).catch((error: unknown) => {
+        throw explain(error, url, proxy, settings.unsupported)
+      })
+    },
+    { preconnect: send.preconnect },
+  )
+}
+
+export function choose(url: URL, settings: Settings) {
+  const proxy = url.protocol === "https:" ? settings.https : settings.http
+  if (!proxy || loopback(url)) return
+  const host = hostname(url)
+  const skipped = settings.bypass.some((entry) => {
+    if (entry === "<local>") return !/[.:]/.test(host)
+    const subnet = entry.match(/^([\d.]+|[\da-f:]+)\/(\d+)$/i)
+    if (subnet) return within(host, subnet[1], Number(subnet[2]))
+    const glob = new Bun.Glob(entry.toLowerCase())
+    return glob.match(host) || (url.port !== "" && glob.match(`${host}:${url.port}`))
+  })
+  return skipped ? undefined : proxy
+}
+
+const hostname = (url: URL) => url.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+const loopback = (url: URL) => {
+  const host = hostname(url)
+  return host === "localhost" || host === "::1" || within(host, "127.0.0.0", 8)
+}
+
+function within(host: string, network: string, prefix: number) {
+  const family = isIP(host) === 6 ? "ipv6" : "ipv4"
+  // macOS shortens a subnet: 169.254/16.
+  const base = network.includes(":") ? network : [...network.split("."), "0", "0", "0"].slice(0, 4).join(".")
+  if (!isIP(host) || isIP(host) !== isIP(base) || prefix > (family === "ipv6" ? 128 : 32)) return false
+  const subnet = new BlockList()
+  subnet.addSubnet(base, prefix, family)
+  return subnet.check(host, family)
+}
+
+const unreachable = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"])
+
+function explain(error: unknown, url: URL, proxy: string | undefined, unsupported: boolean | undefined) {
+  if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
+  const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
+  if (!proxy)
+    return unsupported && unreachable.has(error.code)
+      ? failed(
+          "Can't connect directly, and this computer's proxy uses a setup script or SOCKS, which OpenDiligence doesn't support. Enter the proxy's address in the computer's network settings instead.",
+        )
+      : error
+  const address = proxy.replace(/^https?:\/\//i, "")
+  // Through a proxy, the only connection this computer makes is to the proxy. A mistyped address is an invalid argument.
+  if (unreachable.has(error.code) || error.code === "ERR_INVALID_ARG_VALUE")
+    return failed(
+      `Can't connect to this computer's proxy (${address}). Check the network connection and the proxy settings.`,
+    )
+  if (error.code !== "ERR_PROXY_TUNNEL") return error
+  if (error.message.includes("407"))
+    return failed(`This computer's proxy (${address}) asks for a sign-in, which OpenDiligence doesn't support.`)
+  return failed(`This computer's proxy (${address}) refused to connect to ${url.hostname}.`)
+}
+
+/** The computer's settings now. Anything unreadable counts as no proxy. */
+export async function read(): Promise<Settings> {
+  if (process.platform === "win32") return windows(registry())
+  if (process.platform === "darwin") return mac(await output(["/usr/sbin/scutil", "--proxy"]))
+  return gnome(await output(["/usr/bin/gsettings", "list-recursively", "org.gnome.system.proxy"]))
+}
+
+async function output(command: string[]) {
+  // The desktop's settings live in the user's own config directory, not in this installation's.
+  const env = { ...process.env, XDG_CONFIG_HOME: undefined }
+  const run = async () =>
+    new Response(Bun.spawn(command, { env, stdin: "ignore", stderr: "ignore", timeout: 2_000 }).stdout).text()
+  return run().catch(() => "")
+}
+
+const address = (host: string | undefined, port?: string) =>
+  host ? (/^https?:\/\//i.test(host) ? "" : "http://") + host + (port ? ":" + port : "") : undefined
+
+/** `scutil --proxy` */
+export function mac(text: string): Settings {
+  const value = (name: string) => text.match(new RegExp(`^  ${name} : (.+)$`, "m"))?.[1]
+  const on = (name: string) => value(name) === "1"
+  return {
+    http: on("HTTPEnable") ? address(value("HTTPProxy"), value("HTTPPort")) : undefined,
+    https: on("HTTPSEnable") ? address(value("HTTPSProxy"), value("HTTPSPort")) : undefined,
+    bypass: [
+      ...Array.from(text.matchAll(/^ {4}\d+ : (.+)$/gm), (match) => match[1]),
+      ...(on("ExcludeSimpleHostnames") ? ["<local>"] : []),
+    ],
+    unsupported: on("ProxyAutoConfigEnable") || on("ProxyAutoDiscoveryEnable") || on("SOCKSEnable"),
+  }
+}
+
+/** `gsettings list-recursively org.gnome.system.proxy` */
+export function gnome(text: string): Settings {
+  const value = (name: string) => text.match(new RegExp(`^org\\.gnome\\.system\\.proxy${name} '?(.*?)'?$`, "m"))?.[1]
+  const manual = value(" mode") === "manual"
+  const server = (name: string) => (manual ? address(value(`.${name} host`), value(`.${name} port`)) : undefined)
+  return {
+    http: server("http"),
+    https: server("https"),
+    // A name here also covers its subdomains.
+    bypass: Array.from(value(" ignore-hosts")?.matchAll(/'([^']+)'/g) ?? [], (match) => match[1]).flatMap((entry) =>
+      /[*/:]|^[\d.]+$/.test(entry) ? [entry] : [entry, "*." + entry.replace(/^\./, "")],
+    ),
+    unsupported: value(" mode") === "auto" || server("socks") !== undefined,
+  }
+}
+
+/** The values Windows keeps in the registry under Internet Settings. */
+export function windows(values: {
+  readonly enabled: boolean
+  readonly server?: string
+  readonly bypass?: string
+  readonly script?: string
+}): Settings {
+  // Either one server for everything, or `http=server;https=server`.
+  const servers = new Map(
+    (values.enabled ? (values.server ?? "") : "")
+      .split(/[;\s]+/)
+      .filter(Boolean)
+      .map((entry) => [entry.match(/^(\w+)=/)?.[1].toLowerCase() ?? "", entry.replace(/^\w+=/, "")] as const),
+  )
+  return {
+    http: address(servers.get("http") ?? servers.get("")),
+    https: address(servers.get("https") ?? servers.get("")),
+    bypass: (values.bypass ?? "").split(/[;\s]+/).filter(Boolean),
+    unsupported: Boolean(values.script) || servers.has("socks"),
+  }
+}
+
+// The predefined handles 0x80000001 and 0x80000002, sign-extended as Windows does.
+const HKEY_CURRENT_USER = -0x7fffffff
+const HKEY_LOCAL_MACHINE = -0x7ffffffe
+const RRF_RT_REG_SZ = 0x2
+const RRF_RT_REG_DWORD = 0x10
+const SETTINGS = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+const POLICY = "Software\\Policies\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+
+// Read in-process, because an administrator can block reg.exe. advapi32 is a KnownDLL, so it loads from System32.
+function registry() {
+  const advapi32 = dlopen("advapi32.dll", {
+    RegGetValueW: { args: ["i64", "ptr", "ptr", "u32", "ptr", "ptr", "ptr"], returns: "i32" },
+  })
+  const query = (root: number, key: string, name: string, type: number) => {
+    const data = Buffer.alloc(16_384)
+    const size = new Uint32Array([data.length])
+    const wide = (text: string) => Buffer.from(text + "\0", "utf16le")
+    const status = advapi32.symbols.RegGetValueW(root, wide(key), wide(name), type, null, data, size)
+    return status === 0 ? data.subarray(0, size[0]) : undefined
+  }
+  const number = (root: number, key: string, name: string) => query(root, key, name, RRF_RT_REG_DWORD)?.readUInt32LE()
+  try {
+    // A policy can replace each user's settings with the machine's.
+    const root =
+      number(HKEY_LOCAL_MACHINE, POLICY, "ProxySettingsPerUser") === 0 ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER
+    const text = (name: string) =>
+      query(root, SETTINGS, name, RRF_RT_REG_SZ)?.toString("utf16le").replace(/\0+$/, "") || undefined
+    return {
+      enabled: number(root, SETTINGS, "ProxyEnable") === 1,
+      server: text("ProxyServer"),
+      bypass: text("ProxyOverride"),
+      script: text("AutoConfigURL"),
+    }
+  } finally {
+    advapi32.close()
+  }
+}
