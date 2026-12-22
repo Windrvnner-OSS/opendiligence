@@ -46,12 +46,12 @@ jobs:
           OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
 
   stress:
-    name: stress ${{ matrix.kind }}
+    name: stress client ${{ matrix.runner }}
     if: ${{ inputs.packages == 'stress' }}
     strategy:
       fail-fast: false
       matrix:
-        kind: [mcp, qa]
+        runner: [1, 2]
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -63,34 +63,16 @@ jobs:
         with:
           node-version: "24"
       - uses: ./.github/actions/setup-bun
-      - run: |
-          bun -e '
-            import { appendFile } from "node:fs/promises"
-            import { dirname } from "node:path"
-            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
-            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
-            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
-          '
       - name: Stress
-        env:
-          KIND: ${{ matrix.kind }}
         run: |
           export GITHUB_ACTIONS=false
           git config --global user.email "bot@opencode.ai"; git config --global user.name "opencode"
-          (cd packages/core && bun ../../.github/probe/patch.ts)
-          export PROBE_LOG="$(cygpath -w "$RUNNER_TEMP/probe.log")"; touch "$RUNNER_TEMP/probe.log"
-          # The real suites are the load, for as long as they run.
-          (PROBE_LOG="$(cygpath -w "$RUNNER_TEMP/load.log")" bun turbo test --concurrency=3 --continue > "$RUNNER_TEMP/load.txt" 2>&1; touch "$RUNNER_TEMP/load.done") &
-          cd packages/core; i=0
-          while [ ! -f "$RUNNER_TEMP/load.done" ] && [ $SECONDS -lt 1000 ]; do
-            i=$((i+1)); : > "$RUNNER_TEMP/probe.log"; s=$SECONDS
-            case "$KIND" in
-              mcp) set -- test/mcp/capability.test.ts -t "Stdio modern direct" ;;
-              qa) set -- test/diligence/qa-guard.test.ts ;;
-            esac
-            if bun run script/test.ts "$@" > "$RUNNER_TEMP/out.txt" 2>&1; then r=ok; else r=FAILED; fi
-            echo "$KIND $i $r $((SECONDS-s))s at $(date -u +%T) $(tr '\n' ';' < "$RUNNER_TEMP/probe.log")"
-            [ $r = ok ] || tail -c 5000 "$RUNNER_TEMP/out.txt"
+          # The real suites are the load. The loop repeats the client service tests next to them.
+          (bun turbo test --concurrency=3 --continue --filter=@opencode/core --filter=@opencode/cli --filter=@opencode/tui > "$RUNNER_TEMP/load.txt" 2>&1; touch "$RUNNER_TEMP/load.done") &
+          cd packages/client; i=0
+          while [ ! -f "$RUNNER_TEMP/load.done" ] && [ $SECONDS -lt 900 ]; do
+            i=$((i+1)); s=$SECONDS
+            if bun test --timeout 5000 test/service.test.ts test/promise-service.test.ts test/service-reconnect.test.ts > "$RUNNER_TEMP/out.txt" 2>&1; then r=ok; else r=FAILED; fi
+            echo "client $i $r $((SECONDS-s))s at $(date -u +%T)"
+            [ $r = ok ] || grep -aE -B30 '^\(fail\)' "$RUNNER_TEMP/out.txt" | head -150
           done
-          echo "load:"; grep -aE '\(fail\)|panic\(|Tasks:|Failed:' "$RUNNER_TEMP/load.txt" || true
-          echo "slow waits in the load:"; cat "$RUNNER_TEMP/load.log" 2>/dev/null || true
