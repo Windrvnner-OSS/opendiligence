@@ -55,6 +55,8 @@ impl std::fmt::Debug for PluginButton {
 #[derive(Clone, Debug)]
 pub enum DesktopToastAction {
     OpenSource(crate::files::citation::Source),
+    /// An answer to whether a folder has a deal from another address (`crate::same_deal`).
+    SameDeal(crate::same_deal::Answer),
     UndoRewind(UndoRewind),
     /// Puts back what the toast says was done (`crate::undo`): its offer goes with the toast.
     Undo,
@@ -157,7 +159,10 @@ impl ToastHost for App {
                 label: tip.install().to_owned(),
                 dedup: tip.install().to_owned(),
             },
-            DesktopToastAction::Native(_) | DesktopToastAction::Plugin(_) | DesktopToastAction::Updater(_) => {
+            DesktopToastAction::Native(_)
+            | DesktopToastAction::Plugin(_)
+            | DesktopToastAction::Updater(_)
+            | DesktopToastAction::SameDeal(_) => {
                 ActionMeta { key: "toast-action", label: String::new(), dedup: String::new() }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -185,6 +190,10 @@ impl ToastHost for App {
             DesktopToastAction::OpenSource(source) => {
                 dismiss_id(self, id);
                 crate::files::citation::open_source(self, source);
+            }
+            DesktopToastAction::SameDeal(answer) => {
+                dismiss_id(self, id);
+                crate::same_deal::answered(self, answer);
             }
             DesktopToastAction::Undo => {
                 // The offer is taken before its toast goes, which would withdraw it.

@@ -619,12 +619,24 @@ impl Server {
         self.fetch_children(session)
     }
 
-    /// Registers `directory` as a project on the server and returns its resolved location and the
-    /// refreshed project list.
-    pub fn open_project(&self, directory: &str) -> Result<(model::LocationInfo, Vec<model::Project>), WireError> {
-        let location = self.resolve_location(directory)?;
+    /// Registers `directory` as a project on the server and returns its resolved location, the
+    /// refreshed project list and what `experimental.project.open` answered: a project already kept
+    /// under another address of the same folder opens there. An older server answers nothing.
+    pub fn open_project(&self, directory: &str, answer: Option<&Value>) -> Result<(model::LocationInfo, Vec<model::Project>, Value), WireError> {
+        let mut body = serde_json::json!({ "directory": directory });
+        if let Some(answer) = answer {
+            body["answer"] = answer.clone();
+        }
+        let opened = match self.write("POST", "/api/experimental/project/open", Some(body)) {
+            Ok(opened) => opened,
+            Err(error) if matches!(error.status(), Some(404 | 405 | 501)) => Value::Null,
+            // Opening the folder unchecked could start a second deal for it.
+            Err(error) => return Err(error),
+        };
+        let kept = opened["directory"].as_str().unwrap_or(directory);
+        let location = self.resolve_location(kept).or_else(|error| if kept == directory { Err(error) } else { self.resolve_location(directory) })?;
         let projects = self.projects()?;
-        Ok((location, projects))
+        Ok((location, projects, opened))
     }
 
     pub fn delete_session(&self, session: &str) -> Result<(), WireError> {

@@ -690,9 +690,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
-        Incoming::ProjectOpened { requested, location, projects, session } => {
+        Incoming::ProjectOpened { requested, location, projects, session, opened } => {
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
+            crate::same_deal::opened(s, &requested, &opened, tx);
             // Home already lists worktrees when its selection settles.
             if !matches!(*s.route, Route::Home) {
                 s.ensure_project_worktrees(&pid);

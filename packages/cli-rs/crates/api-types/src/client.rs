@@ -1353,6 +1353,17 @@ pub fn experimental_project_workbook_sheets(
     call
 }
 
+/// `POST /api/experimental/project/open` (`open`)
+pub fn experimental_project_open(input: &ExperimentalProjectOpenInput) -> Call<ExperimentalProjectOpenOutput> {
+    let mut call = Call::new("POST", "/api/experimental/project/open".to_owned(), Reply::Json, 200, &[400, 401]);
+    call.object();
+    call.field("directory", &input.directory);
+    if let Some(value) = &input.answer {
+        call.field("answer", value);
+    }
+    call
+}
+
 /// `GET /api/form` (`list`)
 pub fn form_list(input: &FormListInput) -> Call<FormListOutput> {
     let mut call = Call::new("GET", "/api/form".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -3364,6 +3375,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_project_workbook_sheets(&ExperimentalProjectWorkbookSheetsInput {
                 project_id: field(input, "projectID")?,
                 file: field(input, "file")?,
+            })
+            .cast())
+        })()),
+        "experimental.project.open" => Some((|| {
+            Ok(experimental_project_open(&ExperimentalProjectOpenInput {
+                directory: field(input, "directory")?,
+                answer: field(input, "answer")?,
             })
             .cast())
         })()),
