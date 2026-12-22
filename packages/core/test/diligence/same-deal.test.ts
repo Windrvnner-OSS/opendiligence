@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { eq } from "drizzle-orm"
@@ -117,22 +117,6 @@ const room = Effect.fnUntraced(function* (root: string, names = files) {
   yield* select(deal, 2000, { folders: ["VDR"], files: ["Model.txt"], experimental: { qa } })
   yield* observe(deal)
   return deal
-})
-
-// Rewrites when the app noted the deal's files, now in `folder`, as last changed.
-const noted = Effect.fnUntraced(function* (deal: Deal, folder: string, change: (time: bigint) => bigint) {
-  const kv = yield* KV.Service
-  const project = { id: deal.id, directory: deal.canonical, canonical: deal.canonical }
-  const inventory = (yield* DealChanges.inventory(kv, project))!
-  const entries = yield* Effect.promise(() =>
-    Promise.all(
-      inventory.entries.map(async (entry) => {
-        const stat = await fs.lstat(path.join(folder, entry.path), { bigint: true })
-        return { ...entry, stamp: [stat.size, stat.mtimeNs, change(stat.ctimeNs), stat.ino].join(":") }
-      }),
-    ),
-  )
-  yield* kv.set(DealChanges.key(project), { ...inventory, entries })
 })
 
 // The same deal as if it had been opened at `address`, a second address of its folder. A link stands
@@ -312,24 +296,22 @@ const renamed = Effect.fnUntraced(function* () {
   return { old, lead, folder: at("Atlas old") }
 })
 
-// A share counts in steps of 100 ns, and a Mac's guess at the time of a file it just wrote is finer.
-const step = (time: bigint) => time - (time % 100n)
-const otherKind = (time: bigint) => (time % 100n ? step(time) : time + 1n)
-for (const [name, change, status] of [
-  ["knows files by a Mac's guess at their times", (time: bigint) => otherKind(time - 300_000n), "moved"],
-  ["a guess is never seconds off", (time: bigint) => otherKind(time - 5_000_000_000n), "unchanged"],
-  // Two shares filled from one template can give the copies the same file numbers.
-  ["copies made a moment apart are not the same files", (time: bigint) => time - 300_000n, "unchanged"],
-] as const)
-  it.live(name, () =>
-    Effect.gen(function* () {
-      const at = yield* base()
-      const old = yield* room(at("Atlas"))
-      yield* Effect.promise(() => fs.rename(at("Atlas"), at("Atlas-1")))
-      yield* noted(old, at("Atlas-1"), change)
-      expect(yield* open(at("Atlas-1"))).toMatchObject({ status })
-    }),
-  )
+// Times seen on a real Mac share: its own guess for a file it just wrote, then the share's.
+test("knows a file by a Mac's guess at its times", () => {
+  const share = "25:1700000000000000000:1797911428342562200:3767377"
+  for (const [stamp, same] of [
+    [share, true],
+    ["25:1700000000000000000:1797911428342606751:3767377", true],
+    ["25:1700000000000000000:1797911433342606751:3767377", false],
+    // Two shares filled from one template a moment apart can give the copies the same file numbers.
+    ["25:1700000000000000000:1797911428342606700:3767377", false],
+    ["25:1700000000000000000:1797911428342606751:3767378", false],
+    ["26:1700000000000000000:1797911428342606751:3767377", false],
+  ] as const) {
+    expect([stamp, SameDeal.sameStamp(stamp, share)]).toEqual([stamp, same])
+    expect([stamp, SameDeal.sameStamp(share, stamp)]).toEqual([stamp, same])
+  }
+})
 
 it.live("asks when the old address now has another folder, and moves the deal on a yes", () =>
   Effect.gen(function* () {

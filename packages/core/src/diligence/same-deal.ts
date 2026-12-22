@@ -24,8 +24,8 @@ import { Diligence } from "./scope.js"
 
 // A deal is kept under its folder's address: the project ID is a hash of it, and the chats, file
 // selection, change inventory and last Q&A save are stored under that ID and address. One folder
-// can have several addresses (Z:\deals and \\nas\deals, or /Volumes/Deals-1 after a remount), and
-// every one of them must open the same deal.
+// can have several addresses (\\nas\deals and \\192.168.1.20\deals, or /Volumes/Deals-1 after a
+// remount), and every one of them must open the same deal.
 
 /** How long a deal's own address may take to answer before it counts as gone. */
 const ADDRESS_TIMEOUT = "2 seconds"
@@ -57,6 +57,21 @@ const keys = {
 const decodeSeparate = Schema.decodeUnknownSync(Schema.Array(Project.ID))
 const decodeSave = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 
+// For a file it just wrote to a share, a Mac can report its own guess at the times, a moment off.
+// Shares count in steps of 100 ns and that guess is finer, which tells the two apart. The list of
+// changed files stays strict: there, allowing for a guess could hide a real edit.
+function sameTime(a: string, b: string) {
+  if (a === b) return true
+  const [one, two] = [BigInt(a), BigInt(b)]
+  return (one % 100n === 0n) !== (two % 100n === 0n) && Math.abs(Number(one - two)) < 1_000_000_000
+}
+
+/** Whether two inventory stamps, from any addresses of a share, are of the very same file. */
+export function sameStamp(a: string, b: string) {
+  const [one, two] = [a.split(":"), b.split(":")]
+  return one[0] === two[0] && sameTime(one[1]!, two[1]!) && sameTime(one[2]!, two[2]!) && one[3] === two[3]
+}
+
 // Names, sizes and dates prove nothing: deal rooms are full of copies of the same templates. The
 // inventory also has each file's number and change time, which a copy never shares. A file with
 // several hard links does share them, and some backup and dedupe tools link identical files into
@@ -73,7 +88,7 @@ async function sameFiles(inventory: Inventory, log: string | undefined, read: (f
   const judge = async (file: (typeof files)[number]) => {
     const stat = await read(file.path).catch(() => undefined)
     if (stat && stat.nlink > 1n) return []
-    const same = !!stat && DealChanges.sameStamp(DealChanges.stampOf(stat), file.stamp)
+    const same = !!stat && sameStamp(DealChanges.stampOf(stat), file.stamp)
     // The app saves the Q&A log itself.
     return !same && file.path === log ? [] : [same]
   }

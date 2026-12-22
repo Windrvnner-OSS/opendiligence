@@ -105,38 +105,6 @@ it.live("restoring a folder with unchanged files preserves their previous observ
   }),
 )
 
-it.live("a Mac correcting its guess at a file's time is not a change", () =>
-  Effect.gen(function* () {
-    const kv = yield* KV.Service
-    const atlas = yield* room
-    yield* atlas.write("VDR/Lease.pdf")
-    yield* atlas.select(["VDR"])
-    const refresh = yield* DealChanges.track(atlas.project)
-    const [now] = yield* refresh
-    const [size, modified, changed, id] = now!.stamp!.split(":")
-    // As noted right after this Mac wrote the file. Shares count in steps of 100 ns, a guess is finer.
-    const noted = (ago: bigint) => {
-      const time = BigInt(changed!) - ago
-      return [size, modified, BigInt(changed!) % 100n ? time - (time % 100n) : time + 1n, id].join(":")
-    }
-    const seen = (stamp: string) => ({ files: [], folders: ["VDR"], entries: [{ ...now!, stamp }] })
-    yield* kv.set(DealChanges.key(atlas.project), seen(noted(300_000n)))
-    expect(yield* refresh).toEqual([now!])
-    yield* kv.set(DealChanges.key(atlas.project), {
-      ...seen(noted(300_000n)),
-      entries: [
-        { path: now!.path, stamp: null, change: "unavailable", at: 1, last: { ...now!, stamp: noted(300_000n) } },
-      ],
-    })
-    expect(yield* refresh).toEqual([now!])
-    // Anything further off is an edit, and so is any difference between two of the share's own times.
-    for (const stamp of [noted(5_000_000_000n), [size, modified, BigInt(changed!) - 300_000n, id].join(":")]) {
-      yield* kv.set(DealChanges.key(atlas.project), seen(stamp))
-      expect(yield* refresh).toMatchObject([{ stamp: now!.stamp, change: "revised" }])
-    }
-  }),
-)
-
 it.live("a replacement in a granted folder is revised and withdrawing the grant forgets missing paths", () =>
   Effect.gen(function* () {
     const atlas = yield* room
