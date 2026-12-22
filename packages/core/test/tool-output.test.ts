@@ -367,7 +367,13 @@ describe("ToolOutput", () => {
           // Backdate past the 7-day retention and advance 1 hour so the sweeper deletes it and parks again.
           yield* fs.utimes(file, new Date(), new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000))
           yield* TestClock.adjust("1 hour")
-          yield* waitUntil(fs.exists(file).pipe(Effect.map((exists) => !exists && sleeps.pending() === 0)))
+          // Windows refuses access with EPERM while the file is being deleted: it isn't gone yet.
+          yield* waitUntil(
+            fs.exists(file).pipe(
+              Effect.orElseSucceed(() => true),
+              Effect.map((exists) => !exists && sleeps.pending() === 0),
+            ),
+          )
           expect(yield* fs.exists(file)).toBe(false)
           expect(sleeps.pending()).toBe(0)
 
