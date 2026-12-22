@@ -106,7 +106,7 @@ jobs:
           '
 
       # The tests write thousands of small files and Git repositories to the temp folder. On C:, where Windows puts it,
-      # committing 2,000 files took 13 to 23 s; on the work drive, 1 s.
+      # committing 2,000 files took 12 to 24 s; on the work drive, 1 to 2 s.
       - name: Move the temp folder to the work drive
         if: runner.os == 'Windows'
         run: |
