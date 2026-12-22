@@ -340,6 +340,40 @@ jobs:
         shell: pwsh
         run: .github/probe/wmi.ps1 "$env:RUNNER_TEMP/names.json"
 
+  defender:
+    name: defender ${{ matrix.set.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        set:
+          - { name: plain 1, stop: "" }
+          - { name: plain 2, stop: "" }
+          - { name: plain 3, stop: "" }
+          - { name: plain 4, stop: "" }
+          - { name: update off 1, stop: "yes" }
+          - { name: update off 2, stop: "yes" }
+          - { name: update off 3, stop: "yes" }
+    if: ${{ inputs.packages == 'defender' }}
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Stop Windows Update
+        if: matrix.set.stop
+        shell: pwsh
+        run: |
+          Set-Service wuauserv -StartupType Disabled
+          Stop-Service wuauserv -Force
+          Get-Service wuauserv | Format-List Name, Status, StartType
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - run: bun .github/probe/defender.ts 600
+
   proc:
     name: proc ${{ matrix.n }}
     strategy:
