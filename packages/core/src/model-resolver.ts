@@ -789,12 +789,11 @@ export const node = makeLocationNode({
   deps: [
     Provider.node,
     Model.node,
-    ModelsDev.node,
-    Flag.node,
     Integration.node,
     Identity.node,
     Npm.node,
     AISDK.node,
     httpFetch,
+    ...(Installation.desktop ? [ModelsDev.node, Flag.node] : []),
   ],
 })
