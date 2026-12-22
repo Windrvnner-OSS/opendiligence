@@ -482,6 +482,8 @@ pub(crate) fn scan_metadata_with_input(
                     }
                     "count" => self.meta.f.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
                     "matches" => self.meta.f.meta_matches = map.next_value::<Atom<'de>>()?.as_u64(),
+                    "searched" => self.meta.f.searched = map.next_value::<Atom<'de>>()?.as_u64(),
+                    "total" => self.meta.f.total = map.next_value::<Atom<'de>>()?.as_u64(),
                     SHELL_MESSAGE => self.meta.shell_message = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
                     "sessionID" => {
                         self.meta.f.meta_session_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
