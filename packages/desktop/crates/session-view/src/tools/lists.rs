@@ -3,7 +3,7 @@
 
 use rune::{El, Span, Tx, col, el, icon, row, text};
 
-use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, still, sub_key, trigger};
+use super::{Call, Ctx, Display, Press, Trigger, body, busy, directory, disclosure, file_name, output, progress, still, sub_key, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -168,11 +168,7 @@ pub fn search<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         args.extend(sum.include().map(|x| format!("include={x}")));
     }
     let found = count.filter(|n| *n > 0).map(|n| opencode_i18n::plural!("ui.messagePart.context.matchCount", n));
-    // A long search says how far it is until it has its matches.
-    let progress = sum.searched().filter(|_| busy(c.status, cx.live)).map(|(searched, total)| {
-        opencode_i18n::t!("rune.search.progress", searched = opencode_i18n::integer(searched as i64), total = opencode_i18n::integer(total.into()))
-    });
-    let tag = found.or(progress).map(|words| (words, false));
+    let tag = found.or_else(|| progress(c.status, cx.live, sum)).map(|words| (words, false));
     let searched = sum.input.path().or_else(|| s.session_directory(cx.session)).unwrap_or("/");
     let t = Trigger { title: title.into(), subtitle: directory(s, cx.session, searched), args, tag, ..Default::default() };
     still(trigger(s, p, cx, c, d, t, Press::None, None))
