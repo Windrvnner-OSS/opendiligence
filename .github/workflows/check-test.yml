@@ -45,6 +45,12 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
+      # The first start on a new machine reads it from the slow drive. That took 2 to 12 s, and later starts 0.3 s. On a
+      # busy machine it took the workbook restore test past its 30 s limit.
+      - name: Load Windows PowerShell before the tests
+        if: runner.os == 'Windows'
+        run: powershell -NoProfile -NonInteractive -Command 'exit 0'
+
       - name: Run unit tests
         timeout-minutes: 25
         run: |
