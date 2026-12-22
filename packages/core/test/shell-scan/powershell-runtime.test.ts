@@ -486,6 +486,11 @@ const fixtures = [
 // Runtime execution is restricted to probes and $null/stream redirections; other cases are parser-only.
 const oracle = String.raw`
 $ErrorActionPreference = 'Stop'
+# Some fixtures call a command that does not exist. PowerShell would look for each one in every PATH folder and module,
+# over 100,000 file lookups in total.
+$env:PATH = ''
+Import-Module Microsoft.PowerShell.Utility
+$PSModuleAutoLoadingPreference = 'None'
 $probe = 'Invoke-ProbeB'
 $script:seen = [System.Collections.Generic.List[string]]::new()
 function Invoke-ProbeA { [void]$script:seen.Add('Invoke-ProbeA'); 1 }
