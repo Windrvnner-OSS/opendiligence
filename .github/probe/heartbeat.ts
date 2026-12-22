@@ -10,21 +10,12 @@ const send = (method: string, url: string, body: unknown) =>
 const lines: string[] = []
 const begun = Date.now()
 const clean = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "")
-// Per suite, the last test file that began and the last line it printed.
+// The last lines of the test output.
 const running = async () => {
   if (!fs.existsSync(log!)) return "no output yet"
   const file = Bun.file(log!)
-  const rows = clean(await file.slice(Math.max(0, file.size - 400_000)).text()).split("\n")
-  const last = new Map<string, { file: string; line: string }>()
-  for (const row of rows) {
-    const match = /^(\S+):test: (.*?)\r?$/.exec(row)
-    if (!match || !match[2]!.trim()) continue
-    const entry = last.get(match[1]!) ?? { file: "", line: "" }
-    if (/^\S+\.test\.tsx?:$/.test(match[2]!)) entry.file = match[2]!.slice(0, -1)
-    entry.line = match[2]!.slice(0, 110)
-    last.set(match[1]!, entry)
-  }
-  return [...last].map(([suite, entry]) => `${suite} [${entry.file}] ${entry.line}`).join("\n    ")
+  const rows = clean(await file.slice(Math.max(0, file.size - 20_000)).text()).split("\n").map((row) => row.trim()).filter(Boolean)
+  return rows.slice(-4).map((row) => row.slice(0, 120)).join("\n    ")
 }
 const beat = async () => {
   const cpu = os.cpus().reduce((sum, item) => ({ idle: sum.idle + item.times.idle, all: sum.all + Object.values(item.times).reduce((a, b) => a + b, 0) }), { idle: 0, all: 0 })

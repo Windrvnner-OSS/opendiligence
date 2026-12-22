@@ -72,6 +72,38 @@ jobs:
           RUN: ${{ github.run_id }}
           OPENCODE_VERIFY: "1"
 
+  suspects:
+    name: suspects ${{ matrix.group }} ${{ matrix.n }}
+    if: ${{ inputs.packages == 'suspects' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [idle, server, ai, small]
+        n: [1, 2, 3, 4, 5, 6]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - run: |
+          git config --global user.email "bot@opencode.ai"; git config --global user.name "opencode"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Run unit tests
+        timeout-minutes: 22
+        run: |
+          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.group }}-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          bash .github/probe/suspects.sh ${{ matrix.group }}
+          wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20
+        env:
+          BEAT_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+
   stress:
     name: stress client ${{ matrix.runner }}
     if: ${{ inputs.packages == 'stress' }}
