@@ -557,12 +557,15 @@ export function prepare(
       .sort((a, b) => a.row - b.row)
     const numbered = questions.filter((row) => w.get("number", row))
     const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
-    // A row with only a number like the log's, and maybe a status, was prepared for a question. A formula is a count.
+    // The questions of a log without numbers get theirs below.
+    const used = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
+    const inUse = (number: unknown) => used.some((n) => normalize(`${n}`) === normalize(`${number}`))
+    // A row with only an unused number like the log's, and maybe a status, was prepared. A formula is a count.
     const kind = (number: unknown) => normalize(`${number}`).replace(/\d+$/, "")
-    const current = kind(numbers(numbered).at(-1) ?? "")
+    const current = kind(used.at(-1) ?? "")
     const prepared = content
       .filter(({ cell, col }) => col === w.columns.number && !formulas.has(cell))
-      .filter(({ value }) => /\d\s*$/.test(`${value}`) && kind(value) === current)
+      .filter(({ value }) => /\d\s*$/.test(`${value}`) && kind(value) === current && !inUse(value))
       .map(({ row }) => row)
     const below = content.filter(
       ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
@@ -578,12 +581,11 @@ export function prepare(
     // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
     if (sheet.totals.map(split).some(({ col, row }) => col === w.columns.question && start <= row && row <= end))
       notes.push(`The totals row moves down to row ${end + 1}`)
-    const used = [...numbers(prepared), ...numbers(numbered)]
+    used.unshift(...numbers(prepared))
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {
         const cell = w.at("number", row)
         if (cell && cells[cell] !== null && !formulas.has(cell)) add(cell, i + 1)
-        used.push(i + 1)
       }
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
@@ -593,7 +595,7 @@ export function prepare(
       const keeps =
         kept === undefined ? undefined : `keeps ${w.at("number", row) in sheet.hidden ? "its number" : `No. ${kept}`}`
       const number = kept ?? entry.number ?? nextNumber(used)
-      if (kept === undefined && used.some((n) => normalize(`${n}`) === normalize(`${number}`)))
+      if (kept === undefined && inUse(number))
         throw new Error(`Question number ${number} is already in use. Supply another, or leave it out.`)
       if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
       const values = { number, status: "Open", ...entry, raised: entry.raised ?? fallback }

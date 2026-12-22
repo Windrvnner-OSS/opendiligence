@@ -463,6 +463,7 @@ test("a new question goes into the next prepared row and keeps its number and st
     { ...questions, D5: "Open", D6: "Open" },
     ["Hidden in this sheet: rows 5–6", "New question in hidden row 5", "New question in hidden row 6"],
   ])
+  expect(fill({ A3: "", A4: "", A5: 3 })[0]).toEqual({ A3: 1, A4: 2, ...questions, D5: "Open", A6: 4, D6: "Open" })
   expect(fill({ A6: 9, A7: 10 })[0]).toEqual({ B6: question, D6: "Open", B7: "Other", D7: "Open" })
   // Anything else in the row is content.
   for (const [cells, cell] of [
@@ -476,6 +477,10 @@ test("a new question goes into the next prepared row and keeps its number and st
     [{ A3: "Q1", A4: "Q2", A5: "Total 12" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: 3 }, "A5"],
     [{ A3: "", A4: "", A5: "Q3" }, "A5"],
+    // A question has the number, or gets it now.
+    [{ A3: 11, A4: 12, A5: "12" }, "A5"],
+    [{ A3: "Q1", A4: "Q2", A5: "q1" }, "A5"],
+    [{ A3: "", A4: "", A5: 2 }, "A5"],
   ] as const)
     expect(() => fill(cells)).toThrow(`Requests!${cell} has content below the last question.`)
 })

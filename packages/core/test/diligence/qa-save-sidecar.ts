@@ -335,6 +335,41 @@ it.live("real log: new questions continue the formulas of the last one, also bes
   }),
 )
 
+const rows = {
+  ...{ A1: "Number", B1: "Question", C1: "Answer", D1: "Status" },
+  ...{ A2: 1, B2: "Provide the schedule.", D2: "Open", A3: 2, B3: "Provide the ledger." },
+}
+for (const { name, file, sheet, first, second } of [
+  {
+    name: "new questions go into the prepared rows and keep their numbers",
+    file: "prepared.xlsx",
+    sheet: { cells: { ...rows, D3: "Open", A5: 3, D5: "New", A6: 5 } },
+    first: ['Requests!B5  "" → "Provide the 2025 tax return."  ·  keeps No. 3'],
+    second: ['Requests!D6  "" → "Open"', 'Requests!B6  "" → "Confirm the tax residence."  ·  keeps No. 5'],
+  },
+  {
+    name: "new questions go into a table's spare rows, below formulas that were typed over",
+    file: "typed.xlsx",
+    sheet: {
+      cells: {
+        ...{ ...rows, E1: "Days Open", E2: 18, D3: "On hold", E3: 7 },
+        ...{ D4: "Open", E4: 0, D5: "Open", E5: 0 },
+      },
+      formulas: ["D2", "E2", "D4", "E4", "D5", "E5"],
+    },
+    first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."'],
+    second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."'],
+  },
+])
+  it.live(`real log: ${name}`, () =>
+    Effect.gen(function* () {
+      const room = yield* dealWith(source(file, sheet))
+      const save = (question: string) => room.propose({ append: [{ question }] }, { evidence: "tax" })
+      expect((yield* save("Provide the 2025 tax return.")).prompt.slice(2)).toEqual(first)
+      expect((yield* save("Confirm the tax residence.")).prompt.slice(2)).toEqual(second)
+    }),
+  )
+
 it.live("real log: copies the good replies from a return with few headings and no title", () =>
   Effect.gen(function* () {
     const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Replied", F1: "Folder" }
