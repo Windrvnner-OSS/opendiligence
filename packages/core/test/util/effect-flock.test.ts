@@ -4,6 +4,7 @@ import path from "path"
 import os from "os"
 import { Cause, Effect, Exit } from "effect"
 import { testEffect } from "../lib/effect"
+import { eventually } from "../lib/eventually"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { Global } from "@opencode/util/global"
@@ -125,12 +126,11 @@ describe("util.effect-flock", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* flock.acquire("eflock:heartbeat", dir, { staleMs: 300 })
-          yield* Effect.sleep(120)
-          const first = yield* Effect.promise(() => fs.stat(heartbeat))
-          yield* Effect.sleep(130)
-          const second = yield* Effect.promise(() => fs.stat(heartbeat))
-
-          expect(second.mtimeMs).toBeGreaterThan(first.mtimeMs)
+          const beat = Effect.promise(() => fs.stat(heartbeat)).pipe(Effect.map((stat) => stat.mtimeMs))
+          // Two beats, so the one sent on acquiring is not enough. A busy machine delays them past any fixed sleep.
+          const created = yield* beat
+          const first = yield* eventually(beat, (mtime) => mtime > created)
+          yield* eventually(beat, (mtime) => mtime > first)
         }),
       )
     }),
