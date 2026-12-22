@@ -119,6 +119,18 @@ const room = Effect.fnUntraced(function* (root: string, names = files) {
   return deal
 })
 
+// Rewrites the times the app noted for the deal's files.
+const noted = Effect.fnUntraced(function* (deal: Deal, change: (time: bigint) => bigint) {
+  const kv = yield* KV.Service
+  const project = { id: deal.id, directory: deal.canonical, canonical: deal.canonical }
+  const inventory = (yield* DealChanges.inventory(kv, project))!
+  const entries = inventory.entries.map((entry) => {
+    const [size, modified, changed, id] = (entry.stamp ?? "").split(":")
+    return { ...entry, stamp: [size, modified, change(BigInt(changed!)), id].join(":") }
+  })
+  yield* kv.set(DealChanges.key(project), { ...inventory, entries })
+})
+
 // The same deal as if it had been opened at `address`, a second address of its folder. A link stands
 // in for one: opening it here would resolve to the folder, so what the app stored is moved instead.
 const readdress = Effect.fnUntraced(function* (deal: Deal, address: string) {
@@ -296,6 +308,25 @@ const renamed = Effect.fnUntraced(function* () {
   return { old, lead, folder: at("Atlas old") }
 })
 
+// A share counts in steps of 100 ns, and a Mac's guess at the time of a file it just wrote is finer.
+const step = (time: bigint) => time - (time % 100n)
+const otherKind = (time: bigint) => (time % 100n ? step(time) : time + 1n)
+for (const [name, change, status] of [
+  ["knows files by a Mac's guess at their times", (time: bigint) => otherKind(time - 300_000n), "moved"],
+  ["a guess is never seconds off", (time: bigint) => otherKind(time - 5_000_000_000n), "unchanged"],
+  // Two shares filled from one template can give the copies the same file numbers.
+  ["copies made a moment apart are not the same files", (time: bigint) => time - 300_000n, "unchanged"],
+] as const)
+  it.live(name, () =>
+    Effect.gen(function* () {
+      const at = yield* base()
+      const old = yield* room(at("Atlas"))
+      yield* noted(old, change)
+      yield* Effect.promise(() => fs.rename(at("Atlas"), at("Atlas-1")))
+      expect(yield* open(at("Atlas-1"))).toMatchObject({ status })
+    }),
+  )
+
 it.live("asks when the old address now has another folder, and moves the deal on a yes", () =>
   Effect.gen(function* () {
     const { old, lead, folder } = yield* renamed()
@@ -392,6 +423,46 @@ for (const gone of [false, true])
         expect(yield* open(to.canonical)).toMatchObject({ status: "unchanged" })
       }),
   )
+
+it.live("a running chat at one of three addresses holds the others back too, so all are tried again", () =>
+  Effect.gen(function* () {
+    const store = yield* SessionStore.Service
+    const { db } = yield* Database.Service
+    const { from, to, lead, own, later } = yield* split(false, { at: 3000 })
+    const third = {
+      id: Project.ID.make("project-at-Y"),
+      canonical: AbsolutePath.make(from.canonical.slice(0, -1) + "Y"),
+    }
+    yield* Effect.promise(() => fs.symlink(to.canonical, third.canonical, "junction"))
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: third.id, worktree: third.canonical, name: "Atlas", sandboxes: [] })
+      .run()
+    for (const row of yield* db.select().from(KVTable).all()) {
+      const key = row.key
+        .replace(from.id, third.id)
+        .replace(JSON.stringify(from.canonical), JSON.stringify(third.canonical))
+      if (key !== row.key && !row.key.startsWith("selection.session."))
+        yield* db
+          .insert(KVTable)
+          .values({ ...row, key })
+          .run()
+    }
+    const busy = yield* chat(third, "busy")
+    yield* store.claim(busy)
+    expect(yield* open(to.canonical)).toMatchObject({
+      status: "waiting",
+      directory: to.canonical,
+      previous: expect.arrayContaining([
+        expect.objectContaining({ projectID: from.id }),
+        expect.objectContaining({ projectID: third.id }),
+      ]),
+    })
+    yield* store.release(busy)
+    expect(yield* open(to.canonical)).toMatchObject({ status: "combined" })
+    expect(yield* chatsAt(to)).toEqual([busy, lead, own, later].toSorted())
+  }),
+)
 
 it.live("combining keeps the older address's access and Q&A setup when they were changed last", () =>
   Effect.gen(function* () {

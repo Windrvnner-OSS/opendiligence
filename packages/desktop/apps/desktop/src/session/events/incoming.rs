@@ -693,7 +693,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::ProjectOpened { requested, location, projects, session, opened } => {
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
-            crate::same_deal::opened(s, &requested, &opened, None, tx);
+            crate::same_deal::opened(s, &requested, &opened, tx);
             // Home already lists worktrees when its selection settles.
             if !matches!(*s.route, Route::Home) {
                 s.ensure_project_worktrees(&pid);

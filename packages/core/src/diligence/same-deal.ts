@@ -57,6 +57,19 @@ const keys = {
 const decodeSeparate = Schema.decodeUnknownSync(Schema.Array(Project.ID))
 const decodeSave = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 
+// For a file it just wrote to a share, a Mac first reports its own guess at the times, a moment off.
+// Shares count in steps of 100 ns and the guess is finer, which tells the two apart.
+function sameTime(a: string, b: string) {
+  if (a === b) return true
+  const [one, two] = [BigInt(a), BigInt(b)]
+  return (one % 100n === 0n) !== (two % 100n === 0n) && Math.abs(Number(one - two)) < 1_000_000_000
+}
+
+function sameStamp(a: string, b: string) {
+  const [one, two] = [a.split(":"), b.split(":")]
+  return one[0] === two[0] && sameTime(one[1]!, two[1]!) && sameTime(one[2]!, two[2]!) && one[3] === two[3]
+}
+
 // Names, sizes and dates prove nothing: deal rooms are full of copies of the same templates. The
 // inventory also has each file's number and change time, which a copy never shares. A file with
 // several hard links does share them, and some backup and dedupe tools link identical files into
@@ -73,9 +86,8 @@ async function sameFiles(inventory: Inventory, log: string | undefined, read: (f
   const judge = async (file: (typeof files)[number]) => {
     const stat = await read(file.path).catch(() => undefined)
     if (stat && stat.nlink > 1n) return []
-    const same = !!stat && DealChanges.stampOf(stat) === file.stamp
-    // The app saves the Q&A log itself, and a Mac first reports its own guess at the times of a
-    // file it just wrote to a share.
+    const same = !!stat && sameStamp(DealChanges.stampOf(stat), file.stamp)
+    // The app saves the Q&A log itself.
     return !same && file.path === log ? [] : [same]
   }
   // Look further only while linked files leave too little to judge.
@@ -100,6 +112,17 @@ export const make = Effect.gen(function* () {
       eq(SessionTable.directory, deal.worktree),
       isNull(SessionTable.workspace_id),
     )
+
+  // A run holds this claim until it ends. A later one loads its chat from the new address.
+  const running = Effect.fnUntraced(function* (deals: Deal[]) {
+    return !!(yield* db
+      .select({ id: SessionTable.id })
+      .from(SessionTable)
+      .where(and(or(...deals.map(at)), isNotNull(SessionTable.time_suspended)))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie))
+  })
 
   // Has chats or file access.
   const inUse = Effect.fnUntraced(function* (deal: Deal) {
@@ -156,15 +179,7 @@ export const make = Effect.gen(function* () {
       .transaction(
         () =>
           Effect.gen(function* () {
-            // A run holds this claim until it ends. A later one loads its chat from the new address.
-            const running = yield* db
-              .select({ id: SessionTable.id })
-              .from(SessionTable)
-              .where(and(or(at(from), at(to)), isNotNull(SessionTable.time_suspended)))
-              .limit(1)
-              .get()
-              .pipe(Effect.orDie)
-            if (running) return
+            if (yield* running([from, to])) return
             yield* upsertProject(db, { id: to.id, canonical: to.worktree }).pipe(Effect.orDie)
             const both = [from, to].flatMap((deal) => [keys.selection(deal), keys.inventory(deal), keys.save(deal)])
             const rows = yield* db.select().from(KVTable).where(inArray(KVTable.key, both)).all().pipe(Effect.orDie)
@@ -303,13 +318,17 @@ export const make = Effect.gen(function* () {
         // of its own takes in the others instead.
         const home = used ? undefined : found.find((match) => match.state === "same")?.deal
         const target = home ?? here
-        const [joined, waiting, unsure]: [Row[], Row[], Row[]] = [[], [], []]
-        for (const { deal, state } of found) {
-          if (deal === home) continue
-          if (state === "different" && !(answer?.same && answer.previousID === deal.id)) unsure.push(deal)
-          else if (yield* absorb(deal, target)) joined.push(deal)
-          else waiting.push(deal)
-        }
+        const others = found.filter((match) => match.deal !== home)
+        const separated = (match: (typeof others)[number]) =>
+          match.state === "different" && !(answer?.same && answer.previousID === match.deal.id)
+        const unsure = others.filter(separated).map((match) => match.deal)
+        const joining = others.filter((match) => !separated(match)).map((match) => match.deal)
+        // One running chat holds back every deal: opening the folder again is only retried while all of them wait.
+        const joined =
+          joining.length && !(yield* running([target, ...joining]))
+            ? yield* Effect.filter(joining, (deal) => absorb(deal, target))
+            : []
+        const waiting = joining.filter((deal) => !joined.includes(deal))
         if ((yield* kv.get(keys.folder(target))) !== folder) yield* kv.set(keys.folder(target), folder)
         if (joined.length)
           return opened(target.worktree, used || home || joined.length > 1 ? "combined" : "moved", joined)
