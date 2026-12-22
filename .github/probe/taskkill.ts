@@ -20,21 +20,21 @@ for (let row = byID.get(process.pid), n = 0; row && n < 15; n++) {
 const orphans = rows.filter((row) => row.parent !== 0 && !(byID.get(row.parent) && byID.get(row.parent)!.born <= row.born))
 console.log(`PROC orphans: ${orphans.map((row) => `${row.name}(${row.id}<-${row.parent})`).join(" ")}`)
 
-// Victims: long-lived processes whose parent (a cmd) has exited.
-const marks = new Set<number>()
-for (let i = 0; i < 60; i++) {
-  const parent = spawn("cmd.exe", ["/d", "/c", "start /b ping -n 900 127.0.0.1 >nul"], { stdio: "ignore", windowsHide: true })
-  marks.add(parent.pid!)
-  await new Promise((resolve) => parent.once("exit", resolve))
-}
+// Victims: long-lived processes whose parent (a cmd) has exited. A helper starts them and exits too, because Windows
+// does not free a process ID while anyone still holds a handle to that process.
+const helper = Bun.spawn([process.execPath, import.meta.dirname + "/orphans.ts"], { stdout: "pipe", stderr: "inherit" })
+const marks = new Set<number>(JSON.parse(await new Response(helper.stdout).text()))
+await helper.exited
 const victims = (await table()).filter((row) => marks.has(row.parent) && row.name.toLowerCase().startsWith("ping"))
 console.log(`PROC victims=${victims.length}`)
 const wanted = new Map(victims.map((row) => [row.parent, row]))
 const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
-const end = Date.now() + 360_000
+const end = Date.now() + 240_000
 let spawned = 0
 let hits = 0
 const ids = new Set<number>()
+const lostParents = new Set(orphans.map((row) => row.parent))
+const system = new Set<number>()
 const worker = async () => {
   while (Date.now() < end && hits < 5) {
     // Waits on its open stdin, so it stays alive until it is killed.
@@ -42,6 +42,7 @@ const worker = async () => {
     spawned++
     const exited = new Promise((resolve) => child.once("exit", resolve))
     ids.add(child.pid!)
+    if (lostParents.has(child.pid!)) system.add(child.pid!)
     const victim = wanted.get(child.pid!)
     if (victim && alive(victim.id)) {
       wanted.delete(child.pid!)
@@ -56,6 +57,6 @@ const worker = async () => {
   }
 }
 await Promise.all(Array.from({ length: 12 }, worker))
-console.log(`PROC starts=${spawned} different ids=${ids.size} hits=${hits}`)
+console.log(`PROC starts=${spawned} different ids=${ids.size} hits=${hits}; also got the old parent ID of: ${orphans.filter((row) => system.has(row.parent)).map((row) => `${row.name}<-${row.parent}`).join(" ") || "none"}`)
 for (const victim of victims) if (alive(victim.id)) try { process.kill(victim.id) } catch {}
 process.exit(0)

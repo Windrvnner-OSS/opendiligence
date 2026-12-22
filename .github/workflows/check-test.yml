@@ -241,12 +241,13 @@ jobs:
         working-directory: packages/core
         run: |
           cp src/filesystem/watcher.ts "$RUNNER_TEMP/new.ts"; git show 257801a9:packages/core/src/filesystem/watcher.ts > src/filesystem/watcher.ts
-          CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts -t "burst too large" 2>&1 | grep -aE '^\(|^error|Timed out|^ *[0-9]+ (pass|fail)' | sed 's/^/OLD /'
-          cp "$RUNNER_TEMP/new.ts" src/filesystem/watcher.ts; git status --short
+          CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts -t "burst too large" 2>&1 | grep -aE '^\(|^error|Timed out|^ *[0-9]+ (pass|fail)' | sed 's/^/OLD /' || true
+          git checkout -- src/filesystem/watcher.ts; git status --short
       - name: Watcher tests, 20 times
         if: always()
         working-directory: packages/core
         run: |
+          grep -c "entries.difference" src/filesystem/watcher.ts | sed 's/^/NEW code present: /'
           fails=0; for i in $(seq 20); do CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts > "$RUNNER_TEMP/t.txt" 2>&1 || { fails=$((fails+1)); grep -avE 'INFO|^  |^}' "$RUNNER_TEMP/t.txt" | tail -60; }; done
           grep -aE 'pass|fail|skip|^Ran' "$RUNNER_TEMP/t.txt" | tail -5; echo "TESTS failed $fails of 20 runs"; [ $fails = 0 ]
       - name: Loops
@@ -284,7 +285,7 @@ jobs:
 
   proc:
     name: proc
-    if: ${{ inputs.packages == 'proc' }}
+    if: ${{ inputs.packages == 'watcher' }}
     runs-on: windows-2025
     timeout-minutes: 15
     defaults:
@@ -298,8 +299,6 @@ jobs:
         with:
           node-version: "24"
       - uses: ./.github/actions/setup-bun
-      - name: Burst
-        run: bun .github/probe/burst.ts
       - name: Reused process IDs
         run: bun .github/probe/taskkill.ts
 
