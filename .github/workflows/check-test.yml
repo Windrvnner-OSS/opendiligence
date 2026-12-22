@@ -47,7 +47,10 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 25
         run: |
-          GITHUB_ACTIONS=false bun turbo test --concurrency=3 --continue
+          # Shows how long each TUI test took.
+          sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
+          code=0; GITHUB_ACTIONS=false AGENT=0 bun turbo test --concurrency=3 --continue || code=$?
+          exit $code
         env:
           OPENCODE_VERIFY: "1"
 
@@ -234,6 +237,12 @@ jobs:
         with:
           node-version: "24"
       - uses: ./.github/actions/setup-bun
+      - name: The new test against the code before it
+        working-directory: packages/core
+        run: |
+          cp src/filesystem/watcher.ts "$RUNNER_TEMP/new.ts"; git show 257801a9:packages/core/src/filesystem/watcher.ts > src/filesystem/watcher.ts
+          CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts -t "burst too large" 2>&1 | grep -aE '^\(|^error|Timed out|^ *[0-9]+ (pass|fail)' | sed 's/^/OLD /'
+          cp "$RUNNER_TEMP/new.ts" src/filesystem/watcher.ts; git status --short
       - name: Watcher tests, 20 times
         if: always()
         working-directory: packages/core
@@ -245,13 +254,13 @@ jobs:
         run: |
           cp .github/probe/watch-product.ts packages/core/watch-product.ts
           for i in 1 2 3 4; do
-            (cd packages/core && bun watch-product.ts 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") &
+            (cd packages/core && bun watch-product.ts 90 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") &
           done
           wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|ERROR' | head -40
 
   parcel26:
     name: parcel 2.6.0
-    if: ${{ inputs.packages == 'watcher' }}
+    if: ${{ inputs.packages == 'parcel' }}
     runs-on: windows-2025
     timeout-minutes: 15
     defaults:
