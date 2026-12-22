@@ -549,10 +549,12 @@ export function prepare(
     // In an empty log, the row below the headings can hold prepared formulas.
     const first = new Set(questions.length ? questions : [header + 1])
     const continued = new Set(sheet.formulas.map(split).flatMap(({ col, row }) => (first.has(row) ? col : [])))
-    // A formula filled down from a question isn't content.
+    const filledDown = (cell: string) => formulas.has(cell) && continued.has(split(cell).col)
+    // A formula filled down from a question isn't content, nor is a status beside a number that is one.
     const content = Object.entries(cells)
       .map(([cell, value]) => ({ cell, value, ...split(cell) }))
-      .filter(({ cell, col, row }) => row > last && !(formulas.has(cell) && continued.has(col)))
+      .filter(({ cell, row }) => row > last && !filledDown(cell))
+      .filter(({ col, row }) => col !== w.columns.status || !filledDown(w.at("number", row)))
       .filter(({ value }) => value === null || String(value).trim())
       .sort((a, b) => a.row - b.row)
     const numbered = questions.filter((row) => w.get("number", row))
@@ -562,11 +564,12 @@ export function prepare(
     const inUse = (number: unknown) => used.some((n) => normalize(`${n}`) === normalize(`${number}`))
     // A row with only an unused number like the log's, and maybe a status, was prepared. A formula is a count.
     const kind = (number: unknown) => normalize(`${number}`).replace(/\d+$/, "")
-    const current = kind(used.at(-1) ?? "")
-    const prepared = content
+    const candidates = content
       .filter(({ cell, col }) => col === w.columns.number && !formulas.has(cell))
-      .filter(({ value }) => /\d\s*$/.test(`${value}`) && kind(value) === current && !inUse(value))
-      .map(({ row }) => row)
+      .filter(({ value }) => /\d\s*$/.test(`${value}`))
+    // In a log without questions, the first number shows the kind.
+    const current = kind(used.at(-1) ?? candidates[0]?.value ?? "")
+    const prepared = candidates.filter(({ value }) => kind(value) === current && !inUse(value)).map(({ row }) => row)
     const below = content.filter(
       ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
     )
@@ -579,8 +582,10 @@ export function prepare(
     const start = prepared.find((row) => row >= free) ?? free
     const end = start + input.append.length - 1
     // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
-    if (sheet.totals.map(split).some(({ col, row }) => col === w.columns.question && start <= row && row <= end))
-      notes.push(`The totals row moves down to row ${end + 1}`)
+    const moved = sheet.totals
+      .map(split)
+      .find(({ col, row }) => col === w.columns.question && start <= row && row <= end)?.row
+    if (moved) notes.push(`The totals row moves down to row ${end + 1}`)
     used.unshift(...numbers(prepared))
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {
@@ -589,7 +594,7 @@ export function prepare(
       }
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
-      if (isHidden(sheet, row)) notes.push(`New question in hidden row ${row}`)
+      if (isHidden(sheet, row) && row !== moved) notes.push(`New question in hidden row ${row}`)
       const kept = prepared.includes(row) ? numbers([row])[0] : undefined
       // The model never sees a hidden number.
       const keeps =
@@ -608,7 +613,7 @@ export function prepare(
           )
         const own = ["number", "status"].includes(key)
         const formula = formulas.has(cell) && (own || key === "raised")
-        const filled = formula || (kept !== undefined && own && w.get(key as Field, row))
+        const filled = formula || (own && w.get(key as Field, row))
         const copied = !filled && own && formulas.has(w.at(key as Field, questions.at(-1) ?? 0))
         if ((filled || copied) && supplied && `${value}` !== w.get(key as Field, row))
           notes.push(`${sheet.name}!${cell} keeps its ${formula || copied ? "formula" : "number"} instead of ${value}`)
