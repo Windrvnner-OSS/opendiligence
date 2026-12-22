@@ -497,11 +497,6 @@ if (Diligence.desktop) {
         ["qa_select", { ...ledger, sheet: "Requests\nStatus" }, unnamed],
         ["qa_select", { ...ledger, file: "Room/Gone.xlsx" }, "Room/Gone.xlsx" + choice],
         ["qa_select", { ...ledger, file: "Fees/Log.xlsx" }, "Fees/Log.xlsx" + choice],
-        [
-          "qa_select",
-          { ...ledger, file: "Room/Archive/Ledger.xlsx" },
-          "Ask the banker to name or attach the exact historical file to review.",
-        ],
         ["qa_inspect", { create: "Room/New" }, naming],
         ["qa_inspect", { create: "Room/Q:A.xlsx" }, naming],
         ["qa_inspect", { create: "Room/\\A.xlsx" }, naming],

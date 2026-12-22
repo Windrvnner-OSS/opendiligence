@@ -269,6 +269,15 @@ export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, s
   return qa.revision
 })
 
+// Select a folder that the app created. The revision stays the same, so open chats continue.
+export const addFolder = Effect.fn("Scope.addFolder")(function* (kv: KV.Interface, scope: Scope, name: string) {
+  const key = selectionKey(scope.projectId, scope.root)
+  const value = decodeSelection(yield* kv.get(key))
+  const folders = [...new Set([...value.folders, name])]
+  yield* kv.set(key, { ...value, folders, files: [...value.files] })
+  return { ...scope, folders }
+})
+
 export const toolNames = [
   "deal_changes",
   "read",

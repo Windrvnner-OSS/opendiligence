@@ -13,7 +13,6 @@ import { isDeepStrictEqual } from "node:util"
 import { Agent } from "../../agent.js"
 import { Database } from "../../database/database.js"
 import { inArchive } from "../../diligence/archive.js"
-import { checkHistoricalFile } from "../../diligence/history.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Installation } from "../../diligence/installation.js"
 import { WorkbookRestore } from "../../diligence/qa/restore.js"
@@ -316,12 +315,8 @@ export const Plugin = {
               const files = input.candidate
                 ? [input.candidate]
                 : [input.create ?? scope.qa?.file, input.returned, input.sent]
-              for (const file of files) {
-                if (!file || !inArchive(file)) continue
-                if (input.evidence)
-                  return yield* failure("Use a current log for question evidence. This file is historical.")
-                yield* checkHistoricalFile(db, call.sessionID, scope.root, file)
-              }
+              if (input.evidence && files.some((file) => file && inArchive(file)))
+                return yield* failure("Use a current log for question evidence. This file is historical.")
               if ((input.evidence || input.evidenceInclude) && (input.candidate || !input.evidence?.trim()))
                 return yield* failure("Supply a search pattern with the bound log to check question evidence.")
               if (
@@ -404,7 +399,6 @@ export const Plugin = {
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
               if (scope.qa) return yield* failure(bound)
-              if (inArchive(input.file)) yield* checkHistoricalFile(db, call.sessionID, scope.root, input.file)
               const { pin, sheets } = yield* inspect(scope, call, input.file)
               const advice = "Use the exact text from qa_inspect with candidate."
               const log = yield* validate(() => Workbook.checkLog(sheets, input.sheet, input.columns, advice))
@@ -532,7 +526,8 @@ export const Plugin = {
                 const check = active(call, scope, banker).pipe(Effect.andThen(latest))
                 // Recording the save settles the banker's approval. On a slow share they may well write
                 // the next message before the workbook is replaced, so from then on only the rest counts.
-                const recorded = permitted(call, scope).pipe(Effect.andThen(latest))
+                let granted = scope
+                const recorded = Effect.suspend(() => permitted(call, granted)).pipe(Effect.andThen(latest))
                 const transaction = { behavior: "immediate" } as const
                 // Reuse the proposed bytes only while the matching helper is still installed.
                 yield* WorkbookEngine.checkAvailable()
@@ -555,6 +550,16 @@ export const Plugin = {
                       yield* recorded
                       yield* attempt(() => WorkbookFiles.backup(global.data, prepared, original))
                       yield* recorded
+                      const folder = yield* attempt(() => WorkbookFiles.archiveFolder(target))
+                      // The selection names top-level folders, so it already covers any deeper one.
+                      if (folder.created && !target.file.includes("/")) {
+                        granted = yield* db.transaction(
+                          () =>
+                            recorded.pipe(Effect.andThen(Diligence.addFolder(kv, scope, path.basename(folder.dir)))),
+                          transaction,
+                        )
+                        yield* committed({ projectID: scope.projectId })
+                      }
                       archived = yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
                     }
                     return yield* Effect.acquireUseRelease(
