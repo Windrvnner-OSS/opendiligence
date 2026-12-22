@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: windows-2025
     defaults:
       run:
@@ -38,12 +38,18 @@ jobs:
             const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
             await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
           '
+      - name: Move the temp folder to the work drive
+        if: runner.os == 'Windows'
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         timeout-minutes: 25
         run: |
           GITHUB_ACTIONS=false bun turbo test --concurrency=3 --continue
         env:
-          OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: "true"
+          OPENCODE_VERIFY: "1"
 
   stress:
     name: stress client ${{ matrix.runner }}
