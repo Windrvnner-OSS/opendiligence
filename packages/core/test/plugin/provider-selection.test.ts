@@ -51,7 +51,7 @@ describe("Rune pins one login across restart and separates reinstalled profiles"
     await launchCore(file, "repair")
   }, 60000)
 
-  test.each(["free-only", "unknown-price", "off", "opt-in"])("%s", async (scenario) => {
+  test.each(["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only"])("%s", async (scenario) => {
     await install()
     await launchCore(file, scenario)
   })

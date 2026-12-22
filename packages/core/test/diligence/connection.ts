@@ -96,7 +96,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "google",
     ],
     "https://zenmux.ai": ["zenmux"],
-    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go-routes"],
+    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only", "go-routes"],
   }).flatMap(([origin, scenarios]) => scenarios.map((name) => [name, [origin]])),
 )
 const afterSignIn: string[] = []
@@ -160,6 +160,10 @@ const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
 const free = "seaglass-alpha-free"
+const go = "https://opencode.ai/inference/go/openai/v1"
+// The account's list also names Zen's free model, which Go does not serve.
+const goFree = ["beam-contributor", "subq-savant-1.4-free"]
+const goListed = [...goFree, ...(scenario === "go" ? ["glm-5.4"] : [])].sort()
 // A supported OpenCode route with no published price, isolated from the production catalog.
 const unpriced = {
   id: "unpriced",
@@ -182,6 +186,7 @@ const it = testEffect(
       Bus.node,
       BlobStore.node,
       Database.node,
+      Provider.node,
       Model.node,
       ModelResolver.node,
       Integration.node,
@@ -329,6 +334,7 @@ const it = testEffect(
               { type: "response.output_item.done", item: { type: "message", id: "result" } },
               { type: "response.completed", response: { id: "reply" } },
             ])
+          if (req.url === go + "/models") return Response.json({ data: [...goListed, free].map((id) => ({ id })) })
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
           if (req.url === url && keyList === "empty")
             return Response.json({ error: { message: "Bad key: fixture-key" } }, { status: 401 })
@@ -1964,6 +1970,24 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([
         "https://api.anthropic.com/v1/messages?beta=true",
       ])
+      return
+    }
+    if (scenario === "go" || scenario === "go-free-only") {
+      const providers = yield* Provider.Service
+      yield* connect("opencode-go")
+      expect(Installation.current()?.connection).toMatchObject({ providerID: "opencode-go", allowFreeModels: false })
+      yield* eventually(providers.available(), (xs) => xs.length === 1)
+      // Setup consumed its only grant on these models, so the picker must offer them.
+      const offered = yield* models.available()
+      expect(offered.map((model) => `${model.providerID}/${model.id}`).sort()).toEqual(
+        goListed.map((id) => `opencode-go/${id}`),
+      )
+      const zenFree = Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make(free) })
+      expect(yield* resolver.resolve(zenFree)).toBeUndefined()
+      yield* Effect.forEach(offered, (model) => record(model))
+      expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual(
+        offered.map((model) => go + (model.id === "subq-savant-1.4-free" ? "/responses" : "/chat/completions")),
+      )
       return
     }
     if (scenario === "free-only") {
