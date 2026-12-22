@@ -4,6 +4,7 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { createAppFixture } from "./fixture/app"
 import { waitForHighlightedFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
+import { until } from "./fixture/turn"
 
 const id = "ses_compaction_fold"
 const time = { created: 1, updated: 1 }
@@ -77,6 +78,8 @@ test("a summary opens and closes in place, and the last one opens from its start
     [...prompts("a", 8), compaction("first"), ...prompts("b", 2), compaction("last")],
     "medium",
   )
+  // The tab strip shows once its file is saved. Coming later, it moves an open summary down a row.
+  await until(() => rowOf(app.captureCharFrame(), "Folds") === 0)
   const row = rowOf(await app.waitForFrame((frame) => frame.split("+ Compaction").length === 3), "+ Compaction")
   for (const sign of ["−", "+"]) {
     // Without this, a second click on the same cell within 500ms selects a word.
