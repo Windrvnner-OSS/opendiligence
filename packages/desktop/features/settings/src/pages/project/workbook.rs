@@ -39,6 +39,14 @@ fn allowed(selection: &ProjectSelection, file: &str, create: bool) -> bool {
     }
 }
 
+/// Where a new log starts. The app selects the Archive folder it creates, but a new log doesn't belong there.
+fn new_log_folder(selection: &ProjectSelection) -> Option<&String> {
+    selection.folders.iter().find(|name| {
+        let name = name.trim_start_matches(|c: char| !c.is_alphabetic());
+        !["archive", "archives"].iter().any(|old| name.eq_ignore_ascii_case(old))
+    })
+}
+
 /// The open project and its access, while its log can be changed.
 pub(super) fn target(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
     let project = &s.settings_pages().project;
@@ -76,7 +84,7 @@ fn pick<H: SettingsHost + 'static>(s: &mut dyn SettingsHost, create: bool, tx: &
     };
     let root = Path::new(&s.settings_pages().project.dir).to_owned();
     let directory = if create {
-        let Some(first) = selection.folders.first() else {
+        let Some(first) = new_log_folder(&selection) else {
             return;
         };
         root.join(first)
@@ -195,8 +203,8 @@ pub(super) fn view<H: SettingsHost + 'static>(
         .child(text(saved).font(COPY).color(p.muted).wrap_anywhere());
     let file = match &s.settings_pages().project.workbook {
         Draft::Saved => {
-            let folders = !selection.folders.is_empty();
-            let can_choose = folders || selection.files.iter().any(|file| xlsx(file));
+            let folders = new_log_folder(selection).is_some();
+            let can_choose = !selection.folders.is_empty() || selection.files.iter().any(|file| xlsx(file));
             return body
                 .child(
                     row()
