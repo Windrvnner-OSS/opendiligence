@@ -480,9 +480,8 @@ pub(crate) fn scan_metadata_with_input(
                         let rv = map.next_value::<&'de RawValue>()?;
                         self.meta.f.diagnostics = parse_diagnostics(rv.get());
                     }
-                    "count" => self.meta.f.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
+                    "count" | "searched" => self.meta.f.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
                     "matches" => self.meta.f.meta_matches = map.next_value::<Atom<'de>>()?.as_u64(),
-                    "searched" => self.meta.f.searched = map.next_value::<Atom<'de>>()?.as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0),
                     "total" => self.meta.f.total = map.next_value::<Atom<'de>>()?.as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0),
                     SHELL_MESSAGE => self.meta.shell_message = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
                     "sessionID" => {
