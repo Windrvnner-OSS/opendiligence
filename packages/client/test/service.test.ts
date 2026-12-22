@@ -485,23 +485,21 @@ test("reports a slow contender that eventually fails", async () => {
 test("replaces an incompatible owner that appears during startup", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration
-  const starting = run(
-    ensure({
-      file: registration,
-      version: "test",
-      command: fixture.command("delayed", "500"),
-    }),
-  )
-  await fixture.waitForFile(registration + ".starts")
+  const starting = run(ensure({ file: registration, version: "test", command: fixture.command("controlled") }))
+  const [contender] = await fixture.waitForStarts(1)
+  // Hold the contender until the old owner has registered and been replaced: whichever publishes last wins, so a
+  // fixed delay fails when the old owner takes longer to boot. Its replacement also recruits a second contender.
   const old = fixture.spawn("old")
-  await fixture.waitForFile()
+  await old.exited
+  while (await Bun.file(registration).exists()) await Bun.sleep(5)
+  await fixture.waitForStarts(2)
+  await fixture.release(contender, "ready")
   const endpoint = await starting
   const info = await Bun.file(registration).json()
-  fixture.track(info.pid)
 
   expect(endpoint.url).toBe(info.url)
   expect(info.version).toBe("test")
-  await old.exited
+  expect(info.pid).toBe(contender)
 })
 
 function run<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) {
