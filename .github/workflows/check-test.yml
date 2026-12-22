@@ -11,7 +11,6 @@ permissions:
 jobs:
   unit:
     name: unit (windows) ${{ matrix.n }}
-    if: ${{ inputs.packages == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -49,43 +48,3 @@ jobs:
         run: |
           echo "=== DIAG"; cat "$RUNNER_TEMP/diag.log" || true
           for f in packages/cli/junit-diag.xml packages/tui/junit-diag.xml; do echo "=== JUNIT $f"; grep -oE '<testcase [^>]*' "$f" | sed -E 's/.*name="([^"]*)".* time="([^"]*)".*/\2 \1/; s/.* time="([^"]*)".* name="([^"]*)".*/\1 \2/' | sort -rn | head -45 || true; done
-  stress:
-    name: stress ${{ matrix.kind }}
-    if: ${{ inputs.packages == 'stress' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [watcher-bun, watcher-node, tui-a, tui-b, cli-a, cli-b, cli-c]
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Stress
-        env:
-          KIND: ${{ matrix.kind }}
-        run: |
-          git config --global user.email "bot@opencode.ai"; git config --global user.name "opencode"
-          export DIAG_LOG="$(cygpath -w "$RUNNER_TEMP")\\diag.log"
-          case "$KIND" in
-            watcher-bun) cd packages/core; for i in 1 2 3; do bun script/diag-watcher.cjs 40 2>&1 | tail -40; echo "status ${PIPESTATUS[0]}"; done ;;
-            watcher-node) cd packages/core; for i in 1 2 3; do node script/diag-watcher.cjs 40 2>&1 | tail -40; echo "status ${PIPESTATUS[0]}"; done ;;
-            tui-*)
-              (cd packages/core && while true; do bun run test > /dev/null 2>&1; done) & load=$!
-              cd packages/tui
-              for i in 1 2 3; do bun test --timeout 30000 --parallel=2 --no-isolate --only-failures 2>&1 | grep -aE 'DIAG-TUI|\(fail\)|timed out|Ran ' || true; done
-              kill $load || true ;;
-            cli-*)
-              (cd packages/core && while true; do bun run test > /dev/null 2>&1; done) & load=$!
-              cd packages/cli
-              for i in 1 2 3 4; do echo "=== round $i"; echo "ROUND $i" >> "$RUNNER_TEMP/diag.log"; bun run test 2>&1 | grep -aE '\(fail\)|timed out|Ran ' || true; done
-              kill $load || true ;;
-          esac
-      - if: always()
-        run: echo "=== DIAG"; cat "$RUNNER_TEMP/diag.log" || true
