@@ -39,5 +39,6 @@ describe("pack", () => {
     expect(manifest.exports["./button"]).toEqual({ types: "./dist/button.d.ts", import: "./src/button.tsx" })
     expect(Object.keys(manifest.exports["./button"])).toEqual(["types", "import"])
     expect(manifest.exports["./button.css"]).toBe("./src/button.css")
-  })
+    // Builds, packs and unpacks in separate processes.
+  }, 30_000)
 })

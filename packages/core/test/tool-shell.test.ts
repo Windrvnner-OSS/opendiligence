@@ -1188,8 +1188,9 @@ describe("ShellTool", () => {
           const command = isWindows
             ? "[Console]::Out.Write('partial'); Start-Sleep -Seconds 60"
             : "echo $$ > pid; printf partial; sleep 60"
-          // Allow PowerShell to start and print before the timeout interrupts its 60-second sleep.
-          const timeout = isWindows ? 2_000 : 200
+          // Allow PowerShell to start and print before the timeout interrupts its 60-second sleep. On loaded Windows
+          // runners about 1 in 100 starts took 2 s or more, and the slowest of 1,284 took 6.4 s.
+          const timeout = isWindows ? 10_000 : 200
           const result = yield* runScript(registry, "call-shell-timeout", {
             code: `return await tools.shell({ command: ${JSON.stringify(command)}, timeout: ${timeout} })`,
           })
