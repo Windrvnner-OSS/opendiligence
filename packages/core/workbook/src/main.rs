@@ -153,7 +153,8 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let in_totals = |at| totals.iter().any(|range| range.contains(at));
         let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
         let (mut merged, mut formulas) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
-        // The app needs hidden cells only to find free rows, columns and numbers, so a date stays a number.
+        // The app needs hidden cells only to find free rows, columns and numbers and to compare questions, so a date
+        // stays a number.
         for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
             if let Some(formula) = &cell.formula {
                 // Moved to the same row far below, the formulas of a column that was filled down are equal.

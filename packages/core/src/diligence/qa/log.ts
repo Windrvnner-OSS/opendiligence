@@ -47,8 +47,8 @@ export const Sheet = Schema.Struct({
   merged: Schema.Array(Schema.String),
   // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
   formulas: Schema.Array(Schema.Array(Schema.String)),
-  // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers, and the
-  // model never sees them.
+  // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers and to
+  // compare questions, and the model never sees them.
   hidden: Cells,
   // The first and last of each run of hidden rows and columns, with or without content.
   hiddenRows: Schema.Array(Schema.Tuple([Schema.Number, Schema.Number])),
@@ -234,6 +234,34 @@ export function log(
         return { col, value: String(value).trim() ? value : null }
       })
       const questions = asked(header)
+      // The other side can hide a column or row that still tells two questions apart. The model never sees these values.
+      const everything = { ...sheet, cells: { ...sheet.cells, ...sheet.hidden } }
+      const all = access(everything, {
+        ...Object.fromEntries(
+          read(everything, chosen)
+            .find(({ row }) => row === header)!
+            .pairs.map((pair) => [pair.key, pair.column]),
+        ),
+        ...columns,
+      })
+      const known = new Map(
+        all.asked(header).map((row) => {
+          const text = (key: Field) => normalize(all.get(key, row))
+          // "TBC" or "n/a" isn't a reference.
+          const reference = text("reference")
+            .replaceAll("\\", "/")
+            .replace(/^(n\/?a|tb[acd]|none|[-–—]+)$/, "")
+          return [row, { question: text("question"), number: text("number"), reference }] as const
+        }),
+      )
+      // Another table on the sheet can repeat a question.
+      const elsewhere = new Set(
+        Object.entries(everything.cells).flatMap(([cell, value]) => {
+          const { col, row } = split(cell)
+          const other = sheet.tables.some(({ columns: span }) => covers(span, col) && !covers(span, columns.question!))
+          return other || !known.has(row) ? [normalize(`${value}`)] : []
+        }),
+      )
       const cover = [
         ...new Set(
           evidence.flatMap((source) =>
@@ -258,7 +286,7 @@ export function log(
           ),
         ),
       ].sort()
-      return { sheet, header, headings, columns, at, get, asked, questions, cover }
+      return { sheet, header, headings, columns, at, get, asked, questions, all, known, elsewhere, cover }
     })
   })
   if (found.length !== 1) throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
@@ -365,52 +393,59 @@ function nextNumber(used: readonly (string | number)[]) {
   return typeof last === "string" ? next : Number(next)
 }
 
+type Known = Record<"question" | "number" | "reference", string>
+const unmatched = "no single matching question"
+const conflict = "the files have different references or numbers"
+
+// The other side often fills in, completes or clears the reference. "4.2.1" and "VDR/4.2" complete "4.2", but "4.21" and
+// "1.4.2" don't.
+function completes(a: string, b: string) {
+  const [short, long] = a.length < b.length ? [a, b] : [b, a]
+  if (!short) return true
+  return [...long.matchAll(/(?<![\p{L}\p{N}.])/gu)].some(
+    ({ index }) => long.startsWith(short, index) && !/^[\p{L}\p{N}]{2}/u.test(long.slice(index + short.length - 1)),
+  )
+}
+
+// Why a question of one file isn't shown to be the one of another, if so. The same words can ask for another document.
+function difference(a: Log, x: Known, b: Log, y: Known, renumbered = false) {
+  if (x.question !== y.question) return unmatched
+  const same = x.reference === y.reference
+  const numbers = x.number && y.number ? x.number === y.number : undefined
+  const rows = (log: Log) => [...log.known.values()].filter(({ question }) => question === x.question)
+  const other = a.elsewhere.has(x.question) || b.elsewhere.has(x.question)
+  if (!other && rows(a).length === 1 && rows(b).length === 1) {
+    if (same && (x.reference || renumbered)) return undefined
+    return numbers !== false && completes(x.reference, y.reference) ? undefined : conflict
+  }
+  // Then the reference must be the same, or the number if both have none, and no other row may fit.
+  const single = (log: Log, { number, reference }: Known) =>
+    rows(log).filter(
+      (k) =>
+        k.reference === reference ||
+        (k.reference && number && k.number === number && completes(k.reference, reference)),
+    ).length === 1
+  const shown = x.reference
+    ? !other || numbers !== false
+    : !other && numbers && a.all.columns.reference && b.all.columns.reference
+  return same && shown && single(a, y) && single(b, x) ? undefined : unmatched
+}
+
 // Why row `from` of the copy doesn't answer row `to` of the log, if so. The lead identifies the rows. Never select a
 // row by its position or displayed number.
 function mismatch(working: Log, returned: Log, sent: Log | undefined, from: number, to: number, prior?: number) {
-  const only = (log: Log, test: (n: number) => boolean) => {
-    const found = log.questions.filter(test)
-    return found.length === 1 ? found[0] : undefined
-  }
-  const question = normalize(returned.get("question", from))
-  const once = (log: Log, row?: number) =>
-    only(log, (n) => normalize(log.get("question", n)) === question) === row &&
-    !Object.entries(log.sheet.hidden).some(
-      ([cell, value]) => split(cell).col === log.columns.question && normalize(`${value}`) === question,
-    )
-  // The other side often fills in, completes or clears the reference. If every file has the question once, hidden rows
-  // included, the number is enough, or a missing reference if a file has no numbers. The same words with another number
-  // can ask for another document, so every two files must agree.
-  const identified = (a: Log, r: number, b: Log, n: number) => {
-    const both = (key: Field) => a.get(key, r) && b.get(key, n)
-    const same = (key: Field) => normalize(a.get(key, r)) === normalize(b.get(key, n))
-    if (!a.columns.reference || !b.columns.reference || same("reference")) return true
-    return both("number") ? same("number") : !both("reference")
-  }
-  if (question && once(returned, from) && once(working, to) && (!sent || (prior && once(sent, prior))))
-    return identified(returned, from, working, to) &&
-      (!sent || (identified(sent, prior!, working, to) && identified(returned, from, sent, prior!)))
-      ? undefined
-      : "the files have different references or numbers"
-  // The one row of b with the same request as row r of a. Without a reference, the number must be the same too.
-  const match = (a: Log, r: number, b: Log) => {
-    const same = (key: Field, n: number) => normalize(a.get(key, r)) === normalize(b.get(key, n))
-    const referenced = a.columns.reference && b.columns.reference
-    const found = only(b, (n) => same("question", n) && (!referenced || same("reference", n)))
-    const numbered = found && a.get("number", r) && same("number", found)
-    return !referenced || a.get("reference", r) || numbered ? found : undefined
-  }
-  const original = sent ?? working
-  const previous = sent ? prior : to
-  if (!previous || match(returned, from, original) !== previous || match(original, previous, returned) !== from)
-    return "no single matching question"
-  if (!sent || match(sent, previous, working) === to) return undefined
-  const ref = working.get("reference", to)
-  const cited = (log: Log) => only(log, (n) => log.get("reference", n) === ref)
-  const renumbered = working.get("number", to) !== sent.get("number", previous)
-  if (!ref || renumbered || cited(working) !== to || cited(sent) !== previous)
-    return "the question changed since the sent copy"
-  return undefined
+  const visible = (log: Log, row = 0) => (log.questions.includes(row) ? log.known.get(row) : undefined)
+  const [theirs, ours] = [visible(returned, from), visible(working, to)]
+  if (!theirs || !ours) return unmatched
+  if (!sent) return difference(returned, theirs, working, ours)
+  const original = visible(sent, prior)
+  if (!original) return unmatched
+  const reason = difference(returned, theirs, sent, original)
+  if (reason) return reason
+  if (ours.question !== original.question) return "the question changed since the sent copy"
+  if (original.reference && !ours.reference) return conflict
+  const change = difference(sent, original, working, ours, true)
+  return change ?? (completes(theirs.reference, ours.reference) ? undefined : conflict)
 }
 
 // Returns the cells to write, or a short reason to leave the reply out.
@@ -452,14 +487,10 @@ function transfer(working: Log, returned: Log, sent: Log | undefined, from: numb
 
 // The replies that the model can't see, or whose question it can't see in the log, and where the row is hidden.
 function unseen(working: Log, returned: Log) {
-  const copy = access(
-    { ...returned.sheet, cells: { ...returned.sheet.cells, ...returned.sheet.hidden } },
-    returned.columns,
-  )
   const questions = Map.groupBy(working.asked(working.header), (row) => normalize(working.get("question", row)))
-  return copy.asked(returned.header).flatMap((row) => {
-    const reply = copy.get("answer", row)
-    const same = questions.get(normalize(copy.get("question", row))) ?? []
+  return [...returned.known].flatMap(([row, { question }]) => {
+    const reply = returned.all.get("answer", row)
+    const same = questions.get(question) ?? []
     if (!reply || same.some((to) => working.get("answer", to) === reply)) return []
     if (isHidden(returned.sheet, row)) return [{ row, place: "copy" }]
     return same.length && same.every((to) => isHidden(working.sheet, to)) ? [{ row, place: "log" }] : []
@@ -709,6 +740,11 @@ export function prepare(
       }
       if (number !== undefined) used.push(number)
     }
+    const blank = (["party", "category", "priority"] as const).filter(
+      (key) => w.columns[key] && input.append!.some((entry, i) => !entry[key] && !formulas.has(w.at(key, start + i))),
+    )
+    const names = blank.map((key) => cells[w.at(key, header)] ?? Template.columns[key])
+    if (names.length) notes.push(`Left blank in new questions: ${names.join(", ")}`)
   }
   const asked = new Map(questions.map((row) => [row, w.get("question", row)]))
   const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)

@@ -151,6 +151,8 @@ fn save(s: &mut dyn SettingsHost, tx: &mut Tx) {
         Draft::New(_) => return,
     };
     project.workbook = Draft::Saved;
+    // The pressed button goes away, and focus would move to the project's name.
+    tx.focus_when_shown("qa-browse", tx.focus_visible());
     bind(s, &id, &selection, qa, None, tx);
 }
 
@@ -178,6 +180,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
     selection: &ProjectSelection,
 ) -> El {
     let enabled = target(s).is_some();
+    let saving = matches!(s.settings_pages().project.access, Access::Saving(_));
     let workbook = selection.experimental.qa.as_deref();
     let replacing = workbook.is_some();
     let saved = workbook.map_or_else(
@@ -213,7 +216,8 @@ pub(super) fn view<H: SettingsHost + 'static>(
                             },
                             None,
                             false,
-                            enabled && can_choose,
+                            // Keeps the focus during a save.
+                            (enabled || saving) && can_choose,
                             |s, tx| pick::<H>(s, false, tx),
                         ))
                         .child(ghost_button::<H>(

@@ -301,7 +301,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     let footer = row().w_full().center_y().gap(12.0)
         .child(text(status).font(COPY).color(p.muted).grow(1.0).wrap())
         .children(done);
-    col().w_full().child(access.child(footer)).child(log)
+    col().w_full().child(access.child(footer)).child(log.pb(16.0))
 }
 
 fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {
