@@ -1,50 +1,122 @@
 name: check-test
-# TEMPORARY diagnostic version, on a working branch only. Never merged.
+
+# Pull requests run the fast tier: the affected unit tests on Linux. The full tier adds unit tests on Windows, on
+# pushes to dev and on full manual runs. The compiled builds do not run in this repository (see build-web).
+# A manual dispatch with `packages` set runs only those packages’ unit tests on Linux.
 on:
+  push:
+    branches:
+      - dev
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       packages:
+        description: Space-separated workspace packages to unit-test on Linux only (skips Windows and builds)
         type: string
         default: ""
+  workflow_call:
+    inputs:
+      release_gate:
+        description: Run the unit tests on Linux only
+        type: boolean
+        default: false
+
+concurrency:
+  # A new push to a pull request cancels its stale run. Every push and manual run keeps its own group, so each
+  # dev commit gets a verdict.
+  group: ${{ case(github.event_name == 'pull_request', format('{0}-{1}', github.workflow, github.event.pull_request.number), format('{0}-{1}', github.workflow, github.run_id)) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   checks: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Push and pull request runs test only what changed. Manual runs and the release gate test everything: they
+  # have no base commit to diff against.
+  AFFECTED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+  # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
+  TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
+  TURBO_SCM_HEAD: ${{ github.sha }}
+
 jobs:
   unit:
-    name: unit (windows) ${{ matrix.n }}
-    if: ${{ inputs.packages == '' }}
+    name: unit (${{ matrix.settings.name }})
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5]
-    runs-on: windows-2025
+        # Pull requests, the release gate, and package-scoped dispatches run Linux only; Windows runs the same tests
+        # on pushes and full manual runs. The release gate skips Windows while Bun crashes in the file watcher
+        # on Windows runners in about one run in five.
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
+    runs-on: ${{ matrix.settings.host }}
+    # Two Windows machines stopped answering during the tests, where the step's own limit no longer works.
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
+          fetch-depth: ${{ (github.event_name == 'pull_request' || inputs.packages) && 2 || 0 }}
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - run: |
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          cache: ${{ !inputs.release_gate && 'true' || 'false' }}
+
+      - name: Test Effect simplification rules
+        if: runner.os == 'Linux' && !inputs.packages
+        run: bun run test:effect-simplification-rules
+
+      - name: Check Effect simplifications
+        if: runner.os == 'Linux' && !inputs.packages
+        run: bun run lint:effect-simplifications
+
+      - name: Configure git identity
+        run: |
           git config --global user.email "bot@opencode.ai"
           git config --global user.name "opencode"
+
+      - name: Install ripgrep for search tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep
+
+      - name: Install pinned ripgrep for Windows search tests
+        if: runner.os == 'Windows'
+        run: |
           bun -e '
             import { appendFile } from "node:fs/promises"
             import { dirname } from "node:path"
             import { resolveRipgrep } from "./packages/cli/script/ripgrep"
             const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            if (!helper) throw new Error("No pinned ripgrep for this runner")
             await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
           '
+
+      # The tests write thousands of small files and Git repositories to the temp folder. On C:, where Windows puts it,
+      # committing 2,000 files took 12 to 24 s; on the work drive, 1 to 2 s.
       - name: Move the temp folder to the work drive
         if: runner.os == 'Windows'
         run: |
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
+      # On a new machine this service scans the disk a few minutes into the tests. It used 52 to 76 s of one core, and in
+      # one run 12 unrelated tests ran out their 30 s during it.
       - name: Turn off the Windows storage service
         if: runner.os == 'Windows'
         shell: pwsh
@@ -52,522 +124,253 @@ jobs:
           Set-Service StorSvc -StartupType Disabled
           Stop-Service StorSvc -Force
 
-      # The first start on a new machine reads it from the slow drive. That took 2 to 12 s, and later starts 0.3 s. On a
-      # busy machine it took the workbook restore test past its 30 s limit.
+      # The first start on a new machine took 2 to 12 s, later ones 0.3 s. The workbook restore test makes that start, and
+      # ran out its 30 s on a busy machine.
       - name: Load Windows PowerShell before the tests
         if: runner.os == 'Windows'
         run: powershell -NoProfile -NonInteractive -Command 'exit 0'
 
       - name: Run unit tests
-        timeout-minutes: 25
-        run: |
-          # Shows how long each TUI test took.
-          sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
-          bash .github/probe/watch.sh "$RUN-${{ matrix.n }}" 240 100000
-          code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || code=$?
-          touch "$RUNNER_TEMP/tests.done"; sleep 8
-          exit $code
-        env:
-          BEAT_TOKEN: ${{ github.token }}
-          RUN: ${{ github.run_id }}
-          OPENCODE_VERIFY: "1"
-
-  suspects:
-    name: suspects ${{ matrix.arm.name }}
-    if: ${{ inputs.packages == 'suspects' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arm:
-          - { name: end-winlogon-1, at_once: end-winlogon, turbo: 2.10.9, every: 170 }
-          - { name: tiny-old-1, at_once: tiny, turbo: 2.10.2, every: 170 }
-          - { name: tiny-old-2, at_once: tiny, turbo: 2.10.2, every: 170 }
-          - { name: tiny-old-3, at_once: tiny, turbo: 2.10.2, every: 170 }
-          - { name: tiny-old-4, at_once: tiny, turbo: 2.10.2, every: 170 }
-          - { name: tiny-old-5, at_once: tiny, turbo: 2.10.2, every: 170 }
-          - { name: tiny-old-6, at_once: tiny, turbo: 2.10.2, every: 170 }
-          - { name: tiny-2109-1, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-2, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-3, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-4, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-5, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-6, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-7, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-8, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-9, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-10, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-11, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2109-12, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-2117-1, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-2, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-3, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-4, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-5, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-6, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-7, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-8, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-9, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-10, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-11, at_once: tiny, turbo: 2.11.17, every: 170 }
-          - { name: tiny-2117-12, at_once: tiny, turbo: 2.11.17, every: 170 }
-    runs-on: windows-2025
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - run: |
-          git config --global user.email "bot@opencode.ai"; git config --global user.name "opencode"
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - run: bun add -d --exact turbo@${{ matrix.arm.turbo }} && bun turbo --version
-      - name: Run unit tests
-        timeout-minutes: 16
-        run: |
-          powershell -NoProfile -NonInteractive -Command '$c = Get-CimInstance Win32_ComputerSystem; $p = Get-CimInstance Win32_Processor | Select-Object -First 1; $d = Get-PSDrive D; "HARDWARE " + $p.Name.Trim() + " | hypervisor " + $c.HypervisorPresent + " | D: " + [math]::Round($d.Free/1GB) + "G"' > "$RUNNER_TEMP/tests.log"
-          cat "$RUNNER_TEMP/tests.log"; grep -a "Region" "$RUNNER_TEMP/../"* 2>/dev/null | head -1 || true
-          bash .github/probe/watch.sh "$RUN-${{ matrix.arm.name }}" 170 60
-          bash .github/probe/suspects.sh ${{ matrix.arm.at_once }}
-          wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20 || true
-        env:
-          BEAT_TOKEN: ${{ github.token }}
-          BEAT_EVERY: ${{ matrix.arm.every }}
-          RUN: ${{ github.run_id }}
-
-  stress:
-    name: stress client ${{ matrix.runner }}
-    if: ${{ inputs.packages == 'stress' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [1, 2]
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Stress
-        run: |
-          export GITHUB_ACTIONS=false
-          git config --global user.email "bot@opencode.ai"; git config --global user.name "opencode"
-          # The real suites are the load. The loop repeats the client service tests next to them.
-          (bun turbo test --concurrency=3 --continue --filter=@opencode/core --filter=@opencode/cli --filter=@opencode/tui > "$RUNNER_TEMP/load.txt" 2>&1; touch "$RUNNER_TEMP/load.done") &
-          cd packages/client; i=0
-          while [ ! -f "$RUNNER_TEMP/load.done" ] && [ $SECONDS -lt 900 ]; do
-            i=$((i+1)); s=$SECONDS
-            if bun test --timeout 5000 test/service.test.ts test/promise-service.test.ts test/service-reconnect.test.ts > "$RUNNER_TEMP/out.txt" 2>&1; then r=ok; else r=FAILED; fi
-            echo "client $i $r $((SECONDS-s))s at $(date -u +%T)"
-            [ $r = ok ] || grep -aE -B30 '^\(fail\)' "$RUNNER_TEMP/out.txt" | head -150
-          done
-
-  drives:
-    name: drives ${{ matrix.temp }} ${{ matrix.n }}
-    if: ${{ inputs.packages == 'causes' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        temp: [C, D]
-        n: [1, 2, 3]
-    runs-on: windows-2025
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Machine
-        shell: pwsh
-        run: |
-          Get-PhysicalDisk | Format-Table DeviceId, FriendlyName, MediaType, BusType, Size
-          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, SizeRemaining, Size
-          try { Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AMRunningMode, BehaviorMonitorEnabled, IoavProtectionEnabled } catch { "no Defender status: $_" }
-          "TEMP=$env:TEMP"
-      - run: |
-          git config --global user.email "bot@opencode.ai"
-          git config --global user.name "opencode"
-          bun -e '
-            import { appendFile } from "node:fs/promises"
-            import { dirname } from "node:path"
-            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
-            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
-            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
-          '
-          bun .github/probe/disk.ts
-      - name: Move the temp folder
-        if: ${{ matrix.temp == 'D' }}
-        run: |
-          mkdir -p /d/tmp
-          echo 'TEMP=D:\tmp' >> "$GITHUB_ENV"
-          echo 'TMP=D:\tmp' >> "$GITHUB_ENV"
-      - name: Run unit tests
-        timeout-minutes: 25
-        run: |
-          bun .github/probe/sampler.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/samples.txt" 2>&1 &
-          code=0; s=$SECONDS
-          GITHUB_ACTIONS=false bun turbo test --concurrency=3 --continue || code=$?
-          echo "TOTAL $((SECONDS-s))s code=$code temp=$TEMP"
-          touch "$RUNNER_TEMP/tests.done"; wait
-          cat "$RUNNER_TEMP/samples.txt"
-          exit $code
-
-  latency:
-    name: latency ${{ matrix.n }}
-    if: ${{ inputs.packages == 'latency' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3]
-    runs-on: windows-2025
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - run: |
-          git config --global user.email "bot@opencode.ai"
-          git config --global user.name "opencode"
-          bun -e '
-            import { appendFile } from "node:fs/promises"
-            import { dirname } from "node:path"
-            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
-            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
-            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
-          '
-      - name: Move the temp folder to the work drive
-        run: |
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Run unit tests
-        timeout-minutes: 25
-        run: |
-          bun .github/probe/latency.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/latency.txt" 2>&1 &
-          until [ -f "$RUNNER_TEMP/tests.done.go" ]; do sleep 1; done
-          code=0
-          GITHUB_ACTIONS=false bun turbo test --concurrency=3 --continue || code=$?
-          touch "$RUNNER_TEMP/tests.done"; wait
-          cat "$RUNNER_TEMP/latency.txt"
-          exit $code
-
-  watch:
-    name: watch ${{ matrix.kind }} ${{ matrix.n }}
-    if: ${{ inputs.packages == 'causes' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [parcel, fs]
-        n: [1, 2]
-    runs-on: windows-2025
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Events
-        run: bun .github/probe/watch-events.ts || echo "EVENTS exited $?"
-      - name: Loop
-        run: |
-          for i in 1 2 3 4; do
-            (bun .github/probe/watch-loop.ts ${{ matrix.kind }} 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") &
-          done
-          wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE 'LOOP|panic|bun.report'
-
-  product:
-    name: product ${{ matrix.n }}
-    if: ${{ inputs.packages == 'watcher' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2]
-    runs-on: windows-2025
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: The new test against the code before it
-        working-directory: packages/core
-        run: |
-          cp src/filesystem/watcher.ts "$RUNNER_TEMP/new.ts"; git show 257801a9:packages/core/src/filesystem/watcher.ts > src/filesystem/watcher.ts
-          CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts -t "burst too large" 2>&1 | grep -aE '^\(|^error|Timed out|^ *[0-9]+ (pass|fail)' | sed 's/^/OLD /' || true
-          git checkout -- src/filesystem/watcher.ts; git status --short
-      - name: Watcher tests, 20 times
-        if: always()
-        working-directory: packages/core
-        run: |
-          grep -c "entries.difference" src/filesystem/watcher.ts | sed 's/^/NEW code present: /'
-          fails=0; for i in $(seq 20); do CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts > "$RUNNER_TEMP/t.txt" 2>&1 || { fails=$((fails+1)); grep -avE 'INFO|^  |^}' "$RUNNER_TEMP/t.txt" | tail -60; }; done
-          grep -aE 'pass|fail|skip|^Ran' "$RUNNER_TEMP/t.txt" | tail -5; echo "TESTS failed $fails of 20 runs"; [ $fails = 0 ]
-      - name: Loops
-        if: always()
-        run: |
-          cp .github/probe/watch-product.ts packages/core/watch-product.ts
-          for i in 1 2 3 4; do
-            (cd packages/core && bun watch-product.ts 90 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") &
-          done
-          wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|ERROR' | head -40
-
-  parcel26:
-    name: parcel 2.6.0
-    if: ${{ inputs.packages == 'parcel' }}
-    runs-on: windows-2025
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Loop
-        run: |
-          mkdir -p /d/p26 && cd /d/p26 && echo '{"name":"x"}' > package.json && npm install --no-audit --no-fund @parcel/watcher@2.6.0 2>&1 | tail -2
-          node -e 'console.log("VERSION", require("@parcel/watcher/package.json").version, require("@parcel/watcher-win32-x64/package.json").version)'
-          sed 's#path.join(process.cwd(), "packages/core/package.json")#"D:/p26/package.json"#' "$GITHUB_WORKSPACE/.github/probe/watch-loop.ts" > loop.ts
-          for i in 1 2 3 4; do (bun loop.ts parcel 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") & done
-          wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|error' | head -40
-
-  stall:
-    name: stall ${{ matrix.set.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        set:
-          - { name: all 1, filter: "" }
-          - { name: all 2, filter: "" }
-          - { name: cli, filter: "--filter=@opencode/cli" }
-          - { name: core, filter: "--filter=@opencode/core" }
-          - { name: sdk server tui, filter: "--filter=@opencode/sdk --filter=@opencode/server --filter=@opencode/tui" }
-    if: ${{ inputs.packages == 'stall' }}
-    runs-on: windows-2025
-    timeout-minutes: 35
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - run: |
-          git config --global user.email "bot@opencode.ai"
-          git config --global user.name "opencode"
-          bun -e '
-            import { appendFile } from "node:fs/promises"
-            import { dirname } from "node:path"
-            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
-            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
-            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
-          '
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Trace the Windows management service
-        shell: pwsh
-        run: wevtutil sl Microsoft-Windows-WMI-Activity/Trace /e:true /q:true /ms:209715200
-      - name: Tests with samples
-        timeout-minutes: 25
-        run: |
-          bun .github/probe/stall.ts "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/names.json" > "$RUNNER_TEMP/stall.txt" 2>&1 &
-          GITHUB_ACTIONS=false AGENT=0 bun turbo test --concurrency=3 --continue ${{ matrix.set.filter }} > "$RUNNER_TEMP/tests.txt" 2>&1 || echo "TESTS FAILED"
-          touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/stall.txt"
-          grep -aE '^\(fail|^ *Tasks:|:test: (cache|\$)' "$RUNNER_TEMP/tests.txt" | head -60
-      - name: Who used it
-        if: always()
-        shell: pwsh
-        run: .github/probe/wmi.ps1 "$env:RUNNER_TEMP/names.json"
-
-  defender:
-    name: defender ${{ matrix.set.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        set:
-          - { name: plain 1, stop: "" }
-          - { name: plain 2, stop: "" }
-          - { name: plain 3, stop: "" }
-          - { name: plain 4, stop: "" }
-          - { name: update off 1, stop: "yes" }
-          - { name: update off 2, stop: "yes" }
-          - { name: update off 3, stop: "yes" }
-    if: ${{ inputs.packages == 'defender' }}
-    runs-on: windows-2025
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Stop Windows Update
-        if: matrix.set.stop
-        shell: pwsh
-        run: |
-          Set-Service wuauserv -StartupType Disabled
-          Stop-Service wuauserv -Force
-          Get-Service wuauserv | Format-List Name, Status, StartType
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - run: bun .github/probe/defender.ts 600
-
-  shells:
-    name: shells ${{ matrix.kind }} ${{ matrix.n }}
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [race]
-        n: [1, 2, 3, 4]
-    if: ${{ inputs.packages == 'shells' }}
-    runs-on: windows-2025
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - run: |
-          git config --global user.email "bot@opencode.ai"
-          git config --global user.name "opencode"
-          bun -e '
-            import { appendFile } from "node:fs/promises"
-            import { dirname } from "node:path"
-            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
-            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
-            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
-          '
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          dotnet tool install -g dotnet-stack 2>&1 | tail -1
-          echo "$USERPROFILE\\.dotnet\\tools" >> "$GITHUB_PATH"
-      - name: Repeat the shell tests under load
         timeout-minutes: 20
         run: |
-          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" GITHUB_ACTIONS=false
-          pwsh -NoProfile -Command 'Set-Service StorSvc -StartupType Disabled; Stop-Service StorSvc -Force'
-          cd packages/core; end=$((SECONDS + 600))
-          loop() { n=0; while [ $SECONDS -lt $end ]; do n=$((n+1)); bun run script/test.ts test/tool-shell.test.ts -t "$2" > "$RUNNER_TEMP/$1.txt" 2>&1 || { echo "LOOP $1 failed at ${SECONDS}s"; grep -aE '^\(fail|EPERM|EBUSY' "$RUNNER_TEMP/$1.txt" | sort -u | head -5 || true; }; done; echo "LOOP $1: $n runs"; }
-          for i in 1 2 3 4; do loop pid$i "returns the shell id and PID" & done
-          for i in 5 6; do loop back$i "background" & done
-          wait
-          echo "LOOP deletes that needed a retry:"; grep -a ' rm ' "$RUNNER_TEMP/qat.txt" | sed -E 's/^QAT [0-9:]+ //' | sort | uniq -c | sort -rn | head -20 || true
+          if [[ "$RUNNER_OS" == Windows ]]; then rg --version; fi
+          # The runners have four vCPUs, and each Bun test process performs its own concurrent work.
+          if [ -n "$PACKAGES" ]; then
+            if [[ "$PACKAGES" == *$'\n'* ]]; then
+              echo "::error::packages input must be a single line of space-separated package names" >&2
+              exit 1
+            fi
+            read -r -a pkgs <<< "$PACKAGES"
+            if [ "${#pkgs[@]}" -eq 0 ]; then
+              echo "::error::packages input must name at least one workspace package" >&2
+              exit 1
+            fi
+            filters=()
+            for pkg in "${pkgs[@]}"; do
+              if [[ ! "$pkg" =~ ^@[a-z0-9-]+/[a-z0-9-]+$ ]]; then
+                echo "::error::invalid workspace package name: $pkg" >&2
+                exit 1
+              fi
+              filters+=(--filter="$pkg")
+            done
+            GITHUB_ACTIONS=false bun turbo test "${filters[@]}" --concurrency=3
+            exit 0
+          fi
+          if [ "$AFFECTED" = "true" ]; then
+            GITHUB_ACTIONS=false bun turbo test --affected --concurrency=3
+            exit 0
+          fi
+          GITHUB_ACTIONS=false bun turbo test --concurrency=3
+        env:
+          PACKAGES: ${{ inputs.packages }}
 
-  proc:
-    name: proc ${{ matrix.n }}
+      - name: Run model-based tests
+        if: runner.os == 'Linux' && !inputs.packages
+        timeout-minutes: 10
+        run: |
+          if [ "$AFFECTED" = "true" ]; then
+            bun turbo test:tear --affected
+            exit 0
+          fi
+          bun turbo test:tear
+
+      - name: Verify packed codemode package
+        if: runner.os == 'Linux' && !inputs.packages
+        working-directory: packages/codemode
+        run: bun run pack
+
+      - name: Verify packed workerd SDK
+        if: runner.os == 'Linux' && !inputs.packages
+        timeout-minutes: 15
+        run: |
+          if [ "$AFFECTED" = "true" ]; then
+            bun turbo verify:package --affected --filter=@opencode/sdk
+            exit 0
+          fi
+          bun turbo verify:package --filter=@opencode/sdk
+
+      - name: Install Rust toolchain
+        if: runner.os == 'Linux' && !inputs.packages
+        working-directory: packages/cli-rs
+        run: rustup toolchain install
+
+      - name: Check generated client
+        if: runner.os == 'Linux' && !inputs.packages
+        working-directory: packages/client
+        run: bun run check:generated
+
+      - name: Check generated OpenAPI document
+        if: runner.os == 'Linux' && !inputs.packages
+        working-directory: packages/protocol
+        run: bun run check:generated
+
+  egress:
+    # Catches new outbound requests before merge (issue #51): Core's connection scenarios run with only loopback
+    # reachable, and each checks that requests after sign-in go only to its provider. Runs on every change.
+    name: egress (linux)
+    if: ${{ !inputs.packages && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Run the connection scenarios with only loopback reachable
+        working-directory: packages/core
+        run: bash ../../script/no-network.sh bun run script/test.ts test/plugin/provider-selection.test.ts
+
+  build-web:
+    name: build web
+    # Upstream only: OpenDiligence does not ship this bundle (script/owner-test/build.py passes --skip-web-ui).
+    # `build` below embeds the bundle, so it is skipped too.
+    if: ${{ github.repository == 'anomalyco/opencode' && !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    defaults:
+      run:
+        working-directory: packages/desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - if: ${{ !inputs.release_gate }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/desktop -> target
+          key: web-wasm32
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - name: Read wasm-bindgen version
+        id: bindgen
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - id: bindgen-cache
+        if: ${{ !inputs.release_gate }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-linux
+      - name: Install wasm-bindgen-cli
+        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - if: ${{ !inputs.release_gate }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/seer/ghostty-vt
+          key: ghostty-vt-wasm32-${{ hashFiles('packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
+      - name: Build Rune Web
+        shell: pwsh
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - id: upload
+        name: Upload Rune Web bundle
+        uses: ./.github/release/upload
+        with:
+          name: check-web
+          path: ${{ runner.temp }}/web
+          retention-days: "1"
+
+  build:
+    name: build (${{ matrix.settings.name }})
+    needs: [build-web]
+    # Compiling the CLI and smoke-testing its service lifecycle is part of the full tier.
+    if: ${{ !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3]
-    if: ${{ inputs.packages == 'proc' }}
-    runs-on: windows-2025
-    timeout-minutes: 15
+        settings:
+          - name: linux
+            host: ubuntu-24.04
+          - name: windows
+            host: windows-2025
+    runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Reused process IDs
-        run: bun .github/probe/taskkill.ts
 
-  powershell:
-    name: powershell
-    if: ${{ inputs.packages == 'media' }}
-    runs-on: windows-2025
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Phases
-        run: bun .github/probe/scan-compare.ts
+          cache: ${{ !inputs.release_gate && 'true' || 'false' }}
 
-  media:
-    strategy:
-      fail-fast: false
-      matrix:
-        temp: [C, D]
-    name: media ${{ matrix.temp }}
-    if: ${{ inputs.packages == 'media' }}
-    runs-on: windows-2025
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Download verified Rune Web bundle
+        uses: ./.github/release/download
         with:
-          fetch-depth: 0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          pattern: check-web
+          digests: check-web=${{ needs.build-web.outputs.digest }}
+          require-digests: "true"
+
+      - name: Install Secret Service for backend smoke
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-1-0
+
+      - name: Verify compiled backend installation and service lifecycle
+        timeout-minutes: 10
+        working-directory: packages/cli
+        run: |
+          bun run script/build.ts --single --skip-install
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            smoke_keyring_dir=$(mktemp -d)
+            trap 'rm -rf -- "$smoke_keyring_dir"' EXIT
+            export XDG_DATA_HOME="$smoke_keyring_dir/data"
+            export XDG_RUNTIME_DIR="$smoke_keyring_dir/run"
+            mkdir "$XDG_RUNTIME_DIR"
+            dbus-run-session -- bash -ec '
+              printf "disposable" | gnome-keyring-daemon --unlock --components=secrets > "$XDG_RUNTIME_DIR/keyring.env"
+              source "$XDG_RUNTIME_DIR/keyring.env"
+              export GNOME_KEYRING_CONTROL
+              gnome-keyring-daemon --start --components=secrets >/dev/null
+              bun run script/service-smoke.ts
+            '
+          else
+            bun run script/service-smoke.ts
+          fi
+
+      # Unit tests import workspace sources and never build the libraries they use, so this checks those builds. The
+      # CLI closure holds every library a tested package depends on. The builds are tsc and Bun.build with no
+      # platform-specific steps, and the libraries publish from Linux, so Windows skips them.
+      - name: Build workspace libraries
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        run: |
+          if [ "$AFFECTED" = "true" ]; then
+            bun turbo build --affected --concurrency=3 --filter='@opencode/cli^...'
+            exit 0
+          fi
+          bun turbo build --concurrency=3 --filter='@opencode/cli^...'
+
+      - name: Setup Node build runtime
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24"
-      - uses: ./.github/actions/setup-bun
-      - name: Move the temp folder to the work drive
-        if: matrix.temp == 'D'
+          node-version: "26.4.0"
+
+      - name: Verify Node build
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        working-directory: packages/cli
+        env:
+          NODE_OPTIONS: ${{ runner.os == 'Windows' && '--max-old-space-size=4096' || '' }}
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/in/check-web
         run: |
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Four at once, then twelve
-        run: |
-          bun .github/probe/media.ts 120 4
-          bun .github/probe/media.ts 180 12
+          bun run script/build-node.ts --single --skip-install --outdir=dist/node
+          bun run script/service-smoke.ts --node

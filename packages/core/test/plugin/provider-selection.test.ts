@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 
@@ -36,54 +36,61 @@ async function launchCore(file: string, scenario: string, timeout = 25000) {
   expect(await child.exited, output).toBe(scenario.endsWith("-crash") ? 78 : 0)
 }
 
+// Shared by the tests below, which run in this order: each reinstall checks that nothing is left of the profiles before it.
+const profiles = await tmpdir()
+afterAll(() => profiles[Symbol.asyncDispose]())
+
 // Startup sets the profile before loading Core. Separate processes also exercise real DB recovery.
-test("Rune pins one login across restart and separates reinstalled profiles", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
+describe("Rune pins one login across restart and separates reinstalled profiles", () => {
+  const file = path.join(profiles.path, "installation.json")
   const install = () => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  const launch = (scenario: string) => launchCore(file, scenario)
-  await install()
-  await launch("setup")
-  await launch("repair")
-  await install()
-  await launch("free-only")
-  await install()
-  await launch("unknown-price")
-  await install()
-  await launch("off")
-  await install()
-  await launch("opt-in")
-  await install()
-  await launch("north")
-  const north = await Bun.file(file).json()
-  // A legacy deployment lock must never silently move credentials to a new API base.
-  await Bun.write(
-    file,
-    JSON.stringify({
-      ...north,
-      connection: { ...north.connection, baseURL: "https://north.example/deployment" },
-    }),
-  )
-  await launch("incomplete-north")
-  delete north.connection.northAccount
-  await Bun.write(file, JSON.stringify(north))
-  await launch("incomplete-north")
-  await install()
-  await launch("north-manual")
-  await install()
-  await launch("key-manual")
-  await install()
-  await launch("anthropic-manual")
-  await launch("anthropic-restart")
-  await launch("anthropic-denied")
-  await install()
-  await launch("anthropic")
-  await install()
-  await launch("chatgpt")
-  await install()
-  await launch("chatgpt-manual")
-  // Separate cold starts with a migrated SQLite file each, also on Windows CI.
-}, 150000)
+
+  test("setup and repair", async () => {
+    await install()
+    await launchCore(file, "setup")
+    await launchCore(file, "repair")
+  }, 60000)
+
+  test.each(["free-only", "unknown-price", "off", "opt-in"])("%s", async (scenario) => {
+    await install()
+    await launchCore(file, scenario)
+  })
+
+  test("north", async () => {
+    await install()
+    await launchCore(file, "north")
+    const north = await Bun.file(file).json()
+    // A legacy deployment lock must never silently move credentials to a new API base.
+    await Bun.write(
+      file,
+      JSON.stringify({
+        ...north,
+        connection: { ...north.connection, baseURL: "https://north.example/deployment" },
+      }),
+    )
+    await launchCore(file, "incomplete-north")
+    delete north.connection.northAccount
+    await Bun.write(file, JSON.stringify(north))
+    await launchCore(file, "incomplete-north")
+  }, 90000)
+
+  test.each(["north-manual", "key-manual"])("%s", async (scenario) => {
+    await install()
+    await launchCore(file, scenario)
+  })
+
+  test("anthropic-manual across restarts", async () => {
+    await install()
+    await launchCore(file, "anthropic-manual")
+    await launchCore(file, "anthropic-restart")
+    await launchCore(file, "anthropic-denied")
+  }, 90000)
+
+  test.each(["anthropic", "chatgpt", "chatgpt-manual"])("%s", async (scenario) => {
+    await install()
+    await launchCore(file, scenario)
+  })
+})
 
 test.each(["deepseek", "custom"])(
   "Connect pins the chosen %s deployment and login",

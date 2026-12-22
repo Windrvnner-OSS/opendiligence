@@ -632,7 +632,7 @@ test("a reference that the other side filled in, completed or cleared doesn't st
     { B2: 2, C2: "" },
     { B2: "", C2: "South" },
   ])
-    expect(transfer({}, other)).toMatchObject(refused("the log has another reference or number"))
+    expect(transfer({}, other)).toMatchObject(refused("the files have different references or numbers"))
   // Two questions with the same words still need the reference. A blank one isn't enough.
   expect(transfer({ A4: 2, B4, E4 }, { C2: "" })).toMatchObject(refused("no single matching question"))
   expect(transfer({ E3: "", A4: 2, B4, E4 }, { C2: "", B2: 2 })).toMatchObject(refused("no single matching question"))
@@ -678,6 +678,20 @@ test("a question that another row or file repeats is only matched by its referen
   const moved = log({ A3: 1, B3, C3: "South answer.", E3: "South" })
   expect(from(3, { working, sent: blank }, moved)).toEqual([])
   expect(from(3, { working: blank, sent: blank }, moved)).toMatchObject([{ cell: "C3" }])
+  // The log agrees with each copy, but the copies don't agree with each other.
+  const renumbered = { working: log(north), sent: log({ A3: 2, B3, E3: "North" }) }
+  expect(from(3, renumbered, moved)).toEqual([])
+  const unmarked = { working: log({ B3 }), sent: log(north) }
+  expect(from(3, unmarked, log({ A3: 2, B3, C3: "South answer.", E3: "South" }))).toEqual([])
+  expect(from(3, unmarked, log({ B3, C3: "South answer.", E3: "South" }))).toEqual([])
+  for (const [number, reference] of [
+    [1, "North, page 4"],
+    ["", "North"],
+    ["", ""],
+  ] as const) {
+    const copy = log({ A3: number, B3, C3: "North answer.", E3: reference })
+    expect(from(3, unmarked, copy)).toMatchObject([{ cell: "C3" }])
+  }
 })
 
 test("replies that a hidden row keeps from the model are listed", () => {
