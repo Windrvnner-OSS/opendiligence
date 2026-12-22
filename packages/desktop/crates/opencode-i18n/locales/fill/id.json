@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Mengekspor log…",
   "rune.exportLogs.failed": "Gagal mengekspor log",
   "rune.exportLogs.noDownloads": "Tidak dapat menemukan folder Unduhan.",
-  "rune.files.root.refused": "Folder ini diakses melalui tautan yang tidak dapat diperiksa saat memulai, sehingga tautan file dan Tampilkan dinonaktifkan. Mulai ulang OpenCode untuk mencoba lagi.",
+  "rune.files.root.refused": "Folder ini diakses melalui tautan yang tidak dapat diperiksa saat memulai, sehingga tautan file dan Tampilkan dinonaktifkan.",
   "rune.files.video.unsupported": "Video ini tidak dapat diputar di sini",
   "rune.files.video.unsupportedHint": "Format atau codec ini tidak didukung oleh pemutar bawaan.",
   "rune.home.noServers.description": "Server lokal dinonaktifkan. Tambahkan server jarak jauh atau aktifkan server lokal untuk memulai.",

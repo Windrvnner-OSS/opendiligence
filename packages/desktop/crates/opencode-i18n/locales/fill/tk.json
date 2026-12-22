@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Žurnallar eksport edilýär…",
   "rune.exportLogs.failed": "Žurnallary eksport edip bolmady",
   "rune.exportLogs.noDownloads": "Ýüklemeler bukjasy tapylmady.",
-  "rune.files.root.refused": "Bu bukja işe girizilende barlap bolmadyk baglanyşyk arkaly elýeterlidir, şonuň üçin onuň faýl baglanyşyklary we Görkezmek funksiýasy öçürildi. Gaýtadan synanyşmak üçin OpenCode programmasyny täzeden başladyň.",
+  "rune.files.root.refused": "Bu bukja işe girizilende barlap bolmadyk baglanyşyk arkaly elýeterlidir, şonuň üçin onuň faýl baglanyşyklary we Görkezmek funksiýasy öçürildi.",
   "rune.files.video.unsupported": "Bu wideony bu ýerde oýnadyp bolmaýar",
   "rune.files.video.unsupportedHint": "Bu format ýa-da kodek gurnalan pleýer tarapyndan goldanylmaýar.",
   "rune.home.noServers.description": "Ýerli serwer öçürilen. Başlamak üçin uzakdaky serwer goşuň ýa-da ýerli serweri işlediň.",

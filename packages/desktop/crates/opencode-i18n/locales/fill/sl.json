@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Izvažanje dnevnikov…",
   "rune.exportLogs.failed": "Izvoz dnevnikov ni uspel",
   "rune.exportLogs.noDownloads": "Mape Prenosi ni bilo mogoče najti.",
-  "rune.files.root.refused": "Do te mape vodi povezava, ki je ob zagonu ni bilo mogoče preveriti, zato so njene povezave do datotek in možnost Pokaži izklopljene. Ponovno zaženite OpenCode in poskusite znova.",
+  "rune.files.root.refused": "Do te mape vodi povezava, ki je ob zagonu ni bilo mogoče preveriti, zato so njene povezave do datotek in možnost Pokaži izklopljene.",
   "rune.files.video.unsupported": "Tega videoposnetka tukaj ni mogoče predvajati",
   "rune.files.video.unsupportedHint": "Vgrajeni predvajalnik ne podpira te oblike zapisa ali kodeka.",
   "rune.home.noServers.description": "Lokalni strežnik je onemogočen. Za začetek dodajte oddaljeni strežnik ali omogočite lokalni strežnik.",

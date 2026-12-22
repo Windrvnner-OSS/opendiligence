@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Exportují se protokoly…",
   "rune.exportLogs.failed": "Protokoly se nepodařilo exportovat",
   "rune.exportLogs.noDownloads": "Složku Stažené soubory se nepodařilo najít.",
-  "rune.files.root.refused": "Tato složka je dostupná přes odkaz, který se při spuštění nepodařilo ověřit. Odkazy na soubory v této složce a volba pro jejich zobrazení ve správci souborů jsou proto vypnuté. Zkuste OpenCode spustit znovu.",
+  "rune.files.root.refused": "Tato složka je dostupná přes odkaz, který se při spuštění nepodařilo ověřit. Odkazy na soubory v této složce a volba pro jejich zobrazení ve správci souborů jsou proto vypnuté.",
   "rune.files.video.unsupported": "Toto video zde nelze přehrát",
   "rune.files.video.unsupportedHint": "Vestavěný přehrávač tento formát nebo kodek nepodporuje.",
   "rune.home.noServers.description": "Místní server je vypnutý. Začněte přidáním vzdáleného serveru nebo zapnutím místního serveru.",

@@ -1,11 +1,19 @@
 //! Process-wide pinned local workspace root cache shared across windows.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 /// Hard ceiling on distinct entries in [`PINNED_ROOTS`]. Past this limit, uncached roots fail
 /// closed (`None`, matching `#294`) rather than falling open to live alias re-resolution.
 const MAX_PINNED_ROOTS: usize = 4096;
+
+/// How long a refused folder waits before it is checked again.
+const RECHECK_AFTER: Duration = Duration::from_secs(2);
+
+/// How long a caller waits for that check: plenty for a folder that is back, and too short to notice
+/// for one on a dead network drive, whose check goes on without the caller.
+const RECHECK_WAIT: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
 enum PinnedRoot {
@@ -14,7 +22,9 @@ enum PinnedRoot {
     Share(String),
     Home(Option<String>),
     Broad(Option<String>),
-    Unsafe,
+    /// Refused at its last check, when it may only have been out of reach (a network drive that
+    /// dropped for a moment). Holds when that check ended, or `None` while another one runs.
+    Unsafe(Option<Instant>),
 }
 
 impl PinnedRoot {
@@ -23,7 +33,7 @@ impl PinnedRoot {
             Self::Safe(path) | Self::Share(path) => browser_policy::LocalWorkspaceRoot::Safe(path.clone()),
             Self::Home(_) => browser_policy::LocalWorkspaceRoot::Home,
             Self::Broad(_) => browser_policy::LocalWorkspaceRoot::Broad,
-            Self::Unsafe => browser_policy::LocalWorkspaceRoot::Unsafe,
+            Self::Unsafe(_) => browser_policy::LocalWorkspaceRoot::Unsafe,
         }
     }
 
@@ -31,16 +41,16 @@ impl PinnedRoot {
         match self {
             Self::Safe(path) | Self::Share(path) => Some(path.clone()),
             Self::Home(path) | Self::Broad(path) => path.clone(),
-            Self::Unsafe => None,
+            Self::Unsafe(_) => None,
         }
     }
 }
 
 /// Process-wide immutable table of pinned local workspace roots shared across all windows:
-/// lazily populated on first use (never re-resolved for the life of the process) and bounded by
-/// `MAX_PINNED_ROOTS` (fail-closed). `Home`/`Broad` entries pin their verified physical path once
-/// for explicit "Open in" clicks while keeping [`pinned_local_root`] returning `None` for browser
-/// HTML previews; restart the app to follow a re-pointed workspace symlink/junction.
+/// lazily populated on first use and bounded by `MAX_PINNED_ROOTS` (fail-closed). An accepted root is
+/// never re-resolved for the life of the process; a refused one is checked again ([`recheck`]).
+/// `Home`/`Broad` entries pin their verified physical path once for explicit "Open in" clicks while
+/// keeping [`pinned_local_root`] returning `None` for browser HTML previews; restart the app to follow a re-pointed workspace symlink/junction.
 static PINNED_ROOTS: OnceLock<Mutex<HashMap<String, PinnedRoot>>> = OnceLock::new();
 
 pub(crate) fn pin_key(raw: &str) -> String {
@@ -79,19 +89,51 @@ pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::
 fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
     let key = table_key(raw_dir);
     if key.is_empty() {
-        return PinnedRoot::Unsafe;
+        return PinnedRoot::Unsafe(None);
     }
     let lock = PINNED_ROOTS.get_or_init(|| Mutex::new(HashMap::new()));
     {
-        let map = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = map.get(&key) {
-            return cached.clone();
+        let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = map.get_mut(&key) {
+            if !matches!(cached, PinnedRoot::Unsafe(Some(checked)) if checked.elapsed() >= RECHECK_AFTER) {
+                return cached.clone();
+            }
+            *cached = PinnedRoot::Unsafe(None);
+            drop(map);
+            return recheck(key, raw_dir.to_owned(), home.map(str::to_owned));
         }
         if map.len() >= MAX_PINNED_ROOTS {
-            return PinnedRoot::Unsafe;
+            return PinnedRoot::Unsafe(None);
         }
     }
-    let resolved = match browser_policy::resolve_local_workspace_root_status(raw_dir, home) {
+    let resolved = resolve_entry(raw_dir, home);
+    let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = map.get(&key) {
+        return cached.clone();
+    }
+    if map.len() >= MAX_PINNED_ROOTS {
+        return PinnedRoot::Unsafe(None);
+    }
+    insert_entry(&mut map, key, resolved.clone());
+    resolved
+}
+
+/// Checks a refused folder again with the same checks as the first time, off the caller's (window)
+/// thread: a dead network drive can hold it for a long time. Callers get the refusal until it ends.
+fn recheck(key: String, raw_dir: String, home: Option<String>) -> PinnedRoot {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let resolved = resolve_entry(&raw_dir, home.as_deref());
+        if let Some(lock) = PINNED_ROOTS.get() {
+            insert_entry(&mut lock.lock().unwrap_or_else(|e| e.into_inner()), key, resolved.clone());
+        }
+        let _ = tx.send(resolved);
+    });
+    rx.recv_timeout(RECHECK_WAIT).unwrap_or(PinnedRoot::Unsafe(None))
+}
+
+fn resolve_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
+    match browser_policy::resolve_local_workspace_root_status(raw_dir, home) {
         browser_policy::LocalWorkspaceRoot::Safe(path) if browser_policy::is_on_network_share(&path) => {
             PinnedRoot::Share(path)
         }
@@ -102,27 +144,23 @@ fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
         browser_policy::LocalWorkspaceRoot::Broad => {
             PinnedRoot::Broad(browser_policy::resolve_local_root(raw_dir).ok().map(|v| v.path))
         }
-        browser_policy::LocalWorkspaceRoot::Unsafe => PinnedRoot::Unsafe,
-    };
-    let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(cached) = map.get(&key) {
-        return cached.clone();
+        browser_policy::LocalWorkspaceRoot::Unsafe => PinnedRoot::Unsafe(Some(Instant::now())),
     }
-    if map.len() >= MAX_PINNED_ROOTS {
-        return PinnedRoot::Unsafe;
-    }
+}
+
+fn insert_entry(map: &mut HashMap<String, PinnedRoot>, key: String, resolved: PinnedRoot) {
     if let PinnedRoot::Safe(ref physical) | PinnedRoot::Share(ref physical) = resolved {
         let phys_key = table_key(physical);
         if !phys_key.is_empty() && phys_key != key && map.len() + 1 < MAX_PINNED_ROOTS {
             map.entry(phys_key).or_insert_with(|| resolved.clone());
         }
     }
-    map.insert(key, resolved.clone());
-    resolved
+    map.insert(key, resolved);
 }
 
-/// Resolves and pins a local workspace root once per normalized raw path across the whole process,
-/// preserving whether a refusal was due to `$HOME` or another broad directory.
+/// Resolves and pins a local workspace root once per normalized raw path across the whole process
+/// (a refused one is checked again later), preserving whether a refusal was due to `$HOME` or another
+/// broad directory.
 pub fn pinned_local_root_status(raw_dir: &str, home: Option<&str>) -> browser_policy::LocalWorkspaceRoot {
     pin_local_root_entry(raw_dir, home).status()
 }

@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Günlükler dışa aktarılıyor…",
   "rune.exportLogs.failed": "Günlükler dışa aktarılamadı",
   "rune.exportLogs.noDownloads": "İndirilenler klasörü bulunamadı.",
-  "rune.files.root.refused": "Bu klasöre başlangıçta denetlenemeyen bir bağlantı üzerinden erişildiği için dosya bağlantıları ve Göster özelliği kapatıldı. Yeniden denemek için OpenCode'u yeniden başlatın.",
+  "rune.files.root.refused": "Bu klasöre başlangıçta denetlenemeyen bir bağlantı üzerinden erişildiği için dosya bağlantıları ve Göster özelliği kapatıldı.",
   "rune.files.video.unsupported": "Bu video burada oynatılamıyor",
   "rune.files.video.unsupportedHint": "Bu biçim veya kodek yerleşik oynatıcı tarafından desteklenmiyor.",
   "rune.home.noServers.description": "Yerel sunucu devre dışı. Başlamak için uzak bir sunucu ekleyin veya yerel sunucuyu etkinleştirin.",
