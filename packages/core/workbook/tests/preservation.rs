@@ -51,8 +51,8 @@ fn edit(source: &[u8], cell: &str, before: &str, value: &str) -> Output {
 
 #[test]
 fn only_requested_text_and_dependent_text_cache_change() {
-    // E1 is filled from D1.
-    let other = r#"<c r="C1"><f>1+1</f><v>99</v></c><c r="D1" t="str"><f t="shared" ref="D1:E1" si="0">$A1</f><v>Original</v></c><c r="E1" t="str"><f t="shared" si="0"/><v>Original</v></c>"#;
+    // E1 is filled from D1, and G1 from F1.
+    let other = r#"<c r="C1"><f>1+1</f><v>99</v></c><c r="D1" t="str"><f t="shared" ref="D1:E1" si="0">$A1</f><v>Original</v></c><c r="E1" t="str"><f t="shared" si="0"/><v>Original</v></c><c r="F1"><f t="shared" ref="F1:G1" si="1">TODAY()</f><v>46366</v></c><c r="G1"><f t="shared" si="1"/><v>46366</v></c>"#;
     let source = fixture(other, r#" ht="25" customHeight="1""#, "");
     let output = edit(&source, "A1", "Original", "  Revised & <checked>  ");
     assert!(
@@ -75,6 +75,7 @@ fn only_requested_text_and_dependent_text_cache_change() {
 #[test]
 fn protected_unsupported_and_stale_targets_produce_no_workbook() {
     let formula = r#"<c r="C1" t="str"><f>A1</f><v>Original</v></c>"#;
+    let array = r#"<c r="C1" t="str"><f t="array" ref="C1:D1">A1:B1</f><v>Original</v></c><c r="D1" t="str"><v>Original</v></c>"#;
     let mut signed = unzip_parts(&fixture("", "", "")).unwrap();
     signed.push(("_xmlsignatures/sig1.xml".into(), b"<Signature/>".to_vec()));
     for (source, cell, before, refusal) in [
@@ -90,6 +91,12 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             "C1",
             "Original",
             "Refused: Example!C1 is a formula. Clear it in Excel if the app should fill in this cell",
+        ),
+        (
+            fixture(array, "", ""),
+            "D1",
+            "Original",
+            "Refused: Example!D1 is a formula. Clear it in Excel if the app should fill in this cell",
         ),
         (
             fixture("", r#" hidden="1""#, ""),
