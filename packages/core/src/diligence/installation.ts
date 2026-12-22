@@ -76,7 +76,7 @@ export const keyBases = {
   opencode: "https://opencode.ai/inference",
 }
 
-function base(provider: string, input?: unknown) {
+export function base(provider: string, input?: unknown) {
   if (provider === "cohere-north") return normalizeNorthURL(input)
   if (input === undefined && Object.hasOwn(keyBases, provider)) return keyBases[provider as keyof typeof keyBases]
   if (typeof input !== "string") return
@@ -88,9 +88,13 @@ function base(provider: string, input?: unknown) {
   return url.origin + url.pathname.replace(/\/+$/, "")
 }
 
+/** The API root Connect offers for a provider, given the catalog's address for it. */
+export const defaultBase = (provider: string, endpoint?: unknown) =>
+  base(provider, provider === "opencode" ? undefined : endpoint)
+
 // Start with the catalog's own API root. A user may supply an override only before the receipt is issued.
 export function keyMethod(provider: string, endpoint?: unknown): Integration.KeyMethod {
-  const defaultURL = base(provider, provider === "opencode" ? undefined : endpoint)
+  const defaultURL = defaultBase(provider, endpoint)
   return {
     type: "key",
     form: [

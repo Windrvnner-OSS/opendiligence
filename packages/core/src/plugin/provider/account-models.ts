@@ -27,18 +27,6 @@ const compatible = "@opencode/ai/providers/openai-compatible"
 const custom = "custom"
 const customName = "Custom provider (OpenAI-compatible)"
 
-// Keep known protocol paths below the chosen deployment. Never copy a catalog origin.
-function modelBase(id: string, baseURL: string, endpoint?: unknown) {
-  const messages = DiligenceSend.gatewayMessages(id, baseURL)
-  if (messages && endpoint === messages) return messages
-  // Copilot serves Messages under /v1, and Responses and Chat at its root.
-  if (id === "github-copilot" && endpoint === "https://api.githubcopilot.com/v1") return baseURL + "/v1"
-  if (id !== "opencode") return baseURL
-  if (endpoint === Installation.keyBases.opencode + "/anthropic/v1") return baseURL + "/anthropic/v1"
-  if (endpoint === Installation.keyBases.opencode + "/google/v1beta") return baseURL + "/google/v1beta"
-  return baseURL + "/openai/v1"
-}
-
 function selected() {
   const saved = Installation.current()?.connection
   if (saved?.method === "key" && saved.providerID !== "cohere-north") return saved.providerID
@@ -62,18 +50,23 @@ export const AccountModelsPlugin = define({
         const info: Model.Info =
           item?.models.find((entry) => (entry.modelID ?? entry.id) === model) ??
           Model.Info.default(Provider.ID.make(provider), Model.ID.make(model))
+        const address = DiligenceSend.modelBase(
+          { providerID: provider, baseURL },
+          item?.info.settings?.baseURL,
+          info.settings?.baseURL,
+        )
         const language = yield* ModelResolver.fromCatalogModel(
           {
             ...info,
             package: info.package ?? item?.info.package ?? compatible,
             settings: Provider.mergeOverlay(
               Provider.mergeOverlay(item?.info.settings, Provider.modelSettings(info.settings)),
-              { baseURL: modelBase(provider, baseURL, info.settings?.baseURL) },
+              { baseURL: address },
             ),
           },
           Credential.Key.make({ type: "key", key }),
         )
-        const urls = DiligenceSend.destinations({ providerID: provider, baseURL }, language)
+        const urls = DiligenceSend.destinations(provider, address, language)
         let sent = false
         const fetch: typeof globalThis.fetch = Object.assign(
           async (input: Request | URL | string, init?: RequestInit) => {
@@ -242,10 +235,13 @@ export const AccountModelsPlugin = define({
         const item = providers.get(integrationID)
         // ChatGPT sign-in already supplies an account-bound model list.
         if (!item || item.sourceConnection) return
-        const baseURL = saved?.baseURL
+        const catalogBase = item.provider.settings?.baseURL
         providers.add({
-          info: baseURL
-            ? { ...item.provider, settings: { ...item.provider.settings, baseURL: modelBase(integrationID, baseURL) } }
+          info: saved
+            ? {
+                ...item.provider,
+                settings: { ...item.provider.settings, baseURL: DiligenceSend.modelBase(saved, catalogBase) },
+              }
             : item.provider,
           models: Array.from(item.models.values())
             .filter((model) => {
@@ -253,10 +249,13 @@ export const AccountModelsPlugin = define({
               return ids.has(id) || (model.id === id && manual.includes(id))
             })
             .map((model) =>
-              baseURL && model.settings?.baseURL
+              saved && model.settings?.baseURL
                 ? {
                     ...model,
-                    settings: { ...model.settings, baseURL: modelBase(integrationID, baseURL, model.settings.baseURL) },
+                    settings: {
+                      ...model.settings,
+                      baseURL: DiligenceSend.modelBase(saved, catalogBase, model.settings.baseURL),
+                    },
                   }
                 : model,
             ),

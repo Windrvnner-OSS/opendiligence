@@ -118,6 +118,13 @@ test("ZenMux keeps its separate Messages and Chat routes", async () => {
   await launchCore(file, "zenmux")
 })
 
+test("OpenCode Go sends each model to its own API", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "go-routes")
+})
+
 test("Connect keeps Copilot Messages and Responses under the chosen deployment", async () => {
   await using dir = await tmpdir()
   const file = path.join(dir.path, "installation.json")

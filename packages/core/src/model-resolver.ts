@@ -16,7 +16,7 @@ import {
   AIError,
   ProviderID,
 } from "@opencode/ai/effect"
-import { Context, Effect, Layer, Schema, Struct } from "effect"
+import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Credential } from "./credential.js"
@@ -26,6 +26,9 @@ import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./
 import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
+import { Flag } from "./flag.js"
+import { ModelsDev } from "./models-dev.js"
+import { setupModels } from "./plugin/models-dev.js"
 import { Provider } from "./provider.js"
 import { ProviderPackages } from "./provider-packages.js"
 
@@ -584,6 +587,16 @@ export const hasPackage = (model: Info) => Boolean(model.package)
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    // Only the installed app checks addresses, so other callers need no catalog. Without one it uses no model address.
+    const modelsDev = yield* Effect.serviceOption(ModelsDev.Service)
+    const flags = yield* Effect.serviceOption(Flag.Service)
+    const catalog =
+      Installation.desktop && Option.isSome(modelsDev) && Option.isSome(flags)
+        ? yield* setupModels.pipe(
+            Effect.provideService(ModelsDev.Service, modelsDev.value),
+            Effect.provideService(Flag.Service, flags.value),
+          )
+        : undefined
     const providers = yield* Provider.Service
     const models = yield* Model.Service
     const send = yield* FetchHttpClient.Fetch
@@ -665,7 +678,16 @@ export const layer = Layer.effect(
         dependencies,
       )
       const guard = Installation.desktop
-        ? DiligenceSend.guarded(model, selected, credentialID, credential, integrations, models, send)
+        ? DiligenceSend.guarded(
+            model,
+            selected,
+            credentialID,
+            credential,
+            integrations,
+            models,
+            catalog?.get(selected.providerID),
+            send,
+          )
         : undefined
       if (Installation.desktop && !guard) return yield* unavailable()
       // The ChatGPT endpoint rejects uncompressed requests over approximately 1 MiB.
@@ -764,5 +786,15 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node, httpFetch],
+  deps: [
+    Provider.node,
+    Model.node,
+    ModelsDev.node,
+    Flag.node,
+    Integration.node,
+    Identity.node,
+    Npm.node,
+    AISDK.node,
+    httpFetch,
+  ],
 })

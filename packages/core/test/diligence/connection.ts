@@ -96,7 +96,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "google",
     ],
     "https://zenmux.ai": ["zenmux"],
-    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in"],
+    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go-routes"],
   }).flatMap(([origin, scenarios]) => scenarios.map((name) => [name, [origin]])),
 )
 const afterSignIn: string[] = []
@@ -146,6 +146,12 @@ const copilot = "https://company.example/tenant/copilot"
 const cohere = "https://company.example/tenant/v2"
 const command = "command-a-plus-05-2026"
 const zenmux = "https://zenmux.ai/api/v1"
+const go = "https://opencode.ai/inference/go"
+const goRoutes = {
+  "claude-haiku-5-5": "/anthropic/v1/messages",
+  "gemini-4-argon": "/google/v1beta/interactions",
+  "glm-5.4": "/openai/v1/chat/completions",
+}
 const mini = "minimax/minimax-m3.1-flash"
 const glm = "z-ai/glm-5.1"
 const google = "https://company.example/tenant/v1beta"
@@ -270,6 +276,8 @@ const it = testEffect(
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === copilot + "/models")
             return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
+          if (req.url === go + "/openai/v1/models")
+            return Response.json({ data: Object.keys(goRoutes).map((id) => ({ id })) })
           if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
           if (req.url === cohere + "/models")
             return Response.json({ models: [{ name: "embed", endpoints: ["embed"] }], next_page_token: "more+1" })
@@ -1537,7 +1545,7 @@ it.live("sidecar connection: " + scenario, () =>
         cohere + "/chat",
       ])
       expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer fixture-key")
-      expect(DiligenceSend.destinations({ providerID: "cohere", baseURL: gateway }, resolved.model)).toEqual([])
+      expect(DiligenceSend.destinations("cohere", gateway, resolved.model)).toEqual([])
       expect(
         DiligenceSend.validBody(resolved.model, JSON.stringify({ model: command, connectors: [{ id: "web-search" }] })),
       ).toBeFalse()
@@ -1583,12 +1591,6 @@ it.live("sidecar connection: " + scenario, () =>
       return
     }
     if (scenario === "zenmux") {
-      expect(DiligenceSend.gatewayMessages("zenmux", gateway)).toBeUndefined()
-      expect(DiligenceSend.gatewayMessages("custom", zenmux)).toBeUndefined()
-      expect(DiligenceSend.gatewayMessages("ofox", "https://api.ofox.ai/v1")).toBe("https://api.ofox.ai/anthropic/v1")
-      expect(DiligenceSend.gatewayMessages("dothoosh", "https://gateway.dothoosh.com/v1")).toBe(
-        "https://gateway.dothoosh.com/anthropic/v1",
-      )
       yield* connect("zenmux", "fixture-key", { baseURL: zenmux })
       const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
       yield* record(available.find((model) => model.id === mini)!)
@@ -1597,6 +1599,15 @@ it.live("sidecar connection: " + scenario, () =>
         "https://zenmux.ai/api/anthropic/v1/messages",
         zenmux + "/chat/completions",
       ])
+      return
+    }
+    if (scenario === "go-routes") {
+      yield* connect("opencode-go", "fixture-key", { baseURL: go + "/openai/v1" })
+      const offered = yield* eventually(models.available(), (rows) => rows.length === 3)
+      yield* Effect.forEach(Object.keys(goRoutes), (id) => record(offered.find((model) => model.id === id)!))
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual(
+        Object.values(goRoutes).map((route) => go + route),
+      )
       return
     }
     if (scenario === "copilot") {
