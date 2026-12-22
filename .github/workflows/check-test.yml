@@ -374,6 +374,54 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun .github/probe/defender.ts 600
 
+  shells:
+    name: shells ${{ matrix.kind }} ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [suite, loop]
+        n: [1, 2, 3, 4, 5]
+    if: ${{ inputs.packages == 'shells' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - run: |
+          git config --global user.email "bot@opencode.ai"
+          git config --global user.name "opencode"
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          dotnet tool install -g dotnet-stack 2>&1 | tail -1
+          echo "$USERPROFILE\\.dotnet\\tools" >> "$GITHUB_PATH"
+      - name: Watch PowerShell
+        timeout-minutes: 32
+        run: |
+          bun .github/probe/pswatch.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/psw.txt" 2>&1 &
+          cd packages/core; end=$((SECONDS + 1320))
+          suite() { while [ $SECONDS -lt $end ]; do s=$SECONDS; GITHUB_ACTIONS=false AGENT=0 bun run script/test.ts > "$RUNNER_TEMP/suite.txt" 2>&1; echo "SUITE exit $? after $((SECONDS-s))s, began at ${s}s"; grep -aE '^\(fail' "$RUNNER_TEMP/suite.txt" | sort -u; done; }
+          loop() { while [ $SECONDS -lt $end ]; do s=$(date +%s%N); bun run script/test.ts $1 > "$RUNNER_TEMP/$2.txt" 2>&1; code=$?; ms=$((($(date +%s%N)-s)/1000000)); echo "$ms" >> "$RUNNER_TEMP/$2.ms"; if [ $code != 0 ] || [ $ms -gt 12000 ]; then echo "LOOP $2 exit $code took ${ms}ms at ${SECONDS}s"; fi; done; }
+          suite & 
+          if [ "${{ matrix.kind }}" = loop ]; then loop test/shell-scan/powershell-runtime.test.ts scan & loop test/diligence/qa-restore.test.ts restore & fi
+          while [ $SECONDS -lt $end ]; do sleep 5; done; sleep 60
+          touch "$RUNNER_TEMP/tests.done"; sleep 5; cat "$RUNNER_TEMP/psw.txt"
+          for n in scan restore; do [ -f "$RUNNER_TEMP/$n.ms" ] && sort -n "$RUNNER_TEMP/$n.ms" | awk -v n=$n '{a[NR]=$1} END {print "LOOP " n ": " NR " runs, median " a[int((NR+1)/2)] " ms, worst " a[NR] " ms"}'; done; exit 0
+
   proc:
     name: proc ${{ matrix.n }}
     strategy:
