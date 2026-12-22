@@ -3,8 +3,8 @@ import { type EnsureTiming, withEnsureTiming } from "../../src/service-timing"
 const timing: Partial<EnsureTiming> = {
   pollInterval: 20,
   requestTimeout: 100,
-  spawnDelay: 200,
-  maxSpawnDelay: 1_200,
+  // Spawn delays keep the product's values. Most fixture modes take no lock, so a second process, started because the
+  // first was slow, would overwrite its registration. Tests about contention pass their own spawnDelay.
   stopPollInterval: 5,
   stopPollAttempts: 30,
 }
