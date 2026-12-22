@@ -482,8 +482,9 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
 
 #[test]
 fn refuses_formulas_it_cannot_calculate() {
-    let incomplete = "Log!B1 has a formula the app can't calculate. If it uses dates typed as text, make them real \
-        dates in Excel and format those columns as dates. Otherwise move the log to a separate workbook in Excel";
+    let incomplete = "Log!B1 has a formula the app can't calculate. If it reads text where it needs a date, such as \
+        \"04/12/2026\" or \"tbc\", enter a real date in Excel or clear the text, and format the column as dates. In a \
+        formula, write DATE(2026,12,4) instead. Otherwise move the log to a separate workbook in Excel";
     for (formula, refusal) in [
         ("UNKNOWN(A1)", incomplete),
         ("A1+B1", incomplete),
@@ -658,30 +659,57 @@ fn result(value: &Value) -> CellValue {
 #[test]
 fn refuses_results_that_hang_on_a_text_date() {
     let answer = |formula: &str, raised: &str| {
-        let mut sheet = Sheet::new("Log");
-        for (a1, value) in [
-            ("B2", raised),
-            ("E2", "Open"),
-            ("H2", "3.1.10"),
-            ("H3", "3.2"),
+        let mut sheets = ["Log", "Cover"].map(Sheet::new);
+        for (sheet, a1, formula, value) in [
+            (0, "A1", None, json!("4/12/2026")),
+            (0, "B2", None, json!(raised)),
+            (0, "E2", None, json!("Open")),
+            (0, "H2", None, json!("3.1.10")),
+            (0, "H3", None, json!("3.2")),
+            // Depends on the formula to name.
+            (0, "G1", Some("G2"), json!("")),
+            (0, "G2", Some(formula), json!("")),
+            // The save doesn't recalculate these.
+            (1, "A1", None, json!(46_387)),
+            (
+                1,
+                "A2",
+                Some("TEXT(A1,\"dd/mm/yyyy\")"),
+                json!("31/12/2026"),
+            ),
+            (
+                1,
+                "A3",
+                Some("TEXT(Kickoff,\"dd/mm/yyyy\")&\" to \"&A2"),
+                json!("04/12/2026 to 31/12/2026"),
+            ),
+            (1, "D2", None, json!("04/12/2026")),
         ] {
-            sheet.set_calculated_value(
-                CellRef::parse_a1(a1).unwrap(),
-                literal(&json!(value)).unwrap(),
-            );
+            let cell = Cell {
+                formula: formula.map(Into::into),
+                value: result(&value),
+                style: None,
+            };
+            sheets[sheet].set_cell(CellRef::parse_a1(a1).unwrap(), cell);
         }
-        let cell = Cell {
-            formula: Some(formula.into()),
-            value: result(&json!("")),
-            style: None,
-        };
-        sheet.set_cell(CellRef::parse_a1("G2").unwrap(), cell);
         let log = package(WorkbookModel {
-            sheets: vec![sheet],
+            sheets: sheets.to_vec(),
+            defined_names: [
+                ("Due", "kickoff+14"),
+                ("Kickoff", "DATEVALUE(\"04/12/2026\")"),
+            ]
+            .map(|(name, formula)| DefinedName {
+                name: name.into(),
+                formula: formula.into(),
+                local_sheet: None,
+                hidden: false,
+            })
+            .into(),
             ..Default::default()
         });
         let mut batch = batch();
         batch.changes = [
+            ("D2", "", json!("See the 4/12/26 minutes in folder 3.1.")),
             ("F2", "", json!(46_378)),
             ("E2", "Open", json!("Closed")),
             ("H4", "", json!("3.1.2")),
@@ -715,10 +743,24 @@ fn refuses_results_that_hang_on_a_text_date() {
         // The library can't read either date, and the formula hides that.
         ("IFERROR(F2-B2,\"\")", "04/12/2026"),
         ("IFERROR(F2-B2,\"\")", "4 Dec 2026"),
+        ("IFERROR(F2-B2,\"\")", "12/15/2026"),
         ("IF(F2=\"\",\"\",F2-VALUE(B2))", "04/12/2026"),
+        // The answer goes into the same cell of another sheet.
+        ("IF(F2=\"\",\"\",DAYS(F2,Cover!D2))", "2026-12-04"),
+        // The date is in the formula itself, or in a name it uses.
+        (
+            "IF(F2=\"\",\"\",F2-DATEVALUE(\"04/12/2026\"))",
+            "2026-12-04",
+        ),
+        ("COUNTIF(F:F,\">=01/12/2026\")", "2026-12-04"),
+        ("COUNTIF(F:F,\"<=12/31/2026\")", "2026-12-04"),
+        ("IF(F2=\"\",\"\",F2-Due)", "2026-12-04"),
     ] {
         let error = answer(formula, raised).unwrap_err();
-        assert!(error.starts_with("Refused: Log!G2 has a formula the app can't calculate. If it uses dates typed as text"), "{formula}: {error}");
+        assert!(
+            error.starts_with("Refused: Log!G2 has a formula the app can't calculate. "),
+            "{formula}: {error}"
+        );
     }
     for (formula, raised, value) in [
         (
@@ -729,6 +771,8 @@ fn refuses_results_that_hang_on_a_text_date() {
         ("IF(F2=\"\",\"\",DAYS(F2,B2))", "2026-12-04", json!(18)),
         ("IF(F2=\"\",\"\",DAYS(F2,B2))", "4 Dec 2026", json!(18)),
         ("B2&\" - \"&E2", "4 Dec 2026", json!("4 Dec 2026 - Closed")),
+        ("B2&\" - \"&E2", "14/12/2026", json!("14/12/2026 - Closed")),
+        ("LEN(D2)", "04/12/2026", json!(38)),
         ("COUNTIF(E:E,\"Closed\")", "04/12/2026", json!(1)),
         ("COUNTIF(H:H,\"3.1*\")", "04/12/2026", json!(2)),
     ] {

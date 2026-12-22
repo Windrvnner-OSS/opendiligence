@@ -14,7 +14,10 @@ use std::{
     collections::{BTreeMap, HashSet},
     io::{Read, Write},
 };
-use xlsx_calc::{functions::datetime::parse_entry_date, graph::DepGraph, recalc_after};
+use xlsx_calc::{
+    TokKind, functions::datetime::parse_entry_date, graph::DepGraph, lex, recalc_after,
+    recalc_after_with_recomputed,
+};
 use xlsx_model::{
     CellProvider, FormatCode,
     numfmt::{builtin_format_code, format_value},
@@ -453,7 +456,7 @@ fn check_calculated(book: &Workbook) -> Result<()> {
 }
 
 // The library reads 04/12/2026 as 12 April, and some other dates typed as text not at all. Excel wouldn't correct a result
-// that hangs on one by itself, so the result must stay the same when these dates are written year first.
+// that hangs on one by itself, so a new result must stay the same when these dates are written year first.
 fn check_text_dates(
     before: &WorkbookModel,
     after: &WorkbookModel,
@@ -461,10 +464,11 @@ fn check_text_dates(
 ) -> Result<()> {
     let mut other = after.clone();
     let mut dates = Vec::new();
-    for (sheet, source) in other.sheets.iter_mut().zip(&after.sheets) {
+    for ((id, sheet), source) in (0..).map(SheetId).zip(&mut other.sheets).zip(&after.sheets) {
         for (at, cell) in source.iter_cells() {
             if let CellValue::Text { value } = &cell.value
                 && let Some(date) = year_first(value)
+                && !seeds.contains(&(id, at))
             {
                 dates.push((value, date.clone()));
                 sheet.set_calculated_value(at, CellValue::Text { value: date });
@@ -472,7 +476,7 @@ fn check_text_dates(
         }
     }
     let mut graph = DepGraph::build(&other);
-    recalc_after(&mut other, &mut graph, seeds, None);
+    let (_, mut failed) = recalc_after_with_recomputed(&mut other, &mut graph, seeds, None, None);
     // A result may also show the text itself. Start with the longest, as 14/12/2026 holds 4/12/2026.
     dates.sort_by_key(|(text, _)| Reverse(text.len()));
     let shown = |value: &CellValue| match value {
@@ -484,17 +488,13 @@ fn check_text_dates(
     let unread = CellValue::Error {
         value: ErrorValue::Value,
     };
-    let mut failed = Vec::new();
-    for (id, sheet) in (0..).map(SheetId).zip(&after.sheets) {
-        for (at, cell) in sheet.iter_cells().filter(|(_, c)| c.formula.is_some()) {
-            let value = other.value(id, at);
-            if value != cell.value && value != shown(&cell.value)
-                || cell.value == unread && !matches!(before.value(id, at), CellValue::Error { .. })
-            {
-                failed.push((id, at));
-            }
-        }
-    }
+    failed.retain(|&(id, at)| {
+        let (result, value) = (after.value(id, at), other.value(id, at));
+        let formula = (after.sheet(id)).and_then(|sheet| sheet.cell(at)?.formula.as_deref());
+        value != result && value != shown(&result)
+            || result == unread && !matches!(before.value(id, at), CellValue::Error { .. })
+            || formula.is_some_and(|formula| quotes_date(after, formula))
+    });
     // Name the formula that reads the date, not one that depends on it.
     let dependents: HashSet<_> = (failed.iter())
         .flat_map(|&(id, at)| graph.dependents_of(id, at))
@@ -506,11 +506,36 @@ fn check_text_dates(
     }
 }
 
+// Whether the formula, or a name it uses, holds a date in quotes. In a condition such as ">=04/12/2026" the library reads
+// no date at all, even written year first, so comparing results wouldn't show it.
+fn quotes_date(book: &WorkbookModel, formula: &str) -> bool {
+    let mut names = Vec::from_iter(&book.defined_names);
+    let mut formulas = vec![formula];
+    while let Some(formula) = formulas.pop() {
+        for token in lex(formula).unwrap_or_default() {
+            match token.kind {
+                TokKind::Str(text)
+                    if year_first(text.trim_start_matches(['<', '>', '='])).is_some() =>
+                {
+                    return true;
+                }
+                TokKind::Ident(used) | TokKind::Name { name: used, .. } => formulas.extend(
+                    (names.extract_if(.., |name| name.name.eq_ignore_ascii_case(&used)))
+                        .map(|name| name.formula.as_str()),
+                ),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 // The text with its date, such as 04/12/2026, written as 2026-12-04.
 fn year_first(text: &str) -> Option<String> {
     let date = |text: &str| {
+        let read = |day_first| parse_entry_date(text, day_first, DateSystem::V1900, None);
         // A folder such as 3.1.10 isn't a date in 2010.
-        let value = parse_entry_date(text, true, DateSystem::V1900, None)
+        let value = (read(true).or_else(|| read(false)))
             .filter(|&value| value >= 43_831.0 || !text.contains('.'))?;
         let value = CellValue::Number { value };
         Some(format_value(&value, "yyyy-mm-dd", DateSystem::V1900).text)
@@ -523,8 +548,9 @@ fn year_first(text: &str) -> Option<String> {
 
 fn uncertain(sheet: &str, at: CellRef) -> Error {
     anyhow!(
-        "Refused: {sheet}!{} has a formula the app can't calculate. If it uses dates typed as text, make them real dates in \
-         Excel and format those columns as dates. Otherwise move the log to a separate workbook in Excel",
+        "Refused: {sheet}!{} has a formula the app can't calculate. If it reads text where it needs a date, such as \
+         \"04/12/2026\" or \"tbc\", enter a real date in Excel or clear the text, and format the column as dates. In a \
+         formula, write DATE(2026,12,4) instead. Otherwise move the log to a separate workbook in Excel",
         at.to_a1()
     )
 }
