@@ -61,6 +61,7 @@ const locked = [
   "GET fs/list",
   "GET fs/find",
   "GET fs/read/dir/report.pdf",
+  "POST experimental/project/open",
   "POST experimental/fs/watch",
   "DELETE experimental/fs/watch",
   "POST experimental/job/ses_1/cancel",
@@ -78,6 +79,7 @@ const locked = [
   "POST experimental/session/ses_1/wait",
 ]
 const denied = [
+  "GET experimental/project/open",
   "POST experimental/project/project_1/workbook/sheets",
   "GET experimental/project/project_1/workbook/sheets/other",
   "POST experimental/session/ses_1/citation",

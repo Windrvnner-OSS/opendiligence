@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
@@ -39,7 +40,10 @@ test.each(["deal_changes,same_deal", "deal_changes"])(
   async (flags) => {
     await using dir = await tmpdir()
     const installation = path.join(dir.path, "installation.json")
-    await Bun.write(installation, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+    const id = crypto.randomUUID()
+    await Bun.write(installation, JSON.stringify({ id, state: "setup" }))
+    // The backend creates the installation's profile folder before the service starts.
+    await mkdir(path.join(dir.path, id))
     const child = Bun.spawn(
       [
         process.execPath,

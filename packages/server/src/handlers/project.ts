@@ -1,3 +1,4 @@
+import { Installation } from "@opencode/core/diligence/installation"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Flag } from "@opencode/core/flag"
@@ -25,8 +26,11 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
     const global = yield* Global.Service
     const deals = yield* SameDeal.make
     // Read from the server's base configuration: loading the folder itself would already make a project of it.
+    // Any other folder would be listed as a project too, except the installation profile.
     const sameDeal = Flag.enabled("same_deal").pipe(
-      Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+      Effect.provide(
+        locations.get(Location.Ref.make({ directory: AbsolutePath.make(Installation.profile() ?? global.config) })),
+      ),
       Effect.orElseSucceed(() => false),
     )
     return handlers
