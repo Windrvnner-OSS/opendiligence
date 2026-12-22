@@ -34,15 +34,27 @@ const born = new Map<number, number>()
 const shots = new Map<number, number>()
 let total = 0
 let started = 0
-const shoot = async (pid: number, command: string[], keep: (line: string) => boolean, most: number) => {
-  const child = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: 25_000 })
-  const text = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
-  console.log(text.split(/\r?\n/).filter((line) => line.trim() && keep(line)).slice(0, most).map((line) => `STK ${pid} ${line.trimEnd().slice(0, 190)}`).join("\n"))
+const dumps = process.argv[3]!
+fs.mkdirSync(dumps, { recursive: true })
+const shoot = async (pid: number, name: string) => {
+  const from = performance.now()
+  await Bun.spawn([cdb!, "-pv", "-p", String(pid), "-c", `.dump /mt ${dumps}\\${name}.dmp; qd`], { stdout: "ignore", stderr: "ignore", stdin: "ignore", timeout: 40_000 }).exited
+  console.log(`PSW dump ${name} took ${((performance.now() - from) / 1000).toFixed(1)}s, ${fs.existsSync(`${dumps}/${name}.dmp`) ? "written" : "MISSING"}`)
 }
+const interesting = /^(MsMpEng|MpSigStub|UpdatePlatform|TiWorker|MpCmdRun)/i
+let earlier = snapshot()
+let checked = 0
 const lifetimes: number[] = []
 let last = new Set<number>()
 while (!fs.existsSync(done)) {
   const rows = snapshot()
+  for (const [pid, row] of rows) if (interesting.test(row.name) && !earlier.has(pid)) console.log(`PSW ${now().toFixed(0)}s + ${row.name}(${pid})`)
+  for (const [pid, row] of earlier) if (interesting.test(row.name) && !rows.has(pid)) console.log(`PSW ${now().toFixed(0)}s - ${row.name}(${pid})`)
+  const span = now() - checked
+  const hot = [...rows].filter(([pid, row]) => /^(svchost|MsMpEng|TiWorker)/i.test(row.name) && row.cpu - (earlier.get(pid)?.cpu ?? row.cpu) > span * 0.6).map(([pid, row]) => `${row.name}(${pid})`)
+  if (hot.length && Math.round(now()) % 5 === 0) console.log(`PSW ${now().toFixed(0)}s busy ${hot.join(" ")}`)
+  earlier = rows
+  checked = now()
   const shells = [...rows].filter(([, row]) => /^(pwsh|powershell)\.exe$/i.test(row.name))
   for (const pid of last) if (!shells.some(([id]) => id === pid)) { lifetimes.push(now() - born.get(pid)!); born.delete(pid); shots.delete(pid) }
   last = new Set(shells.map(([pid]) => pid))
@@ -50,15 +62,15 @@ while (!fs.existsSync(done)) {
     if (!born.has(pid)) { born.set(pid, now()); started++ }
     const age = now() - born.get(pid)!
     const taken = shots.get(pid) ?? 0
-    if (age < [10, 18, 30][taken]! || taken > 2 || total >= 14) continue
+    if (age < [6, 12, 25][taken]! || taken > 2 || total >= 16) continue
     shots.set(pid, taken + 1)
     total++
     const busy = [...rows].filter(([id]) => id !== pid).map(([, other]) => other.name)
     console.log(`PSW ${now().toFixed(0)}s ${new Date().toISOString().slice(11, 19)} ${row.name}(${pid}) alive ${age.toFixed(0)}s cpu ${row.cpu.toFixed(1)}s parent ${rows.get(row.parent)?.name ?? "gone"} of ${rows.get(rows.get(row.parent)?.parent ?? 0)?.name ?? "?"}; other shells ${busy.filter((name) => /^(pwsh|powershell)/i.test(name)).length}`)
-    if (/^pwsh/i.test(row.name)) await shoot(pid, ["dotnet-stack", "report", "-p", String(pid)], () => true, 70)
-    if (cdb) await shoot(pid, [cdb, "-pv", "-p", String(pid), "-c", ".symopt- 100; ~*k 14; qd"], (line) => /^\s*[0-9a-f]{2} |^\s*\.?\s*\d+\s+Id:/.test(line), 90)
+    if (cdb) void shoot(pid, `${row.name.slice(0, 4)}-${pid}-${taken}`)
   }
-  await Bun.sleep(1000)
+  await Bun.sleep(500)
 }
 const sorted = lifetimes.toSorted((a, b) => b - a)
 console.log(`PSW started ${started}; longest lives ${sorted.slice(0, 12).map((item) => item.toFixed(0)).join(" ")} s; over 8 s: ${sorted.filter((item) => item > 8).length}`)
+process.exit(0)
