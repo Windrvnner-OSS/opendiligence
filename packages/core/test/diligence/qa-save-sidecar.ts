@@ -228,6 +228,8 @@ it.live("an open chat can list and read the Archive that a save creates beside a
     const compared = yield* room.inspect({ returned: "Archive/" + name })
     expect(compared.working.rows[0][4]).toBe("First")
     expect(compared.returned.rows[0][4]).toBeFalsy()
+    expect([compared.working.old, compared.returned.old]).toEqual([undefined, true])
+    expect(yield* room.inspect({ candidate: "Archive/" + name })).toMatchObject({ old: true })
     const evidence = yield* Effect.exit(room.inspect({ returned: "Archive/" + name, evidence: "schedule" }))
     expect(Exit.isFailure(evidence)).toBe(true)
   }),

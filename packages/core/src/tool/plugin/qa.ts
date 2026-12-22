@@ -97,6 +97,7 @@ export function page(log: ReturnType<typeof Workbook.log>, file: string, start: 
   const rowNumbers = log.questions.filter((n) => n >= start)
   return {
     file,
+    old: inArchive(file) || undefined,
     sheet: log.sheet.name,
     deal: log.cover,
     internal: log.sheet.internal,
@@ -336,6 +337,7 @@ export const Plugin = {
                 const { sheets } = yield* inspect(scope, call, input.candidate)
                 yield* active(call, scope)
                 return response({
+                  old: inArchive(input.candidate) || undefined,
                   sheets: sheets.map((s) => {
                     const entries = Object.entries(s.cells).sort(
                       ([a], [b]) => parseInt(a.replace(/^\D+/, "")) - parseInt(b.replace(/^\D+/, "")),
