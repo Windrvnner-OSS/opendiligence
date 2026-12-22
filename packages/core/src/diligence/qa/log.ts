@@ -380,17 +380,18 @@ function mismatch(working: Log, returned: Log, sent: Log | undefined, from: numb
     )
   // The other side often fills in, completes or clears the reference. If every file has the question once, hidden rows
   // included, the number is enough, or a missing reference if a file has no numbers. The same words with another number
-  // can ask for another document.
-  const identified = (log: Log, row: number) => {
-    const both = (key: Field) => log.get(key, row) && working.get(key, to)
-    const same = (key: Field) => normalize(log.get(key, row)) === normalize(working.get(key, to))
-    if (!log.columns.reference || !working.columns.reference || same("reference")) return true
+  // can ask for another document, so every two files must agree.
+  const identified = (a: Log, r: number, b: Log, n: number) => {
+    const both = (key: Field) => a.get(key, r) && b.get(key, n)
+    const same = (key: Field) => normalize(a.get(key, r)) === normalize(b.get(key, n))
+    if (!a.columns.reference || !b.columns.reference || same("reference")) return true
     return both("number") ? same("number") : !both("reference")
   }
   if (question && once(returned, from) && once(working, to) && (!sent || (prior && once(sent, prior))))
-    return identified(returned, from) && (!sent || identified(sent, prior!))
+    return identified(returned, from, working, to) &&
+      (!sent || (identified(sent, prior!, working, to) && identified(returned, from, sent, prior!)))
       ? undefined
-      : "the log has another reference or number"
+      : "the files have different references or numbers"
   // The one row of b with the same request as row r of a. Without a reference, the number must be the same too.
   const match = (a: Log, r: number, b: Log) => {
     const same = (key: Field, n: number) => normalize(a.get(key, r)) === normalize(b.get(key, n))
