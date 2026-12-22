@@ -115,6 +115,15 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
+      # On a new machine this service scans the disk a few minutes into the tests. It used 52 to 76 s of one core, and in
+      # one run 12 unrelated tests ran out their 30 s during it.
+      - name: Turn off the Windows storage service
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Service StorSvc -StartupType Disabled
+          Stop-Service StorSvc -Force
+
       # The first start on a new machine took 2 to 12 s, later ones 0.3 s. The workbook restore test makes that start, and
       # ran out its 30 s on a busy machine.
       - name: Load Windows PowerShell before the tests
