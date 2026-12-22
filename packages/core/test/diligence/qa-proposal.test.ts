@@ -726,18 +726,26 @@ test("a reply is only matched to a question that the files show is the same", ()
   expect(from(log(1, ""), copy(2, ""), log(2, ""))).toMatchObject(copied)
   expect(from(log(1, ""), copy(2, "4.2/Leases.pdf"), log(2, ""))).toMatchObject(copied)
   expect(from(log(1, "South"), copy(2, "North"), log(2, ""))).toMatchObject({ changes: [] })
+  // A formula changes the numbers when the other side adds a row.
+  const formulas = [["A3"]]
+  const counted = copy(2, "", { cells: { ...top, A3: 2, B3, C3: "Uploaded." }, formulas })
+  expect(from(log(1, "", { cells: { ...top, A3: 1, B3 }, formulas }), counted)).toMatchObject(copied)
   // The other side completed the reference, or wrote another one.
   for (const [ours, theirs, result] of [
     ["4.2", "4.2.1 Leases.pdf", copied],
     ["4.2", "VDR 4.2", copied],
     ["4.2", "(4.2)", copied],
     ["4.2/Leases", "4.2\\Leases.pdf", copied],
+    ["4.2, 4.3", "4.2.1, 4.3.5", copied],
+    ["North / Schedule", "North/2024/Schedule.pdf", copied],
     ["4.2", "n/a", copied],
     ["TBC", "4.2", copied],
     ["Leases.pdf", "4.2/Leases.pdf", copied],
     ["North/Leases.pdf", "North/", copied],
     ["4.2", "4.21", refused],
     ["2.1", "4.2.1", refused],
+    ["4-2", "1-4-2", refused],
+    ["4.2, 4.3", "4.3.5, 4.2.1", refused],
   ] as const)
     for (const number of [1, ""]) expect(from(log(1, ours), copy(number, theirs))).toMatchObject(result)
   expect(from(log(1, "TBC"), copy(2, "TBC"))).toMatchObject(refused)
@@ -773,6 +781,20 @@ test("a reply is only matched to a question that the files show is the same", ()
   expect(from(twins(""), copy(1, "", { cells: reordered }), undefined, 4)).toMatchObject(copied)
   const bare = copy(1, "", { cells: { ...unreferenced, A3: 1, B3 } })
   for (const sent of [undefined, bare]) expect(from(twins(""), without(1), sent, 4)).toMatchObject(unmatched)
+  // The number shows that the other side gave the first question the second one's reference.
+  const pair = (one: string, two: string, first = 1) => ({
+    cells: { ...top, A3: first, B3, C3: "", E3: one, A4: first + 1, B4: B3, E4: two },
+  })
+  const answered = (one: string, two: string) => {
+    const { cells } = pair(one, two)
+    return copy(1, "", { cells: { ...cells, C3: "Uploaded." } })
+  }
+  for (const reference of ["", "West"])
+    for (const sent of [undefined, log(1, "", pair("", "South"))])
+      expect(from(log(1, "", pair("", "South")), answered("South", reference), sent, 4, 4)).toMatchObject(unmatched)
+  // The log has a new question above two whose references are alike.
+  for (const sent of [undefined, log(1, "", pair("4.2", "4.2.1"))])
+    expect(from(log(1, "", pair("4.2", "4.2.1", 2)), answered("4.2", "4.2.1"), sent)).toMatchObject(copied)
   // Another table on the sheet has the same question. The log's own status with the same words isn't one.
   const second = {
     tables: [{ columns: ["H", "I"], rows: [2, 3], totals: false }],
@@ -785,6 +807,7 @@ test("a reply is only matched to a question that the files show is the same", ()
     ["", 1, ""],
     ["South", 1, ""],
     ["South", 7, "South"],
+    ["South", "", "South"],
   ] as const)
     expect(from(both(ours), copy(number, theirs))).toMatchObject(unmatched)
   expect(from(both("South"), copy(1, "South"))).toMatchObject(copied)
@@ -795,6 +818,8 @@ test("a reply is only matched to a question that the files show is the same", ()
   expect(from(log(1, "", below), copy(1, ""))).toMatchObject(unmatched)
   const own = { tables: below.tables.slice(0, 1), cells: { ...top, A3: 1, B3, D3: B3, E3: "North" } }
   expect(from(log(1, "", own), copy(1, ""))).toMatchObject(copied)
+  // A title with the same words isn't a question.
+  expect(from(log(1, "", { ...own, cells: { ...top, A1: B3, A3: 1, B3 } }), copy(1, "North"))).toMatchObject(copied)
 })
 
 test("replies that a hidden row keeps from the model are listed", () => {

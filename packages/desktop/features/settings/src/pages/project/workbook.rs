@@ -294,6 +294,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
                 true,
                 |s, tx| {
                     tx.instant();
+                    tx.focus_when_shown("qa-browse", tx.focus_visible());
                     s.settings_pages_mut().project.workbook = Draft::Saved;
                 },
             )),

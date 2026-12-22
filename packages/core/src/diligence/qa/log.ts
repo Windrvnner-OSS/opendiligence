@@ -244,22 +244,26 @@ export function log(
         ),
         ...columns,
       })
+      const formulas = new Set(sheet.formulas.flat())
       const known = new Map(
         all.asked(header).map((row) => {
           const text = (key: Field) => normalize(all.get(key, row))
+          // A formula numbers the rows by their place, so it doesn't tell them apart.
+          const number = formulas.has(all.at("number", row)) ? "" : text("number")
           // "TBC" or "n/a" isn't a reference.
-          const reference = text("reference")
-            .replaceAll("\\", "/")
-            .replace(/^(n\/?a|tb[acd]|none|[-–—]+)$/, "")
-          return [row, { question: text("question"), number: text("number"), reference }] as const
+          const reference = text("reference").replace(/^(n\/?a|tb[acd]|none|[^\p{L}\p{N}]+)$/u, "")
+          return [row, { question: text("question"), number, reference }] as const
         }),
       )
       // Another table on the sheet can repeat a question.
       const elsewhere = new Set(
         Object.entries(everything.cells).flatMap(([cell, value]) => {
           const { col, row } = split(cell)
-          const other = sheet.tables.some(({ columns: span }) => covers(span, col) && !covers(span, columns.question!))
-          return other || !known.has(row) ? [normalize(`${value}`)] : []
+          const other = sheet.tables.some(
+            ({ columns: span, rows: [top, bottom] }) =>
+              covers(span, col) && top <= row && row <= bottom && !(covers(span, columns.question!) && known.has(row)),
+          )
+          return other ? [normalize(`${value}`)] : []
         }),
       )
       const cover = [
@@ -397,14 +401,18 @@ type Known = Record<"question" | "number" | "reference", string>
 const unmatched = "no single matching question"
 const conflict = "the files have different references or numbers"
 
-// The other side often fills in, completes or clears the reference. "4.2.1" and "VDR/4.2" complete "4.2", but "4.21" and
-// "1.4.2" don't.
+// The other side often fills in, completes or clears the reference. Each part of the shorter one must start a part of the
+// other, in the same order: "VDR/4.2.1 Leases.pdf" completes "4.2 Leases", but "4.21 Leases" and "1.4.2 Leases" don't.
 function completes(a: string, b: string) {
-  const [short, long] = a.length < b.length ? [a, b] : [b, a]
-  if (!short) return true
-  return [...long.matchAll(/(?<![\p{L}\p{N}.])/gu)].some(
-    ({ index }) => long.startsWith(short, index) && !/^[\p{L}\p{N}]{2}/u.test(long.slice(index + short.length - 1)),
+  const [short, long] = (a.length < b.length ? [a, b] : [b, a]).map(
+    (reference) => reference.match(/([\p{L}\p{N}.]|(?<=\p{N})[-_](?=\p{N}))+/gu) ?? [],
   )
+  return short!.every((part) => {
+    const at = long!.findIndex(
+      (other) => other.startsWith(part) && !/^[\p{L}\p{N}]{2}/u.test(other.slice(part.length - 1)),
+    )
+    return at >= 0 && long!.splice(0, at + 1)
+  })
 }
 
 // Why a question of one file isn't shown to be the one of another, if so. The same words can ask for another document.
@@ -418,17 +426,18 @@ function difference(a: Log, x: Known, b: Log, y: Known, renumbered = false) {
     if (same && (x.reference || renumbered)) return undefined
     return numbers !== false && completes(x.reference, y.reference) ? undefined : conflict
   }
-  // Then the reference must be the same, or the number if both have none, and no other row may fit.
-  const single = (log: Log, { number, reference }: Known) =>
-    rows(log).filter(
-      (k) =>
-        k.reference === reference ||
-        (k.reference && number && k.number === number && completes(k.reference, reference)),
-    ).length === 1
-  const shown = x.reference
-    ? !other || numbers !== false
-    : !other && numbers && a.all.columns.reference && b.all.columns.reference
-  return same && shown && single(a, y) && single(b, x) ? undefined : unmatched
+  // Then the reference must be the same, or the number if both have none, and no other row may fit. One with the same
+  // number may, unless the other file has its reference too, or the log got it after sending.
+  const single = (log: Log, { number, reference }: Known, peer: Log) =>
+    rows(log).filter((k) => {
+      if (k.reference === reference) return true
+      if (!number || k.number !== number || !completes(k.reference, reference)) return false
+      return k.reference ? !rows(peer).some((row) => row.reference === k.reference) : !renumbered
+    }).length === 1
+  const shown = other
+    ? x.reference && numbers
+    : x.reference || (numbers && a.all.columns.reference && b.all.columns.reference)
+  return same && shown && single(a, y, b) && single(b, x, a) ? undefined : unmatched
 }
 
 // Why row `from` of the copy doesn't answer row `to` of the log, if so. The lead identifies the rows. Never select a
