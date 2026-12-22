@@ -12,7 +12,7 @@ import { Watcher } from "../filesystem/watcher.js"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { Diligence } from "./scope.js"
-import { inArchive, isArchiveFolder, isScratchFile } from "./archive.js"
+import { ignored, inArchive, isArchiveFolder, isScratchFile } from "./archive.js"
 
 const Observation = Schema.Struct({
   stamp: Schema.String,
@@ -118,7 +118,7 @@ function compare(
   }
   // Missing within a grant is reportable. Dropped grants must lose their paths entirely.
   for (const item of previous.values()) {
-    if (!selected(scope, item.path) || inArchive(item.path)) continue
+    if (!selected(scope, item.path) || ignored(item.path)) continue
     if (item.change === "unavailable") {
       entries.push(item)
       continue

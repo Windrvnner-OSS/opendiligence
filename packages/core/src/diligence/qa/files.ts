@@ -12,9 +12,10 @@ import type { Diligence } from "../scope.js"
 // Every function here is async so a slow or stalled share never blocks the server's event loop.
 // Saves and restores read every pinned workbook and the staged copy again in full, hashes
 // included, outside any database transaction (see settle). Inside the final transaction, commit
-// only compares their stat with the pins and renames, to cover the short gap since.
+// only compares each file's current stat with its pin and renames, to cover the short gap since.
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
 const identity = (stat: fs.BigIntStats) => [stat.dev, stat.ino].join("/")
+const sameIdentity = (stamp: string, stat: fs.BigIntStats) => stamp.split("/", 2).join("/") === identity(stat)
 const stampOf = (stat: fs.BigIntStats, hash: string) =>
   [identity(stat), stat.mtimeNs, stat.ctimeNs, stat.size, hash, stat.birthtimeNs].join("/")
 // Everything but the content hash, for the stat checks inside the final transaction.
@@ -34,16 +35,31 @@ const exists = async (file: string) => (await lstat(file)) !== undefined
 // realpath may not, so compare the way Diligence.resolveRead does.
 const canonical = async (file: string) =>
   comparablePathKey(await fs.promises.realpath(file)) === comparablePathKey(file)
-const readOnly = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+const noFollow = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+// Every read, and every last look at a file before one is replaced, opens it here. A share's client
+// may answer path lookups from memory, but opening a file makes it ask the server.
+const openCurrent = (file: string) => fs.promises.open(file, fs.constants.O_RDONLY | noFollow)
+
+// Except a Mac's NFS client: it repeats an edited file's old times and content for up to a minute,
+// however the file is opened for reading. Flushing a handle opened for writing makes it ask the server,
+// without changing the file. Where that is refused, listing the folder refreshes the content, but not
+// always the times, so only a full read notices an edit then. The checks that follow report any problem.
+export async function refresh(file: string) {
+  await fs.promises
+    .open(file, fs.constants.O_RDWR | noFollow)
+    .then((handle) => handle.sync().finally(() => handle.close()))
+    .catch(() => fs.promises.readdir(path.dirname(file), { withFileTypes: true }))
+    .catch(() => undefined)
+}
 const maxNameBytes = 255
 
-export async function read(scope: Diligence.Scope, file: string, create = false) {
+export async function read(scope: Diligence.Scope, file: string, create = false, held?: fs.promises.FileHandle) {
   const base = await locate(scope, file, create)
   if (create) {
     if (await exists(base.absolute)) throw new Error("Save As requires a new filename.")
     return { pin: { ...base, stamp: "missing" }, bytes: Buffer.alloc(0) }
   }
-  const { stamp, bytes } = await readFile(base.absolute)
+  const { stamp, bytes } = await readFile(base.absolute, held)
   return { pin: { ...base, stamp }, bytes }
 }
 
@@ -65,6 +81,7 @@ async function locate(scope: Diligence.Scope, file: string, create: boolean) {
 }
 
 async function regularFile(absolute: string) {
+  if (process.platform === "darwin") await refresh(absolute)
   const stat = await fs.promises.lstat(absolute, { bigint: true })
   if (
     !stat.isFile() ||
@@ -77,9 +94,9 @@ async function regularFile(absolute: string) {
   return stat
 }
 
-async function readFile(absolute: string) {
+async function readFile(absolute: string, held?: fs.promises.FileHandle) {
   const stat = await regularFile(absolute)
-  const handle = await fs.promises.open(absolute, readOnly)
+  const handle = held ?? (await openCurrent(absolute))
   try {
     const actual = await handle.stat({ bigint: true })
     if (!actual.isFile() || identity(actual) !== identity(stat) || actual.size !== stat.size) throw new Error(changed)
@@ -95,62 +112,70 @@ async function readFile(absolute: string) {
       throw new Error(changed)
     return { stamp, bytes, mode: Number(actual.mode & 0o777n), uid: Number(actual.uid) }
   } finally {
-    await handle.close()
+    if (!held) await handle.close()
   }
 }
 export type Pin = Awaited<ReturnType<typeof read>>["pin"]
 
 class Locked extends Error {}
+const closeFirst = "Close the open workbook and compare again."
+
+// Reads a pin again in full, through `held` when its file is already open, and returns its bytes.
+async function verifyPin(scope: Diligence.Scope, pin: Pin, held?: fs.promises.FileHandle) {
+  const current = await read(scope, pin.file, pin.create, held)
+  if (!isDeepStrictEqual(current.pin, pin)) throw new Error(changed)
+  return current.bytes
+}
 
 // Reads every pin again in full and returns the target's bytes.
 export async function verifyInputs(scope: Diligence.Scope, pins: readonly Pin[]) {
-  const [original] = await Promise.all(
-    pins.map(async (pin) => {
-      const current = await read(scope, pin.file, pin.create)
-      if (!isDeepStrictEqual(current.pin, pin)) throw new Error(changed)
-      return current.bytes
-    }),
-  )
+  const [original] = await Promise.all(pins.map((pin) => verifyPin(scope, pin)))
   return original!
 }
 
-// The stat-only check for inside the final transaction, after settle has read everything in full.
-async function sameStat(scope: Diligence.Scope, pins: readonly Pin[]) {
-  await Promise.all(
-    pins.map(async (pin) => {
-      const base = await locate(scope, pin.file, pin.create)
-      if (base.absolute !== pin.absolute || base.parent !== pin.parent) throw new Error(changed)
-      if (pin.create) {
-        if (await exists(pin.absolute)) throw new Error("Save As requires a new filename.")
-        return
-      }
-      if (metadata(stampOf(await regularFile(pin.absolute), "")) !== metadata(pin.stamp)) throw new Error(changed)
-    }),
-  )
+// The checks for inside the final transaction, after settle has read everything in full.
+async function sameFile(absolute: string, stamp: string) {
+  await regularFile(absolute)
+  const handle = await openCurrent(absolute)
+  try {
+    const stat = await handle.stat({ bigint: true })
+    if (!stat.isFile() || stat.nlink !== 1n || metadata(stampOf(stat, "")) !== metadata(stamp)) throw new Error(changed)
+  } finally {
+    await handle.close()
+  }
+}
+
+async function samePin(scope: Diligence.Scope, pin: Pin) {
+  const base = await locate(scope, pin.file, pin.create)
+  if (base.absolute !== pin.absolute || base.parent !== pin.parent) throw new Error(changed)
+  if (!pin.create) return sameFile(pin.absolute, pin.stamp)
+  if (await exists(pin.absolute)) throw new Error("Save As requires a new filename.")
 }
 
 export async function checkWritable(target: Pin) {
   const folder = path.dirname(target.absolute)
   const name = path.basename(target.absolute)
-  // Excel and LibreOffice on Windows hold an open workbook without write sharing, locally and on
-  // a share, so opening it for writing tells whether it is really open. A lock file left behind
-  // by a closed or crashed app then no longer blocks saving. Elsewhere the lock file decides.
-  if (!target.create && process.platform === "win32") {
-    const handle = await fs.promises.open(target.absolute, "r+").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "EBUSY") throw new Locked("Close the open workbook and compare again.", { cause: error })
-      throw error
-    })
-    return handle.close()
-  }
+  // On every platform: a colleague in LibreOffice or on a Mac may leave only this file. One can also
+  // outlive a crashed app, so say which file to delete.
   for (const lock of [`~$${name}`, `.~lock.${name}#`]) {
     const found = await exists(path.join(folder, lock)).catch((error: NodeJS.ErrnoException) => {
       // The workbook can fit even when the filesystem rejects a longer lock filename.
       if (error.code === "ENAMETOOLONG" && Buffer.byteLength(lock) > maxNameBytes) return false
       throw error
     })
-    if (found) throw new Locked("Close the open workbook and compare again.")
+    if (found)
+      throw new Locked(`${closeFirst} If nobody has it open, delete the lock file "${lock}" in the same folder.`)
   }
   await fs.promises.access(target.create ? folder : target.absolute, fs.constants.W_OK)
+  if (target.create || (process.platform !== "win32" && process.platform !== "darwin")) return
+  // Office apps on Windows hold an open workbook without write sharing, locally and on a share,
+  // so opening it for writing notices one whose lock file is missing. On a Mac, the last checks can
+  // rely on the workbook's times only if it opens for writing (see refresh).
+  const handle = await fs.promises.open(target.absolute, "r+").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
+    throw error
+  })
+  await handle.close()
 }
 
 export async function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
@@ -159,22 +184,18 @@ export async function verify(scope: Diligence.Scope, pins: readonly Pin[]) {
   return original
 }
 
+// Writes a new file and returns its stamp.
 async function exclusive(file: string, bytes: Buffer, original?: string) {
   const handle = await fs.promises.open(file, "wx+", 0o600)
   try {
-    const staged = await write(handle, file, bytes, original).finally(() => handle.close())
-    if (!original || process.platform !== "win32") return staged
-    // Apply Windows security after closing the data handle, then confirm the staged file still owns the bytes.
-    await preserveAccess(original, file)
-    const secured = await fs.promises.lstat(file, { bigint: true })
-    if (
-      identity(secured) !== identity(staged) ||
-      secured.size !== staged.size ||
-      secured.mtimeNs !== staged.mtimeNs ||
-      !(await readFile(file)).bytes.equals(bytes)
-    )
-      throw new Error(changed)
-    return secured
+    const written = await write(handle, file, bytes, original).finally(() => handle.close())
+    // Apply Windows security after closing the data handle.
+    if (original && process.platform === "win32") await preserveAccess(original, file)
+    // While a file is open for writing, a share's client may report times it made up. Take the stamp
+    // that later checks compare from the closed file, and confirm it still is the one written here.
+    const current = await readFile(file)
+    if (!sameIdentity(current.stamp, written) || !current.bytes.equals(bytes)) throw new Error(changed)
+    return current.stamp
   } catch (error) {
     await fs.promises.unlink(file).catch((cleanup) => {
       throw new AggregateError([error, cleanup], "Could not stage the workbook or remove its temporary file.")
@@ -273,7 +294,8 @@ try {
 async function lockTarget(target: Pin) {
   // Windows refuses replacement of a workbook opened without delete sharing.
   if (target.create || process.platform === "win32") return
-  const handle = await fs.promises.open(target.absolute, readOnly)
+  await regularFile(target.absolute)
+  const handle = await openCurrent(target.absolute)
   // The child locks the same open file description. Closing our handle
   // releases it only after the final verification and replacement.
   const options = { stdio: ["ignore", "ignore", "ignore", handle.fd] } satisfies SpawnOptions
@@ -285,11 +307,10 @@ async function lockTarget(target: Pin) {
           options,
         )
       : await run("/usr/bin/flock", ["-n", "-E", "75", "3"], options)
-  if (status === 0 && identity(await handle.stat({ bigint: true })) === target.stamp.split("/", 2).join("/"))
-    return handle
+  if (status === 0 && sameIdentity(target.stamp, await handle.stat({ bigint: true }))) return handle
   await handle.close()
   if (status === 0) throw new Error(changed)
-  if (status === 75) throw new Locked("Close the open workbook and compare again.")
+  if (status === 75) throw new Locked(closeFirst)
   throw new Error("Could not obtain a workbook lock.")
 }
 
@@ -309,9 +330,23 @@ async function backupFile(data: string, name: string, create = false) {
   return path.join(dir, name)
 }
 
+/** A copy of the original that one save wrote, so only that same file is ever removed again. */
+export type Copy = { file: string; stamp: string }
+
+// The private copy that Restore uses. The caller has just checked that access still stands.
+export async function backup(data: string, saved: Prepared, original: Buffer) {
+  await exclusive(await backupFile(data, saved.backup, true), original)
+}
+
 // Confirming the log authorizes this one sibling backup, never a new agent grant.
 // Derive both the directory and filename here, without accepting a destination from the model.
-async function archive(target: Pin, backup: string, original: Buffer) {
+export async function archive(
+  scope: Diligence.Scope,
+  target: Pin,
+  saved: Prepared,
+  original: Buffer,
+): Promise<Copy | undefined> {
+  if (scope.qa?.file !== target.file || scope.qa.create) return
   try {
     const parent = path.dirname(target.absolute)
     const matches = (await fs.promises.readdir(parent, { withFileTypes: true })).filter((entry) =>
@@ -328,11 +363,12 @@ async function archive(target: Pin, backup: string, original: Buffer) {
     }
     if (!(await fs.promises.lstat(dir)).isDirectory() || !(await canonical(dir))) throw new Error(changed)
     const timestamp = new Date().toISOString().replaceAll(":", "-")
-    const suffix = ` ${timestamp} ${backup.slice(0, 8)}.xlsx`
+    const suffix = ` ${timestamp} ${saved.backup.slice(0, 8)}.xlsx`
     const stem = path.parse(target.absolute).name
     // encodeInto stops at a complete code point and reports how many UTF-16 units fit.
     const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(maxNameBytes - Buffer.byteLength(suffix)))
-    await exclusive(path.join(dir, stem.slice(0, read) + suffix), original, target.absolute)
+    const file = path.join(dir, stem.slice(0, read) + suffix)
+    return { file, stamp: await exclusive(file, original, target.absolute) }
   } catch (cause) {
     throw new Error("Could not create and verify the Archive copy. The Q&A log is unchanged.", { cause })
   }
@@ -373,6 +409,19 @@ export async function discard(data: string, saved: unknown): Promise<boolean> {
     )
 }
 
+// Removes the copies of a save that did not happen. False means one could not be removed.
+export async function forget(data: string, saved: Prepared, archived?: Copy) {
+  const discarded = await discard(data, { backup: saved.backup, hash: saved.hash })
+  if (!archived) return discarded
+  return readFile(archived.file)
+    .then(async (current) => {
+      if (!sameSavedFile(current.stamp, archived.stamp)) return false
+      await fs.promises.unlink(archived.file)
+      return discarded
+    })
+    .catch((error: NodeJS.ErrnoException) => discarded && error.code === "ENOENT")
+}
+
 type Saved = { backup: string; hash: string; parent: string; stamp: string }
 export type Prepared = Saved & { before: string }
 
@@ -387,13 +436,13 @@ export async function prepare(scope: Diligence.Scope, pins: readonly Pin[], byte
   await verify(scope, pins)
   const target = pins[0]!
   const backup = randomUUID() + ".xlsx"
-  const stat = await exclusive(temporary(target.absolute, backup), bytes, target.create ? undefined : target.absolute)
+  const stamp = await exclusive(temporary(target.absolute, backup), bytes, target.create ? undefined : target.absolute)
   return {
     backup,
     hash: target.create ? digest(Buffer.alloc(0)) : target.stamp.split("/")[5]!,
     parent: target.parent,
     before: target.stamp,
-    stamp: stampOf(stat, digest(bytes)),
+    stamp,
   }
 }
 
@@ -402,63 +451,99 @@ export async function unstage(absolute: string, saved: Saved) {
   const temp = temporary(absolute, saved.backup)
   if (!(await canonical(dir)) || identity(await fs.promises.lstat(dir, { bigint: true })) !== saved.parent) return
   const stat = await lstat(temp)
-  if (stat?.isFile() && identity(stat) === saved.stamp.split("/", 2).join("/")) await fs.promises.unlink(temp)
+  if (stat?.isFile() && sameIdentity(saved.stamp, stat)) await fs.promises.unlink(temp)
 }
 
-// Everything slow, right before the final transaction and outside it: with `data`, the private
-// backup and Archive copies of the original as read now, then every pin and the staged copy read
-// again in full and compared on their whole stamp, hash included. A share can keep a file's size
-// and times through an edit, so only the content proves nobody changed it since it was pinned.
-export async function settle(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared, data?: string) {
+// The last slow step, right before the final transaction and outside it: every pin and the staged
+// copy read again in full and compared on their whole stamp, hash included. A share can keep a
+// file's size and times through an edit, so only the content proves nobody changed it since it was
+// pinned. The workbook itself comes last, read under the lock this returns. Hold it until after
+// replace.
+export async function settle(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared) {
   const target = pins[0]!
   if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
-  if (data !== undefined && !target.create) {
-    const original = await verifyInputs(scope, pins)
-    await exclusive(await backupFile(data, saved.backup, true), original)
-    if (scope.qa?.file === target.file && !scope.qa.create) await archive(target, saved.backup, original)
-  }
-  await verifyInputs(scope, pins)
+  await Promise.all(pins.slice(1).map((pin) => verifyPin(scope, pin)))
   if ((await readFile(temporary(target.absolute, saved.backup))).stamp !== saved.stamp) throw new Error(changed)
-}
-
-// Only stat checks and the rename, so the caller can run this inside its database
-// transaction without holding the lock across a long read or copy on a share.
-export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared) {
-  const target = pins[0]!
-  const temp = temporary(target.absolute, saved.backup)
   const lock = await lockTarget(target)
   try {
-    if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
-    await sameStat(scope, pins)
+    await verifyPin(scope, target, lock)
     await checkWritable(target)
-    const staged = await fs.promises.lstat(temp, { bigint: true })
-    if (!staged.isFile() || metadata(stampOf(staged, "")) !== metadata(saved.stamp)) throw new Error(changed)
-    if (target.create) {
-      await fs.promises.link(temp, target.absolute)
-      await fs.promises.unlink(temp)
-      return
-    }
-    await fs.promises.rename(temp, target.absolute).catch((error: NodeJS.ErrnoException) => {
-      if (process.platform === "win32" && error.code === "EBUSY")
-        throw new Locked("Close the open workbook and compare again.", { cause: error })
-      throw error
-    })
-    return saved
-  } finally {
+    return lock
+  } catch (error) {
     await lock?.close()
+    throw error
   }
+}
+
+// Only current stats, so the caller can run this and replace inside its database transaction
+// without holding the database across a long read or copy on a share.
+export async function confirm(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared) {
+  const target = pins[0]!
+  if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
+  await Promise.all([
+    sameFile(temporary(target.absolute, saved.backup), saved.stamp),
+    ...pins.slice(1).map((pin) => samePin(scope, pin)),
+  ])
+  await checkWritable(target)
+  await samePin(scope, target)
+}
+
+// Until this starts, the workbook is certainly unchanged. If it fails, only looking at the
+// workbook tells (see outcome): a share can lose the reply to a rename it carried out.
+export async function replace(target: Pin, saved: Prepared) {
+  const temp = temporary(target.absolute, saved.backup)
+  if (target.create) {
+    // Linking fails when the name is taken, so it never replaces a colleague's file.
+    const linked = await fs.promises.link(temp, target.absolute).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOTSUP") return false
+        throw error
+      },
+    )
+    if (linked) return fs.promises.unlink(temp)
+    return claim(temp, target.absolute)
+  }
+  await fs.promises.rename(temp, target.absolute).catch((error: NodeJS.ErrnoException) => {
+    if (process.platform === "win32" && error.code === "EBUSY") throw new Locked(closeFirst, { cause: error })
+    throw error
+  })
+}
+
+// A Mac's SMB client has no hard links. Creating an empty file fails when the name is taken too,
+// and the staged copy then replaces only that empty file.
+async function claim(temp: string, file: string) {
+  const handle = await fs.promises.open(file, "wx", 0o600)
+  const empty = identity(await handle.stat({ bigint: true }).finally(() => handle.close()))
+  await fs.promises.rename(temp, file).catch(async (error) => {
+    const left = await fs.promises.lstat(file, { bigint: true }).catch(() => undefined)
+    if (left?.size === 0n && identity(left) === empty) await fs.promises.unlink(file)
+    throw error
+  })
+}
+
+export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared) {
+  await confirm(scope, pins, saved)
+  await replace(pins[0]!, saved)
 }
 
 // Standalone replacement, including undo (which must not create an undo of the undo).
 export async function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer, data?: string) {
   const target = pins[0]!
   const prepared = await prepare(scope, pins, staged)
+  let archived: Copy | undefined
   try {
-    await settle(scope, pins, prepared, data)
-    return await commit(scope, pins, prepared)
+    if (data !== undefined && !target.create) {
+      const original = await verify(scope, pins)
+      await backup(data, prepared, original)
+      archived = await archive(scope, target, prepared, original)
+    }
+    const lock = await settle(scope, pins, prepared)
+    await commit(scope, pins, prepared).finally(() => lock?.close())
+    return target.create ? undefined : prepared
   } catch (error) {
     await unstage(target.absolute, prepared)
-    if (data) await discard(data, prepared)
+    if (data) await forget(data, prepared, archived)
     throw error
   }
 }
@@ -514,25 +599,31 @@ export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: s
       return { status: "changed" as const }
     // Strictly recheck the newly read pin, including metadata, before rename.
     const prepared = await prepare(scope, [current], original.bytes)
-    await settle(scope, [current], prepared).catch(async (error) => {
+    const lock = await settle(scope, [current], prepared).catch(async (error) => {
       await unstage(current.absolute, prepared).catch(() => undefined)
       throw error
     })
-    return { status: "staged" as const, pins: [current], prepared }
+    return { status: "staged" as const, pins: [current], prepared, lock }
   } catch (error) {
     return { status: failure(error) }
   }
 }
 
-export async function finishRestore(scope: Diligence.Scope, staged: { pins: Pin[]; prepared: Prepared }) {
+type StagedRestore = Extract<Awaited<ReturnType<typeof stageRestore>>, { status: "staged" }>
+
+export async function finishRestore(scope: Diligence.Scope, staged: StagedRestore) {
   try {
     await commit(scope, staged.pins, staged.prepared)
     return "restored" as const
   } catch (error) {
     return failure(error)
-  } finally {
-    await unstage(staged.pins[0]!.absolute, staged.prepared).catch(() => undefined)
   }
+}
+
+// Whatever happened to a staged restore, let go of the workbook and leave no copy behind.
+export async function releaseRestore(staged: StagedRestore) {
+  await staged.lock?.close().catch(() => undefined)
+  await unstage(staged.pins[0]!.absolute, staged.prepared).catch(() => undefined)
 }
 
 export async function restore(
@@ -542,5 +633,5 @@ export async function restore(
 ): Promise<"changed" | "locked" | "restored" | "unavailable"> {
   const staged = await stageRestore(scope, saved, data)
   if (staged.status !== "staged") return staged.status
-  return finishRestore(scope, staged)
+  return finishRestore(scope, staged).finally(() => releaseRestore(staged))
 }

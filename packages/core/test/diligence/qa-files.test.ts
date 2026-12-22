@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import path from "node:path"
 import fs from "node:fs"
 import { createHash } from "node:crypto"
@@ -66,26 +66,203 @@ test("a save refuses a workbook, source or staged copy whose content changed but
     changed,
   )
   const prepared = await WorkbookFiles.prepare(scope, [target, source], approved)
-  await expect(WorkbookFiles.settle(scope, [target, source], readBeforeEdit(prepared), temp.path)).rejects.toThrow(
-    changed,
-  )
+  await expect(WorkbookFiles.settle(scope, [target, source], readBeforeEdit(prepared))).rejects.toThrow(changed)
   await WorkbookFiles.unstage(working, prepared)
   expect(fs.readFileSync(working, "utf8")).toBe("old")
   expect(fs.readdirSync(dir).sort()).toEqual(["Response.xlsx", "Working.xlsx"])
 })
 
-test("a restore refuses a workbook whose content changed but its size and times did not", async () => {
+// A network share's client answers path lookups from memory for a while. A freshly opened file does not.
+function rememberStats(files: string[]) {
+  const lstat = fs.promises.lstat
+  const seen = new Map(files.map((file) => [file, fs.lstatSync(file, { bigint: true })]))
+  const remembered = async (file: fs.PathLike, options?: fs.StatOptions) =>
+    seen.get(String(file)) ?? (await lstat(file, options))
+  return spyOn(fs.promises, "lstat").mockImplementation(remembered as typeof lstat)
+}
+
+async function settled(root: string) {
+  const dir = path.join(root, "room")
+  fs.mkdirSync(dir)
+  const working = path.join(dir, "Working.xlsx")
+  const returned = path.join(dir, "Response.xlsx")
+  const scope = { projectId: "Sample", revision: "1", root, folders: ["room"], files: [] }
+  fs.writeFileSync(working, "old")
+  fs.writeFileSync(returned, "first")
+  const pins = [
+    (await WorkbookFiles.read(scope, "room/Working.xlsx")).pin,
+    (await WorkbookFiles.read(scope, "room/Response.xlsx")).pin,
+  ]
+  const prepared = await WorkbookFiles.prepare(scope, pins, Buffer.from("approved"))
+  const staged = path.join(dir, ".qa-" + prepared.backup.replace(".xlsx", ".tmp"))
+  return { scope, pins, prepared, working, returned, staged }
+}
+
+test.each(["working", "returned", "staged"] as const)(
+  "the last check notices a %s file edited after its content was read, even while the share repeats old times",
+  async (edited) => {
+    await using temp = await tmpdir()
+    const { scope, pins, prepared, ...files } = await settled(temp.path)
+    const lock = await WorkbookFiles.settle(scope, pins, prepared)
+    const stale = rememberStats(Object.values(files))
+    try {
+      const size = fs.statSync(files[edited]).size
+      fs.writeFileSync(files[edited], "x".repeat(size))
+      await expect(WorkbookFiles.commit(scope, pins, prepared)).rejects.toThrow(changed)
+    } finally {
+      stale.mockRestore()
+      await lock?.close()
+    }
+    if (edited !== "working") expect(fs.readFileSync(files.working, "utf8")).toBe("old")
+  },
+)
+
+// A Mac's NFS client keeps returning what it knew of a file before a colleague's edit, times and content,
+// however the file is opened for reading. Flushing a handle opened for writing makes it ask the server.
+// Without write access, listing the folder refreshes the content alone.
+function rememberOnMac(file: string, writable: boolean) {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" })
+  const real = { lstat: fs.promises.lstat, open: fs.promises.open, readdir: fs.promises.readdir }
+  const known: { stat?: fs.BigIntStats; bytes?: Buffer } = {
+    stat: fs.lstatSync(file, { bigint: true }),
+    bytes: fs.readFileSync(file),
+  }
+  const lstat = async (target: fs.PathLike, options?: fs.StatOptions) =>
+    (String(target) === file && known.stat) || real.lstat(target, options)
+  const open = async (target: fs.PathLike, flags?: string | number, mode?: fs.Mode) => {
+    if (String(target) !== file) return real.open(target, flags, mode)
+    const write = flags === "r+" || (typeof flags === "number" && (flags & fs.constants.O_RDWR) !== 0)
+    if (write && !writable) throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+    const handle = await real.open(target, flags, mode)
+    const { stat, readFile, sync } = handle
+    return Object.assign(handle, {
+      stat: async (options: { bigint: true }) => known.stat ?? stat.call(handle, options),
+      readFile: async () => known.bytes ?? readFile.call(handle),
+      sync: async () => {
+        await sync.call(handle)
+        if (write) Object.assign(known, { stat: undefined, bytes: undefined })
+      },
+    })
+  }
+  const readdir = async (target: fs.PathLike, options: { withFileTypes: true }) => {
+    if (String(target) === path.dirname(file)) known.bytes = undefined
+    return real.readdir(target, options)
+  }
+  const spies = [
+    spyOn(fs.promises, "lstat").mockImplementation(lstat as typeof real.lstat),
+    spyOn(fs.promises, "open").mockImplementation(open as typeof real.open),
+    spyOn(fs.promises, "readdir").mockImplementation(readdir as typeof real.readdir),
+  ]
+  return () => {
+    spies.forEach((spy) => spy.mockRestore())
+    Object.defineProperty(process, "platform", platform)
+  }
+}
+// The Mac code path takes its workbook lock with Perl.
+const likeMac = test.skipIf(process.platform === "win32" || !fs.existsSync("/usr/bin/perl"))
+
+likeMac("a Mac's NFS share that repeats an edited file's old content does not hide the edit from a save", async () => {
+  await using temp = await tmpdir()
+  const { scope, pins, prepared, working } = await settled(temp.path)
+  const edit = async (check: () => Promise<unknown>) => {
+    const restore = rememberOnMac(working, true)
+    try {
+      fs.writeFileSync(working, "new")
+      await expect(check()).rejects.toThrow(changed)
+    } finally {
+      restore()
+    }
+  }
+  await edit(() => WorkbookFiles.settle(scope, pins, prepared))
+  expect(fs.readFileSync(working, "utf8")).toBe("new")
+
+  const current = [(await WorkbookFiles.read(scope, "room/Working.xlsx")).pin, pins[1]!]
+  const next = await WorkbookFiles.prepare(scope, current, Buffer.from("approved"))
+  const lock = await WorkbookFiles.settle(scope, current, next)
+  await edit(() => WorkbookFiles.commit(scope, current, next)).finally(() => lock?.close())
+  expect(fs.readFileSync(working, "utf8")).toBe("new")
+})
+
+likeMac("on a Mac's NFS share the content of a source without write access is still current", async () => {
+  await using temp = await tmpdir()
+  const { scope, pins, prepared, working, returned } = await settled(temp.path)
+  const restore = rememberOnMac(returned, false)
+  try {
+    fs.writeFileSync(returned, "other")
+    await expect(WorkbookFiles.settle(scope, pins, prepared)).rejects.toThrow(changed)
+  } finally {
+    restore()
+  }
+  expect(fs.readFileSync(working, "utf8")).toBe("old")
+})
+
+test("making a share report a file's current state changes neither the file nor its times", async () => {
+  await using temp = await tmpdir()
+  const { dest, original } = workbook(temp.path)
+  fs.utimesSync(dest, 100, 100)
+  const before = fs.lstatSync(dest, { bigint: true })
+  await Bun.sleep(20)
+  await WorkbookFiles.refresh(dest)
+  const after = fs.lstatSync(dest, { bigint: true })
+  expect([after.mtimeNs, after.ctimeNs, after.ino, after.size]).toEqual([
+    before.mtimeNs,
+    before.ctimeNs,
+    before.ino,
+    before.size,
+  ])
+  expect(fs.readFileSync(dest)).toEqual(original)
+  // A missing file is for the caller's own checks to report.
+  await WorkbookFiles.refresh(dest + ".missing")
+  expect(fs.readdirSync(temp.path)).toEqual(["Working.xlsx"])
+})
+
+test("the workbook is read last, after its sources and the staged copy", async () => {
+  await using temp = await tmpdir()
+  const { scope, pins, prepared, working, staged } = await settled(temp.path)
+  const open = fs.promises.open
+  // A colleague saves while the staged copy is still being read back.
+  const reading = spyOn(fs.promises, "open").mockImplementation((file, ...rest) => {
+    if (file === staged) fs.writeFileSync(working, "new")
+    return open(file, ...rest)
+  })
+  try {
+    await expect(WorkbookFiles.settle(scope, pins, prepared)).rejects.toThrow(changed)
+  } finally {
+    reading.mockRestore()
+  }
+  expect(fs.readFileSync(working, "utf8")).toBe("new")
+})
+
+test.skipIf(process.platform !== "linux")(
+  "the workbook stays locked from its last read until it is replaced",
+  async () => {
+    await using temp = await tmpdir()
+    const { scope, pins, prepared, working } = await settled(temp.path)
+    const free = () => Bun.spawnSync(["/usr/bin/flock", "-n", working, "true"]).exitCode === 0
+    expect(free()).toBe(true)
+    const lock = await WorkbookFiles.settle(scope, pins, prepared)
+    expect(free()).toBe(false)
+    await lock?.close()
+    expect(free()).toBe(true)
+  },
+)
+
+test("a restore refuses a workbook edited while its earlier version is staged, even if its size and times repeat", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
   const saved = await save("approved")
   const staged = await WorkbookFiles.stageRestore(scope, saved, temp.path)
   if (staged.status !== "staged") throw new Error(staged.status)
-  // The pin and the staged record both come from the read before the edit.
-  const pin = readBeforeEdit(staged.pins[0]!)
-  const prepared = { ...staged.prepared, before: pin.stamp, hash: pin.stamp.split("/")[5]! }
-  await expect(WorkbookFiles.settle(scope, [pin], prepared)).rejects.toThrow(changed)
-  await WorkbookFiles.unstage(dest, staged.prepared)
-  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  const stale = rememberStats([dest])
+  try {
+    fs.writeFileSync(dest, "COLLEAGU")
+    expect(await WorkbookFiles.finishRestore(scope, staged)).toBe("changed")
+  } finally {
+    stale.mockRestore()
+    await WorkbookFiles.releaseRestore(staged)
+  }
+  expect(fs.readFileSync(dest, "utf8")).toBe("COLLEAGU")
   expect(fs.readdirSync(temp.path).sort()).toEqual(["Archive", "Working.xlsx", "qa-backups"])
 })
 
@@ -103,30 +280,69 @@ test("Save As is exclusive inside a selected folder", async () => {
   expect(fs.readFileSync(path.join(temp.path, "room", "New.xlsx"), "utf8")).toBe("new")
 })
 
+test("Save As works on a Mac's SMB share, which has no hard links, and still never replaces a file", async () => {
+  await using temp = await tmpdir()
+  const room = path.join(temp.path, "room")
+  const file = path.join(room, "New.xlsx")
+  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
+  fs.mkdirSync(room)
+  const { pin } = await WorkbookFiles.read(scope, "room/New.xlsx", true)
+  const create = () => WorkbookFiles.install(scope, [pin], Buffer.from("new"), temp.path)
+  const unsupported = () => Promise.reject(Object.assign(new Error("not supported"), { code: "ENOTSUP" }))
+  const linking = spyOn(fs.promises, "link").mockImplementation(unsupported)
+  const renaming = spyOn(fs.promises, "rename")
+  try {
+    // A colleague's file that appears after the last check is kept.
+    linking.mockImplementationOnce(() => {
+      fs.writeFileSync(file, "colleague")
+      return unsupported()
+    })
+    await expect(create()).rejects.toThrow()
+    expect(fs.readFileSync(file, "utf8")).toBe("colleague")
+    fs.unlinkSync(file)
+    // A failure on the way leaves nothing behind.
+    renaming.mockImplementationOnce(() => Promise.reject(new Error("share disconnected")))
+    await expect(create()).rejects.toThrow("share disconnected")
+    expect(fs.readdirSync(room)).toEqual([])
+    expect(await create()).toBeUndefined()
+    expect(fs.readFileSync(file, "utf8")).toBe("new")
+    expect(fs.readdirSync(room)).toEqual(["New.xlsx"])
+  } finally {
+    linking.mockRestore()
+    renaming.mockRestore()
+  }
+})
+
 // What an office app leaves while a workbook is open: its lock file and, on Windows, a handle
 // that refuses write sharing, locally and on a network share alike.
 async function openInExcel(file: string, lock = "~$" + path.basename(file)) {
   const marker = path.join(path.dirname(file), lock)
   fs.writeFileSync(marker, "busy")
-  const holder =
-    process.platform === "win32"
-      ? Bun.spawn(
-          [
-            path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$f = [System.IO.File]::Open($env:QA_TEST_WORKBOOK, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine() | Out-Null",
-          ],
-          { env: { ...process.env, QA_TEST_WORKBOOK: file }, stdin: "pipe", stdout: "pipe" },
-        )
-      : undefined
-  if (holder) await holder.stdout.getReader().read()
+  const holder = process.platform === "win32" ? await holdOpen(file) : undefined
   return {
     close: async () => {
-      holder?.kill()
-      await holder?.exited
+      await holder?.close()
       fs.rmSync(marker, { force: true })
+    },
+  }
+}
+
+async function holdOpen(file: string) {
+  const holder = Bun.spawn(
+    [
+      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$f = [System.IO.File]::Open($env:QA_TEST_WORKBOOK, 'Open', 'Read', 'Read'); 'open'; [Console]::In.ReadLine() | Out-Null",
+    ],
+    { env: { ...process.env, QA_TEST_WORKBOOK: file }, stdin: "pipe", stdout: "pipe" },
+  )
+  await holder.stdout.getReader().read()
+  return {
+    close: async () => {
+      holder.kill()
+      await holder.exited
     },
   }
 }
@@ -148,6 +364,34 @@ function workbook(root: string, file = "Working.xlsx") {
   return { scope, dest, original, save }
 }
 
+// On a Mac's SMB share, a file still open for writing reports times the client made up. Opened again after
+// it was closed, it reports the server's.
+test("a save and its Restore go through when a file's times settle only after it is closed", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, original, save } = workbook(temp.path)
+  const open = fs.promises.open
+  const guessing = spyOn(fs.promises, "open").mockImplementation(async (file, flags, mode) => {
+    const handle = await open(file, flags, mode)
+    if (flags !== "wx+") return handle
+    const stat = handle.stat.bind(handle) as (options: { bigint: true }) => Promise<fs.BigIntStats>
+    const guess = async () => {
+      const actual = await stat({ bigint: true })
+      actual.mtimeNs += 1_600_000n
+      actual.ctimeNs += 1_600_000n
+      return actual
+    }
+    return Object.assign(handle, { stat: guess })
+  })
+  try {
+    const saved = await save("approved")
+    expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
+    expect(fs.readFileSync(dest)).toEqual(original)
+  } finally {
+    guessing.mockRestore()
+  }
+})
+
 test("another fiber keeps running while a large workbook saves", async () => {
   await using temp = await tmpdir()
   const { scope, dest } = workbook(temp.path)
@@ -168,17 +412,35 @@ test("another fiber keeps running while a large workbook saves", async () => {
   expect(fs.readFileSync(dest)).toEqual(Buffer.alloc(18 * 1024 * 1024, 9))
 })
 
-// A lock file outlives a crashed or force-quit app. Windows can tell whether the workbook is really open.
-test.skipIf(process.platform !== "win32")("a lock file left by a closed app does not block saving", async () => {
+// A colleague in LibreOffice or on a Mac may only leave a lock file, so it blocks saving on Windows too.
+// One also outlives a crashed app, so the refusal says which file to delete.
+test.each(["~$Working.xlsx", ".~lock.Working.xlsx#"])(
+  "the lock file %s blocks saving until it is gone",
+  async (lock) => {
+    await using temp = await tmpdir()
+    const { scope, dest, original, save } = workbook(temp.path)
+    fs.writeFileSync(path.join(temp.path, lock), "Colleague")
+    await expect(save("blocked")).rejects.toThrow(
+      `Close the open workbook and compare again. If nobody has it open, delete the lock file "${lock}" in the same folder.`,
+    )
+    expect(fs.readFileSync(dest)).toEqual(original)
+    fs.rmSync(path.join(temp.path, lock))
+    const saved = await save("approved")
+    fs.writeFileSync(path.join(temp.path, lock), "Colleague")
+    expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
+    expect(fs.readFileSync(dest, "utf8")).toBe("approved")
+  },
+)
+
+// Windows itself refuses to write a workbook an app holds open, even when its lock file is missing.
+test.skipIf(process.platform !== "win32")("a workbook held open without a lock file blocks saving", async () => {
   await using temp = await tmpdir()
   const { scope, dest, save } = workbook(temp.path)
-  fs.writeFileSync(path.join(temp.path, "~$Working.xlsx"), "left behind")
   const saved = await save("approved")
-  expect(fs.readFileSync(dest, "utf8")).toBe("approved")
-  const excel = await openInExcel(dest)
+  const holder = await holdOpen(dest)
   await expect(save("blocked")).rejects.toThrow("Close the open workbook")
   expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("locked")
-  await excel.close()
+  await holder.close()
   expect(await WorkbookFiles.restore(scope, saved, temp.path)).toBe("restored")
 })
 
@@ -248,6 +510,39 @@ test("an existing numbered Archive beside a nested log keeps its name and earlie
   const copies = fs.readdirSync(dir).filter((name) => name !== "old.xlsx")
   expect(copies).toHaveLength(1)
   expect(fs.readFileSync(path.join(dir, copies[0]!))).toEqual(original)
+})
+
+test("a save that did not happen removes only the copies it wrote itself", async () => {
+  await using temp = await tmpdir()
+  const { scope, original, save } = workbook(temp.path)
+  const kept = await save("first")
+  const dir = path.join(temp.path, "Archive")
+  const [earlier] = fs.readdirSync(dir)
+  const attempt = async () => {
+    const pins = [(await WorkbookFiles.read(scope, scope.qa.file)).pin]
+    const prepared = await WorkbookFiles.prepare(scope, pins, Buffer.from("second"))
+    await WorkbookFiles.unstage(pins[0]!.absolute, prepared)
+    const bytes = await WorkbookFiles.verify(scope, pins)
+    await WorkbookFiles.backup(temp.path, prepared, bytes)
+    return { prepared, archived: (await WorkbookFiles.archive(scope, pins[0]!, prepared, bytes))! }
+  }
+  const { prepared, archived } = await attempt()
+  expect(fs.readdirSync(dir)).toHaveLength(2)
+  expect(await WorkbookFiles.forget(temp.path, prepared, archived)).toBe(true)
+  expect(fs.readdirSync(dir)).toEqual([earlier!])
+  expect(fs.readFileSync(path.join(dir, earlier!))).toEqual(original)
+  expect(await WorkbookFiles.forget(temp.path, prepared, archived)).toBe(true)
+
+  // Someone else's file under the same name stays, whether edited in place or replaced by the same bytes.
+  const edited = await attempt()
+  fs.writeFileSync(edited.archived.file, "Colleague")
+  expect(await WorkbookFiles.forget(temp.path, edited.prepared, edited.archived)).toBe(false)
+  const replaced = await attempt()
+  fs.copyFileSync(replaced.archived.file, replaced.archived.file + ".new")
+  fs.renameSync(replaced.archived.file + ".new", replaced.archived.file)
+  expect(await WorkbookFiles.forget(temp.path, replaced.prepared, replaced.archived)).toBe(false)
+  expect(fs.readdirSync(dir)).toHaveLength(3)
+  expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toEqual([kept.backup])
 })
 
 test("an unavailable Archive prevents replacement and retains the previous Restore", async () => {

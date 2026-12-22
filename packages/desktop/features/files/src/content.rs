@@ -171,6 +171,10 @@ pub(crate) struct Landed {
     pub times: [Instant; 3],
 }
 
+/// Cited files whose version is remembered. Past it all are forgotten, which only means that the
+/// next citation into an open file reads it once more.
+const MAX_CHECKED: usize = 256;
+
 /// Every file's reads in this window.
 pub struct Reads {
     states: FxHashMap<(String, String), Read>,
@@ -243,12 +247,32 @@ impl Reads {
     /// or the file tab closes. Any late answer from a superseded worker lands as `ReadEffect::Drop`.
     pub fn clear(&mut self, sid: &str, path: &str) {
         self.step(sid, path, ReadEvent::Cleared);
-        self.checked.remove(&(sid.to_owned(), path.to_owned()));
+        if self.checked.remove(&(sid.to_owned(), path.to_owned())).is_some() {
+            self.trim_checked();
+        }
     }
 
     /// A citation check saw `path` at `version`, and whatever shows for it is read after that.
     pub fn checked(&mut self, sid: &str, path: &str, version: &str) {
+        if self.checked.len() >= MAX_CHECKED {
+            self.checked.clear();
+        }
         self.checked.insert((sid.to_owned(), path.to_owned()), version.into());
+    }
+
+    /// Gives back the table's room once most of it is unused.
+    fn trim_checked(&mut self) {
+        if self.checked.capacity() > 32 && self.checked.len() < self.checked.capacity() / 4 {
+            self.checked.shrink_to(self.checked.len() * 2);
+        }
+    }
+
+    /// The remembered versions' heap bytes, for `FilesPane::estimated_bytes`.
+    pub(crate) fn checked_bytes(&self) -> usize {
+        let table = self.checked.capacity().saturating_mul(size_of::<((String, String), Box<str>)>() + 1);
+        self.checked.iter().fold(table, |sum, ((sid, path), version)| {
+            sum.saturating_add(sid.capacity()).saturating_add(path.capacity()).saturating_add(version.len())
+        })
     }
 
     /// `sid`'s files whose text is outdated.
@@ -298,6 +322,7 @@ impl Reads {
     pub fn forget_session(&mut self, sid: &str) {
         self.states.retain(|(s, _), _| s != sid);
         self.checked.retain(|(s, _), _| s != sid);
+        self.trim_checked();
     }
 
     pub(crate) fn take(&self) -> Option<Landed> {

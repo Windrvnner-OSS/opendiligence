@@ -26,6 +26,28 @@ pub(super) fn is_mounted_share_macos(stfs: &libc::statfs) -> bool {
     crate::shares::network_shares_enabled() && SHARES.iter().any(|name| fstype_is(&stfs.f_fstypename, name))
 }
 
+/// Whether a verified path is on a mounted share.
+pub(super) fn is_on_share(verified: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(verified) else {
+        return false;
+    };
+    let mut stfs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stfs` is valid writable memory for `statfs`.
+    if unsafe { libc::statfs(path.as_ptr(), stfs.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `statfs` succeeded and initialized `stfs`.
+    let stfs = unsafe { stfs.assume_init() };
+    #[cfg(target_os = "macos")]
+    {
+        is_mounted_share_macos(&stfs)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        is_mounted_share_magic(stfs.f_type as u64)
+    }
+}
+
 /// NFS, SMB, SMB2 and CIFS superblock magics: shares that are already mounted. Automount
 /// triggers (`AUTOFS_SUPER_MAGIC`) are never in this list.
 #[cfg(target_os = "linux")]

@@ -771,8 +771,8 @@ describe("ReadTool", () => {
   it.effect("says when a file is locked or its network share is unavailable", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
-      // Windows reports a file another app holds open as EBUSY and a removed share as EUNKNOWN.
-      for (const code of ["EBUSY", "EUNKNOWN", "EHOSTDOWN"]) {
+      // Windows reports a file another app holds open as EBUSY and a removed share as EUNKNOWN (Bun) or UNKNOWN (Node).
+      for (const code of ["EBUSY", "EUNKNOWN", "UNKNOWN", "EHOSTDOWN"]) {
         readFailure = new Environment.Failed({ path: "README.md", cause: Object.assign(new Error(code), { code }) })
         expect(
           yield* executeTool(registry, {

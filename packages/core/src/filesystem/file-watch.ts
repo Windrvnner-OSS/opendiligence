@@ -11,6 +11,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Option,
   Schedule,
@@ -28,6 +29,7 @@ export const MAX_PER_LOCATION = 256
 // Alerts alone miss a colleague's edit on a network share, which may send none.
 // Each watch also compares the file's size and modification time this often.
 export const POLL_INTERVAL = Duration.seconds(10)
+const missing = "missing"
 
 export class DisabledError extends Schema.TaggedError<DisabledError>()("FileWatch.DisabledError", {}) {
   override get message() {
@@ -54,7 +56,13 @@ export const Options = Schema.Struct({
 })
 export type Options = typeof Options.Type
 
-type Entry = { expires: number; scope: Scope.Closeable }
+type Entry = {
+  expires: number
+  scope: Scope.Closeable
+  ready: Effect.Effect<unknown>
+  /** Asks for change alerts again if they ended. */
+  listen: Effect.Effect<void>
+}
 
 // Global rather than location-scoped so watches outlive idle location eviction.
 export const layer = (options?: Options) =>
@@ -88,54 +96,62 @@ export const layer = (options?: Options) =>
           return Scope.close(entry.scope, Exit.void)
         })
 
+      // Undefined when the file can't be checked now, for example on a share that stopped answering.
       const stamp = (file: string) =>
         fs.stat(file).pipe(
-          Effect.map((info) => `${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}`),
-          Effect.orElseSucceed(() => "missing"),
+          Effect.map((info): string | undefined => `${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}`),
+          Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? missing : undefined)),
         )
 
       const start = Effect.fnUntraced(function* (key: string, input: Input) {
         const child = yield* Scope.fork(scope)
-        const publish = Effect.gen(function* () {
-          const exists = yield* fs.existsSafe(input.file)
-          yield* bus.publish(
-            FileSystem.Event.Changed,
-            { file: input.file, event: exists ? "change" : "unlink" },
-            { location: input.location },
+        const comparing = yield* Semaphore.make(1)
+        // The file as last reported, and whether the timer was first to report it.
+        let seen: string | undefined
+        let timed = false
+        const compare = (alert: boolean) =>
+          comparing.withPermit(
+            Effect.gen(function* () {
+              const current = yield* stamp(input.file)
+              const reported = current === seen && (!alert || timed)
+              // One alert is the edit the timer reported. The next is another edit, even with the same size and time.
+              if (alert) timed = false
+              if (current === undefined ? !alert : reported) return
+              if (current !== undefined) seen = current
+              timed = !alert
+              yield* bus.publish(
+                FileSystem.Event.Changed,
+                { file: input.file, event: current === missing ? "unlink" : "change" },
+                { location: input.location },
+              )
+            }),
+          )
+        const found = yield* comparing
+          .withPermit(Effect.map(stamp(input.file), (current) => void (seen = current)))
+          .pipe(Effect.forkIn(child, { startImmediately: true }))
+        // The timer lives in the watch's scope, so it stops when the watch is removed. It goes on when alerts
+        // end or never start: a share that can't be watched for changes is where it is needed most.
+        yield* compare(false).pipe(Effect.delay(POLL_INTERVAL), Effect.forever, Effect.forkIn(child))
+        let listening = false
+        const listen = Effect.suspend(() => {
+          if (listening) return Effect.void
+          listening = true
+          return Effect.gen(function* () {
+            const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
+            yield* Stream.runForEach(updates, () => compare(true))
+          }).pipe(
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterrupts(cause),
+              (cause) => Effect.logError("file watch failed", { file: input.file, cause }),
+            ),
+            // Alerts ended or failed (e.g. the directory vanished): the next watch asks for them again.
+            Effect.andThen(Effect.sync(() => void (listening = false))),
+            Effect.forkIn(child, { startImmediately: true }),
+            Effect.asVoid,
           )
         })
-        // Polling lives in the watch's scope, so it stops when the watch ends, fails or is removed.
-        yield* Stream.concat(
-          Stream.make(yield* stamp(input.file)),
-          Stream.fromEffectSchedule(stamp(input.file), Schedule.spaced(POLL_INTERVAL)),
-        ).pipe(
-          Stream.changes,
-          Stream.drop(1),
-          Stream.runForEach(() => publish),
-          Effect.forkIn(child),
-        )
-        yield* Effect.gen(function* () {
-          const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
-          yield* Stream.runForEach(updates, () => publish)
-        }).pipe(
-          Effect.catchCauseIf(
-            (cause) => !Cause.hasInterrupts(cause),
-            (cause) => Effect.logError("file watch failed", { file: input.file, cause }),
-          ),
-          // The watch ended or failed (e.g. its directory vanished): forget it so the next watch starts a new one.
-          // Interrupts skip this. The scope closes from another fiber because closing it interrupts this one.
-          Effect.andThen(
-            lock.withPermit(
-              Effect.suspend(() => {
-                if (locations.get(key)?.get(input.file)?.scope !== child) return Effect.void
-                remove(key, input.file)
-                return Scope.close(child, Exit.void).pipe(Effect.forkIn(scope), Effect.asVoid)
-              }),
-            ),
-          ),
-          Effect.forkIn(child, { startImmediately: true }),
-        )
-        return child
+        yield* listen
+        return { scope: child, ready: Fiber.await(found), listen }
       })
 
       const sweep = lock.withPermit(
@@ -151,26 +167,35 @@ export const layer = (options?: Options) =>
 
       return Service.of({
         watch: (input) =>
-          lock.withPermit(
-            Effect.gen(function* () {
-              const key = locationKey(input.location)
-              const expires = (yield* Clock.currentTimeMillis) + Duration.toMillis(TTL)
-              const existing = locations.get(key)?.get(input.file)
-              if (existing) {
-                existing.expires = expires
-                return
-              }
-              const full = locations.get(key)
-              if (full && full.size >= MAX_PER_LOCATION) {
-                const soonest = [...full].reduce((a, b) => (b[1].expires < a[1].expires ? b : a))
-                yield* stop(key, soonest[0])
-              }
-              const entry = { expires, scope: yield* start(key, input) }
-              const files = locations.get(key) ?? new Map<string, Entry>()
-              files.set(input.file, entry)
-              locations.set(key, files)
-            }),
-          ),
+          lock
+            .withPermit(
+              Effect.gen(function* () {
+                const key = locationKey(input.location)
+                const expires = (yield* Clock.currentTimeMillis) + Duration.toMillis(TTL)
+                const existing = locations.get(key)?.get(input.file)
+                if (existing) {
+                  existing.expires = expires
+                  yield* existing.listen
+                  return existing
+                }
+                const full = locations.get(key)
+                if (full && full.size >= MAX_PER_LOCATION) {
+                  const soonest = [...full].reduce((a, b) => (b[1].expires < a[1].expires ? b : a))
+                  yield* stop(key, soonest[0])
+                }
+                const entry = { expires, ...(yield* start(key, input)) }
+                const files = locations.get(key) ?? new Map<string, Entry>()
+                files.set(input.file, entry)
+                locations.set(key, files)
+                return entry
+              }),
+            )
+            // Every change after this returns is reported. Waiting outside the lock lets a share
+            // that stalls hold up only its own files.
+            .pipe(
+              Effect.flatMap((entry) => entry.ready),
+              Effect.asVoid,
+            ),
         unwatch: (input) => lock.withPermit(stop(locationKey(input.location), input.file)),
       })
     }),

@@ -53,6 +53,8 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
+    #[cfg(feature = "office")]
+    push("app.files.cited_workbooks", crate::files::citation::workbooks_bytes(app));
     push("app.files.tree_tls", crate::files::tree_scroll_tls_bytes());
     push("app.sidebar.recent_cache", crate::view::sidebar::recent::cache_bytes());
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()
