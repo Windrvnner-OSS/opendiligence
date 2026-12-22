@@ -106,7 +106,7 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
         );
     }
 }
@@ -121,6 +121,8 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
             sheets[1]["hidden"],
             sheets[1]["formulas"],
             sheets[1]["totals"],
+            sheets[1]["hiddenRows"],
+            sheets[1]["hiddenColumns"],
             shown
         ])
     };
@@ -130,16 +132,24 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
         model.sheets[1].col_widths.insert(col, 0.0);
         read(&package(model))
     };
-    // Rows and columns without content don't count.
+    // Rows and columns without content are listed too.
+    let all = [true, true, true, true, true];
     assert_eq!(
         hide(9, 20),
-        json!([{}, ["E7"], [], [true, true, true, true, true]])
+        json!([{}, ["E7"], [], [[9, 9]], [["U", "U"]], all])
     );
     // The formula in E7 has no result. Column K has the questions.
     let hidden = json!({"E7": null, "K5": "Question / Request", "K6": "First question", "K7": "Second question"});
     assert_eq!(
         hide(7, 10),
-        json!([hidden, ["E7"], [], [true, false, false, false, true]])
+        json!([
+            hidden,
+            ["E7"],
+            [],
+            [[7, 7]],
+            [["K", "K"]],
+            [true, false, false, false, true]
+        ])
     );
 
     // A table over the numbers only, with row 7 as its totals.
@@ -175,7 +185,7 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
         parts.push((name.into(), xml.into()));
     }
     // K7 is beside the table.
-    let shown = json!([{}, [], [7], [true, false, true, true, true]]);
+    let shown = json!([{}, [], ["E7"], [], [], [true, false, true, true, true]]);
     assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
 }
 
@@ -607,7 +617,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"totals":[],"merged":[],"formulas":[],"hidden":{},"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"

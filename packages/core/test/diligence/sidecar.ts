@@ -504,6 +504,8 @@ it.live(
           editable: true,
           internal: false,
           hidden: {},
+          hiddenRows: [],
+          hiddenColumns: [],
           totals: [],
           merged: [],
           formulas: [],

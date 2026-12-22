@@ -7,6 +7,8 @@ const sheet = {
   editable: true,
   internal: false,
   hidden: {},
+  hiddenRows: [],
+  hiddenColumns: [],
   totals: [],
   merged: [],
   formulas: [],

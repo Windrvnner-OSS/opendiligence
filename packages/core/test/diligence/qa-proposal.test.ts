@@ -14,6 +14,8 @@ const sheet = {
   editable: true,
   internal: false,
   hidden: {},
+  hiddenRows: [],
+  hiddenColumns: [],
   totals: [],
   merged: [],
   formulas: [],
@@ -129,16 +131,29 @@ test("a missing Status heading is added first and used by the same batch", () =>
 
 test("new rows, headings and numbers go around hidden content, and the banker is told where it is", () => {
   const status = { headings: ["status" as const] }
-  // Column H and rows 5 and 7 are hidden.
-  const hidden = { H2: "Internal", H4: "Call first", A5: 9, B5: "Hidden question.", E7: "Note" }
-  const batch = add({ D2: "" }, status, { hidden })
+  // Nothing else is in column H, and rows 100 and below are blank.
+  const hidden = { H2: "Internal", H4: "Call first", A5: 9, B5: "Hidden question.", J7: "Note" }
+  const areas = {
+    hiddenRows: [
+      [5, 5],
+      [7, 7],
+      [100, 1048576],
+    ],
+    hiddenColumns: [
+      ["H", "I"],
+      ["Z", "XFD"],
+    ],
+  } as const
+  const batch = add({ D2: "" }, status, { hidden, ...areas })
   expect(batch.changes.map((change) => [change.cell, change.value])).toEqual([
-    ["I2", "Status"],
+    ["K2", "Status"],
     ["A8", 10],
-    ["I8", "Open"],
+    ["K8", "Open"],
     ["B8", question],
   ])
-  expect(batch.notes).toEqual(["Hidden in this sheet: rows 5 and 7, column H"])
+  expect(batch.notes).toEqual(["Hidden in this sheet: rows 5 and 7, columns H–I"])
+  // Row 5 is hidden and free.
+  expect(add({}, {}, { hiddenRows: [[5, 6]] }).notes).toEqual(["New question in hidden row 5"])
   expect(() => add({ D2: "" }, status, { hidden: { H2: "status" } })).toThrow(
     "Requests!H2 is already the Status heading. Unhide its column in Excel.",
   )
@@ -149,10 +164,12 @@ test("new rows, headings and numbers go around hidden content, and the banker is
     ["A5", 3],
     ["A8", 4],
   ])
-  const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`B${i + 5}`, `Question ${i}`]))
-  expect(add({}, {}, { hidden: many }).notes).toEqual([
-    "Hidden in this sheet: rows 5, 6, 7, 8, 9, 10, 11, 12 and 12 more",
-  ])
+  const many = Array.from({ length: 20 }, (_, i) => i * 2 + 5)
+  const rows = {
+    hidden: Object.fromEntries(many.map((n) => [`B${n}`, "Hidden."])),
+    hiddenRows: many.map((n) => [n, n] as const),
+  }
+  expect(add({}, {}, rows).notes).toEqual(["Hidden in this sheet: rows 5, 7, 9, 11, 13, 15, 17, 19 and 12 more"])
   const edits = [{ cell: "D3", value: "Closed" }]
   expect(prepare({ working: Workbook.log([{ ...sheet, hidden }]) }, { edits }).notes).toEqual([])
 })
@@ -207,6 +224,11 @@ test("only the banker knows what follows other numbers", () => {
     prepare({ working }, { append: [{ question, number }, { question: "Other" }] }).changes
   expect(() => propose()).toThrow(
     "The last question number is 1.1, so the app can't tell the next one. Ask the banker, then supply number.",
+  )
+  // The model never sees a hidden number.
+  const row = { hidden: { A6: 1.7, B6: "Hidden question." }, hiddenRows: [[6, 6]] as const }
+  expect(() => add({}, {}, row)).toThrow(
+    "The last question number is in hidden row 6, so the app can't tell the next one. Ask the banker, then supply number.",
   )
   expect(propose("1.2")).toMatchObject([{ cell: "A5", value: "1.2" }, {}, {}, { cell: "A6", value: "1.3" }, {}, {}])
   expect(() => propose(7)).toThrow("Question number 7 is already in use.")
@@ -317,6 +339,11 @@ test("a return cannot cross deals when the project and target are above the colu
     prepare({ working, returned, sent }, { transfers: [{ from: 3, to: 3, ...(sent && { sent: 3 }) }] })
   const good = log(" Project Alder ", "TARGET: Alder Ltd", "Included.")
   expect(propose(good).changes).toMatchObject([{ cell: "C3", value: "Included." }])
+  // What follows the name isn't part of it.
+  for (const title of [" - Q&A Log", ": Responses 18 December", ", draft", " | Q&A", " (sent)", " q&a log"])
+    expect(propose(log("Project Alder" + title, "Target: Alder Ltd – UK", "Included.")).notes).toEqual([])
+  for (const name of ["Project Alder II - Q&A Log", "Project Alder-Pine"])
+    expect(() => propose(log(name, "", "Included."))).toThrow("deal")
   expect(() => propose(log("Project Pine", "Target: Alder Ltd", "Included."))).toThrow("deal")
   expect(() => propose(log("Project Alder", "Target: Pine Ltd", "Included."))).toThrow("deal")
   expect(() => propose(good, log("Project Pine", "Target: Pine Ltd"))).toThrow("deal")
@@ -363,6 +390,8 @@ test("a question that is asked twice is added or corrected, and its line says so
   const old = { question: "Please provide the schedule." }
   expect(sources({ edits: [change], append: [old] }).at(-1)).toEqual(["B5", undefined])
   expect(sources({ append: [old] })).toEqual([["B5", "Same question as row 3"]])
+  const hidden = { hidden: { B5: question }, hiddenRows: [[5, 5]] as const }
+  expect(add({}, {}, hidden).changes.at(-1)).toMatchObject({ cell: "B6", source: "Same question as hidden row 5" })
 })
 
 test("new questions follow the last one, whatever is between the others, and only content below stops them", () => {
@@ -374,22 +403,62 @@ test("new questions follow the last one, whatever is between the others, and onl
     return prepare({ working }, { append: [{ question }] })
   }
   expect(row({}).changes[0]).toMatchObject({ cell: "A8", value: 3 })
-  // A formula below is part of the list only if it is filled down from the last question.
-  expect(row({ formulas: ["G7", "G8", "G9"] }, { G7: 5, G8: 0, G9: null }).changes[0]).toMatchObject({ cell: "A8" })
+  // A formula below is part of the list if a question has one in that column. The last one can be typed over.
+  const days = { B4: "Supply it.", G4: 6, G7: 5, G8: 0, G9: null }
+  for (const first of ["G4", "G7"])
+    expect(row({ formulas: [first, "G8", "G9"] }, days).changes[0]).toMatchObject({ cell: "A8" })
   for (const [change, more, cell] of [
     [{}, { A9: "Total" }, "A9"],
     [{ formulas: ["G9"] }, { G7: 5, G9: 5 }, "G9"],
     [{}, { C8: null }, "C8"],
+    // A count or a date in the Question column isn't a question.
+    [{ formulas: ["B9"] }, { B9: 2 }, "B9"],
+    [{}, { B9: "2026-12-18" }, "B9"],
+    [{ formulas: ["A8"] }, { A8: 2 }, "A8"],
   ] as const)
     expect(() => row(change, more)).toThrow(
       `Requests!${cell} has content below the last question. Move or delete it in Excel first.`,
     )
-  // The helper moves a table's totals row down.
-  expect(row({ totals: [8] }).notes).toEqual(["The totals row moves down to row 9"])
+  // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
+  const totals = (cells: string[], count: number) => {
+    const working = Workbook.log([{ ...sheet, totals: cells }])
+    return prepare({ working }, { append: Array.from({ length: count }, (_, i) => ({ question: `New ${i}` })) }).notes
+  }
+  expect(totals(["A5", "B5"], 1)).toEqual(["The totals row moves down to row 6"])
+  expect(totals(["A7", "B7"], 2)).toEqual([])
+  expect(totals(["A7", "B7"], 4)).toEqual(["The totals row moves down to row 9"])
+  expect(totals(["H5", "I5"], 1)).toEqual([])
   // An empty log takes over its prepared formulas.
   const empty = { A2: "Number", B2: "Question", A3: "", A4: "" }
   const working = Workbook.log([{ ...sheet, cells: empty, formulas: ["A3", "A4"] }])
   expect(prepare({ working }, { append: [{ question }] }).changes).toMatchObject([{ cell: "B3" }])
+})
+
+test("a new question goes into the next prepared row and keeps its number and status", () => {
+  const fill = (cells: Sheet["cells"], change: Partial<Sheet> = {}, number?: string) => {
+    const working = Workbook.log([{ ...sheet, ...change, cells: { ...sheet.cells, ...cells } }])
+    const batch = prepare({ working }, { append: [{ question, number }, { question: "Other" }] })
+    return [Object.fromEntries(batch.changes.map((c) => [c.cell, c.value])), batch.notes]
+  }
+  const questions = { B5: question, B6: "Other" }
+  expect(fill({ A5: 8, D5: "New", A6: 9 })).toEqual([{ ...questions, D6: "Open" }, []])
+  expect(fill({ A3: "Q1", A4: "Q2", A5: "Q3" })).toEqual([{ ...questions, D5: "Open", A6: "Q4", D6: "Open" }, []])
+  expect(fill({ A5: 8, D5: "New" }, {}, "12")[1]).toEqual(["Requests!A5 keeps its number instead of 12"])
+  // The rows can be hidden, or start after an empty one.
+  const hidden = { cells: { ...sheet.cells }, hidden: { A5: 8, A6: 9 }, hiddenRows: [[5, 6]] as const }
+  expect(fill({}, hidden)).toEqual([
+    { ...questions, D5: "Open", D6: "Open" },
+    ["Hidden in this sheet: rows 5–6", "New question in hidden row 5", "New question in hidden row 6"],
+  ])
+  expect(fill({ A6: 9, A7: 10 })[0]).toEqual({ B6: question, D6: "Open", B7: "Other", D7: "Open" })
+  // Anything else in the row is content.
+  for (const [cells, cell] of [
+    [{ A5: 8, C5: "See above." }, "C5"],
+    [{ D5: "Open" }, "D5"],
+    [{ A5: "End" }, "A5"],
+    [{ A5: 1.5 }, "A5"],
+  ] as const)
+    expect(() => fill(cells)).toThrow(`Requests!${cell} has content below the last question.`)
 })
 
 test("equivalent cover labels match, but identical rows alone cannot identify a deal", () => {
@@ -449,6 +518,27 @@ test("a reply that can't be matched or conflicts is left out with its reason, an
   expect(transfer({ E3: "", E4: " " })).toMatchObject({ changes: good, notes: [] })
   // Without references in the copy, the same question twice in the log can't be told apart.
   expect(transfer({ C1: "" }).notes).toHaveLength(3)
+})
+
+test("replies that a hidden row keeps from the model are listed", () => {
+  const cover = { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }
+  // Hidden in the copy: a reply the log has already, a new one, and a request without a reply.
+  const kept = { A3: sheet.cells.B4, C3: "South", E3: "Already replied" }
+  const hidden = { ...kept, A4: "Something else.", E4: "Done.", A5: "Another.", C5: "West" }
+  // Row 6 of the copy answers a question that is hidden in the log.
+  const cells = { ...replies.cells, A6: "Confirm the date.", E6: "18 December." }
+  const logs = {
+    working: Workbook.log([{ ...sheet, hidden: { B5: "Confirm the date." }, hiddenRows: [[5, 5]] }]),
+    returned: Workbook.log([{ ...replies, cells, hidden, hiddenRows: [[3, 5]] }, cover]),
+  }
+  const notes = [
+    "Not copied: returned row 4 · the row is hidden in the copy",
+    "Not copied: returned row 6 · the row is hidden in the log",
+  ]
+  const good = [{ from: 2, to: 3 }]
+  expect(prepare(logs, { transfers: good })).toMatchObject({ changes: [{ cell: "C3" }, { cell: "F3" }], notes })
+  // Naming the row changes nothing.
+  expect(prepare(logs, { transfers: [...good, { from: 6, to: 5 }] }).notes).toEqual(notes)
 })
 
 test("a uniquely referenced local edit can be matched through its sent version", () => {

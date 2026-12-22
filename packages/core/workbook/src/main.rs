@@ -14,7 +14,8 @@ use std::{
     io::{Read, Write},
 };
 use xlsx_model::{
-    FormatCode, Stylesheet,
+    FormatCode, MAX_COLS, MAX_ROWS, Stylesheet,
+    addr::col_to_letters,
     numfmt::{builtin_format_code, format_value},
 };
 
@@ -207,14 +208,23 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let entry = &read.sheets[id.index as usize];
         let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
         let totals = (totals.iter())
-            .flat_map(|range| range.start.row + 1..=range.end.row + 1)
+            .flat_map(|range| {
+                (range.start.col..=range.end.col)
+                    .map(|col| CellRef::new(range.end.row, col).to_a1())
+            })
             .collect::<Vec<_>>();
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"totals":totals,"merged":merged,"formulas":formulas,"hidden":hidden,"cells":cells}));
+        let rows = (model.hidden_row_spans(0..=MAX_ROWS - 1))
+            .map(|(first, last)| [first + 1, last + 1])
+            .collect::<Vec<_>>();
+        let columns = (model.hidden_col_spans(0..=MAX_COLS - 1))
+            .map(|(first, last)| [first, last].map(col_to_letters))
+            .collect::<Vec<_>>();
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"totals":totals,"merged":merged,"formulas":formulas,"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     // The export leaves out hidden sheets. Put them back in workbook order.
     for (i, sheet) in read.sheets.iter().enumerate() {
         if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"cells":{}}));
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
         }
     }
     Ok(sheets.into())

@@ -77,6 +77,8 @@ const book = (rows: Record<string, string | number>, change = {}) =>
       editable: true,
       internal: false,
       hidden: {},
+      hiddenRows: [],
+      hiddenColumns: [],
       totals: [],
       merged: [],
       formulas: [],
@@ -290,15 +292,19 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
     // The filter hides the answered requests. The formula for the days is filled down.
     const hidden = { A6: "Q02", B6: "Provide the board minutes.", C6: "VDR 1.2", A9: "Q09", B9: "Any audits?" }
     const formulas = ["D5", "D6", "D8", "D9", "D10"]
-    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, formulas }))
-    const append = [{ question: "Provide the 2025 tax return." }, { question: "Confirm the tax residence." }]
-    const { prompt } = yield* room.propose({ append }, { evidence: "tax" })
+    const hiddenRows = [6, 9, 12].map((row) => [row, row])
+    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas }))
+    const append = ["Provide the 2025 tax return.", "Confirm the tax residence.", "Any audits?"]
+    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) }, { evidence: "tax" })
     expect(prompt.slice(2)).toEqual([
       "Hidden in this sheet: rows 6 and 9",
+      "New question in hidden row 12",
       'Requests!A10  "" → "Q10"',
       'Requests!B10  "" → "Provide the 2025 tax return."  ·  Same question as row 8',
       'Requests!A11  "" → "Q11"',
       'Requests!B11  "" → "Confirm the tax residence."',
+      'Requests!A12  "" → "Q12"',
+      'Requests!B12  "" → "Any audits?"  ·  Same question as hidden row 9',
     ])
   }),
 )
@@ -343,7 +349,8 @@ it.live("real log: copies the good replies from a return with few headings and n
       ...{ A4: "Provide all leases.", B4: "To follow." },
     }
     const room = yield* dealWith(source("log.xlsx", { cells: { ...headings, ...cells } }))
-    const returned = source("return.xlsx", { name: "Replies", cells: replies })
+    const hidden = { A5: "Provide the insurance policies.", B5: "Attached." }
+    const returned = source("return.xlsx", { name: "Replies", cells: replies, hidden, hiddenRows: [[5, 5]] })
     yield* Effect.sync(() => fs.writeFileSync(path.join(room.folder, "Return.xlsx"), returned))
     const none = { raised: null, party: null, category: null, priority: null }
     const own = { number: "Number", question: "Question", answer: "Answer", status: "Status" }
@@ -352,6 +359,7 @@ it.live("real log: copies the good replies from a return with few headings and n
     const { notes, prompt } = yield* room.propose({ transfers }, { returned: "Deal/Return.xlsx" })
     expect(notes).toEqual([
       "Deal not checked: the log or the returned copy doesn't name it",
+      "Not copied: returned row 5 · the row is hidden in the copy",
       "Not copied: returned row 4 · no single matching question",
     ])
     expect(prompt.slice(2)).toEqual([

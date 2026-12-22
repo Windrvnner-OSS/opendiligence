@@ -11,6 +11,8 @@ test("workbook pages keep different physical row offsets and stop independently"
         editable: true,
         internal: false,
         hidden: {},
+        hiddenRows: [],
+        hiddenColumns: [],
         totals: [],
         merged: [],
         formulas: [],
