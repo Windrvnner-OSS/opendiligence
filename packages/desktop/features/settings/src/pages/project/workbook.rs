@@ -41,10 +41,19 @@ fn allowed(selection: &ProjectSelection, file: &str, create: bool) -> bool {
 
 /// Where a new log starts. The app selects the Archive folder it creates, but a new log doesn't belong there.
 fn new_log_folder(selection: &ProjectSelection) -> Option<&String> {
-    selection.folders.iter().find(|name| {
-        let name = name.trim_start_matches(|c: char| !c.is_alphabetic());
-        !["archive", "archives"].iter().any(|old| name.eq_ignore_ascii_case(old))
-    })
+    selection.folders.iter().find(|name| !is_archive_folder(name))
+}
+
+/// The same names as `isArchiveFolder` in `packages/core/src/diligence/archive.ts`, such as "1.2 Archive".
+fn is_archive_folder(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(prefix) = lower.strip_suffix("archives").or_else(|| lower.strip_suffix("archive")) else {
+        return false;
+    };
+    let number = prefix.trim_end_matches(|c: char| c.is_whitespace() || "._–—-".contains(c));
+    prefix.is_empty()
+        || number.len() < prefix.len()
+            && number.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The open project and its access, while its log can be changed.
