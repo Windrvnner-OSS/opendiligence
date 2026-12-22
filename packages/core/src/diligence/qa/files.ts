@@ -53,10 +53,19 @@ export async function refresh(file: string) {
 }
 const maxNameBytes = 255
 
+// The model can't replace a log that is set.
+export const advice = (scope: Diligence.Scope, file: string, otherwise: string) =>
+  scope.qa?.file === file ? "The banker can change the Q&A log in Project Settings." : otherwise
+
+async function checkNew(scope: Diligence.Scope, pin: { file: string; absolute: string }) {
+  if (await exists(pin.absolute))
+    throw new Error(`A file with this name already exists. ${advice(scope, pin.file, "Choose a new name.")}`)
+}
+
 export async function read(scope: Diligence.Scope, file: string, create = false, held?: fs.promises.FileHandle) {
   const base = await locate(scope, file, create)
   if (create) {
-    if (await exists(base.absolute)) throw new Error("Save As requires a new filename.")
+    await checkNew(scope, base)
     return { pin: { ...base, stamp: "missing" }, bytes: Buffer.alloc(0) }
   }
   const { stamp, bytes } = await readFile(base.absolute, held)
@@ -67,9 +76,11 @@ export async function read(scope: Diligence.Scope, file: string, create = false,
 // resolveRead and FileAccess for the initial banker-selected sources.
 async function locate(scope: Diligence.Scope, file: string, create: boolean) {
   const parts = file.split("/")
+  if (create && (!/\.xlsx$/i.test(file) || /[\\:\x00-\x1f]/.test(file)))
+    throw new Error("The name of a new log must end in .xlsx and can't contain : or \\.")
   if (
     !/\.xlsx$/i.test(file) ||
-    parts.some((p) => !p || p === "." || p === ".." || /[\\:\0]/.test(p)) ||
+    parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)) ||
     (parts.length > 1 ? !scope.folders.includes(parts[0]!) : create || !scope.files.includes(file))
   )
     throw new Error("Choose an XLSX workbook in the current selection.")
@@ -133,7 +144,7 @@ export async function verifyInputs(scope: Diligence.Scope, pins: readonly Pin[])
   return original!
 }
 
-// The checks for inside the final transaction, after settle has read everything in full.
+// The checks for inside the final transaction, after settle or verifyInputs has read everything in full.
 async function sameFile(absolute: string, stamp: string) {
   await regularFile(absolute)
   const handle = await openCurrent(absolute)
@@ -145,11 +156,11 @@ async function sameFile(absolute: string, stamp: string) {
   }
 }
 
-async function samePin(scope: Diligence.Scope, pin: Pin) {
+export async function samePin(scope: Diligence.Scope, pin: Pin) {
   const base = await locate(scope, pin.file, pin.create)
   if (base.absolute !== pin.absolute || base.parent !== pin.parent) throw new Error(changed)
   if (!pin.create) return sameFile(pin.absolute, pin.stamp)
-  if (await exists(pin.absolute)) throw new Error("Save As requires a new filename.")
+  await checkNew(scope, pin)
 }
 
 export async function checkWritable(target: Pin) {
@@ -423,7 +434,7 @@ export async function forget(data: string, saved: Prepared, archived?: Copy) {
 }
 
 type Saved = { backup: string; hash: string; parent: string; stamp: string }
-export type Prepared = Saved & { before: string }
+export type Prepared = Saved & { file: string; before: string }
 
 function temporary(absolute: string, backup: string) {
   if (!backupName.test(backup)) throw new Error(changed)
@@ -438,6 +449,7 @@ export async function prepare(scope: Diligence.Scope, pins: readonly Pin[], byte
   const backup = randomUUID() + ".xlsx"
   const stamp = await exclusive(temporary(target.absolute, backup), bytes, target.create ? undefined : target.absolute)
   return {
+    file: target.file,
     backup,
     hash: target.create ? digest(Buffer.alloc(0)) : target.stamp.split("/")[5]!,
     parent: target.parent,
@@ -553,12 +565,11 @@ export async function outcome(
   saved: Prepared,
   data: string,
 ): Promise<"original" | "created" | "saved" | "uncertain"> {
-  const file = scope.qa!.file
   try {
-    const absolute = path.join(scope.root, file)
+    const absolute = path.join(scope.root, saved.file)
     await unstage(absolute, saved)
     if (saved.before === "missing" && !(await exists(absolute))) return "original"
-    const { pin } = await read(scope, file)
+    const { pin } = await read(scope, saved.file)
     if (pin.parent !== saved.parent) return "uncertain"
     if (sameSavedFile(pin.stamp, saved.stamp)) {
       if (saved.before === "missing") return "created"
@@ -570,6 +581,15 @@ export async function outcome(
     // Missing or unreadable is not proof that the original survived.
   }
   return "uncertain"
+}
+
+// Whether the file is the version from before the save.
+export async function undone(scope: Diligence.Scope, saved: Saved & { file: string }) {
+  try {
+    return (await read(scope, saved.file)).pin.stamp.split("/")[5] === saved.hash
+  } catch {
+    return false
+  }
 }
 
 function sameSavedFile(current: string, saved: string) {

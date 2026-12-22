@@ -8388,10 +8388,36 @@ pub struct ProjectCommands {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectColumns {
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub raised: Option<String>,
+    #[serde(default)]
+    pub party: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelectionExperimentalQa {
     pub file: String,
     pub sheet: String,
     pub create: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<ProjectColumns>,
     pub revision: String,
 }
 
@@ -8444,6 +8470,8 @@ pub struct ProjectUpdateInputSelectionExperimentalQa {
     pub file: String,
     pub sheet: String,
     pub create: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<ProjectColumns>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8482,9 +8510,47 @@ pub struct ExperimentalProjectWorkbookSheetsInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemColumns {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub number: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub raised: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub party: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub category: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub status: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub priority: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub question: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItem {
+    pub row: i64,
+    pub cells: Vec<String>,
+    pub columns: ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemColumns,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItem {
     pub name: String,
-    pub eligible: bool,
+    pub usable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<i64>,
+    pub rows: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

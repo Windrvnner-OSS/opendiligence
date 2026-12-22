@@ -390,7 +390,7 @@ def extract_cells(office, data):
 
 def workbook_request(cell, before, value, data):
     return json.dumps({
-        "sheet": SHEET, "header": 1, "append": 0,
+        "sheet": SHEET, "header": 1, "append": 0, "own": [],
         "changes": [{"cell": cell, "before": before, "value": value}],
     }).encode("utf-8") + b"\n" + data
 
@@ -403,7 +403,7 @@ def verify_workbook_edit(workbook, office, sample, original):
     require(extract_cells(office, edited.stdout) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
             "Reopened workbook did not retain the correction and surrounding cells")
     refused = invoke("workbook formula refusal", workbook, data=workbook_request("D2", 2, 7, edited.stdout))
-    require(refused.returncode != 0 and not refused.stdout and b"Changed or formula target" in refused.stderr,
+    require(refused.returncode != 0 and not refused.stdout and b"Q&A!D2 is a formula" in refused.stderr,
             "Workbook helper did not explicitly refuse replacing a formula")
     require(sample.read_bytes() == original, "Workbook correction changed the source bytes")
 

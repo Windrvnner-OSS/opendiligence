@@ -30,7 +30,7 @@ pub mod worktrees;
 
 use opencode_i18n::t;
 use opencode_ui::popup::{self, Menu, MenuButton as _, PopupHost};
-use rune::{El, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, text};
+use rune::{Align, El, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, text};
 use rune_kit::{Select, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
@@ -150,6 +150,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if was_confirm {
         host.on_overlay_closed(crate::PROVIDER_REMOVAL_OVERLAY_ID);
     }
+    project::qa_dialog::close(host);
     // Leaving the page stops a recording (`page.synced`); the row just saved keeps its +.
     let _ = host.settings_pages_mut().shortcuts.capture.step(shortcuts::Event::Cancelled);
     host.settings_pages_mut().blur_fields();
@@ -323,13 +324,14 @@ pub fn page_with(p: &Pal, key: &str, header: El, body: El, sectioned: bool) -> E
 
 type SelectPick = std::rc::Rc<dyn Fn(&mut dyn SettingsHost, &str, &mut Tx)>;
 
-struct SelectSpec<'a> {
-    key: &'a str,
-    label: &'a str,
-    options: Vec<(String, String, bool)>,
-    current: &'a str,
-    pick: SelectPick,
-    highlight: Option<fn(&mut dyn SettingsHost, &str)>,
+pub(crate) struct SelectSpec<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub options: Vec<(String, String, bool)>,
+    pub current: &'a str,
+    pub pick: SelectPick,
+    pub highlight: Option<fn(&mut dyn SettingsHost, &str)>,
+    pub align: Align,
 }
 
 #[inline(never)]
@@ -366,7 +368,7 @@ pub fn select_some<H: SettingsHost + PopupHost + 'static>(
     current: &str,
     pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
 ) -> El {
-    select_with_highlight(s, p, SelectSpec { key, label, options, current, pick: std::rc::Rc::new(pick), highlight: None })
+    select_with_highlight(s, p, SelectSpec { key, label, options, current, pick: std::rc::Rc::new(pick), highlight: None, align: Align::End })
 }
 
 /// [`select`] with a capturing callback (e.g. bound to a specific server key).
@@ -379,7 +381,7 @@ pub(crate) fn select_cb<H: SettingsHost + PopupHost + 'static>(
     current: &str,
     pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Clone + 'static,
 ) -> El {
-    select_with_highlight(s, p, SelectSpec { key, label, options: enable_all_options(options), current, pick: std::rc::Rc::new(pick), highlight: None })
+    select_with_highlight(s, p, SelectSpec { key, label, options: enable_all_options(options), current, pick: std::rc::Rc::new(pick), highlight: None, align: Align::End })
 }
 
 pub(crate) fn select_choice<H: SettingsHost + PopupHost + 'static>(
@@ -401,24 +403,25 @@ pub(crate) fn select_choice<H: SettingsHost + PopupHost + 'static>(
             current: ch.current(s),
             pick: std::rc::Rc::new(move |host, id, tx| write.apply(host, id, tx)),
             highlight: ch.preview,
+            align: Align::End,
         },
     )
 }
 
 #[inline(never)]
-fn build_select_menu(label: &str, options: &[(String, String, bool)], current: &str) -> Menu {
-    Menu::picker_some(label.to_owned(), options.to_vec(), current).gap(6.0)
+fn build_select_menu(label: &str, options: &[(String, String, bool)], current: &str, align: Align) -> Menu {
+    Menu::picker_some(label.to_owned(), options.to_vec(), current).align(align).gap(6.0)
 }
 
 #[inline(never)]
-fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: SelectSpec<'_>) -> El {
+pub(crate) fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: SelectSpec<'_>) -> El {
     let anchor = format!("{}-trigger", spec.key);
     let open = s.popup().open_at(&anchor);
     let trigger = select_trigger_face(p, spec.key, spec.label, &spec.options, spec.current, open);
     let (label, options, current, pick, highlight, anchor_key) =
         (spec.label.to_owned(), spec.options, spec.current.to_owned(), spec.pick, spec.highlight, anchor.clone());
     trigger.menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
-        let menu = build_select_menu(&label, &options, &current);
+        let menu = build_select_menu(&label, &options, &current, spec.align);
         let pick = pick.clone();
         popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| {
             if let Some(id) = picked {

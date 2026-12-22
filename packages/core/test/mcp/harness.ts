@@ -310,9 +310,13 @@ const makeWorld = (options?: { readonly database?: string }) =>
         status,
         /** Waits until the server is no longer pending, and returns its status. */
         settled: (name: string) =>
-          first(
+          until(
             `${name} to settle`,
-            status(name).pipe(Effect.map((value) => Option.toArray(Option.fromNullishOr(value && settledOf(value))))),
+            status(name),
+            (value) => value !== undefined && settledOf(value) !== undefined,
+          ).pipe(
+            Effect.flatMap((value) => Effect.fromNullishOr(value && settledOf(value))),
+            Effect.orDie,
           ),
         /** Replaces the config and announces it, as editing a config file does. */
         configure: (configuration: Configuration) =>

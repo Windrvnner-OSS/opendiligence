@@ -1,6 +1,7 @@
 export * as Diligence from "./scope.js"
 
 import { WorkbookFiles } from "./qa/files.js"
+import { Workbook } from "./qa/log.js"
 import { Installation } from "./installation.js"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -76,14 +77,9 @@ export const update = Effect.fn("Scope.update")(function* (
     isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
   const proposed = input.experimental?.qa
   const log = proposed === undefined ? old?.qa : proposed
-  const qa =
-    log && authorizedLog(input, log)
-      ? old?.qa && old.qa.file === log.file && old.qa.sheet === log.sheet && old.qa.create === log.create
-        ? old.qa
-        : { ...log, revision: crypto.randomUUID() }
-      : undefined
-  if (same && qa === old?.qa) return { project: saved }
-  // A log-only change retires its recovery record but does not change read access.
+  const qa = log && authorizedLog(input, log) ? revised(old?.qa, log) : undefined
+  if (same && isDeepStrictEqual(qa, old?.qa)) return { project: saved }
+  // A log-only change does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
   const retire = removed || (!same && !liveAccessExpansion)
@@ -125,16 +121,23 @@ export const update = Effect.fn("Scope.update")(function* (
 })
 
 type Selection = NonNullable<Project.UpdateInput["selection"]>
+type Log = NonNullable<NonNullable<Selection["experimental"]>["qa"]>
+
+// The same log keeps its revision, because Restore finds its backup by it, and its column map if none is sent.
+const revised = (old: StoredSelection["qa"], log: Log) =>
+  old && old.file === log.file && old.sheet === log.sheet && old.create === log.create
+    ? { ...old, ...log }
+    : { ...log, revision: crypto.randomUUID() }
 
 // A selected root file grants no rights to create a sibling, even with the same extension.
-function authorizedLog(selection: Selection, log: NonNullable<NonNullable<Selection["experimental"]>["qa"]>) {
+function authorizedLog(selection: Selection, log: Log) {
   const parts = log.file.split("/")
   if (
     !/\.xlsx$/i.test(log.file) ||
     parts.some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
   )
     return false
-  if (log.sheet.length > 31 || /[\\/?*:\[\]\x00-\x1f]/.test(log.sheet)) return false
+  if (!Workbook.allowedName(log.sheet)) return false
   return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
 }
 
@@ -248,18 +251,14 @@ export async function searchTargets(scope: Scope, input: string, pattern?: strin
   })
 }
 
-export const created = Effect.fn("Scope.created")(function* (kv: KV.Interface, scope: Scope) {
+// Save a log from the chat only over the setting its approval was based on.
+export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, scope: Scope, log: Log) {
   const key = selectionKey(scope.projectId, scope.root)
   const value = decodeSelection(yield* kv.get(key))
-  if (!value.qa || value.qa.revision !== scope.qa?.revision) return yield* Effect.interrupt
-  const revision = crypto.randomUUID()
-  yield* kv.set(key, {
-    folders: [...value.folders],
-    files: [...value.files],
-    revision: value.revision,
-    qa: { ...value.qa, create: false, revision },
-  })
-  return revision
+  if (!isDeepStrictEqual(value.qa, scope.qa)) return yield* Effect.interrupt
+  const qa = revised(value.qa, log)
+  yield* kv.set(key, { ...value, folders: [...value.folders], files: [...value.files], qa })
+  return qa.revision
 })
 
 export const toolNames = [
@@ -270,6 +269,7 @@ export const toolNames = [
   "question",
   "subagent",
   "qa_inspect",
+  "qa_select",
   "qa_propose",
   "qa_write",
   "financial_model",
@@ -281,8 +281,8 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
       if (name === "subagent" || name === "deal_changes" || name === "financial_model") return selected && !reviewer
-      if (name === "qa_inspect") return selected && !reviewer && workbook
-      if (name === "qa_propose" || name === "qa_write") return selected && !reviewer && workbook && !!scope.qa
+      if (name === "qa_select") return selected && !reviewer && workbook && !scope.qa
+      if (name.startsWith("qa_")) return selected && !reviewer && workbook
       return selected
     }),
   )

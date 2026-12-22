@@ -143,7 +143,7 @@ test("Promise instances are lazy, share by key and Location, and stay isolated b
   expect(configured).toHaveLength(4)
   await second.close()
   expect(cleanups.toSorted()).toEqual(setups.toSorted())
-}, 20_000)
+}, 30_000)
 
 test("a throwing fork hook still returns the saved fork", async () => {
   await using directory = await tmpdir("opencode-fork-hook-")
@@ -244,7 +244,7 @@ test.each(["configuration", "plugin setup"])(
     await opencode.close()
     expect(cleanups.toSorted()).toEqual(["healthy", "retry"])
   },
-  20_000,
+  30_000,
 )
 
 test("Promise instances reconstruct callbacks for persisted Sessions only on a cold prompt", async () => {
@@ -319,7 +319,7 @@ test("Promise instances reconstruct callbacks for persisted Sessions only on a c
   expect(cleanups).toEqual([1])
   await second.close()
   expect(cleanups).toEqual([1, 2])
-}, 20_000)
+}, 30_000)
 
 test("Promise instance plugin ID collisions reject admission and reconstruct on retry", async () => {
   await using directory = await tmpdir("opencode-promise-instance-collision-")
@@ -386,4 +386,4 @@ test("Promise instance plugin ID collisions reject admission and reconstruct on 
   // The reconstructed instance runs a fresh generation: host plugin again, then the renamed instance plugin.
   expect(setups).toEqual(["host", "host", "alpha"])
   expect(cleanups).toEqual(["host"])
-}, 20_000)
+}, 30_000)

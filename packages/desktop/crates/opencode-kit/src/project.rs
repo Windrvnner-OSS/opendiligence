@@ -6,7 +6,7 @@
 //! the same Git repository never overwrite each other.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -159,7 +159,9 @@ pub(crate) fn estimated_bytes() -> usize {
             meta.name.capacity().saturating_add(meta.start.capacity())
                 .saturating_add(names.map(String::capacity).sum::<usize>())
                 .saturating_add(meta.selection.as_ref().and_then(|s| s.experimental.qa.as_ref()).map_or(0, |target| {
+                    let columns = target.columns.iter().flatten();
                     size_of::<SelectedSheet>() + target.file.capacity() + target.sheet.capacity()
+                        + columns.map(|(field, heading)| field.capacity() + heading.as_ref().map_or(0, String::capacity)).sum::<usize>()
                 }))
         }))
 }
@@ -366,6 +368,30 @@ pub struct SelectedSheet {
     pub file: String,
     pub sheet: String,
     pub create: bool,
+    pub columns: Option<LogColumns>,
+}
+
+/// The heading text of each Q&A log field. `None` isn't in the sheet; a missing field isn't chosen yet.
+pub type LogColumns = BTreeMap<String, Option<String>>;
+
+/// One worksheet of a workbook, as the server describes it for use as the Q&A log.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct SheetCandidate {
+    pub name: String,
+    pub usable: bool,
+    pub reason: Option<String>,
+    pub header: Option<u32>,
+    /// Another row that looks like a heading row.
+    pub second: Option<u32>,
+    pub rows: Vec<HeadingRow>,
+}
+
+/// A row the headings can be taken from, with the columns recognized in it.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct HeadingRow {
+    pub row: u32,
+    pub cells: Vec<String>,
+    pub columns: LogColumns,
 }
 
 /// Fields edited in Project Settings. A saved sidebar placeholder has no live selection yet.

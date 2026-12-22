@@ -15,6 +15,8 @@ const pty = spawn(
   ],
   { name: "xterm-256color", cols: 160, rows: 24, env: { ...process.env, TERM: "xterm-256color" } },
 )
+// One limit for all the steps, below the test's own 30 s: on a busy runner PowerShell took over 5 s to show a prompt.
+const deadline = Date.now() + 25_000
 const output = { text: "", cursor: 0 }
 const listeners = new Set<() => void>()
 const exited = Promise.withResolvers<number>()
@@ -54,7 +56,7 @@ function waitFor(text: string) {
     const timeout = setTimeout(() => {
       listeners.delete(check)
       reject(new Error(`Timed out waiting for ${JSON.stringify(text)}: ${output.text}`))
-    }, 5_000)
+    }, deadline - Date.now())
     const check = () => {
       const index = output.text.indexOf(text, output.cursor)
       if (index === -1) return

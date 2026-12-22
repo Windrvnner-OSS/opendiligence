@@ -1,21 +1,27 @@
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { Effect, Layer, Stream } from "effect"
+import { Effect, Fiber, Layer, Stream } from "effect"
+import { TestClock } from "effect/testing"
+import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
+import { Template } from "@opencode/core/diligence/qa/template"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
 import { Project } from "@opencode/core/project"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Session } from "@opencode/schema/session"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -41,19 +47,18 @@ const it = testEffect(
   ),
 )
 
-it.live("finishes Save As after the turn settled but the binding commit failed", () =>
+const file = "room/Working.xlsx"
+const begin = (qa: { file: string; sheet: string; create: boolean } | null) =>
   Effect.gen(function* () {
     const { db } = yield* Database.Service
     const kv = yield* KV.Service
     const projects = yield* Project.Service
-    const store = yield* SessionStore.Service
     const dir = yield* tmpdirScoped()
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
-    const file = "room/Working.xlsx"
     fs.mkdirSync(path.join(project.canonical, "room"))
     yield* projects.update({
       projectID: project.id,
-      selection: { files: [], folders: ["room"], experimental: { qa: { file, sheet: "Requests", create: true } } },
+      selection: { files: [], folders: ["room"], experimental: { qa } },
     })
     const sessionID = Session.ID.make("ses_workbook_created")
     yield* db.insert(SessionTable).values({
@@ -69,6 +74,14 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from("approved")))
     const call = { sessionID, messageID: SessionMessage.ID.create(), id: "call_create" }
     const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
+    return { project, sessionID, scope, pins, staged, call, pending }
+  })
+const finishes = (qa: Parameters<typeof begin>[0]) =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const kv = yield* KV.Service
+    const store = yield* SessionStore.Service
+    const { project, sessionID, scope, pins, staged, pending } = yield* begin(qa)
     const updates: Project.Info[] = []
     const bus = yield* Bus.Service
     yield* bus.subscribe(ProjectSchema.Event.Updated).pipe(
@@ -85,14 +98,14 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
       )
       .pipe(Effect.flip)
     expect(rollback).toBe("rollback")
-    expect((yield* Diligence.check(db, sessionID)).qa?.create).toBe(true)
+    expect(yield* Diligence.check(db, sessionID)).toEqual(scope)
     yield* Effect.yieldNow
     expect(updates).toEqual([])
     const claimed = yield* store.listSuspended()
     expect(claimed).toEqual([])
     yield* WorkbookRestore.recover
     const current = yield* Diligence.check(db, sessionID)
-    expect(current.qa?.create).toBe(false)
+    expect(current.qa).toMatchObject({ file, sheet: "Q&A", create: false, columns: Template.columns })
     yield* Effect.yieldNow
     expect(updates.map((info) => info.selection?.experimental?.qa)).toEqual([current.qa])
     yield* WorkbookRestore.recover
@@ -100,6 +113,60 @@ it.live("finishes Save As after the turn settled but the binding commit failed",
     expect(updates).toHaveLength(1)
     expect(fs.readFileSync(path.join(project.canonical, file), "utf8")).toBe("approved")
     expect(yield* store.messages({ sessionID })).toEqual([])
+  })
+it.live("finishes Save As after the turn settled but the binding commit failed", () =>
+  finishes({ file, sheet: "Requests", create: true }),
+)
+it.live("finishes a log created in the chat after the turn settled but the binding commit failed", () => finishes(null))
+
+it.live("an interrupted create says that no log was created", () =>
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    const store = yield* SessionStore.Service
+    const { sessionID, call } = yield* begin(null)
+    yield* store.claim(sessionID)
+    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID: call.messageID,
+      agent: Agent.defaultID,
+      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+      started: 0,
+    })
+    const tool = { sessionID, assistantMessageID: call.messageID, id: call.id }
+    yield* bus.publish(SessionEvent.Tool.Input.Started, { ...tool, name: "qa_write" })
+    yield* bus.publish(SessionEvent.Tool.Called, { ...tool, input: { proposal: "fixture" }, executed: false })
+    yield* WorkbookRestore.recover
+    expect((yield* store.messages({ sessionID })).find((message) => message.type === "idle")).toMatchObject({
+      outcome: "failed",
+      error: { message: "Saving was interrupted. The Q&A log was not created." },
+    })
+  }),
+)
+
+it.effect("a share that doesn't answer can't hold up the start after a save that added headings", () =>
+  Effect.gen(function* () {
+    const kv = yield* KV.Service
+    const { scope, pending } = yield* begin({ file, sheet: "Requests", create: true })
+    const { before: _, ...finished } = pending
+    const key = WorkbookFiles.backupKey(scope)
+    yield* kv.set(key, { ...finished, headings: ["status"] })
+    const reached = Promise.withResolvers<void>()
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(fs.promises, "lstat").mockImplementation((() => {
+          reached.resolve()
+          return new Promise(() => {})
+        }) as typeof fs.promises.lstat),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    const starting = yield* Effect.forkChild(WorkbookRestore.recover, { startImmediately: true })
+    yield* Effect.promise(() => reached.promise)
+    yield* Effect.yieldNow
+    yield* TestClock.adjust("5 seconds")
+    yield* Fiber.join(starting)
+    expect(yield* kv.get(key)).toEqual({ ...finished, headings: ["status"] })
   }),
 )
 
