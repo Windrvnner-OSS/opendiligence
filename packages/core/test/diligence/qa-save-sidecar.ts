@@ -2,16 +2,19 @@
 import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import { eq } from "drizzle-orm"
 import { Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { KV } from "@opencode/core/kv"
+import { KVTable } from "@opencode/core/kv/sql"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Permission } from "@opencode/core/permission"
@@ -94,6 +97,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   const context = yield* SessionContext.Service
   const location = yield* Location.Service
   const kv = yield* KV.Service
+  const { db } = yield* Database.Service
   const bus = yield* Bus.Service
   const permission = yield* Permission.Service
   const global = yield* Global.Service
@@ -182,6 +186,11 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
         })
         .pipe(Effect.map((result) => ({ ...result, text: JSON.stringify(result.content) }))),
     inspect: (roles: object) => Effect.map(call("qa_inspect", roles), (result) => result.data),
+    selected: db
+      .select({ at: KVTable.time_updated })
+      .from(KVTable)
+      .where(eq(KVTable.key, Diligence.selectionKey(project.id, project.canonical)))
+      .get(),
     selection: Effect.map(projects.list(), (list) => list.find((item) => item.id === project.id)!.selection!),
     save: (cell: string, value: string) => propose({ edits: [{ cell, value }] }),
     message: sessions.prompt({ sessionID, text: "Thanks.", resume: false }),
@@ -212,8 +221,10 @@ it.live("an open chat can list and read the Archive that a save creates beside a
   Effect.gen(function* () {
     const room = yield* dealWith(requests, "")
     const before = yield* room.selection
+    const selected = yield* room.selected
     yield* room.save("C2", "First")
     expect(yield* room.selection).toEqual({ ...before, folders: ["Archive"] })
+    expect(yield* room.selected).toEqual(selected)
     expect((yield* room.read(".")).output).toMatchObject({ entries: ["Archive" + path.sep, "Log.xlsx", "Notes.txt"] })
     const listing = yield* room.read("Archive")
     expect(listing.text).toContain(old)

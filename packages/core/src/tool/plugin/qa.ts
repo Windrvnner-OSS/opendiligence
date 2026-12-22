@@ -73,6 +73,7 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
     }
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
+const archivedLog = "Files in an Archive folder are old. Use a current workbook as the Q&A log."
 const bound = "This project already has a Q&A log. The banker can change it in Project Settings."
 const failure = (message: string) => new ToolFailure({ message })
 const message = (e: unknown) => {
@@ -313,6 +314,7 @@ export const Plugin = {
               const previous = current.get(call.sessionID)
               current.delete(call.sessionID)
               const { start, continuation, ...roles } = input
+              if (input.create && inArchive(input.create)) return yield* failure(archivedLog)
               const files = input.candidate
                 ? [input.candidate]
                 : [input.create ?? scope.qa?.file, input.returned, input.sent]
@@ -401,6 +403,7 @@ export const Plugin = {
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
               if (scope.qa) return yield* failure(bound)
+              if (inArchive(input.file)) return yield* failure(archivedLog)
               const { pin, sheets } = yield* inspect(scope, call, input.file)
               const advice = "Use the exact text from qa_inspect with candidate."
               const log = yield* validate(() => Workbook.checkLog(sheets, input.sheet, input.columns, advice))
@@ -557,7 +560,7 @@ export const Plugin = {
                       if (folder.created && !target.file.includes("/")) {
                         granted = yield* db.transaction(
                           () =>
-                            recorded.pipe(Effect.andThen(Diligence.addFolder(kv, scope, path.basename(folder.dir)))),
+                            recorded.pipe(Effect.andThen(Diligence.addFolder(db, scope, path.basename(folder.dir)))),
                           transaction,
                         )
                         yield* committed({ projectID: scope.projectId })

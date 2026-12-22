@@ -269,12 +269,18 @@ export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, s
   return qa.revision
 })
 
-// Select a folder that the app created. The revision stays the same, so open chats continue.
-export const addFolder = Effect.fn("Scope.addFolder")(function* (kv: KV.Interface, scope: Scope, name: string) {
+// Select a folder that the app created. The revision stays the same, so open chats continue. So does the
+// time: SameDeal keeps the selection that the banker changed last.
+export const addFolder = Effect.fn("Scope.addFolder")(function* (db: DB, scope: Scope, name: string) {
   const key = selectionKey(scope.projectId, scope.root)
-  const value = decodeSelection(yield* kv.get(key))
+  const value = decodeSelection(yield* get(db, key))
   const folders = [...new Set([...value.folders, name])]
-  yield* kv.set(key, { ...value, folders, files: [...value.files] })
+  yield* db
+    .update(KVTable)
+    .set({ value: { ...value, folders, files: [...value.files] }, time_updated: sql`${KVTable.time_updated}` })
+    .where(eq(KVTable.key, key))
+    .run()
+    .pipe(Effect.orDie)
   return { ...scope, folders }
 })
 
