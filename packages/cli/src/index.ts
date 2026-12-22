@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import "../test/fixture/diag-boot"
 
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"

@@ -1,4 +1,3 @@
-import { diag, snapshot } from "./fixture/diag"
 import { NodeFileSystem } from "@effect/platform-node"
 import { validateRoutes } from "@opentunnel/client/effect"
 import { Service, type Info } from "@opencode/client/effect/service"
@@ -499,12 +498,7 @@ test.concurrent("concurrent service processes elect one server", async () => {
 
 test.concurrent("a policy that turns off remote access refuses it before the CLI changes anything", async () => {
   const content = JSON.stringify({ policies: [{ action: "experimental.server.pair", resource: "*", effect: "deny" }] })
-  const t0 = performance.now()
-  const since = () => Math.round(performance.now() - t0) + "ms"
-  const stall = setTimeout(() => void snapshot("policy"), 30_000)
-  diag("policy start")
   const service = await startManagedService("opencode-service-remote-policy-", false, content)
-  diag(`policy service registered ${since()} owner=${service.owner.pid}`)
   try {
     for (const args of [
       ["pair", "--remote", "--yes"],
@@ -516,13 +510,11 @@ test.concurrent("a policy that turns off remote access refuses it before the CLI
         stdout: "pipe",
         stderr: "pipe",
       })
-      diag(`policy spawned ${args.join(" ")} child=${child.pid} ${since()}`)
       const [stdout, stderr, exitCode] = await Promise.all([
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
         child.exited,
       ])
-      diag(`policy finished ${args.join(" ")} ${since()} code=${exitCode}`)
       expect(exitCode).not.toBe(0)
       expect(stdout + stderr).toContain("Blocked by configuration policy: remote access is turned off")
     }
@@ -532,8 +524,6 @@ test.concurrent("a policy that turns off remote access refuses it before the CLI
     expect(config.remote).toBeUndefined()
     expect(config.remoteAccepted).toBeUndefined()
   } finally {
-    clearTimeout(stall)
-    diag(`policy stopping ${since()}`)
     await stopManagedService(service)
   }
 }, 45_000)

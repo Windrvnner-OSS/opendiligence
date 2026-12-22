@@ -1,4 +1,3 @@
-import { diag, snapshot } from "./fixture/diag"
 import { describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
@@ -87,10 +86,6 @@ describe.concurrent("upgrade command", () => {
 
 async function cli(args: string[], env: Record<string, string> = {}, entry = "fixture/upgrade.ts") {
   const root = await mkdtemp(path.join(os.tmpdir(), "opencode-upgrade-"))
-  const label = JSON.stringify(args)
-  const t0 = performance.now()
-  const since = () => Math.round(performance.now() - t0) + "ms"
-  const stall = setTimeout(() => void snapshot("upgrade " + label), 20_000)
   try {
     const child = Bun.spawn(
       [process.execPath, "--define", 'OPENCODE_VERSION="0.0.0-beta-old"', path.join(import.meta.dir, entry), ...args],
@@ -110,11 +105,10 @@ async function cli(args: string[], env: Record<string, string> = {}, entry = "fi
         stderr: "pipe",
       },
     )
-    diag(`upgrade ${label} spawned child=${child.pid} ${since()}`)
     const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text().finally(() => diag(`upgrade ${label} stdout-eof ${since()}`)),
-      new Response(child.stderr).text().finally(() => diag(`upgrade ${label} stderr-eof ${since()}`)),
-      child.exited.finally(() => diag(`upgrade ${label} exited ${since()}`)),
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
     ])
     const events = stdout
       .split("\n")
@@ -123,8 +117,6 @@ async function cli(args: string[], env: Record<string, string> = {}, entry = "fi
     expect(await Bun.file(path.join(root, "state", "opencode", "service-local.json")).exists()).toBe(false)
     return { stdout, stderr, exitCode, events }
   } finally {
-    clearTimeout(stall)
-    diag(`upgrade ${label} done ${since()}`)
     await rm(root, { recursive: true, force: true })
   }
 }

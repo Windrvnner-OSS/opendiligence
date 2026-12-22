@@ -46,7 +46,7 @@ if (singleProcess) {
   await using _cleanup = directory
   const child = Bun.spawn({
     // The 30s default timeout matches cli and tui; npm.test's Git package installs ran past Bun's 5s default on Windows.
-    cmd: [process.execPath, "test", "--timeout=30000", ...args],
+    cmd: [process.execPath, "test", "--only-failures", "--timeout=30000", ...args],
     env: environment,
     stdin: "inherit",
     stdout: "inherit",
@@ -85,7 +85,7 @@ if (singleProcess) {
       const { directory, environment } = await createIsolatedEnv(`oc-s${index}-`)
       await using _cleanup = directory
       const child = Bun.spawn({
-        cmd: [process.execPath, "test", "--timeout=30000", ...args, ...shardFiles],
+        cmd: [process.execPath, "test", "--only-failures", "--timeout=30000", ...args, ...shardFiles],
         env: environment,
         stdin: "ignore",
         stdout: shardCount === 1 ? "inherit" : "pipe",
