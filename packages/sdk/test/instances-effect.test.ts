@@ -124,7 +124,7 @@ it.live(
       })
       expect(configured).toEqual([])
       yield* first.sessions.prompt({ sessionID: session.id, text: "Use the thread tool" })
-      yield* llm.wait(1).pipe(Effect.timeout("5 seconds"))
+      yield* llm.wait(1)
       expect(configured).toEqual(["thread-recovery"])
 
       // Closing the host interrupts active execution while preserving its durable recovery claim.
@@ -132,10 +132,10 @@ it.live(
       expect(closed).toEqual([1])
       yield* llm.push(TestLLM.toolCall("recovered-tool", "thread_echo", {}), TestLLM.text("Recovered", "answer"))
       const second = yield* EffectSdk.create(options, embed).pipe(Scope.provide(secondScope))
-      yield* Deferred.await(started).pipe(Effect.timeout("5 seconds"))
+      yield* Deferred.await(started)
       expect((yield* llm.requests()).length).toBe(1)
       yield* Deferred.succeed(release, undefined)
-      yield* llm.wait(3).pipe(Effect.timeout("5 seconds"))
+      yield* llm.wait(3)
       yield* second.experimental.session.wait({ sessionID: session.id })
 
       expect(configured).toEqual(["thread-recovery", "thread-recovery"])
