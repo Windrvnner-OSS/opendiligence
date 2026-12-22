@@ -1075,7 +1075,16 @@ const layer = Layer.effect(
         // Another request already renewed the token this one was sent with.
         if (!key || key !== input.rejected) return key
         const renewal = Renewal.begin(key, input.background === true)
-        if (renewal.started) yield* bus.publish(Integration.Event.Updated, {}, { global: true })
+        if (renewal.started) {
+          const announce = bus.publish(Integration.Event.Updated, {}, { global: true })
+          // A renewal that ends without a new token leaves no other event, and the desktop would keep its sign-in
+          // open. Detached, because the message or this Location can end before the renewal does.
+          yield* Effect.promise(() => renewal.done).pipe(
+            Effect.flatMap((renewed) => (renewed ? Effect.void : announce)),
+            Effect.forkDetach({ startImmediately: true }),
+          )
+          yield* announce
+        }
         if (input.background || !(yield* Effect.promise(() => renewal.done))) return
         return yield* read
       }),

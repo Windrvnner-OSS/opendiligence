@@ -261,7 +261,8 @@ const it = testEffect(
             return new Response(null, { status: 403 })
           }
           if (req.url === base + "/v1/chat" && stateful) return chat(req)
-          if (accepted && !accepted.has(req.headers.get("authorization") ?? "")) return new Response(null, { status: 401 })
+          if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
+            return new Response(null, { status: 401 })
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
@@ -2067,17 +2068,27 @@ it.live("sidecar connection: " + scenario, () =>
         .get(north)
         .pipe(Effect.map((info) => decodeRenewal(info?.metadata).installation.renewal))
       const asked = eventually(renewal, (id) => id !== undefined)
+      // The desktop reads the renewal again only when it hears that an integration changed.
+      const bus = yield* Bus.Service
+      const desktop: { renewal?: string } = {}
+      yield* bus.subscribe(Integration.Event.Updated).pipe(
+        Stream.runForEach(() => renewal.pipe(Effect.map((id) => void (desktop.renewal = id)))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const hears = (id?: string) =>
+        eventually(
+          Effect.sync(() => desktop.renewal),
+          (heard) => heard === id,
+        )
       const chats = () =>
         sent.filter((r) => r.url === base + "/v1/chat").map((r) => r.headers.get("authorization")?.slice(7))
       const ask = Effect.gen(function* () {
         const [choice] = yield* eventually(models.available(), (xs) => xs.length > 0)
         const resolved = yield* resolver.resolveModel(choice)
-        return yield* ai
-          .generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "synthetic" })
-          .pipe(
-            Effect.provide(AI.layer),
-            Effect.map((response) => Message.text(response.message)),
-          )
+        return yield* ai.generate({ model: resolved.model, http: { fetch: resolved.fetch }, prompt: "synthetic" }).pipe(
+          Effect.provide(AI.layer),
+          Effect.map((response) => Message.text(response.message)),
+        )
       })
 
       if (scenario === "north-renewal-restart") {
@@ -2105,7 +2116,9 @@ it.live("sidecar connection: " + scenario, () =>
       // Two messages meet the same expired token. They share one sign-in and are each sent once more.
       const login = Installation.loginSignal()
       expire("second")
-      const waiting = yield* Effect.all([ask, ask], { concurrency: 2 }).pipe(Effect.forkChild({ startImmediately: true }))
+      const waiting = yield* Effect.all([ask, ask], { concurrency: 2 }).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      )
       const id = yield* asked
       yield* eventually(Effect.sync(chats), (xs) => xs.length === 3)
       expect(yield* models.available()).toHaveLength(2)
@@ -2149,8 +2162,10 @@ it.live("sidecar connection: " + scenario, () =>
       expire()
       const closed = yield* ask.pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
       const attemptID = Integration.AttemptID.make((yield* asked)!)
+      yield* hears(attemptID)
       yield* integrations.oauth.cancel({ integrationID: north, attemptID })
       expect((yield* Fiber.join(closed))._tag).toBe("Failure")
+      yield* hears(undefined)
       const credentialID = Installation.current()!.connection!.credentialID
       yield* integrations.renew({ credentialID, rejected: "fourth", background: true })
       expect(yield* renewal).toBeUndefined()
