@@ -19,6 +19,7 @@ jobs:
       matrix:
         include:
           - { os: macos-15, where: smb }
+          - { os: macos-15-intel, where: smb }
           - { os: windows-2025, where: smb }
     env:
       SUITES: test/diligence test/filesystem/file-watch.test.ts test/tool-read-filesystem.test.ts test/tool-read.test.ts test/tool-search.test.ts
@@ -119,7 +120,7 @@ jobs:
         run: |
           set +e
           if [ "$RUNNER_OS" = Windows ]; then
-            export FIRST='Z:\' SECOND="$SHARE" DROP='net use Z: /delete /y'
+            export FIRST="$SHARE" SECOND='\\127.0.0.1\ProbeShare' DROP='ver'
           else
             export FIRST="$SHARE" SECOND="$COLLEAGUE" DROP='umount -f /Volumes/ProbeShare'
           fi
