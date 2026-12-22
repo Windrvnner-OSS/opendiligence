@@ -120,6 +120,7 @@ export function guarded(
   model: LanguageModel,
   selected: Model.Info,
   id: Credential.ID | undefined,
+  credential: Credential.Value | undefined,
   integrations: Integration.Interface,
   models: Model.Interface,
   send: typeof globalThis.fetch,
@@ -134,6 +135,9 @@ export function guarded(
   )
     return
   const login = Installation.loginSignal()
+  // A North token from the desktop's browser can expire at any time and be replaced for the same account.
+  const renewable = Installation.renewable(credential)
+  const issued = new Set(credential?.type === "key" ? ["Bearer " + credential.key] : [])
   const urls = destinations(saved, model)
   if (!urls.length) return
   const current = Effect.gen(function* () {
@@ -146,6 +150,22 @@ export function guarded(
     if (value.type === "key") return value.key
     if (value.type === "oauth" && (!value.expires || value.expires > Date.now())) return value.access
   })
+  const authorized = Effect.gen(function* () {
+    const token = yield* current
+    if (token && (yield* Effect.promise(Installation.verified))) return token
+  })
+  // Renewal replaces the installation marker, then the token. A request that lands in between waits for both.
+  const read = <A, E>(check: Effect.Effect<A | undefined, E>, signal: AbortSignal) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (let tries = renewable ? 20 : 0; ; tries--) {
+          const value = yield* check
+          if (value || !tries || login.aborted) return value
+          yield* Effect.sleep("50 millis")
+        }
+      }),
+      { signal },
+    )
   const guarded: typeof globalThis.fetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -157,30 +177,60 @@ export function guarded(
         ? new TextDecoder().decode(await Zstd.decompress(await request.clone().bytes()))
         : await request.clone().text()
       if (!validBody(model, body)) throw new Error("Choose a model available on the saved connection.")
-      login.throwIfAborted()
-      const token = await Effect.runPromise(current, { signal: request.signal })
-      const authorized = token && (await Installation.verified())
-      login.throwIfAborted()
-      const headers = request.headers
-      const auth = headers.get("authorization")
-      const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")
-      if (
-        !token ||
-        !authorized ||
-        (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
-        headers.has("openai-organization") ||
-        headers.has("openai-project") ||
-        headers.has("chatgpt-account-id")
-      )
-        throw new Error(Installation.restore)
-      const signal = AbortSignal.any([login, request.signal])
-      const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+      const exchange = async (request: Request) => {
         login.throwIfAborted()
-        throw error
-      })
-      const verified = !login.aborted && !request.signal.aborted && (await Installation.verified())
-      login.throwIfAborted()
-      if (request.signal.aborted || !verified) throw new Error(Installation.restore)
+        const token = await read(authorized, request.signal)
+        login.throwIfAborted()
+        const headers = request.headers
+        // A renewal can replace the token this request was prepared with.
+        if (renewable && token && issued.has(headers.get("authorization") ?? ""))
+          headers.set("authorization", "Bearer " + token)
+        const auth = headers.get("authorization")
+        const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")
+        if (
+          !token ||
+          (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
+          headers.has("openai-organization") ||
+          headers.has("openai-project") ||
+          headers.has("chatgpt-account-id")
+        )
+          throw new Error(Installation.restore)
+        issued.add("Bearer " + token)
+        const signal = AbortSignal.any([login, request.signal])
+        const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+          login.throwIfAborted()
+          throw error
+        })
+        const verified =
+          !login.aborted &&
+          !request.signal.aborted &&
+          (await read(Effect.promise(Installation.verified), request.signal))
+        login.throwIfAborted()
+        if (request.signal.aborted || !verified) throw new Error(Installation.restore)
+        return { token, response }
+      }
+      const first = await exchange(request)
+      // North rejects an expired token before it reads the question, so sending it again can't run it twice.
+      const renewed =
+        renewable && id && first.response.status === 401
+          ? await Effect.runPromise(integrations.renew({ credentialID: id, rejected: first.token }), {
+              signal: AbortSignal.any([login, request.signal]),
+            }).catch((error: unknown) => {
+              login.throwIfAborted()
+              throw error
+            })
+          : undefined
+      if (renewed) await first.response.body?.cancel().catch(() => undefined)
+      const { token, response } = renewed
+        ? await exchange(
+            new Request(request.url, {
+              method: request.method,
+              headers: request.headers,
+              body,
+              signal: request.signal,
+            }),
+          )
+        : first
       if (response.status >= 300 && response.status < 400)
         throw new Error("The installed provider cannot redirect a request.")
       if (response.ok) return response

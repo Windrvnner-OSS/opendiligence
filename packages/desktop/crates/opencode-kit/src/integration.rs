@@ -16,6 +16,9 @@ pub struct Installation {
     #[serde(rename = "manualModels", default)]
     pub manual_models: bool,
     pub id: String,
+    /// The sign-in the server waits for because North stopped accepting the saved token.
+    #[serde(default)]
+    pub renewal: Option<String>,
     #[serde(flatten)]
     pub state: InstallationState,
 }

@@ -110,6 +110,8 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     options: Options,
   ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
   readonly reload: Effect.Effect<void>
+  /** Whether a desktop switch only renewed the same account's login, so its value stays until the refresh answers. */
+  readonly keep?: Effect.Effect<boolean>
 }): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
@@ -146,7 +148,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   const refresh = load({}).pipe(Effect.flatMap(apply))
   const onChange = Installation.desktop
     ? Effect.gen(function* () {
-        if (state.current !== input.initial) {
+        if (state.current !== input.initial && !(input.keep && (yield* input.keep))) {
           state.current = input.initial
           yield* input.reload
         }
