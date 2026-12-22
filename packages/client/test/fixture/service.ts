@@ -26,9 +26,10 @@ if (mode === "controlled") {
 }
 
 // Like the product, a process takes a lock before it registers: `ensure()` starts a second one when the first is slow.
+// "compatible" is a service that already runs, so it takes none and records no start. The Rust client's tests
+// (packages/cli-rs/crates/service/tests/lifecycle.rs) use this file too.
 if (
   mode === "environment" ||
-  mode === "compatible" ||
   mode === "delayed" ||
   mode === "delayed-compatible" ||
   mode === "delayed-failed" ||

@@ -500,24 +500,26 @@ test.concurrent("a policy that turns off remote access refuses it before the CLI
   const content = JSON.stringify({ policies: [{ action: "experimental.server.pair", resource: "*", effect: "deny" }] })
   const service = await startManagedService("opencode-service-remote-policy-", false, content)
   try {
-    for (const args of [
-      ["pair", "--remote", "--yes"],
-      ["service", "set", "remote", "true"],
-    ]) {
-      const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), ...args], {
-        env: serviceEnv(service.root, content),
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
-      expect(exitCode).not.toBe(0)
-      expect(stdout + stderr).toContain("Blocked by configuration policy: remote access is turned off")
-    }
+    await Promise.all(
+      [
+        ["pair", "--remote", "--yes"],
+        ["service", "set", "remote", "true"],
+      ].map(async (args) => {
+        const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), ...args], {
+          env: serviceEnv(service.root, content),
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ])
+        expect(exitCode).not.toBe(0)
+        expect(stdout + stderr).toContain("Blocked by configuration policy: remote access is turned off")
+      }),
+    )
     const config = JSON.parse(
       await fs.readFile(path.join(service.root, "config", "opencode", "service-local.json"), "utf8"),
     )

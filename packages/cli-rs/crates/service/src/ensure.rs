@@ -2,7 +2,7 @@
 //! registration.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -84,6 +84,34 @@ pub struct Error(pub String);
 
 /// Probes in a row without an answer before a registered service counts as unresponsive.
 const UNRESPONSIVE: u32 = 3;
+
+/// The service registered in `file` once it can answer (`Service.settled`): waits while it is starting or misses a probe.
+/// Starts nothing. `None` means none is running; a service that cannot answer is an error.
+pub async fn settled(transport: &dyn Transport, file: &Path, timing: &Timing) -> Result<Option<LocalService>, Error> {
+    let start = Instant::now();
+    let mut timeouts = 0;
+    loop {
+        let Some(info) = registration::read(file) else { return Ok(None) };
+        match probe::probe(transport, &info, timing.request).await {
+            Probe { timed_out: true, .. } => {
+                timeouts += 1;
+                if timeouts >= UNRESPONSIVE {
+                    return Err(Error("Background service is not responding; restart it and try again".to_owned()));
+                }
+            }
+            Probe { service: None, .. } => return Ok(None),
+            Probe { service: Some(service), .. } => match probe::decide(&service, None) {
+                Decision::Reuse => return Ok(Some(service)),
+                Decision::Fail(message) => return Err(Error(message)),
+                Decision::Wait | Decision::Replace { .. } => timeouts = 0,
+            },
+        }
+        if start.elapsed() >= timing.deadline {
+            return Err(Error("Timed out waiting for the background service to start".to_owned()));
+        }
+        tokio::time::sleep(timing.poll).await;
+    }
+}
 
 /// Older services `ensure` replaces before it takes one, so it never fights another client for long.
 const REPLACEMENTS: u32 = 5;
@@ -282,4 +310,36 @@ fn spawn_error(command: &[OsString], error: &std::io::Error) -> String {
         "Failed to start server: {program}: {error}. Install opencode or set {} to the TypeScript opencode binary.",
         TsCommand::VAR
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Reply, Server};
+
+    #[tokio::test]
+    async fn settling_waits_for_a_starting_service_and_tells_one_that_cannot_answer_from_none() {
+        const INFO: &str = r#"{"version":"1.0.0","pid":7}"#;
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let file = dir.path().join("service.json");
+        let timing = Timing { poll: Duration::from_millis(1), request: Duration::from_millis(20), ..Timing::default() };
+        let settle = |replies: Vec<Reply>| {
+            let (file, timing) = (&file, &timing);
+            async move {
+                let server = Server::default().replies("http://127.0.0.1:1/api/info", replies);
+                settled(&server, file, timing).await.map(|found| found.is_some()).map_err(|error| error.0)
+            }
+        };
+        assert_eq!(settle(vec![Reply::json(200, INFO)]).await, Ok(false), "nothing is registered");
+
+        std::fs::write(&file, r#"{"url":"http://127.0.0.1:1","pid":7}"#).unwrap();
+        let starting = Reply::json(503, INFO);
+        assert_eq!(settle(vec![starting.clone(), Reply::Hang, starting, Reply::json(200, INFO)]).await, Ok(true));
+        assert_eq!(settle(vec![Reply::Refused]).await, Ok(false));
+        assert_eq!(settle(vec![Reply::json(500, INFO)]).await, Err("Background service failed to start".to_owned()));
+        assert_eq!(
+            settle(vec![Reply::Hang]).await,
+            Err("Background service is not responding; restart it and try again".to_owned())
+        );
+    }
 }

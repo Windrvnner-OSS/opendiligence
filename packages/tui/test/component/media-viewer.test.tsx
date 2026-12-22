@@ -151,13 +151,15 @@ test.each([1, 2, 3])("the viewer follows a model and keeps the keys from the edi
         const [box, stage] = [viewer.find("media-viewer")!, viewer.find("media-viewer-stage")!]
         const [info, keys, osd] = ["info", "keys", "osd"].map((id) => viewer.find(`media-viewer-${id}`))
         const video = playable() ? player() : undefined
+        // Read once: the clip can end between two reads.
+        const playing = video?.playing
         const crop = video ? video.crop : kind() === "image" ? picture(viewer)?.crop : undefined
         const whole = { left: 0, top: 0, ...(video ? { width: 160, height: 90 } : { width: 96, height: 48 }) }
         expect({
           header: texts(box.getChildren()[0]),
           panels: [info !== undefined, keys !== undefined],
           fit: crop && Bun.deepEquals(crop, whole),
-          sound: video && { muted: video.muted, volume: video.volume, loop: video.loop, playing: video.playing },
+          sound: video && { muted: video.muted, volume: video.volume, loop: video.loop, playing },
           players: viewer.videos().length,
           copied: viewer.copied,
           dialogs: viewer.dialog().stack.length,
@@ -166,7 +168,7 @@ test.each([1, 2, 3])("the viewer follows a model and keeps the keys from the edi
           header: [mediaName(item), position, "esc"],
           panels: [panels.info, panels.keys],
           fit: crop && model.zoom === 1,
-          sound: video && { ...heard(), playing: model.playing ?? video.playing },
+          sound: video && { ...heard(), playing: model.playing ?? playing },
           players: video ? 1 : 0,
           copied,
           dialogs: 0,

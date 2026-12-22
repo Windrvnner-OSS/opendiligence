@@ -175,13 +175,14 @@ export const options = Effect.fnUntraced(function* (input: { readonly checkVersi
 const matchesStar = /^\**[*?]\**$/
 
 // Read-only policy check against an already-running service (never starts one or mints a pairing code) so a deny
-// policy fails before the consent prompt, tunnel provisioning, restart, or saving remote=true.
+// policy fails before the consent prompt, tunnel provisioning, restart, or saving remote=true. A service that is
+// registered but not ready yet has a policy too, so wait for its answer instead of taking it for no service.
 export const assertRemoteAllowed = Effect.fn("cli.service-config.assert-remote-allowed")(function* (
   client?: ReturnType<typeof OpenCode.make>,
 ) {
   const target =
     client ??
-    (yield* Service.discover({ file: yield* registrationFile() }).pipe(
+    (yield* Service.settled({ file: yield* registrationFile() }).pipe(
       Effect.map((endpoint) =>
         endpoint ? OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }) : undefined,
       ),

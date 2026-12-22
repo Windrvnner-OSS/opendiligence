@@ -324,7 +324,24 @@ export const unsupportedParts = (
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media, capabilities, provider, api))
+) =>
+  replaceMedia(
+    Diligence.desktop && !capabilities.input.some((item) => item.startsWith("pdf"))
+      ? withoutAttachedPdfs(messages)
+      : messages,
+    (media) => unsupportedMedia(media, capabilities, provider, api),
+  )
+
+/**
+ * OpenDiligence's read tool gets the text out of a PDF for any model. Every PDF in a user message is a selected file
+ * whose path is already in the text beside it, so the model is left to read it instead of being told it can't.
+ */
+const withoutAttachedPdfs = (messages: LLMRequest["messages"]) =>
+  mapChanged(messages, (message) => {
+    if (message.role !== "user") return message
+    const content = message.content.filter((part) => part.type !== "media" || mediaKind(part.media.mediaType) !== "pdf")
+    return content.length === message.content.length ? message : new UserMessage({ ...message, content })
+  })
 
 const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
 
