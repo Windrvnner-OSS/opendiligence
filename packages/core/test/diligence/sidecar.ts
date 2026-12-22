@@ -731,6 +731,14 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
       files: [{ uri: pathToFileURL(file).href, name: "teaser.pdf" }],
       resume: false,
     })
+    // Only a selected file on disk can be attached, so there is always a path to read.
+    const inline = `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`
+    for (const uri of [inline, `media:${"0".repeat(64)}`]) {
+      const refused = yield* sessions
+        .prompt({ sessionID: session.id, text: "Summarize", files: [{ uri, name: "inline.pdf" }], resume: false })
+        .pipe(Effect.flip)
+      expect(refused.message).toBe("Choose a file enabled in Project Settings.")
+    }
     yield* inbox.promote(session.id, "input")
     const messages = toLLMMessages(yield* sessions.messages({ sessionID: session.id }), {
       id: Model.ID.make("model"),
