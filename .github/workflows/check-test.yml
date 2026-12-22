@@ -379,8 +379,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [loop]
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        kind: [as is, updated first]
+        n: [1, 2, 3, 4]
     if: ${{ inputs.packages == 'shells' }}
     runs-on: windows-2025
     timeout-minutes: 45
@@ -409,30 +409,46 @@ jobs:
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           dotnet tool install -g dotnet-stack 2>&1 | tail -1
           echo "$USERPROFILE\\.dotnet\\tools" >> "$GITHUB_PATH"
+      - name: Update Defender first
+        if: matrix.kind == 'updated first'
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $watch = [Diagnostics.Stopwatch]::StartNew()
+          "UPD before $((Get-MpComputerStatus).AMProductVersion)"
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate 2>&1 | Select-Object -Last 4 | ForEach-Object { "UPD $_" }
+          "UPD command exit $LASTEXITCODE after $([int]$watch.Elapsed.TotalSeconds) s"
+          for ($i = 0; $i -lt 30; $i++) { $s = try { Get-MpComputerStatus -ErrorAction Stop } catch { $null }; "UPD $([int]$watch.Elapsed.TotalSeconds)s platform $($s.AMProductVersion) $($s.AMRunningMode)"; if ($s.AMRunningMode -eq 'Normal' -and $i -gt 4) { break }; Start-Sleep 4 }
+          exit 0
       - name: Watch PowerShell
         timeout-minutes: 20
         run: |
           bun .github/probe/pswatch.ts "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP\\dumps" > "$RUNNER_TEMP/psw.txt" 2>&1 &
-          cd packages/core; end=$((SECONDS + 600))
-          suite() { while [ $SECONDS -lt $end ]; do s=$SECONDS; code=0; GITHUB_ACTIONS=false AGENT=0 bun run script/test.ts > "$RUNNER_TEMP/suite.txt" 2>&1 || code=$?; echo "SUITE exit $code after $((SECONDS-s))s, began at ${s}s"; grep -aE '^\(fail' "$RUNNER_TEMP/suite.txt" | sort -u || true; done; }
+          cd packages/core; end=$((SECONDS + 540))
           loop() { while [ $SECONDS -lt $end ]; do s=$(date +%s%N); code=0; bun run script/test.ts $1 > "$RUNNER_TEMP/$2.txt" 2>&1 || code=$?; ms=$((($(date +%s%N)-s)/1000000)); echo "$ms" >> "$RUNNER_TEMP/$2.ms"; if [ $code != 0 ] || [ $ms -gt $3 ]; then echo "LOOP $2 exit $code took ${ms}ms, ended at ${SECONDS}s"; grep -aE '^\(fail' "$RUNNER_TEMP/$2.txt" | sort -u || true; fi; done; }
-          plain() { while [ $SECONDS -lt $end ]; do s=$(date +%s%N); "$SYSTEMROOT/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -Command 'exit 0' || true; ms=$((($(date +%s%N)-s)/1000000)); echo "$ms" >> "$RUNNER_TEMP/plain.ms"; if [ $ms -gt 5000 ]; then echo "LOOP plain took ${ms}ms, ended at ${SECONDS}s"; fi; sleep 1; done; }
-          suite &
-          loop test/shell-scan/powershell-runtime.test.ts scan 12000 &
-          loop test/diligence/qa-restore.test.ts restore 45000 &
-          plain &
+          loop test/shell-scan/powershell-runtime.test.ts scan 10000 &
+          loop test/shell-scan/powershell-runtime.test.ts scan2 10000 &
+          loop test/diligence/qa-restore.test.ts restore 30000 &
           while [ $SECONDS -lt $end ]; do sleep 5; done; sleep 45
           touch "$RUNNER_TEMP/tests.done"; sleep 5; cat "$RUNNER_TEMP/psw.txt"
-          for n in scan restore plain; do sort -n "$RUNNER_TEMP/$n.ms" | awk -v n=$n '{a[NR]=$1} END {print "LOOP " n ": " NR " runs, median " a[int((NR+1)/2)] " ms, worst " a[NR] " ms"}'; done
+          for n in scan scan2 restore; do sort -n "$RUNNER_TEMP/$n.ms" | awk -v n=$n '{a[NR]=$1} END {print "LOOP " n ": " NR " runs, median " a[int((NR+1)/2)] " ms, worst " a[NR] " ms"}'; done
       - name: Read the dumps
         if: always()
         timeout-minutes: 10
         shell: pwsh
         run: |
           $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
-          Get-ChildItem "$env:RUNNER_TEMP\dumps\*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -First 8 | ForEach-Object {
-            "DMP $($_.Name) $($_.LastWriteTime.ToUniversalTime().ToString('HH:mm:ss')) $([int]($_.Length/1KB)) KB"
-            & $cdb -z $_.FullName -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols" -c "~*kc 26; q" 2>&1 | Where-Object { $_ -match '^\s*[0-9a-f]{2} |Id: ' } | Select-Object -First 150 | ForEach-Object { "STK $_" }
+          Get-ChildItem "$env:RUNNER_TEMP\dumps\*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -First 14 | ForEach-Object {
+            "DMP $($_.Name) $($_.LastWriteTime.ToUniversalTime().ToString('HH:mm:ss'))"
+            $thread = $null; $frames = @()
+            $show = { if ($thread -and $frames.Count -and ($frames -join ' ') -notmatch 'TppWorkerThread|WaitForWorkViaWorkerFactory') { "STK $thread :: $(($frames | Select-Object -First 30) -join ' < ')" } }
+            foreach ($line in (& $cdb -z $_.FullName -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols" -c "~*kc 40; q" 2>&1)) {
+              $line = "$line"
+              if ($line -match 'Id: \S+ .*Unfrozen(.*)$') { & $show; $thread = "thread$($Matches[1])"; $frames = @() }
+              elseif ($line -match '^\s*(?:[0-9a-f]+\s+)?([\w.]+![^\s]+|0x[0-9a-f`]+)\s*$') { $frames += $Matches[1] }
+              elseif ($line -match '^quit:') { break }
+            }
+            & $show
           }
 
   proc:

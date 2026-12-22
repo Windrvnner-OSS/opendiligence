@@ -44,6 +44,9 @@ const shoot = async (pid: number, name: string) => {
 const interesting = /^(MsMpEng|MpSigStub|UpdatePlatform|TiWorker|MpCmdRun)/i
 let earlier = snapshot()
 let checked = 0
+let downUntil = -1
+let volley = 0
+let lastVolley = -10
 const lifetimes: number[] = []
 let last = new Set<number>()
 while (!fs.existsSync(done)) {
@@ -53,16 +56,26 @@ while (!fs.existsSync(done)) {
   const span = now() - checked
   const hot = [...rows].filter(([pid, row]) => /^(svchost|MsMpEng|TiWorker)/i.test(row.name) && row.cpu - (earlier.get(pid)?.cpu ?? row.cpu) > span * 0.6).map(([pid, row]) => `${row.name}(${pid})`)
   if (hot.length && Math.round(now()) % 5 === 0) console.log(`PSW ${now().toFixed(0)}s busy ${hot.join(" ")}`)
+  const gone = [...earlier].some(([pid, row]) => /^MsMpEng/i.test(row.name) && !rows.has(pid))
+  if (gone) downUntil = now() + 25
   earlier = rows
   checked = now()
   const shells = [...rows].filter(([, row]) => /^(pwsh|powershell)\.exe$/i.test(row.name))
   for (const pid of last) if (!shells.some(([id]) => id === pid)) { lifetimes.push(now() - born.get(pid)!); born.delete(pid); shots.delete(pid) }
   last = new Set(shells.map(([pid]) => pid))
+  if (cdb && now() < downUntil && now() - lastVolley > 3 && volley < 8) {
+    lastVolley = now()
+    volley++
+    for (const [pid, row] of shells.slice(0, 5)) {
+      console.log(`PSW ${now().toFixed(0)}s Defender down, ${row.name}(${pid}) alive ${(now() - (born.get(pid) ?? now())).toFixed(0)}s cpu ${row.cpu.toFixed(1)}s`)
+      void shoot(pid, `down${volley}-${row.name.slice(0, 4)}-${pid}`)
+    }
+  }
   for (const [pid, row] of shells) {
     if (!born.has(pid)) { born.set(pid, now()); started++ }
     const age = now() - born.get(pid)!
     const taken = shots.get(pid) ?? 0
-    if (age < [6, 12, 25][taken]! || taken > 2 || total >= 16) continue
+    if (age < [15, 25, 40][taken]! || taken > 2 || total >= 16) continue
     shots.set(pid, taken + 1)
     total++
     const busy = [...rows].filter(([id]) => id !== pid).map(([, other]) => other.name)
