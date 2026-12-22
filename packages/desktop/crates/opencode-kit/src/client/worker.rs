@@ -604,12 +604,15 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             .map(|_| { inbox_tx.send(Incoming::Status("Configuration reloaded".into())).ok(); }),
                         Write::OpenProject { directory, start_session } => {
                             let requested = directory.clone();
-                            match server.open_project(&directory).and_then(|(location, projects)| {
-                                let session = if start_session { Some(server.create_session(&location.directory)?) } else { None };
-                                Ok((location, projects, session))
+                            match server.open_project(&directory, None).and_then(|(location, projects, opened)| {
+                                // A deal that waits for its running chat, with its own address gone, moves here
+                                // when that ends. A chat started here now would split it in two.
+                                let waits = opened["status"] == "waiting" && opened["directory"] != location.canonical.as_str();
+                                let session = if start_session && !waits { Some(server.create_session(&location.directory)?) } else { None };
+                                Ok((location, projects, session, opened))
                             }) {
-                                Ok((location, projects, session)) => {
-                                    inbox_tx.send(Incoming::ProjectOpened { requested, location, projects, session }).ok();
+                                Ok((location, projects, session, opened)) => {
+                                    inbox_tx.send(Incoming::ProjectOpened { requested, location, projects, session, opened }).ok();
                                     Ok(())
                                 }
                                 Err(error) => {

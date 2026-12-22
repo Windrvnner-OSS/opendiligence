@@ -13,7 +13,11 @@ const windows = process.platform === "win32" ? it.live : it.live.skip
 windows("retain hard-links the running image for the scope and sweeps only links of exited processes", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-retained-" })
+    // Beside the running image: a hard link can't cross drives, and the temp folder may be on another one.
+    const directory = yield* fs.makeTempDirectoryScoped({
+      directory: path.dirname(realpathSync(process.execPath)),
+      prefix: "opencode-retained-",
+    })
     // pid 999999999 does not exist; pid 4 is System, alive but not openable (EPERM).
     const kept = ["opencode-service-4-aa.exe", `opencode-service-${process.pid}-bb.exe`, "unrelated.exe"]
     yield* Effect.forEach([...kept, "opencode-upgrade-999999999-cc.exe"], (name) =>

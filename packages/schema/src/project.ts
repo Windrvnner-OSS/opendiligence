@@ -95,6 +95,26 @@ export const Info = Schema.Struct({
 }).annotate({ identifier: "Project" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 
+/** Another address a deal was kept under. */
+export const Previous = Schema.Struct({
+  projectID: ID,
+  canonical: AbsolutePath,
+  name: optional(Schema.String),
+}).annotate({ identifier: "Project.Previous" })
+export interface Previous extends Schema.Schema.Type<typeof Previous> {}
+
+export const Opened = Schema.Struct({
+  directory: AbsolutePath.annotate({
+    description: "The address to open. The deal can already be kept at another one.",
+  }),
+  status: Schema.Literals(["unchanged", "moved", "combined", "waiting", "ask"]).annotate({
+    description:
+      "moved and combined: the deals in previous are now in directory. waiting: they will be when a running chat ends and the folder is opened again. ask: this folder has the files of the deal in previous, whose address now has a different folder.",
+  }),
+  previous: Schema.Array(Previous),
+}).annotate({ identifier: "Project.Opened" })
+export interface Opened extends Schema.Schema.Type<typeof Opened> {}
+
 export const UpdateInput = Schema.Struct({
   projectID: ID,
   selection: optional(Selection),

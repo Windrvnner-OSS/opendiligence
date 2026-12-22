@@ -1,7 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
 import { expect, test } from "bun:test"
-import { Effect, FileSystem } from "effect"
+import { Effect, Exit, FileSystem } from "effect"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { ServiceConfig } from "../src/services/service-config"
@@ -141,4 +141,56 @@ test("CLI refuses to overwrite an invalid service.json on serve --service while 
   expect(await cli("service", "stop")).toEqual({ stdout: "", stderr: "", exitCode: 0 })
   expect(await Bun.file(registration).exists()).toBe(false)
   expect(await Bun.file(file).text()).toBe(raw)
+})
+
+for (const scenario of [
+  { name: "starting", answers: [503, 503, 200] },
+  { name: "ready", answers: [200] },
+]) {
+  it.live(`a policy that turns off remote access is asked of a ${scenario.name} service`, () =>
+    Effect.gen(function* () {
+      const answers = [...scenario.answers]
+      const exit = yield* remoteAllowed((request) => {
+        if (new URL(request.url).pathname === "/api/config")
+          return Response.json([{ type: "document", info: { policies: [denyRemote] } }])
+        const status = answers.length > 1 ? answers.shift() : answers[0]
+        return Response.json({ version: "test", pid: process.pid }, { status })
+      })
+      expect(String(exit)).toContain("Blocked by configuration policy: remote access is turned off")
+    }).pipe(Effect.provide(NodeServices.layer)),
+  )
+}
+
+it.live("remote access is not allowed when the service cannot be asked for its policy", () =>
+  Effect.gen(function* () {
+    const exit = yield* remoteAllowed(() => Response.json({ version: "test", pid: process.pid }, { status: 500 }))
+    expect(String(exit)).toContain("Background service failed to start")
+  }).pipe(Effect.provide(NodeServices.layer)),
+)
+
+it.live("remote access has no policy to ask when no service is running", () =>
+  Effect.gen(function* () {
+    expect(Exit.isSuccess(yield* remoteAllowed())).toBe(true)
+  }).pipe(Effect.provide(NodeServices.layer)),
+)
+
+const denyRemote = { action: "experimental.server.pair", resource: "*", effect: "deny" }
+
+// Registers a service with these answers, or one that has gone away, and asks whether remote access may be enabled.
+const remoteAllowed = Effect.fnUntraced(function* (answer?: (request: Request) => Response) {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-service-config-remote-" })
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() => Bun.serve({ port: 0, fetch: answer ?? (() => new Response()) })),
+    (server) => Effect.promise(() => server.stop(true)),
+  )
+  if (answer === undefined) yield* Effect.promise(() => server.stop(true))
+  yield* fs.writeFileString(
+    path.join(root, ServiceConfig.filename()),
+    JSON.stringify({ url: server.url.origin, pid: process.pid }),
+  )
+  return yield* ServiceConfig.assertRemoteAllowed().pipe(
+    Effect.provideService(Global.Service, Global.make({ config: root, state: root })),
+    Effect.exit,
+  )
 })

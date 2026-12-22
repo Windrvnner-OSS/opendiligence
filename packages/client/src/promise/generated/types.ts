@@ -585,6 +585,8 @@ export type LocationPublicInfo = {
   project: { id: ProjectID; directory: AbsolutePath; canonical: AbsolutePath }
 }
 
+export type ProjectPrevious = { projectID: ProjectID; canonical: AbsolutePath; name?: string }
+
 export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
 
 export type ProviderCache = { ttl?: ProviderCacheTTL; warming?: ProviderCacheWarming }
@@ -1424,6 +1426,12 @@ export type V2EventServerConnected = {
 export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 
 export type WorktreeList = Array<WorktreeDirectory>
+
+export type ProjectOpened = {
+  directory: AbsolutePath
+  status: "unchanged" | "moved" | "combined" | "waiting" | "ask"
+  previous: Array<ProjectPrevious>
+}
 
 export type SessionMessageModelSelected = {
   id: SessionMessageID
@@ -3207,6 +3215,7 @@ export type ConfigEntry =
           workbook_editing?: boolean
           deal_changes?: boolean
           network_drives?: boolean
+          same_deal?: boolean
           document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -5229,6 +5238,13 @@ export type ExperimentalProjectWorkbookSheetsOutput = {
     }>
   }>
 }
+
+export type ExperimentalProjectOpenInput = {
+  readonly directory: string
+  readonly answer?: { readonly previousID: string; readonly same: boolean } | undefined
+}
+
+export type ExperimentalProjectOpenOutput = ProjectOpened
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

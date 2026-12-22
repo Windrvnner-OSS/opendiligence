@@ -166,6 +166,31 @@ test("replaces a crashed service whose registration names a dead process", async
   expect(starts).toEqual(["missing"])
 })
 
+test("settling waits for a starting service, and tells one that cannot answer from none", async () => {
+  await using fixture = await serviceFixture()
+  const settled = () => run(accelerate(Service.settled)({ file: fixture.registration }))
+  expect(await settled()).toBeUndefined()
+
+  const answers = [503, 503, 200]
+  using server = Bun.serve({
+    port: 0,
+    fetch: () => {
+      const status = answers.shift()
+      if (status === undefined) return new Promise<Response>(() => {})
+      return Response.json({ version: "test", pid: process.pid }, { status })
+    },
+  })
+  await writeFile(fixture.registration, JSON.stringify({ url: server.url.origin, pid: process.pid }))
+  expect((await settled())?.url).toBe(server.url.origin)
+  expect(answers).toEqual([])
+  await expect(
+    run(accelerate(Service.settled)({ file: fixture.registration }, { requestTimeout: 100 })),
+  ).rejects.toThrow("Background service is not responding")
+
+  await server.stop(true)
+  expect(await settled()).toBeUndefined()
+})
+
 test("reports a failed registered service without spawning", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration

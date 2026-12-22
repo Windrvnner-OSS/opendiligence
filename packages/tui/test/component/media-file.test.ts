@@ -13,8 +13,9 @@ import { tmpdir } from "../fixture/fixture"
 
 const sha256 = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
 const flag = FastCheck.boolean()
+// A failure ends the run instead of shrinking it: each run works on real files, and shrinking can outlast the test.
 const holds = <T>(input: FastCheck.Arbitrary<T>, predicate: (value: T) => Promise<void>) =>
-  FastCheck.assert(FastCheck.asyncProperty(input, predicate), { numRuns: 100 })
+  FastCheck.assert(FastCheck.asyncProperty(input, predicate), { numRuns: 100, endOnFailure: true })
 
 test("each file is written once, named by its content's hash, however many ask at once, and never seen partial", async () => {
   await using temporary = await tmpdir()
@@ -76,10 +77,13 @@ test("creating the files prunes them to the temporary ones young enough to be st
     const now = Date.now()
     const named = entries.map((file, at) => ({ ...file, name: "f" + at + (file.temporary ? ".tmp" : "") }))
     const files = named.map((file) => ({ ...file, ms: (file.age + 0.5) * hour }))
-    for (const file of files) {
-      await Bun.write(path.join(directory, file.name), "x".repeat(file.size))
-      await utimes(path.join(directory, file.name), new Date(now - file.ms), new Date(now - file.ms))
-    }
+    // Together, since one after another they add up to thousands of waits on a loaded Windows runner.
+    await Promise.all(
+      files.map(async (file) => {
+        await Bun.write(path.join(directory, file.name), "x".repeat(file.size))
+        await utimes(path.join(directory, file.name), new Date(now - file.ms), new Date(now - file.ms))
+      }),
+    )
     // A hit waits for the pruning, reads only a file pruned, and becomes the most recently used.
     const hit = files.filter((file) => !file.temporary)[pick % files.length]?.name ?? "f"
     let reads = 0

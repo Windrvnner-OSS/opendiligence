@@ -42,6 +42,30 @@ export const incumbent = Effect.fn("service.incumbent")(function* (
   return { endpoint: found.endpoint, state: found.state }
 })
 
+/**
+ * Discover the registered service once it can answer, waiting while it is starting or misses a probe. Never starts
+ * one: undefined means none is running, and a service that cannot answer is an error.
+ */
+export const settled = Effect.fn("service.settled")(function* (options: Pick<DiscoverOptions, "file"> = {}) {
+  const timing = ensureTiming(options)
+  let timeouts = 0
+  const found = yield* registered(options.file, timing.requestTimeout).pipe(
+    Effect.tap((found) => Effect.sync(() => (timeouts = found.timedOut ? timeouts + 1 : 0))),
+    Effect.repeat({
+      until: (found) => (found.timedOut ? timeouts >= 3 : found.service?.state !== "waiting"),
+      schedule: Schedule.spaced(timing.pollInterval).pipe(Schedule.upTo({ duration: timing.promiseTimeout })),
+    }),
+  )
+  if (found.timedOut)
+    return yield* Effect.fail(new Error("Background service is not responding; restart it and try again"))
+  if (found.service === undefined) return undefined
+  const decision = decide(found.service, {})
+  if (decision._tag === "reuse") return found.service.endpoint
+  return yield* Effect.fail(
+    decision._tag === "fail" ? decision.error : new Error("Timed out waiting for the background service to start"),
+  )
+})
+
 // Idempotent ensure-running: reuses a healthy compatible server, replaces a
 // version-mismatched one, and otherwise spawns small contenders until a server
 // becomes discoverable. A contender is never killed merely for slow startup.
@@ -196,4 +220,4 @@ const terminate = Effect.fnUntraced(function* (info: Info, options: { readonly f
 })
 
 /** Effect-based local service lifecycle operations. */
-export const Service = { discover, incumbent, ensure, stop, headers, Info }
+export const Service = { discover, incumbent, settled, ensure, stop, headers, Info }

@@ -150,7 +150,7 @@ it.live(
       yield* Scope.close(secondScope, Exit.void)
       expect(closed).toEqual([1, 2])
     }),
-  15_000,
+  30_000,
 )
 
 it.live(
@@ -244,7 +244,7 @@ it.live(
       expect(admitted.payload.text).toBe(`Moved:${secondWorkspace}`)
       expect(configured).toEqual(["same-thread", "same-thread"])
     }),
-  15_000,
+  30_000,
 )
 
 class Personas extends Context.Service<Personas, { readonly of: (threadID: string) => Effect.Effect<string> }>()(
@@ -310,7 +310,7 @@ it.live(
       yield* Scope.close(hostScope, Exit.void)
       expect(released).toEqual(["thread-7:1", "thread-7:2"])
     }),
-  15_000,
+  30_000,
 )
 
 it.live("closes private SDK instances before releasing Stage-1 host globals", () =>

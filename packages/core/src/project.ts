@@ -219,7 +219,9 @@ export const publishSelection = Effect.fn("Project.publishSelection")(function* 
     .pipe(Effect.orDie)
   if (!row) return
   const [project] = yield* Diligence.selections(kv, [fromRow(row)])
-  if (project) yield* bus.publish(ProjectSchema.Event.Updated, project)
+  // Rune keeps the last selection it saw until an event has another, so say when none is left.
+  const none = { folders: [], files: [], revision: Diligence.selectionKey(row.id, row.worktree) }
+  if (project) yield* bus.publish(ProjectSchema.Event.Updated, { selection: none, ...project })
 })
 
 const layer = Layer.effect(
