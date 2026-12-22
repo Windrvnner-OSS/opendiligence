@@ -182,16 +182,15 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
   // Only spaces look blank in Excel.
   const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
-  // Only text is a question. A number or date in its column is a count or a note. The questions end where another table
-  // begins.
+  // Only text is a question. A number or date in its column is a count or a note. Other tables aren't part of the log.
   const asked = (header: number) => {
     const others = sheet.tables.filter(
       (table) => covers(table.columns, columns.question!) && table.rows[0] > header + 1,
     )
-    const end = Math.min(...others.map((table) => table.rows[0]))
     return Object.entries(sheet.cells)
       .map(([cell, value]) => ({ ...split(cell), value }))
-      .filter(({ col, row }) => col === columns.question && header < row && row < end)
+      .filter(({ col, row }) => col === columns.question && row > header)
+      .filter(({ row }) => !others.some(({ rows: [top, bottom] }) => top <= row && row <= bottom))
       .filter(({ value }) => typeof value === "string")
       .filter(({ value }) => String(value).trim() && !isExact(String(value)))
       .map(({ row }) => row)
@@ -610,13 +609,19 @@ export function prepare(
       throw new Error(
         `${sheet.name}!${blocked.cell} has content below the last question. Move or delete it in Excel first.`,
       )
-    // It would keep the new questions out of the table, or a total would be continued as their formula.
+    // It would keep the new questions out of the table, a total would be continued as their formula, or another table
+    // would take them in.
     const under = below.find(
-      ({ cell, col, row }) => table && covers(table.columns, col) && (row > table.rows[1] || formulas.has(cell)),
+      ({ cell, col, row }) =>
+        (table && covers(table.columns, col) && (row > table.rows[1] || formulas.has(cell))) ||
+        sheet.tables.some(
+          ({ columns, rows: [top, bottom] }) =>
+            covers(columns, w.columns.question!) && last < top && top <= row && row <= bottom,
+        ),
     )?.row
     if (under)
       throw new Error(
-        `${isHidden(sheet, under) ? `Hidden row ${under} has` : `Row ${under} has hidden`} content directly below the table. Move or delete it in Excel first.`,
+        `${isHidden(sheet, under) ? `Hidden row ${under} has` : `Row ${under} has hidden`} content ${table ? "directly below the table" : "below the last question"}. Move or delete it in Excel first.`,
       )
     const free = (below.at(-1)?.row ?? last) + 1
     const start = prepared.find((row) => row >= free) ?? free

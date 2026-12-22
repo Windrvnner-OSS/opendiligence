@@ -441,6 +441,9 @@ test("new questions follow the last one, whatever is between the others, and onl
     expect(() => row(change, more)).toThrow(
       `Requests!${cell} has content below the last question. Move or delete it in Excel first.`,
     )
+  // Another table can be between the questions.
+  const between = { tables: [{ columns: ["A", "C"], rows: [5, 6], totals: false }] }
+  expect(row(between, { A5: "Firm", B5: "Contact", B6: "X" }).changes[0]).toMatchObject({ cell: "A8", value: 3 })
   // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
   const table = (last: number, totals = true, [from, to] = ["A", "F"]): Sheet["tables"][number] => ({
     columns: [from!, to!],
@@ -466,6 +469,11 @@ test("new questions follow the last one, whatever is between the others, and onl
   expect(() => hide({ E6: null }, table(5))).toThrow(stop)
   const column = { tables: [table(4, false)], hidden: { E6: "Note" }, hiddenColumns: [["E", "E"]] as const }
   expect(() => add({}, {}, column)).toThrow("Row 6 has hidden content directly below the table.")
+  // Without a table of its own, the log only has to stay out of another one.
+  const other = { tables: [{ ...table(7, false), rows: [6, 7] as const }], hiddenRows: [[6, 7]] as const }
+  expect(() => add({}, {}, { ...other, hidden: { B6: "Contact", B7: "X" } })).toThrow(
+    "Hidden row 6 has content below the last question. Move or delete it in Excel first.",
+  )
   // A hidden total in the table's last row would be continued as the formula of its column.
   const total = { tables: [table(6, false)], hidden: { E6: null }, hiddenRows: [[6, 6]] as const }
   expect(() => add({}, {}, { ...total, formulas: [["E6"]] })).toThrow(stop)
