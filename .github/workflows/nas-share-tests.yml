@@ -125,5 +125,5 @@ jobs:
           export TMPDIR="$SHARE/tmp" TEMP="$SHARE/tmp" TMP="$SHARE/tmp"
           echo "SUITE on $(bun -e 'console.log(require("os").tmpdir())')"
           bun run test --timeout=60000 test/diligence/same-deal.test.ts > "$RUNNER_TEMP/suite.log" 2>&1
-          grep -aE "^\((pass|fail)|^error|^ *[0-9]+ (pass|fail)|EPERM" "$RUNNER_TEMP/suite.log" | cut -c1-200 | sed 's/^/SUITE /'
+          grep -avE '^::|node_modules' "$RUNNER_TEMP/suite.log" | cut -c1-260 | sed 's/^/SUITE /'
           true
