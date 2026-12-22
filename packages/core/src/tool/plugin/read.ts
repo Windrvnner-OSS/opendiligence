@@ -5,6 +5,7 @@ import { Database } from "../../database/database.js"
 import { inArchive, isArchiveFolder } from "../../diligence/archive.js"
 import { checkHistoricalFile } from "../../diligence/history.js"
 import { Documents } from "../../diligence/documents.js"
+import { SavedText } from "../../diligence/saved-text.js"
 import { Diligence } from "../../diligence/scope.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import path, { dirname, extname, isAbsolute, join, relative } from "path"
@@ -54,6 +55,7 @@ export const Plugin = {
     const scoped = yield* Diligence.access
     const db = scoped && Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
+    const store = scoped && Option.getOrThrow(yield* Effect.serviceOption(SavedText.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
@@ -113,7 +115,14 @@ export const Plugin = {
                     ? `${info.size} bytes, modified ${new Date(info.mtimeMs).toISOString()}`
                     : undefined
                 if (proc && info?.type === "file" && Documents.supports(resource)) {
-                  const doc = yield* Documents.read(proc, target.environment.files, target.absolute, resource, input)
+                  const doc = yield* Documents.read(
+                    proc,
+                    target.environment.files,
+                    target.absolute,
+                    resource,
+                    input,
+                    store && { store, deal: scope.projectId },
+                  )
                   yield* scoped(context.sessionID)
                   yield* validate
                   return { ...doc, path: resource, metadata }

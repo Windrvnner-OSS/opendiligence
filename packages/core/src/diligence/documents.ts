@@ -321,38 +321,35 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   return { rows: rows.map(([label, value]) => [line(label), line(value)] as const), warnings, visual }
 })
 
+// Files are read inside the permit, so files waiting for their turn take no memory.
 const contents = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
   const [absolute, numbers, , size] = version
   const ext = path.extname(absolute).toLowerCase()
+  // A share that stops answering must not keep its place forever.
+  const limited = Effect.timeoutOrElse({
+    duration: "5 minutes",
+    orElse: () => Effect.fail(new ToolFailure({ message: Environment.unavailableMessage })),
+  })
   if (ext === ".pdf") {
     if (size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
       return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
-    const input = yield* originalPdf(files, absolute)
+    const input = yield* originalPdf(files, absolute).pipe(limited)
     if (input.bytes.length !== size) return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
     if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
       return yield* new ToolFailure({ message: "Password protected PDF." })
     return yield* Effect.tryPromise((signal) => pdf(input, signal))
   }
   if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
-  // The file is read inside the permit, so files waiting for their turn take no memory.
-  const [rows, warnings] = yield* Effect.gen(function* () {
-    const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 }).pipe(
-      // A share that stops answering must not keep its place forever.
-      Effect.timeoutOrElse({
-        duration: "5 minutes",
-        orElse: () => Effect.fail(new ToolFailure({ message: Environment.unavailableMessage })),
-      }),
-    )
-    if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
-    // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
-    if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
-      return yield* new ToolFailure({
-        message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
-      })
-    return yield* office(proc, ext, bytes, numbers)
-  }).pipe(engines.withPermit)
+  const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 }).pipe(limited)
+  if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
+  // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
+  if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
+    return yield* new ToolFailure({
+      message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+    })
+  const [rows, warnings] = yield* office(proc, ext, bytes, numbers)
   return { rows, warnings, visual: false }
-})
+}, engines.withPermit)
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
 // file or a dropped share is read again on the next call. Concurrent requests for one version share one run.

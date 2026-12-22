@@ -3,6 +3,7 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
+import SQLite from "bun:sqlite"
 import { afterAll, expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -13,6 +14,7 @@ import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
+import { SavedText } from "@opencode/core/diligence/saved-text"
 import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
@@ -22,7 +24,7 @@ import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
-import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
@@ -43,6 +45,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
+import { Tool } from "@opencode/core/tool"
 import { Bus } from "@opencode/core/bus"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
@@ -57,6 +60,8 @@ afterAll(() => room[Symbol.asyncDispose]())
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
 const release = Deferred.makeUnsafe<void>()
+// Every document read, and a file that disappears once it was read whole.
+const documentReads: string[] = []
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -76,21 +81,27 @@ const it = testEffect(
       PluginSupervisor.node,
       Plugin.node,
       Location.node,
+      SavedText.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
       Environment.node.replace(
         transformEnvironmentFiles((files) => ({
           read: (file, range) =>
-            files
-              .read(file, range)
-              .pipe(
-                Effect.tap(() =>
-                  path.basename(file) === "held.txt"
-                    ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
-                    : Effect.void,
-                ),
+            files.read(file, range).pipe(
+              Effect.tap(() =>
+                path.basename(file) === "held.txt"
+                  ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                  : Effect.void,
               ),
+              Effect.tap(({ bytes }) =>
+                Effect.promise(async () => {
+                  if (file.endsWith(".pdf")) documentReads.push(path.basename(file))
+                  if (path.basename(file) === "vanishing.pdf" && bytes.length === (await fs.stat(file)).size)
+                    await fs.rm(file)
+                }),
+              ),
+            ),
         })),
       ),
       LocationServiceMap.node.replace(promptLocationNode),
@@ -944,6 +955,104 @@ it.live("selected documents carry source locations through read and grep for lea
         expect(found).not.toContain("untrusted fallback")
       }
     }
+  }),
+)
+
+it.live("a search covers every file of a large deal, whose documents were read when it was opened", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const global = yield* Global.Service
+    const saved = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const file = (name: string) => path.join(location.directory, "Large", name)
+    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(file(""), { recursive: true })
+      await Promise.all(["a.pdf", "b.pdf"].map((name) => fs.copyFile(pdf, file(name))))
+      // More files than a search used to look at.
+      for (let i = 0; i < 2_100; i += 100)
+        await Promise.all(Array.from({ length: 100 }, (_, n) => fs.writeFile(file(`${i + n}.txt`), `clause ${i + n}.`)))
+    })
+    const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
+    const texts = Effect.promise(async () => {
+      const [name] = await Array.fromAsync(new Bun.Glob("opendiligence-text-*.db").scan(global.data))
+      if (!name) return []
+      const db = new SQLite(path.join(global.data, name), { readonly: true })
+      const rows = db.query<{ file: string }, []>("SELECT file FROM document_text ORDER BY file").all()
+      db.close()
+      return rows.map((row) => row.file).filter((name) => name.startsWith(file("")))
+    })
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Large"], files: [] } })
+    // Nothing was asked yet: opening or selecting is enough.
+    if (readers)
+      yield* texts.pipe(
+        Effect.repeat({ until: (files) => files.length === 2, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    const reads = documentReads.length
+
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const steps: Tool.Metadata[] = []
+    const call = (input: { pattern: string; include?: string; limit?: number }) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        progress: (metadata) => Effect.sync(() => steps.push(metadata)),
+        call: { type: "tool-call", name: "grep", id: "grep", input },
+      })
+    for (const marker of ["clause 0.", "clause 999.", "clause 2099."]) {
+      const found = yield* call({ pattern: `^${marker.replace(".", "\\.")}$` })
+      expect(found.output).toMatchObject([{ line: 1, text: expect.stringContaining(marker) }])
+      expect(JSON.stringify(found.content)).not.toContain("Partial")
+    }
+
+    // Every look at this clock is a second later, so each step of the search is worth reporting.
+    const clock = yield* Clock.Clock
+    const time = { seconds: 0 }
+    const later = () => clock.currentTimeMillisUnsafe() + ++time.seconds * 1_000
+    steps.length = 0
+    yield* call({ pattern: "in no file" }).pipe(
+      Effect.provideService(Clock.Clock, {
+        sleep: (duration) => clock.sleep(duration),
+        currentTimeMillisUnsafe: later,
+        currentTimeMillis: Effect.sync(later),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+      }),
+    )
+    const total = 2_102
+    expect(steps.length).toBeGreaterThan(1)
+    expect(steps.at(-1)).toEqual({ searched: total, total })
+    expect(steps.map((step) => Number(step.searched))).toEqual(
+      steps.map((step) => Number(step.searched)).toSorted((a, b) => a - b),
+    )
+    if (!readers) return
+
+    const documents = yield* call({ pattern: "PINEAPPLE" })
+    expect(documents.output).toMatchObject(
+      ["a.pdf", "b.pdf"].map((name) => ({
+        entry: { path: `Large/${name}` },
+        line: 1,
+        text: expect.stringContaining("Page 1"),
+      })),
+    )
+    expect(documentReads.length).toBe(reads)
+
+    // A file that goes away meanwhile is named, and the others are still searched.
+    yield* Effect.promise(() => fs.copyFile(pdf, file("vanishing.pdf")))
+    const rest = yield* call({ pattern: "PINEAPPLE", include: "*.pdf" })
+    expect(rest.output).toHaveLength(2)
+    expect(JSON.stringify(rest.content)).toContain("Unreviewed Large/vanishing.pdf")
+
+    yield* saved.remove(project.id)
+    expect(yield* texts).toEqual([])
   }),
 )
 
