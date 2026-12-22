@@ -54,10 +54,7 @@ impl Destination {
                 .filter(|n| *n > 0);
             return Some(page.map_or(Self::Invalid, Self::Page));
         }
-        if file
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xlsx"))
-        {
+        if workbook(file) || binary_workbook(file) {
             #[cfg(feature = "office")]
             {
                 let pair = fragment
@@ -103,6 +100,21 @@ impl Destination {
             Self::Invalid | Self::Source => None,
         }
     }
+}
+
+// Workbooks the Excel viewer opens.
+fn workbook(file: &str) -> bool {
+    has_extension(file, &["xlsx", "xlsm", "xltx", "xltm"])
+}
+
+// Core reads and checks cells of these too, but they have no in-app preview: a citation opens the file.
+fn binary_workbook(file: &str) -> bool {
+    has_extension(file, &["xls", "xlsb"])
+}
+
+fn has_extension(file: &str, extensions: &[&str]) -> bool {
+    file.rsplit_once('.')
+        .is_some_and(|(_, ext)| extensions.iter().any(|x| ext.eq_ignore_ascii_case(x)))
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -192,12 +204,7 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
                     page: *page,
                 },
                 #[cfg(feature = "office")]
-                Some(dest)
-                    if source
-                        .file
-                        .rsplit_once('.')
-                        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("xlsx")) =>
-                {
+                Some(dest) if workbook(&source.file) => {
                     let target = match dest {
                         Destination::Cell { sheet, cell, .. } => Some((sheet.clone(), *cell)),
                         _ => None,
