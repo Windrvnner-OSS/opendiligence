@@ -17,7 +17,7 @@ export const registry = {
   network_drives:
     "In the desktop app, open, preview, reveal and open in other apps the files on mapped drives, mounted network shares and the project's own server like files on this computer. Paths on a server this computer isn't connected to stay refused.",
   same_deal:
-    "Treat a deal folder reached by several addresses, such as a mapped drive and its network address, as one deal: open it where it is kept, or move it when the old address is gone. Needs deal_changes.",
+    "Treat a deal folder reached by several addresses, such as a server name and its IP address, as one deal: open it where it is kept, or move it when the old address is gone. Needs deal_changes.",
   document_readers: "Read and search selected Office, PDF and CSV files with source locations in Rune.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
   media_blob: "Store new session media once in a deduplicated blob table instead of inline in every message row.",
