@@ -275,7 +275,7 @@ jobs:
 
   powershell:
     name: powershell
-    if: ${{ inputs.packages == 'latency' }}
+    if: ${{ inputs.packages == 'media' }}
     runs-on: windows-2025
     timeout-minutes: 15
     defaults:
@@ -290,4 +290,34 @@ jobs:
           node-version: "24"
       - uses: ./.github/actions/setup-bun
       - name: Phases
-        run: bun .github/probe/scan-phases.ts
+        run: bun .github/probe/scan-compare.ts
+
+  media:
+    strategy:
+      fail-fast: false
+      matrix:
+        temp: [C, D]
+    name: media ${{ matrix.temp }}
+    if: ${{ inputs.packages == 'media' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Move the temp folder to the work drive
+        if: matrix.temp == 'D'
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Four at once, then twelve
+        run: |
+          bun .github/probe/media.ts 120 4
+          bun .github/probe/media.ts 180 12
