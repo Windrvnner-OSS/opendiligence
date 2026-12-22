@@ -229,7 +229,11 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         .collect::<Result<Vec<_>, _>>()
         .ok()
         .context("Invalid address")?;
-    let mut steps = Vec::new();
+    let target = |a1: &str| RangeTarget {
+        sheet_id: format!("sheet:{}", id.0),
+        range: RangeAddress::A1 { a1: a1.into() },
+    };
+    let mut values = BTreeMap::new();
     let mut ranges = Vec::new();
     for change in &batch.changes {
         let at = CellRef::parse_a1(&change.cell)
@@ -264,18 +268,33 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 return Err(package::outside(batch, at));
             }
         }
-        let target = RangeTarget {
-            sheet_id: format!("sheet:{}", id.0),
-            range: RangeAddress::A1 {
-                a1: change.cell.clone(),
-            },
-        };
-        ranges.push(target.clone());
-        steps.push(EditStep::new(EditOperation::SetCellValues {
-            target,
-            values: vec![vec![literal(&change.value)?]],
-        }));
+        ranges.push(target(&change.cell));
+        values.insert((at.col, at.row), vec![literal(&change.value)?]);
     }
+    // The library takes a limited number of steps, so write neighbouring cells of a column in one.
+    let mut runs = Vec::<(CellRange, Vec<_>)>::new();
+    for ((col, row), value) in values {
+        let at = CellRef::new(row, col);
+        match runs.last_mut() {
+            Some((range, values)) if range.end.col == col && range.end.row + 1 == row => {
+                range.end = at;
+                values.push(value);
+            }
+            _ => runs.push((CellRange::new(at, at), vec![value])),
+        }
+    }
+    if runs.len() > 128 {
+        refuse!(
+            "This save changes too many separate cells. Save fewer questions or answers at a time, \
+             or number the questions in Excel first"
+        );
+    }
+    let steps = (runs.into_iter())
+        .map(|(range, values)| {
+            let target = target(&range.to_a1());
+            EditStep::new(EditOperation::SetCellValues { target, values })
+        })
+        .collect();
     let read = book
         .read_cells(&ReadRequest { ranges })?
         .ok()
@@ -308,16 +327,12 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let seed = Some(RandomState::new().hash_one(()) as u32);
     book.set_rand_seed(seed);
     // apply_edits already validates the entire plan before changing the model.
-    let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
+    book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
     // A cell the library skips keeps its saved result. That is fine for a volatile formula, such as TODAY() minus a date
     // typed as text, because Excel recalculates it when it opens the file.
     let volatile = HashSet::<_>::from_iter(DepGraph::build(book.model()).volatile_cells());
     check_calculated(&book, &volatile)?;
-    ensure!(
-        !applied.calculation.truncated,
-        "Incomplete calculation after edit"
-    );
     let calculation = book.last_calculation();
     // The library can't follow every range or keep every array formula in one cell, and Excel may not correct that.
     for changed in &calculation.changed {

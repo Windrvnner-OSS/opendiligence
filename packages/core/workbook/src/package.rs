@@ -56,9 +56,15 @@ pub fn grow(
     let prior = last
         .checked_sub(batch.append)
         .context("Missing prior row")?;
-    if let Some((at, _)) =
-        (sheet.iter_cells()).find(|(at, cell)| at.row > prior && cell.value != CellValue::Empty)
-    {
+    // A formula filled down below the list shows nothing until its row has a question.
+    let nothing = CellValue::Text {
+        value: String::new(),
+    };
+    if let Some((at, _)) = sheet.iter_cells().find(|(at, cell)| {
+        at.row > prior
+            && cell.value != CellValue::Empty
+            && (cell.formula.is_none() || cell.value != nothing)
+    }) {
         refuse!(
             "{}!{} has content below the last question. Unhide it if it is hidden, then move or delete it in Excel",
             batch.sheet,
@@ -377,11 +383,14 @@ fn patch_sheet(data: &mut Vec<u8>, changes: Vec<TextPatch>) -> Result<()> {
                         kind.value.as_ref() == b"str",
                         "Unsupported formula cache type"
                     );
-                    ensure!(
-                        matches!(reader.read_event()?, Event::Start(node) if node.name().as_ref() == b"f"),
-                        "Missing source formula"
-                    );
-                    reader.read_to_end(quick_xml::name::QName(b"f"))?;
+                    match reader.read_event()? {
+                        // A formula filled down from another cell.
+                        Event::Empty(node) if node.name().as_ref() == b"f" => {}
+                        Event::Start(node) if node.name().as_ref() == b"f" => {
+                            reader.read_to_end(node.name())?;
+                        }
+                        _ => anyhow::bail!("Missing source formula"),
+                    }
                     ensure!(
                         matches!(reader.read_event()?, Event::Start(node) if node.name().as_ref() == b"v"),
                         "Missing source cache"

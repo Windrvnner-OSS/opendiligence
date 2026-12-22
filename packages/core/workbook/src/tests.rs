@@ -355,6 +355,9 @@ fn names_what_stops_new_questions() {
         let error = add(cells, filter, table).unwrap_err();
         assert_eq!(error.to_string(), format!("Refused: {refusal}"));
     }
+    let blank = r#"<row r="9"><c r="K9" t="str"><f>IF(E9="","",1)</f><v></v></c></row>"#;
+    let book = Workbook::open(&add(blank, "", "E5:M7").unwrap()).unwrap();
+    assert_eq!(book.model().tables[0].range.to_a1(), "E5:M8");
 }
 
 #[test]
@@ -528,6 +531,41 @@ fn refuses_formulas_it_cannot_calculate() {
 }
 
 #[test]
+fn numbers_many_questions_in_one_save() {
+    let mut sheet = Sheet::new("Log");
+    for row in 1..=2000 {
+        sheet.set_calculated_value(CellRef::new(row, 1), literal(&json!("Question")).unwrap());
+    }
+    let log = package(WorkbookModel {
+        sheets: vec![sheet],
+        ..Default::default()
+    });
+    let number = |rows: Vec<u32>| {
+        let mut batch = batch();
+        batch.changes = (rows.into_iter())
+            .map(|row| Change {
+                cell: format!("A{}", row + 1),
+                before: json!(""),
+                value: json!(row),
+            })
+            .collect();
+        edit(&log, &mut batch, false)
+    };
+    let book = Workbook::open(&number((1..=2000).collect()).unwrap()).unwrap();
+    for row in 1..=2000 {
+        let cell = book.model().sheets[0].cell(CellRef::new(row, 0)).unwrap();
+        assert_eq!(cell.value, literal(&json!(row)).unwrap());
+    }
+    let every_other = |count: u32| number((1..=count).map(|i| i * 2).collect());
+    every_other(128).unwrap();
+    assert_eq!(
+        every_other(129).unwrap_err().to_string(),
+        "Refused: This save changes too many separate cells. Save fewer questions or answers at a time, \
+         or number the questions in Excel first"
+    );
+}
+
+#[test]
 fn keeps_today_formulas_up_to_date() {
     let result = |value: &Value| match value {
         Value::Null => CellValue::Empty,
@@ -566,6 +604,9 @@ fn keeps_today_formulas_up_to_date() {
             ("L4", "G4+1", json!([8, 18, 18, 18])),
             ("M4", "TODAY()-B4", json!([null, 17, 17, 17])),
             ("N4", "NOW()-B4", json!([7.5, 17.75, 17.75, 17.75])),
+            // Filled down below the last question.
+            ("Q6", "IF(C6=\"\",\"\",TODAY()-B4)", json!(["", "", "", 17])),
+            ("Q7", "IF(C7=\"\",\"\",TODAY()-B4)", json!(["", "", "", ""])),
         ];
         // H4, I4 and G5 are also tried alone. With no new number elsewhere, the status change can be saved as text only.
         for formulas in [&formulas[..]].into_iter().chain(formulas[1..4].chunks(1)) {

@@ -51,8 +51,8 @@ fn edit(source: &[u8], cell: &str, before: &str, value: &str) -> Output {
 
 #[test]
 fn only_requested_text_and_dependent_text_cache_change() {
-    let other =
-        r#"<c r="C1"><f>1+1</f><v>99</v></c><c r="D1" t="str"><f>A1</f><v>Original</v></c>"#;
+    // E1 is filled from D1.
+    let other = r#"<c r="C1"><f>1+1</f><v>99</v></c><c r="D1" t="str"><f t="shared" ref="D1:E1" si="0">$A1</f><v>Original</v></c><c r="E1" t="str"><f t="shared" si="0"/><v>Original</v></c>"#;
     let source = fixture(other, r#" ht="25" customHeight="1""#, "");
     let output = edit(&source, "A1", "Original", "  Revised & <checked>  ");
     assert!(
@@ -64,7 +64,7 @@ fn only_requested_text_and_dependent_text_cache_change() {
     let worksheet = std::str::from_utf8(expected.get(SHEET).unwrap()).unwrap();
     let changed = worksheet
         .replace(TARGET, r#"<c r="A1" t="inlineStr"><is><t xml:space="preserve">  Revised &amp; &lt;checked&gt;  </t></is></c>"#)
-        .replace("<f>A1</f><v>Original</v>", "<f>A1</f><v>  Revised &amp; &lt;checked&gt;  </v>");
+        .replace("<v>Original</v>", "<v>  Revised &amp; &lt;checked&gt;  </v>");
     expected.insert(SHEET.to_owned(), changed.into_bytes());
     assert_eq!(
         BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap()),
