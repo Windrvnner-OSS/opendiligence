@@ -228,7 +228,7 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"filledDown":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
         );
     }
 }
@@ -346,6 +346,25 @@ fn reads_formula_values_and_merged_headings() {
         let log = cells(&Workbook::open(&package(model)).unwrap(), 1);
         assert_eq!(log["F6"], value);
     }
+    // C4 is filled down past a value that was typed over C3. C5 and D4 are a count and a total.
+    let mut model = source().model().clone();
+    for (cell, formula) in [
+        ("C2", "ROW()-ROW(C$1)"),
+        ("C4", "ROW()-ROW(C$1)"),
+        ("C5", "COUNTA(B2:B4)"),
+        ("C6", "ROW()-ROW(C$1)"),
+        ("D2", "TODAY()-B2"),
+        ("D3", "TODAY()-B3"),
+        ("D4", "SUM(D2:D3)"),
+    ] {
+        let filled = Cell {
+            formula: Some(formula.into()),
+            ..Default::default()
+        };
+        model.sheets[0].set_cell(CellRef::parse_a1(cell).unwrap(), filled);
+    }
+    let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+    assert_eq!(sheets[0]["filledDown"], json!(["D3", "C4"]));
     let log = cells(&Workbook::open(LOG).unwrap(), 1);
     assert_eq!(log.get("E7"), Some(&Value::Null));
     assert_eq!(log["N5"], "VDR Reference");
@@ -849,7 +868,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"totals":[],"merged":[],"formulas":[],"filledDown":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"

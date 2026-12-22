@@ -39,6 +39,8 @@ export const Sheet = Schema.Struct({
   // The merged cells that have a value, and every formula cell.
   merged: Schema.Array(Schema.String),
   formulas: Schema.Array(Schema.String),
+  // The formula cells that repeat the nearest formula above them in their column.
+  filledDown: Schema.Array(Schema.String),
   // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers, and the
   // model never sees them.
   hidden: Cells,
@@ -79,6 +81,7 @@ export function blank() {
     totals: [],
     merged: [],
     formulas: [],
+    filledDown: [],
     hidden: {},
     hiddenRows: [],
     hiddenColumns: [],
@@ -271,6 +274,7 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
   const [first, second] = rows.filter(recognized)
+  const headings = (row: Row) => JSON.stringify(row.texts.map((cell) => normalize(cell.text)).sort())
   const header = first ?? rows.find((row) => has(row, "question")) ?? rows.find((row) => row.texts.length >= 3)
   const reason =
     hidden[sheet.visibility] ??
@@ -279,7 +283,12 @@ export function describe(sheet: Sheet) {
       : !rows.length
         ? "This sheet has no headings. Choose another sheet."
         : second
-          ? `Rows ${first!.row} and ${second.row} both look like heading rows. Remove one, or choose the row.`
+          ? `Rows ${first!.row} and ${second.row} ${
+              // The log is saved by its headings, so they must differ.
+              headings(first!) === headings(second)
+                ? "have the same headings. Remove one in Excel."
+                : "both look like heading rows. Remove one, or choose the row."
+            }`
           : !has(header, "question")
             ? "No Question column was found. Choose the heading row and columns."
             : undefined)
@@ -547,14 +556,13 @@ export function prepare(
   if (input.append?.length) {
     const last = questions.at(-1) ?? header
     // In an empty log, the row below the headings can hold prepared formulas.
-    const first = new Set(questions.length ? questions : [header + 1])
-    const continued = new Set(sheet.formulas.map(split).flatMap(({ col, row }) => (first.has(row) ? col : [])))
-    const filledDown = (cell: string) => formulas.has(cell) && continued.has(split(cell).col)
+    const first = sheet.formulas.filter((cell) => !questions.length && split(cell).row === header + 1)
+    const filledDown = new Set([...sheet.filledDown, ...first])
     // A formula filled down from a question isn't content, nor is a status beside a number that is one.
     const content = Object.entries(cells)
       .map(([cell, value]) => ({ cell, value, ...split(cell) }))
-      .filter(({ cell, row }) => row > last && !filledDown(cell))
-      .filter(({ col, row }) => col !== w.columns.status || !filledDown(w.at("number", row)))
+      .filter(({ cell, row }) => row > last && !filledDown.has(cell))
+      .filter(({ col, row }) => col !== w.columns.status || !filledDown.has(w.at("number", row)))
       .filter(({ value }) => value === null || String(value).trim())
       .sort((a, b) => a.row - b.row)
     const numbered = questions.filter((row) => w.get("number", row))

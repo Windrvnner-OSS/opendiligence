@@ -12,6 +12,7 @@ const sheet = {
   totals: [],
   merged: [],
   formulas: [],
+  filledDown: [],
   cells: {
     A1: "Project Alder",
     A3: "Q #",
@@ -291,6 +292,16 @@ test.each([
   [{ cells: { A1: 1, B1: 2 } }, false, "This sheet has no headings. Choose another sheet."],
   [{}, true, "No Question column was found. Choose the heading row and columns."],
   [{ cells: headings }, true, "Rows 2 and 14 both look like heading rows. Remove one, or choose the row."],
+  [
+    { cells: { ...headings, A14: "question ", B14: "Number" } },
+    true,
+    "Rows 2 and 14 have the same headings. Remove one in Excel.",
+  ],
+  [
+    { cells: { ...headings, A14: "Number", B14: "Question", C14: "Answer" } },
+    true,
+    "Rows 2 and 14 both look like heading rows. Remove one, or choose the row.",
+  ],
 ])("describes each sheet with one plain reason (%#)", (change, usable, reason) => {
   expect(Workbook.describe({ ...sheet, ...change })).toMatchObject({ name: "Requests", usable, reason })
 })
@@ -321,7 +332,8 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   expect(lower.header).toBe(8)
   expect(lower.rows.at(-1)?.columns).toEqual({ number: "ID", question: "Question" })
   // Both rows that the reason names can be chosen.
-  const two = Workbook.describe({ ...sheet, cells: { ...long, A3: "ID", B3: "Question", A50: "ID", B50: "Question" } })
+  const both = { A3: "ID", B3: "Question", A50: "No.", B50: "Question" }
+  const two = Workbook.describe({ ...sheet, cells: { ...long, ...both } })
   expect(two.reason).toStartWith("Rows 3 and 50 both")
   expect(two.second).toBe(50)
   expect(two.rows.slice(19).map(({ row }) => row)).toEqual([20, 50])

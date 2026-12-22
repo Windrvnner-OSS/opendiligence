@@ -82,6 +82,7 @@ const book = (rows: Record<string, string | number>, change = {}) =>
       totals: [],
       merged: [],
       formulas: [],
+      filledDown: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
       ...change,
     },
@@ -287,13 +288,14 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
     const cells = {
       ...{ A1: "Project Alder", A3: "ID", B3: "Request", C3: "Response", D3: "Days open" },
       ...{ A4: "Corporate", A5: "Q01", B5: "Provide the articles.", D5: 21 },
-      ...{ A7: "Tax", A8: "Q08", B8: "Provide the 2025 tax return.", D8: 19, D10: "" },
+      ...{ A7: "Tax", A8: "Q08", B8: "Provide the 2025 tax return.", D8: 21, D10: "" },
     }
     // The filter hides the answered requests. The formula for the days is filled down.
     const hidden = { A6: "Q02", B6: "Provide the board minutes.", C6: "VDR 1.2", A9: "Q09", B9: "Any audits?" }
     const formulas = ["D5", "D6", "D8", "D9", "D10"]
+    const filledDown = formulas.slice(1)
     const hiddenRows = [6, 9, 12].map((row) => [row, row])
-    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas }))
+    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas, filledDown }))
     const append = ["Provide the 2025 tax return.", "Confirm the tax residence.", "Any audits?"]
     const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) }, { evidence: "tax" })
     expect(prompt.slice(2)).toEqual([
@@ -356,6 +358,7 @@ for (const { name, file, sheet, first, second } of [
         ...{ D4: "Open", E4: 0, D5: "Open", E5: 0 },
       },
       formulas: ["D2", "E2", "D4", "E4", "D5", "E5"],
+      filledDown: ["D4", "E4", "D5", "E5"],
     },
     first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."'],
     second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."'],

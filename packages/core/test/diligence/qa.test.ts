@@ -181,6 +181,7 @@ if (Diligence.desktop) {
     totals: [],
     merged: [],
     formulas: [],
+    filledDown: [],
     cells: headings,
   }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }
@@ -238,7 +239,7 @@ if (Diligence.desktop) {
         ],
         [{ ...log, sheet: "Requests\nStatus", columns }, unnamed],
         [log, "No Question column was found. Choose the heading row and columns."],
-        [{ ...log, sheet: "Twice" }, "Rows 1 and 3 both look like heading rows. Remove one, or choose the row."],
+        [{ ...log, sheet: "Twice" }, "Rows 1 and 3 have the same headings. Remove one in Excel."],
         [{ ...log, columns: { ...columns, question: null } }, "Choose the Question column."],
         [{ ...log, columns: { ...columns, answer: "Reply" } }, missing],
         [
