@@ -25,6 +25,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
+      - name: Update Microsoft Defender while the tools install
+        if: runner.os == 'Windows'
+        run: '"$PROGRAMFILES/Windows Defender/MpCmdRun.exe" -SignatureUpdate > "$RUNNER_TEMP/defender.txt" 2>&1 &'
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
@@ -57,7 +61,9 @@ jobs:
           # Shows how long each TUI test took.
           sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
           bun .github/probe/heartbeat.ts "$RUN-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          echo "DEF before $(date -u +%T) $(tasklist //fi "imagename eq MsMpEng.exe" //fo csv //nh; tasklist //fi "imagename eq MpCmdRun.exe" //fo csv //nh) $(tr '\r\n' '  ' < "$RUNNER_TEMP/defender.txt" | tail -c 120)"
           code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue || code=$?
+          echo "DEF after $(date -u +%T) $(tasklist //fi "imagename eq MsMpEng.exe" //fo csv //nh)"
           touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/beat.txt"; cat "$RUNNER_TEMP/qat.txt" || true
           exit $code
         env:
