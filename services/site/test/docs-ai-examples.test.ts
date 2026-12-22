@@ -31,7 +31,8 @@ describe("@opencode/ai docs examples", () => {
       { cwd: path.join(import.meta.dirname, "..") },
     )
     expect(result.exitCode).toBe(0)
-  })
+    // Starts Node, which reads every example.
+  }, 30_000)
 
   test("rejects a TypeScript block that isn't an example region", () => {
     expect(() => syncExamples("```ts\nconst a = 1\n```", "page.mdx", examples)).toThrow("packages/ai/examples")

@@ -71,6 +71,10 @@
       "node": "./src/image/photon-wasm.node.ts",
       "default": "./src/image/photon-wasm.bun.ts"
     },
+    "#qa-template-file": {
+      "bun": "./src/diligence/qa/template-file.bun.ts",
+      "default": "./src/diligence/qa/template-file.noop.ts"
+    },
     "#client-tls": {
       "workerd": "./src/effect/client-tls/client-tls.workerd.ts",
       "bun": "./src/effect/client-tls/client-tls.bun.ts",

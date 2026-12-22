@@ -3,18 +3,26 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
-    CellRef, CellValue, EditOperation, EditRequest, EditStep, RangeAddress, RangeTarget,
-    ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions, XlsxExportScope,
-    XlsxExportValue, XlsxSheetVisibility,
+    CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
+    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
+    XlsxExportScope, XlsxExportValue, XlsxSheetVisibility, translate_formula,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    hash::{BuildHasher, RandomState},
     io::{Read, Write},
 };
-use xlsx_calc::{graph::DepGraph, recalc_after_with_seed};
+use xlsx_model::{
+    FormatCode, MAX_COLS, MAX_ROWS, Stylesheet,
+    addr::col_to_letters,
+    numfmt::{builtin_format_code, format_value},
+};
+
+// A refusal meant for the banker, which the app passes on.
+macro_rules! refuse {
+    ($($text:tt)*) => { anyhow::bail!("Refused: {}", format!($($text)*)) };
+}
 mod package;
 #[cfg(test)]
 mod tests;
@@ -24,6 +32,8 @@ struct Batch {
     sheet: String,
     header: u32,
     append: u32,
+    // The cells of the log's own headings.
+    own: Vec<String>,
     changes: Vec<Change>,
 }
 #[derive(Deserialize)]
@@ -31,6 +41,12 @@ struct Change {
     cell: String,
     before: Value,
     value: Value,
+}
+
+impl Change {
+    fn at(&self) -> Result<CellRef> {
+        (CellRef::parse_a1(&self.cell).ok()).context("Invalid address")
+    }
 }
 
 fn literal(value: &Value) -> Result<CellValue> {
@@ -44,8 +60,69 @@ fn literal(value: &Value) -> Result<CellValue> {
     }
 }
 
+// Reading and writing share both tests, so a date written here reads back as one.
+// Try the format on 2026-12-21. A full date shows the day and the year.
+fn is_date(format: &str) -> bool {
+    let value = CellValue::Number { value: 46_377.0 };
+    let shown = format_value(&value, format, DateSystem::V1900).text;
+    shown.contains("21") && shown.contains("26")
+}
+
+// Days since 1970-01-01, for a serial that Excel shows as a date (up to 9999-12-31).
+fn unix_days(system: DateSystem, serial: f64) -> Option<i64> {
+    system
+        .serial_to_unix_days(serial)
+        .filter(|&days| serial >= 0.0 && days <= 2_932_896)
+}
+
+fn serial(system: DateSystem, days: i64) -> Result<i64> {
+    let offset = match system {
+        DateSystem::V1900 => 25_569,
+        DateSystem::V1904 => 24_107,
+    };
+    ensure!(
+        unix_days(system, (days + offset) as f64) == Some(days),
+        "Invalid date"
+    );
+    Ok(days + offset)
+}
+
+fn shows_dates(styles: &Stylesheet, sheet: &Sheet, at: CellRef) -> bool {
+    is_date(
+        match styles.format_code_for(sheet.effective_style(at).unwrap_or(0)) {
+            FormatCode::Custom(code) => code,
+            FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
+        },
+    )
+}
+
+// Only a cell that already shows dates gets a real one. Others get the text.
+fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
+    let (_, sheet) = book
+        .sheet_by_name(&batch.sheet)
+        .context("Confirm the sheet name")?;
+    for change in &mut batch.changes {
+        let Some(days) = change.value.get("days").and_then(Value::as_i64) else {
+            continue;
+        };
+        let value = serial(book.date_system, days)?;
+        change.value = if shows_dates(&book.styles, sheet, change.at()?) {
+            json!(value)
+        } else {
+            let value = value as f64;
+            json!(format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text)
+        };
+    }
+    Ok(())
+}
+
 fn inspect(book: &Workbook) -> Result<()> {
-    let catalog = book
+    serde_json::to_writer(std::io::stdout().lock(), &catalog(book)?)?;
+    Ok(())
+}
+
+fn catalog(book: &Workbook) -> Result<Value> {
+    let read = book
         .read_cells(&ReadRequest::default())?
         .ok()
         .context("Cannot read catalog")?;
@@ -54,48 +131,108 @@ fn inspect(book: &Workbook) -> Result<()> {
         .ok()
         .context("Cannot read workbook")?
         .content;
-    ensure!(
-        !view.truncated,
-        "Incomplete inspection. Narrow the workbook."
-    );
+    if view.truncated {
+        refuse!(
+            "This workbook has too many cells to read. Move the log to a separate workbook in Excel"
+        );
+    }
     let mut sheets = Vec::new();
     for sheet in view.sheets {
         let XlsxAnchor::Sheet { sheet: id } = sheet.anchor else {
             bail!("Unknown sheet")
         };
-        let mut cells = serde_json::Map::new();
+        let model = &book.model().sheets[id.index as usize];
+        let totals = (book.model().tables.iter())
+            .filter(|table| table.sheet.0 == id.index)
+            .filter_map(|table| {
+                let mut range = table.range;
+                range.start.row = table.totals_range()?.0;
+                Some(range)
+            })
+            .collect::<Vec<_>>();
+        let in_totals = |at| totals.iter().any(|range| range.contains(at));
+        let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
+        let (mut merged, mut formulas) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
+        // The app needs hidden cells only to find free rows, columns and numbers, so a date stays a number.
+        for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
+            if let Some(formula) = &cell.formula {
+                // Moved to the same row far below, the formulas of a column that was filled down are equal.
+                let moved = translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col))?;
+                let same = formulas.entry((at.col, moved)).or_default();
+                same.push(at.to_a1());
+            } else if cell.value == CellValue::Empty {
+                continue;
+            }
+            if model.row_hidden(at.row) || model.col_hidden(at.col) {
+                let value = match &cell.value {
+                    CellValue::Text { value } => json!(value),
+                    CellValue::Number { value } => json!(value),
+                    _ => Value::Null,
+                };
+                hidden.insert(at.to_a1(), value);
+            }
+        }
         for cell in sheet.cells {
             let XlsxAnchor::Cell { a1, .. } = cell.anchor else {
                 bail!("Unknown cell")
             };
+            if in_totals(CellRef::parse_a1(&a1).ok().context("Invalid address")?) {
+                continue;
+            }
             let value = match cell.value {
-                _ if cell.formula.is_some() || cell.merge.is_some() => Value::Null,
-                XlsxExportValue::Empty => continue,
+                _ if cell.merge.as_ref().is_some_and(|merge| !merge.origin) => Value::Null,
+                XlsxExportValue::Empty if cell.formula.is_none() && cell.merge.is_none() => {
+                    continue;
+                }
                 XlsxExportValue::Text { value } => json!(value),
                 XlsxExportValue::Number { value } => {
-                    let format = cell.number_format.to_ascii_lowercase();
-                    if format.contains('y') && format.contains('d') && value.fract() == 0.0 {
-                        json!({"days":book.model().date_system.serial_to_unix_days(value)})
+                    if is_date(&cell.number_format)
+                        && value.fract() == 0.0
+                        && let Some(days) = unix_days(book.model().date_system, value)
+                    {
+                        json!({"days":days})
                     } else {
                         json!(value)
                     }
                 }
                 _ => Value::Null,
             };
+            if !value.is_null() && cell.merge.is_some() {
+                merged.push(a1.clone());
+            }
             cells.insert(a1, value);
         }
         let internal = !sheet.hidden_columns.is_empty()
             || !sheet.hidden_rows.is_empty()
-            || catalog
+            || read
                 .sheets
                 .iter()
                 .any(|s| s.visibility != XlsxSheetVisibility::Visible);
-        let entry = &catalog.sheets[id.index as usize];
+        let entry = &read.sheets[id.index as usize];
         let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
-        sheets.push(json!({"name":id.name,"editable":editable,"internal":internal,"cells":cells}));
+        let tables = (book.model().tables.iter())
+            .filter(|table| table.sheet.0 == id.index)
+            .map(|table| {
+                let (start, end) = (table.range.start, table.range.end);
+                let columns = [start.col, end.col].map(col_to_letters);
+                json!({"columns":columns,"rows":[start.row + 1, end.row + 1],"totals":table.totals_rows > 0})
+            })
+            .collect::<Vec<_>>();
+        let rows = (model.hidden_row_spans(0..=MAX_ROWS - 1))
+            .map(|(first, last)| [first + 1, last + 1])
+            .collect::<Vec<_>>();
+        let columns = (model.hidden_col_spans(0..=MAX_COLS - 1))
+            .map(|(first, last)| [first, last].map(col_to_letters))
+            .collect::<Vec<_>>();
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
-    serde_json::to_writer(std::io::stdout().lock(), &sheets)?;
-    Ok(())
+    // The export leaves out hidden sheets. Put them back in workbook order.
+    for (i, sheet) in read.sheets.iter().enumerate() {
+        if sheet.visibility != XlsxSheetVisibility::Visible {
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
+        }
+    }
+    Ok(sheets.into())
 }
 
 fn main() -> Result<()> {
@@ -103,265 +240,207 @@ fn main() -> Result<()> {
     std::io::stdin().take(24 << 20).read_to_end(&mut input)?;
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let batch: Option<Batch> = serde_json::from_slice(parts.next().context("Missing batch")?)?;
-    let raw = parts.next().context("Missing workbook")?;
-    let Some(batch) = batch else {
-        return inspect(&Workbook::open(raw)?);
+    let file = package::add_addresses(parts.next().context("Missing workbook")?.to_vec())?;
+    let Some(mut batch) = batch else {
+        return inspect(&Workbook::open(&file)?);
     };
-    let empty;
-    let bytes = if raw.is_empty() {
-        empty = Workbook::from_model(WorkbookModel {
-            sheets: vec![Sheet::new(&batch.sheet)],
-            ..Default::default()
-        })?
-        .save()?;
-        &empty[..]
-    } else {
-        raw
-    };
-    let text_only = !raw.is_empty()
-        && batch.append == 0
+    let text_only = batch.append == 0
         && !batch.changes.is_empty()
         && batch.changes.iter().all(|change| {
             change.before.as_str().is_some_and(|s| !s.is_empty())
                 && change.value.as_str().is_some_and(|s| !s.is_empty())
         });
-    let staged = edit(bytes, &batch, text_only)?;
+    let staged = edit(&file, &mut batch, text_only)?;
     std::io::stdout().lock().write_all(&staged)?;
     Ok(())
 }
 
-fn edit(bytes: &[u8], batch: &Batch, text_only: bool) -> Result<Vec<u8>> {
+fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
-    let mut book = Workbook::open(bytes)?;
+    let book = Workbook::open(bytes)?;
     let mut original = book.model().clone();
-    let grown;
-    let bytes = if batch.append > 0
-        && let Some(data) = package::grow(bytes, batch, &book, &mut original)?
-    {
-        grown = data;
-        book = Workbook::open(&grown)?;
-        &grown
-    } else {
-        bytes
-    };
+    let (bytes, mut formulas) = package::take_out(bytes)?;
+    let (bytes, added) = package::prepare(&bytes, batch, &book, &mut original, &mut formulas)?;
+    resolve_dates(&original, batch)?;
+    let mut book = Workbook::open(&bytes)?;
     let (id, sheet) = book
         .model()
         .sheet_by_name(&batch.sheet)
         .context("Confirm the sheet name")?;
     ensure!(sheet.name == batch.sheet, "Confirm the sheet name");
-    let mut steps = Vec::new();
+    let own = (batch.own.iter().map(|cell| CellRef::parse_a1(cell)))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .context("Invalid address")?;
+    let target = |a1: &str| RangeTarget {
+        sheet_id: format!("sheet:{}", id.0),
+        range: RangeAddress::A1 { a1: a1.into() },
+    };
+    let source = original.sheet(id).context("Missing sheet")?;
+    let mut values = BTreeMap::new();
+    let mut texts = BTreeMap::new();
     let mut ranges = Vec::new();
     for change in &batch.changes {
-        let at = CellRef::parse_a1(&change.cell)
-            .ok()
-            .context("Invalid address")?;
-        ensure!(
-            !sheet.row_hidden(at.row)
-                && !sheet.col_hidden(at.col)
-                && !sheet.merges.iter().any(|r| r.contains(at))
-                && !sheet.hyperlinks.iter().any(|l| l.range.contains(at)),
-            "Hidden, merged or linked target"
-        );
-        let target = RangeTarget {
-            sheet_id: format!("sheet:{}", id.0),
-            range: RangeAddress::A1 {
-                a1: change.cell.clone(),
-            },
-        };
-        ranges.push(target.clone());
-        steps.push(EditStep::new(EditOperation::SetCellValues {
-            target,
-            values: vec![vec![literal(&change.value)?]],
-        }));
+        let at = change.at()?;
+        if sheet.col_hidden(at.col)
+            || sheet.merges.iter().any(|r| r.contains(at))
+            || sheet.hyperlinks.iter().any(|l| l.range.contains(at))
+        {
+            refuse!(
+                "{}!{} is hidden, merged or linked",
+                batch.sheet,
+                change.cell
+            );
+        }
+        let copied = change.value.get("formulaRow").is_some();
+        if !copied
+            && (source.cell(at).is_some_and(|cell| cell.formula.is_some())
+                || source.array_formulas().any(|(_, range)| range.contains(at)))
+        {
+            refuse!(
+                "{}!{} is a formula. Clear it in Excel if the app should fill in this cell",
+                batch.sheet,
+                change.cell
+            );
+        }
+        if at.row + 1 == batch.header && change.before == "" {
+            let column = CellRange::new(at, CellRef::new(u32::MAX, at.col));
+            if let Some(merge) = sheet.merges.iter().find(|r| r.overlaps(&column)) {
+                refuse!(
+                    "{}!{} is hidden, merged or linked",
+                    batch.sheet,
+                    merge.to_a1()
+                );
+            }
+            // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
+            let mut tables = (book.model().tables.iter())
+                .filter(|t| t.sheet == id)
+                .map(|t| t.range)
+                .chain(sheet.auto_filter.iter().map(|f| f.range));
+            if tables.any(|r| own.iter().any(|&cell| r.contains(cell)) && !r.contains(at)) {
+                refuse!(
+                    "{}!{} is outside the log's table or filter. Add this heading in Excel, inside the table or filter, \
+                     then check the columns in Project Settings",
+                    batch.sheet,
+                    change.cell
+                );
+            }
+        }
+        ranges.push(target(&change.cell));
+        if copied {
+            continue;
+        }
+        texts.extend((change.value.as_str()).map(|text| ((at.row, at.col), text)));
+        values.insert((at.col, at.row), vec![literal(&change.value)?]);
     }
+    // put_back needs a cell to replace.
+    for at in added {
+        values.insert((at.col, at.row), vec![CellValue::Number { value: 0. }]);
+    }
+    // The library takes 128 steps at a time, so write neighbouring cells of a column in one.
+    let mut runs = Vec::<(CellRange, Vec<_>)>::new();
+    for ((col, row), value) in values {
+        let at = CellRef::new(row, col);
+        match runs.last_mut() {
+            Some((range, values)) if range.end.col == col && range.end.row + 1 == row => {
+                range.end = at;
+                values.push(value);
+            }
+            _ => runs.push((CellRange::new(at, at), vec![value])),
+        }
+    }
+    let steps: Vec<_> = (runs.into_iter())
+        .map(|(range, values)| {
+            let target = target(&range.to_a1());
+            EditStep::new(EditOperation::SetCellValues { target, values })
+        })
+        .collect();
     let read = book
         .read_cells(&ReadRequest { ranges })?
         .ok()
         .context("Cannot read targets")?;
     let entry = &read.sheets[id.0 as usize];
-    ensure!(
-        entry.editable && entry.visibility == XlsxSheetVisibility::Visible,
-        "Protected or hidden sheet"
-    );
-    ensure!(
-        read.calculation.unevaluated_cells.is_empty()
-            && read.calculation.cycle_cells.is_empty()
-            && read.calculation.limited_cells.is_empty()
-            && !read.calculation.truncated,
-        "Incomplete calculation"
-    );
-    for (range, change) in read.ranges.iter().zip(&batch.changes) {
-        let cell = &range.cells[0][0];
-        ensure!(
-            cell.formula.is_none() && cell.value == literal(&change.before)?,
-            "Changed or formula target"
+    if !entry.editable || entry.visibility != XlsxSheetVisibility::Visible {
+        refuse!(
+            "The sheet {} is protected or hidden. Unprotect or unhide it in Excel",
+            batch.sheet
         );
     }
-    let edits = EditRequest {
-        expect_version: read.version,
-        steps,
-        source: Default::default(),
-        history: Default::default(),
-        calculation: Default::default(),
-    };
-    // Use one fresh random stream for this batch and its independent checks.
-    let seed = Some(RandomState::new().hash_one(()) as u32);
-    book.set_rand_seed(seed);
-    // apply_edits already validates the entire plan before changing the model.
-    let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
+    for (range, change) in read.ranges.iter().zip(&batch.changes) {
+        // The inspection shows an empty text as a blank cell.
+        let value = match &range.cells[0][0].value {
+            CellValue::Text { value } if value.is_empty() => &CellValue::Empty,
+            value => value,
+        };
+        ensure!(*value == literal(&change.before)?, "Changed target");
+    }
+    let mut version = read.version;
+    for steps in steps.chunks(128) {
+        let edits = EditRequest {
+            expect_version: version,
+            steps: steps.to_vec(),
+            source: Default::default(),
+            history: Default::default(),
+            calculation: Default::default(),
+        };
+        // apply_edits already validates the entire plan before changing the model.
+        version = (book.apply_edits(&edits)?.ok())
+            .context("Edit refused")?
+            .version;
+    }
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    let calculation = book.last_calculation();
-    ensure!(
-        calculation.unevaluated_cells.is_empty()
-            && calculation.cycle_cells.is_empty()
-            && calculation.limited_cells.is_empty()
-            && !calculation.budget_exhausted
-            && !applied.calculation.truncated,
-        "Incomplete calculation after edit"
-    );
-    let staged = if text_only
-        // Even unchanged cached values can accompany an array resize.
-        && original.sheets.iter().zip(&book.model().sheets)
-            .all(|(before, after)| before.array_formulas().eq(after.array_formulas()))
-        && calculation.changed.iter().all(|a| {
-            book.model()
-                .sheet(a.sheet)
-                .and_then(|s| s.cell(a.cell))
-                .is_some_and(|c| c.formula.is_some() && matches!(c.value, CellValue::Text { .. }))
-        }) {
-        let mut sheets = BTreeMap::<u32, Vec<package::TextPatch>>::new();
-        for change in &batch.changes {
-            let address = CellRef::parse_a1(&change.cell)
-                .ok()
-                .context("Invalid address")?;
-            sheets.entry(id.0).or_default().push(package::TextPatch {
-                address,
-                text: change.value.as_str().context("Expected text")?.to_owned(),
-                formula_cache: false,
-            });
-        }
-        for changed in &calculation.changed {
-            let cell = book
-                .sheet(changed.sheet)?
-                .cell(changed.cell)
-                .context("Missing dependent")?;
-            let CellValue::Text { value } = &cell.value else {
-                bail!("Expected a text formula result");
-            };
-            sheets
-                .entry(changed.sheet.0)
-                .or_default()
-                .push(package::TextPatch {
-                    address: changed.cell,
-                    text: value.clone(),
-                    formula_cache: true,
-                });
-        }
-        let mut patches = BTreeMap::new();
-        for (sheet, changes) in sheets {
-            let view = book
-                .export_structured(&XlsxExportOptions {
-                    scope: Some(vec![XlsxExportScope {
-                        sheet,
-                        range: Some(changes[0].address.to_a1()),
-                    }]),
-                    include_hidden_sheets: Some(true),
-                    include_hidden_rows: Some(true),
-                    include_hidden_columns: Some(true),
-                    include_defined_names: Some(false),
-                    ..Default::default()
-                })?
-                .ok()
-                .context("Missing sheet source")?;
-            let part = view
-                .content
-                .sheets
-                .first()
-                .and_then(|sheet| sheet.source.as_ref())
-                .context("Missing sheet source")?;
-            ensure!(
-                patches
-                    .insert(part.part.trim_start_matches('/').to_owned(), changes)
-                    .is_none(),
-                "Duplicate worksheet part"
-            );
-        }
-        package::replace_text(bytes, patches)?
+    let staged = if text_only {
+        package::replace_text(&bytes, &part(&book, id.0)?, texts)?
     } else {
-        package::preserve(bytes, book.save()?)?
+        package::preserve(&bytes, book.save()?)?
     };
-    verify(original, batch, &book, &staged, seed)?;
+    let staged = package::put_back(&staged, formulas)?;
+    verify(original, batch, &staged)?;
     Ok(staged)
 }
 
-// Start with the source, including only the range extensions checked by grow.
+fn part(book: &Workbook, sheet: u32) -> Result<String> {
+    let view = book
+        .export_structured(&XlsxExportOptions {
+            scope: Some(vec![XlsxExportScope {
+                sheet,
+                range: Some("A1".into()),
+            }]),
+            include_hidden_sheets: Some(true),
+            include_hidden_rows: Some(true),
+            include_hidden_columns: Some(true),
+            include_defined_names: Some(false),
+            ..Default::default()
+        })?
+        .ok()
+        .context("Missing sheet source")?;
+    let source = view
+        .content
+        .sheets
+        .first()
+        .and_then(|sheet| sheet.source.as_ref())
+        .context("Missing sheet source")?;
+    Ok(source.part.trim_start_matches('/').to_owned())
+}
+
+// Start with the source, including only the extensions and date formats that package::prepare checked.
 // The writer's own model can be internally consistent even after a stray edit.
-fn verify(
-    mut expected: WorkbookModel,
-    batch: &Batch,
-    book: &Workbook,
-    staged: &[u8],
-    seed: Option<u32>,
-) -> Result<()> {
+fn verify(mut expected: WorkbookModel, batch: &Batch, staged: &[u8]) -> Result<()> {
     let reopened = Workbook::open_for_read(staged)?;
-    ensure!(
-        reopened.model() == book.model(),
-        "Edited workbook failed round-trip verification"
-    );
-    // A static dependency walk misses INDIRECT and OFFSET. Establish which
-    // volatile caches would refresh even without the proposed inputs.
-    let mut graph = DepGraph::build(&expected);
-    if graph.volatile_cells().next().is_some() {
-        let mut control = expected.clone();
-        let mut baseline = DepGraph::build(&control);
-        let refresh = recalc_after_with_seed(&mut control, &mut baseline, &[], None, seed);
-        for (id, at) in refresh.changed {
-            let sheet = control.sheet(id).context("Missing sheet")?;
-            ensure!(
-                sheet.cell(at) != reopened.sheet(id)?.cell(at),
-                "Unexpected change in {}!{}",
-                sheet.name,
-                at.to_a1()
-            );
-        }
-        for ((sheet, idle), saved) in expected
-            .sheets
-            .iter()
-            .zip(&control.sheets)
-            .zip(&reopened.model().sheets)
-        {
-            for (at, range) in sheet.array_formulas() {
-                let refreshed = idle.array_formula(at);
-                ensure!(
-                    refreshed == Some(range) || saved.array_formula(at) != refreshed,
-                    "Unexpected change in {}!{}",
-                    sheet.name,
-                    at.to_a1()
-                );
-            }
-        }
-    }
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
     let sheet = expected.sheet_mut(id).context("Missing sheet")?;
-    let mut seeds = Vec::new();
     for change in &batch.changes {
-        let at = CellRef::parse_a1(&change.cell)
-            .ok()
-            .context("Invalid address")?;
+        if change.value.get("formulaRow").is_some() {
+            continue;
+        }
+        let at = change.at()?;
         let mut cell = sheet.cell(at).cloned().unwrap_or_default();
-        ensure!(
-            cell.formula.is_none() && cell.value == literal(&change.before)?,
-            "Changed or formula target"
-        );
         cell.style = sheet.effective_style(at);
         cell.value = literal(&change.value)?;
         sheet.set_cell(at, cell);
-        seeds.push((id, at));
     }
-    // Check affected formulas even if the writer reported no cache changes.
-    recalc_after_with_seed(&mut expected, &mut graph, &seeds, None, seed);
     if &expected != reopened.model() {
         for (before, after) in expected.sheets.iter().zip(&reopened.model().sheets) {
             if before == after {
@@ -369,15 +448,15 @@ fn verify(
             }
             for (at, _) in before.iter_cells().chain(after.iter_cells()) {
                 if before.cell(at) != after.cell(at) {
-                    bail!("Unexpected change in {}!{}", before.name, at.to_a1());
+                    refuse!("Unexpected change in {}!{}", before.name, at.to_a1());
                 }
             }
-            bail!(
+            refuse!(
                 "Unexpected change in the formatting or structure of {}",
                 before.name
             );
         }
-        bail!("Unexpected change in the workbook structure");
+        refuse!("Unexpected change in the workbook structure");
     }
     Ok(())
 }

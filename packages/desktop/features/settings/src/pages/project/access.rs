@@ -99,7 +99,7 @@ pub(crate) enum Event<'a> {
     Toggle { index: usize, selection: Arc<ProjectSelection> },
     ConfirmRemoval(Arc<ProjectSelection>),
     CancelRemoval,
-    SaveWorkbook(Value),
+    SaveWorkbook { body: Value, attempt: Option<u64> },
     Saved,
 }
 
@@ -135,10 +135,10 @@ impl Access {
                 }
                 return Effect::None;
             }
-            Event::SaveWorkbook(body) => {
+            Event::SaveWorkbook { body, attempt } => {
                 let Self::Ready(items) = self else { return Effect::None };
                 *self = Self::Saving(std::mem::take(items));
-                return Effect::Save { field: Field::Workbook, body };
+                return Effect::Save { field: Field::Workbook(attempt), body };
             }
             Event::Saved => {
                 if let Self::Saving(items) = self {
@@ -324,7 +324,7 @@ fn toggle(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
     }
 }
 
-fn editable_selection(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
+pub(super) fn editable_selection(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
     if !s.can_write() { return None; }
     let id = super::active_project_id(s)?;
     let selection = project_meta(&id).selection?;

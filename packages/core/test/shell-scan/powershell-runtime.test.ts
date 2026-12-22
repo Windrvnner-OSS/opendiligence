@@ -486,6 +486,11 @@ const fixtures = [
 // Runtime execution is restricted to probes and $null/stream redirections; other cases are parser-only.
 const oracle = String.raw`
 $ErrorActionPreference = 'Stop'
+# Some fixtures call a command that does not exist. PowerShell would look for each one in every PATH folder and module,
+# over 100,000 file lookups in total.
+$env:PATH = ''
+Import-Module Microsoft.PowerShell.Utility
+$PSModuleAutoLoadingPreference = 'None'
 $probe = 'Invoke-ProbeB'
 $script:seen = [System.Collections.Generic.List[string]]::new()
 function Invoke-ProbeA { [void]$script:seen.Add('Invoke-ProbeA'); 1 }
@@ -497,17 +502,29 @@ function Invoke-ProbeBlock {
     if ($argument -is [scriptblock]) { & $argument }
   }
 }
+# Over 4,000 fixtures run here. A scriptblock predicate would run in PowerShell for every node of each one, which took
+# most of the time, so the filter is compiled.
+$node = [System.Linq.Expressions.Expression]::Parameter([System.Management.Automation.Language.Ast], 'node')
+$wanted = [System.Linq.Expressions.Expression]::OrElse(
+  [System.Linq.Expressions.Expression]::TypeIs($node, [System.Management.Automation.Language.CommandAst]),
+  [System.Linq.Expressions.Expression]::OrElse(
+    [System.Linq.Expressions.Expression]::TypeIs($node, [System.Management.Automation.Language.FileRedirectionAst]),
+    [System.Linq.Expressions.Expression]::TypeIs($node, [System.Management.Automation.Language.PipelineAst])))
+$filter = [System.Linq.Expressions.Expression]::Lambda(
+  [Func[System.Management.Automation.Language.Ast, bool]],
+  $wanted,
+  [System.Linq.Expressions.ParameterExpression[]]@($node)).Compile()
 $results = foreach ($source in (ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))) {
   $tokens = $null
   $errors = $null
   $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
-  # One walk of the tree and plain loops: over 4,000 fixtures run here, and every extra scriptblock predicate or
-  # pipeline stage per fixture adds seconds on a loaded runner.
+  # One walk of the tree and plain loops: every extra scriptblock predicate or pipeline stage per fixture adds seconds
+  # on a loaded runner.
   $commands = [System.Collections.Generic.List[object]]::new()
   $unsafe = 0
   $files = 0
   $background = 0
-  foreach ($node in $ast.FindAll({ $true }, $true)) {
+  foreach ($node in $ast.FindAll($filter, $true)) {
     if ($node -is [System.Management.Automation.Language.CommandAst]) {
       $name = $node.GetCommandName()
       $commands.Add(@{ name = $name; text = $node.Extent.Text; start = $node.Extent.StartOffset; end = $node.Extent.EndOffset })

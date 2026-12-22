@@ -38,10 +38,26 @@ export const Time = Schema.Struct({
 export interface Time extends Schema.Schema.Type<typeof Time> {}
 
 const item = Schema.String.check(Schema.isPattern(/^(?!\.{1,2}$)[^/\\\0]+$/u))
+const heading = Schema.NullOr(Schema.NonEmptyString)
+// The heading text of each Q&A log column. Null means it isn't in the sheet.
+export const Columns = Schema.Struct({
+  number: heading,
+  raised: heading,
+  party: heading,
+  category: heading,
+  status: heading,
+  priority: heading,
+  question: heading,
+  date: heading,
+  answer: heading,
+  reference: heading,
+}).annotate({ identifier: "Project.Columns" })
+export interface Columns extends Schema.Schema.Type<typeof Columns> {}
 const Log = Schema.Struct({
   file: Schema.NonEmptyString,
   sheet: Schema.NonEmptyString,
   create: Schema.Boolean,
+  columns: optional(Columns),
 })
 const selectionSources = {
   folders: Schema.Array(item),
