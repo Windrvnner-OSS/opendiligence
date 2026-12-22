@@ -7,7 +7,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { DateTime, Effect, Exit, Record, Schema } from "effect"
-import { and, desc, eq, inArray } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { Agent } from "../../agent.js"
@@ -27,8 +27,9 @@ import { FileMutation } from "../../file-mutation.js"
 import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
 import { KV } from "../../kv.js"
-import { SessionInboxTable, SessionMessageTable, SessionTable } from "../../session/sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable } from "../../session/sql.js"
 import { toolFailure } from "../runtime.js"
+import { SubagentTool } from "./subagent.js"
 
 const field = Schema.optional(Schema.NonEmptyString)
 const Inspect = Schema.Struct({
@@ -193,7 +194,60 @@ export const Plugin = {
         return yield* onlyLead()
       return scope
     })
-    // Also that nothing was said since the banker's request, so the answer cannot be about something else.
+    // Whether the lead is still on the banker's request at `asked`. Only a report from a reviewer that the lead started
+    // for this request may follow it, also when the report wakes the lead after a finished reply. Any other message or
+    // wakeup ends the request, and so does a Stop: it leaves an interrupted reply or a cancelled report.
+    const stillAnswering = Effect.fnUntraced(function* (sessionID: Tool.Context["sessionID"], asked: number) {
+      const field = (name: string) => sql<string | null>`json_extract(${SessionMessageTable.data}, ${name})`
+      const since = yield* db
+        .select({
+          type: SessionMessageTable.type,
+          seq: SessionMessageTable.seq,
+          outcome: field("$.outcome"),
+          source: field("$.metadata.source"),
+          state: field("$.metadata.state"),
+          child: field("$.metadata.childID"),
+        })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            gt(SessionMessageTable.seq, asked),
+            inArray(SessionMessageTable.type, ["idle", "synthetic"]),
+          ),
+        )
+        .orderBy(SessionMessageTable.seq)
+        .all()
+        .pipe(Effect.orDie)
+      if (!since.length) return true
+      if (since.at(-1)?.type === "idle") return false
+      const launches = yield* db
+        .select({
+          seq: SessionMessageTable.seq,
+          child: sql<string | null>`json_extract(${SessionPartTable.data}, '$.state.metadata.sessionID')`,
+        })
+        .from(SessionPartTable)
+        .innerJoin(SessionMessageTable, eq(SessionMessageTable.id, SessionPartTable.message_id))
+        .where(
+          and(
+            eq(SessionPartTable.session_id, sessionID),
+            eq(SessionPartTable.type, "tool"),
+            gt(SessionMessageTable.seq, asked),
+            sql`json_extract(${SessionPartTable.data}, '$.name') = ${SubagentTool.name}`,
+            sql`json_extract(${SessionPartTable.data}, '$.state.status') = 'completed'`,
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      return since.every((message) =>
+        message.type === "idle"
+          ? message.outcome === "succeeded"
+          : message.source === "subagent" &&
+            (message.state === "completed" || message.state === "error") &&
+            launches.some((launch) => launch.child === message.child && launch.seq < message.seq),
+      )
+    })
+    // Also that nothing else was said since the banker's request, so the answer cannot be about something else.
     const active = Effect.fnUntraced(function* (
       call: Tool.Context,
       expected?: Diligence.Scope,
@@ -210,16 +264,11 @@ export const Plugin = {
       const user = yield* db
         .select({
           id: SessionMessageTable.id,
-          type: SessionMessageTable.type,
+          seq: SessionMessageTable.seq,
           created: SessionMessageTable.time_created,
         })
         .from(SessionMessageTable)
-        .where(
-          and(
-            eq(SessionMessageTable.session_id, call.sessionID),
-            inArray(SessionMessageTable.type, ["user", "idle", "synthetic"]),
-          ),
-        )
+        .where(and(eq(SessionMessageTable.session_id, call.sessionID), eq(SessionMessageTable.type, "user")))
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
@@ -231,10 +280,11 @@ export const Plugin = {
         .pipe(Effect.orDie)
       if (
         latest?.id !== call.messageID ||
-        user?.type !== "user" ||
+        !user ||
         user.created < started ||
         (expectedBanker !== undefined && user.id !== expectedBanker) ||
-        pending
+        pending ||
+        !(yield* stillAnswering(call.sessionID, user.seq))
       )
         return yield* onlyLead()
       return { scope, banker: user.id }
