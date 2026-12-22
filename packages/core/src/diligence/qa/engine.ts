@@ -55,12 +55,7 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
       })
     return yield* new ToolFailure({
       message: batch
-        ? `The workbook component could not safely apply ${batch.sheet}!${batch.changes
-            .slice(0, 8)
-            .map((change) => change.cell)
-            .join(
-              ", ",
-            )}${batch.changes.length > 8 ? " and other proposed cells" : ""}. The file is unchanged. Check the target cells and table boundaries in Excel, then inspect the workbook again.`
+        ? "The app couldn't make this change. The workbook is unchanged. Inspect it again, or make the change in Excel."
         : "The workbook component could not complete the inspection. Close the workbook in Excel and confirm the selected file opens before inspecting again.",
     })
   }

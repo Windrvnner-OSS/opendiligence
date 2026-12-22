@@ -1,11 +1,12 @@
 use super::*;
-use betteroffice_xlsx::{Cell, CellRange, Sheet};
+use betteroffice_xlsx::{Cell, CellRange};
 use ooxml_opc::{rezip_parts, unzip_parts};
 use std::collections::BTreeMap;
 use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
+const CONTINUED: &[u8] = include_bytes!("../../test/diligence/continued.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
 fn batch() -> Batch {
@@ -249,7 +250,6 @@ fn names_the_cell_it_cannot_write() {
     };
     let heading = "P5 is outside the log's table or filter. Add this heading in Excel, \
         inside the table or filter, then check the columns in Project Settings";
-    let row = "F8 is outside the log's table or filter. Extend it in Excel first";
     // O5 is merged into N5 and has no entry in the file.
     for (filter, cell, append, reason) in [
         ("E5:E7", "O5", 0, "O5 is hidden, merged or linked"),
@@ -259,7 +259,6 @@ fn names_the_cell_it_cannot_write() {
             0,
             "E7 is a formula. Clear it in Excel if the app should fill in this cell",
         ),
-        ("E5:E7", "F8", 1, row),
         ("E5:E7", "P5", 0, heading),
         // With a question in the same batch.
         ("E5:E7", "P5", 1, heading),
@@ -270,6 +269,12 @@ fn names_the_cell_it_cannot_write() {
     ] {
         let error = write(filter, cell, append).unwrap_err();
         assert_eq!(error.to_string(), format!("Refused: Q&A!{reason}"));
+    }
+    // A new question may use columns beside the filter. Only a filter over the log takes it in.
+    for (filter, after) in [("E5:E7", "E5:E8"), ("S5:T7", "S5:T7")] {
+        let parts = unzip_parts(&write(filter, "F8", 1).unwrap()).unwrap();
+        let after = format!("<autoFilter ref=\"{after}\"");
+        assert!((parts.iter()).any(|(_, xml)| String::from_utf8_lossy(xml).contains(&after)));
     }
     // This filter is beside the log.
     write("S5:T7", "P5", 0).unwrap();
@@ -389,6 +394,96 @@ fn new_questions_extend_tables_and_filters() {
         ..Default::default()
     });
     ask(&log, "Log", 1, 2..=2).unwrap();
+}
+
+// The numbers are a table's formula column. Status and the dates are beside the table and formatted cell by cell.
+#[test]
+fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
+    let part = |file: &[u8], name: &str| {
+        let (_, xml) = (unzip_parts(file).unwrap().into_iter())
+            .find(|(part, _)| part == name)
+            .unwrap();
+        String::from_utf8(xml).unwrap()
+    };
+    let add = |file: &[u8], append, cells: Vec<(String, Value)>| {
+        let mut batch = Batch {
+            sheet: "Requests".into(),
+            header: 1,
+            append,
+            own: Vec::new(),
+            changes: (cells.into_iter())
+                .map(|(cell, value)| Change {
+                    cell,
+                    before: json!(""),
+                    value,
+                })
+                .collect(),
+        };
+        edit(file, &mut batch, false).unwrap()
+    };
+    let row = |row, last| {
+        [
+            (format!("A{row}"), json!({"formulaRow":last})),
+            (format!("B{row}"), json!("New")),
+            (format!("D{row}"), json!({"formulaRow":last})),
+            (format!("E{row}"), json!({"days":20809})),
+        ]
+    };
+    let file = add(CONTINUED, 1, row(5, 4).into());
+    let file = add(&file, 2, [row(6, 5), row(7, 5)].concat());
+
+    let source = part(CONTINUED, "xl/worksheets/sheet1.xml");
+    let empty = source.find("<row r=\"6\"").unwrap();
+    let mut sheet = source[..empty].to_owned();
+    for (row, style) in [(5, 6), (6, 7), (7, 5)] {
+        sheet += &format!(
+            "<row r=\"{row}\"><c r=\"A{row}\"><f>ROW()-ROW(Log[[#Headers],[Number]])</f></c>\
+             <c r=\"B{row}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">New</t></is></c>\
+             <c r=\"D{row}\"><f>IF(C{row}=\"\",\"Open\",\"Closed\")</f></c>\
+             <c r=\"E{row}\" s=\"{style}\"><v>46378</v></c></row>"
+        );
+    }
+    sheet += &source[source.find("</sheetData>").unwrap()..];
+    assert_eq!(part(&file, "xl/worksheets/sheet1.xml"), sheet);
+    let table = part(CONTINUED, "xl/tables/table1.xml").replace("A1:C4", "A1:C7");
+    assert_eq!(part(&file, "xl/tables/table1.xml"), table);
+    // Only the date format of the last question. E6 keeps its own look, and E7 has its own date format.
+    let dated = |look: &str| format!("<xf {look} numFmtId=\"14\" applyNumberFormat=\"1\"");
+    let plain =
+        dated(r#"fontId="0" fillId="0" borderId="0" pivotButton="0" quotePrefix="0" xfId="0""#)
+            + "/>";
+    let own = dated(
+        r#"fontId="0" fillId="3" borderId="0" applyAlignment="1" pivotButton="0" quotePrefix="0" xfId="0""#,
+    ) + "><alignment horizontal=\"left\"/></xf>";
+    let styles = (part(CONTINUED, "xl/styles.xml"))
+        .replace("<cellXfs count=\"6\">", "<cellXfs count=\"8\">")
+        .replace("</cellXfs>", &[&plain, &own, "</cellXfs>"].concat());
+    assert_eq!(part(&file, "xl/styles.xml"), styles);
+
+    // A number that was asked for, an array formula that already covers the new row, and an older question without a
+    // date.
+    let mut parts = unzip_parts(CONTINUED).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *xml = source
+        .replace("<f>IF(C4", "<f t=\"array\" ref=\"D4:D6\">IF(C4")
+        .replace("<c r=\"E3\" s=\"1\" t=\"n\"><v>46370</v></c>", "")
+        .into_bytes();
+    let [_, question, status, date] = row(5, 4);
+    let cells = vec![
+        ("A5".into(), json!(9)),
+        question,
+        status,
+        ("E3".into(), date.1),
+    ];
+    let sheet = part(
+        &add(&rezip_parts(&parts).unwrap(), 1, cells),
+        "xl/worksheets/sheet1.xml",
+    );
+    assert!(sheet.contains("<c r=\"A5\"><v>9</v></c>") && !sheet.contains("<c r=\"D5\""));
+    assert!(sheet.contains("<c r=\"E3\" t=\"inlineStr\">"));
 }
 
 #[test]

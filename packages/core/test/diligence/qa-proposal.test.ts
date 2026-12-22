@@ -74,12 +74,13 @@ test("a new log names the project and appends to the template", () => {
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
-test("cells that a filled-down formula fills in are left to it", () => {
+test("a formula fills in the number and status of new questions, and a filled-down one also the date", () => {
   // Only the first new row has them.
   const cells = { ...sheet.cells, A5: 3, D5: null, G2: "Date of Question", G4: "2026-12-18", G5: "" }
   const working = Workbook.log([{ ...sheet, formulas: ["A4", "A5", "D4", "D5", "G4", "G5"], cells }])
   const add = (raised?: string) => prepare({ working }, { append: [{ question, raised }, { question: "Other" }] })
-  const second = { A6: 9, D6: "Open", B6: "Other", G6: { date: today } }
+  const copied = { formulaRow: 4 }
+  const second = { A6: copied, D6: copied, B6: "Other", G6: { date: today } }
   const written = (batch: ReturnType<typeof add>) => Object.fromEntries(batch.changes.map((c) => [c.cell, c.value]))
   expect(written(add())).toEqual({ B5: question, ...second })
   expect(add().notes).toEqual([])
@@ -526,7 +527,7 @@ test("binding without chosen columns needs an editable sheet with one supported 
 })
 
 test("passes on only the helper's refusals that are meant for the banker", () => {
-  const refusal = "Q&A!F8 is outside the log's table or filter. Extend it in Excel first"
+  const refusal = "Q&A!F8 is hidden, merged or linked"
   expect(WorkbookEngine.reason(`Error: Refused: ${refusal}\n`)).toBe(refusal)
   expect(WorkbookEngine.reason("Error: Changed target\n")).toBeUndefined()
 })

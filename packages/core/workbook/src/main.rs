@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
     CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
-    RangeTarget, ReadRequest, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
+    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
     XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
@@ -14,7 +14,7 @@ use std::{
     io::{Read, Write},
 };
 use xlsx_model::{
-    FormatCode,
+    FormatCode, Stylesheet,
     numfmt::{builtin_format_code, format_value},
 };
 
@@ -40,6 +40,12 @@ struct Change {
     cell: String,
     before: Value,
     value: Value,
+}
+
+impl Change {
+    fn at(&self) -> Result<CellRef> {
+        (CellRef::parse_a1(&self.cell).ok()).context("Invalid address")
+    }
 }
 
 fn literal(value: &Value) -> Result<CellValue> {
@@ -68,6 +74,27 @@ fn unix_days(system: DateSystem, serial: f64) -> Option<i64> {
         .filter(|&days| serial >= 0.0 && days <= 2_932_896)
 }
 
+fn serial(system: DateSystem, days: i64) -> Result<i64> {
+    let offset = match system {
+        DateSystem::V1900 => 25_569,
+        DateSystem::V1904 => 24_107,
+    };
+    ensure!(
+        unix_days(system, (days + offset) as f64) == Some(days),
+        "Invalid date"
+    );
+    Ok(days + offset)
+}
+
+fn shows_dates(styles: &Stylesheet, sheet: &Sheet, at: CellRef) -> bool {
+    is_date(
+        match styles.format_code_for(sheet.effective_style(at).unwrap_or(0)) {
+            FormatCode::Custom(code) => code,
+            FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
+        },
+    )
+}
+
 // Only a cell that already shows dates gets a real one. Others get the text.
 fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
     let (_, sheet) = book
@@ -77,26 +104,11 @@ fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
         let Some(days) = change.value.get("days").and_then(Value::as_i64) else {
             continue;
         };
-        let offset = match book.date_system {
-            DateSystem::V1900 => 25_569,
-            DateSystem::V1904 => 24_107,
-        };
-        let value = (days + offset) as f64;
-        ensure!(
-            unix_days(book.date_system, value) == Some(days),
-            "Invalid date"
-        );
-        let at = CellRef::parse_a1(&change.cell)
-            .ok()
-            .context("Invalid address")?;
-        let style = sheet.effective_style(at).unwrap_or(0);
-        let format = match book.styles.format_code_for(style) {
-            FormatCode::Custom(code) => code,
-            FormatCode::Builtin(id) => builtin_format_code(id).unwrap_or("General"),
-        };
-        change.value = if is_date(format) {
+        let value = serial(book.date_system, days)?;
+        change.value = if shows_dates(&book.styles, sheet, change.at()?) {
             json!(value)
         } else {
+            let value = value as f64;
             json!(format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text)
         };
     }
@@ -257,9 +269,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let mut texts = BTreeMap::new();
     let mut ranges = Vec::new();
     for change in &batch.changes {
-        let at = CellRef::parse_a1(&change.cell)
-            .ok()
-            .context("Invalid address")?;
+        let at = change.at()?;
         if sheet.col_hidden(at.col)
             || sheet.merges.iter().any(|r| r.contains(at))
             || sheet.hyperlinks.iter().any(|l| l.range.contains(at))
@@ -270,8 +280,10 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 change.cell
             );
         }
-        if source.cell(at).is_some_and(|cell| cell.formula.is_some())
-            || source.array_formulas().any(|(_, range)| range.contains(at))
+        let copied = change.value.get("formulaRow").is_some();
+        if !copied
+            && (source.cell(at).is_some_and(|cell| cell.formula.is_some())
+                || source.array_formulas().any(|(_, range)| range.contains(at)))
         {
             refuse!(
                 "{}!{} is a formula. Clear it in Excel if the app should fill in this cell",
@@ -294,10 +306,18 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 .map(|t| t.range)
                 .chain(sheet.auto_filter.iter().map(|f| f.range));
             if tables.any(|r| own.iter().any(|&cell| r.contains(cell)) && !r.contains(at)) {
-                return Err(package::outside(batch, at));
+                refuse!(
+                    "{}!{} is outside the log's table or filter. Add this heading in Excel, inside the table or filter, \
+                     then check the columns in Project Settings",
+                    batch.sheet,
+                    change.cell
+                );
             }
         }
         ranges.push(target(&change.cell));
+        if copied {
+            continue;
+        }
         texts.extend((change.value.as_str()).map(|text| ((at.row, at.col), text)));
         values.insert((at.col, at.row), vec![literal(&change.value)?]);
     }
@@ -399,9 +419,10 @@ fn verify(mut expected: WorkbookModel, batch: &Batch, staged: &[u8]) -> Result<(
         .context("Missing sheet")?;
     let sheet = expected.sheet_mut(id).context("Missing sheet")?;
     for change in &batch.changes {
-        let at = CellRef::parse_a1(&change.cell)
-            .ok()
-            .context("Invalid address")?;
+        if change.value.get("formulaRow").is_some() {
+            continue;
+        }
+        let at = change.at()?;
         let mut cell = sheet.cell(at).cloned().unwrap_or_default();
         ensure!(
             cell.formula.is_none() && cell.value == literal(&change.before)?,

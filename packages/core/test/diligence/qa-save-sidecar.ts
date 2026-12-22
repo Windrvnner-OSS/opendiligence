@@ -303,6 +303,32 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
   }),
 )
 
+it.live("real log: new questions continue the formulas of the last one, also beside a table", () =>
+  Effect.gen(function* () {
+    const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Date of Question" }
+    const cells = {
+      ...{ ...headings, F1: "Days Open", A2: 1, B2: "Provide the schedule.", D2: "Open", E2: "2026-12-04", F2: 18 },
+      ...{ A3: 2, B3: "Provide the ledger.", D3: "Open", E3: "2026-12-14", F3: 8 },
+      ...{ A4: 3, B4: "Provide the leases.", C4: "VDR 2.1", D4: "Closed", E4: "2026-12-15", F4: 7 },
+    }
+    const formulas = ["A2", "F2", "A3", "F3", "A4", "D4", "F4"]
+    const room = yield* dealWith(source("continued.xlsx", { cells, formulas }))
+    const save = Effect.fnUntraced(function* (row: number, question: string) {
+      const append = [{ question, raised: "2026-12-21" }]
+      const { prompt } = yield* room.propose({ append }, { evidence: "tax" })
+      expect(prompt.slice(2)).toEqual([
+        `Requests!A${row}  "" → same formula as row ${row - 1}`,
+        `Requests!D${row}  "" → same formula as row ${row - 1}`,
+        `Requests!B${row}  "" → "${question}"`,
+        `Requests!E${row}  "" → "2026-12-21"`,
+      ])
+    })
+    yield* save(5, "Provide the 2025 tax return.")
+    // The stand-in component doesn't write formulas.
+    if (process.env.INSTALLED) yield* save(6, "Confirm the tax residence.")
+  }),
+)
+
 it.live("real log: copies the good replies from a return with few headings and no title", () =>
   Effect.gen(function* () {
     const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Replied", F1: "Folder" }

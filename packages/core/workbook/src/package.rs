@@ -1,7 +1,7 @@
 //! Grow the exact containing table/filter before the edit. BetterOffice writes
 //! new cells outside the original range but leaves both references unchanged.
-use crate::Batch;
-use anyhow::{Context, Error, Result, anyhow, ensure};
+use crate::{Batch, serial, shows_dates};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use betteroffice_xlsx::{
     Cell, CellRange, CellRef, CellValue, Workbook, WorkbookModel, translate_formula,
 };
@@ -20,20 +20,6 @@ fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))
 }
 
-// Excel names a table's new column itself, so extending the table alone doesn't make room for a heading.
-pub fn outside(batch: &Batch, at: CellRef) -> Error {
-    let fix = if at.row + 1 == batch.header {
-        "Add this heading in Excel, inside the table or filter, then check the columns in Project Settings"
-    } else {
-        "Extend it in Excel first"
-    };
-    anyhow!(
-        "Refused: {}!{} is outside the log's table or filter. {fix}",
-        batch.sheet,
-        at.to_a1()
-    )
-}
-
 // Also returns where the formulas of the new rows and the totals row go. put_back writes them.
 pub fn grow(
     file: &[u8],
@@ -46,14 +32,10 @@ pub fn grow(
         .model()
         .sheet_by_name(&batch.sheet)
         .context("Missing sheet")?;
-    let changes = batch
-        .changes
-        .iter()
-        .map(|c| CellRef::parse_a1(&c.cell))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()
-        .context("Invalid address")?;
-    let last = (changes.iter().map(|at| at.row).max()).context("Missing append row")?;
+    let changes = (batch.changes.iter())
+        .map(|change| Ok((change.at()?, change.value["formulaRow"].as_u64())))
+        .collect::<Result<Vec<_>>>()?;
+    let last = (changes.iter().map(|(at, _)| at.row).max()).context("Missing append row")?;
     let prior = last
         .checked_sub(batch.append)
         .context("Missing prior row")?;
@@ -85,14 +67,11 @@ pub fn grow(
     // How many rows a table or filter lacks for the new questions. One that ends elsewhere stays as it is.
     let missing = |range: CellRange, end: u32| {
         let next = CellRange::new(range.start, CellRef::new(last, range.end.col));
-        if !(prior..last).contains(&end)
-            || !(changes.iter()).any(|&at| at.row > prior && next.contains(at))
-        {
-            return Ok(0);
-        }
-        match changes.iter().find(|&&at| !next.contains(at)) {
-            Some(&at) => Err(outside(batch, at)),
-            None => Ok(last - end),
+        let new = |&(at, _): &(CellRef, _)| at.row > prior && next.contains(at);
+        if (prior..last).contains(&end) && changes.iter().any(new) {
+            last - end
+        } else {
+            0
         }
     };
     let mut parts = unpack(file)?;
@@ -100,9 +79,16 @@ pub fn grow(
     let taken = taken.entry(part.clone()).or_default();
     let cells = &mut expected.sheets[id.0 as usize];
     let mut added = Vec::new();
+    // Each formula to copy to a new row, with its style there.
+    let mut copies: Vec<_> = (changes.iter())
+        .filter_map(|&(to, row)| {
+            let from = CellRef::new(row? as u32 - 1, to.col);
+            Some((from, to, cells.effective_style(to)))
+        })
+        .collect();
     for table in expected.tables.iter_mut().filter(|t| t.sheet == id) {
         let end = table.range.end.row - table.totals_rows;
-        let by = missing(table.range, end)?;
+        let by = missing(table.range, end);
         if by == 0 {
             continue;
         }
@@ -178,55 +164,100 @@ pub fn grow(
             .zip(table.range.start.col..)
         {
             let from = CellRef::new(prior, col);
-            let Some(source) = cells.cell(from).cloned() else {
-                continue;
-            };
-            let Some(formula) =
-                (source.formula).filter(|_| column.contains("calculatedColumnFormula"))
-            else {
-                continue;
-            };
-            let raw = taken.get(&from.to_a1()).context("Missing formula")?;
-            // Its style, and Excel's mark for an array formula.
-            let marks: String = (raw.split('>').next().unwrap_or_default().split(' '))
-                .filter(|mark| mark.starts_with("s=") || mark.starts_with("cm="))
-                .flat_map(|mark| [" ", mark])
-                .collect();
-            for to in (end + 1..=last).map(|row| CellRef::new(row, col)) {
-                if changes.contains(&to)
-                    || cells.cell(to).is_some_and(|cell| cell.formula.is_some())
-                {
-                    continue;
-                }
-                let formula = translate_formula(&formula, from, to)?;
-                let a1 = to.to_a1();
-                let mut array = String::new();
-                if cells.array_formula(from).is_some() {
-                    array = format!(" t=\"array\" ref=\"{a1}\"");
-                    cells.set_array_formula(to, CellRange::new(to, to));
-                }
-                let text = quick_xml::escape::partial_escape(&*formula);
-                taken.insert(
-                    a1.clone(),
-                    format!("<c r=\"{a1}\"{marks}><f{array}>{text}</f></c>"),
+            let source = (cells.cell(from)).filter(|cell| cell.formula.is_some());
+            if let Some(source) = source
+                && column.contains("calculatedColumnFormula")
+            {
+                copies.extend(
+                    (end + 1..=last)
+                        .map(|row| CellRef::new(row, col))
+                        .filter(|&to| !changes.contains(&(to, None)))
+                        .map(|to| (from, to, source.style)),
                 );
-                let formula = Some(formula);
-                cells.set_cell(
-                    to,
-                    Cell {
-                        formula,
-                        style: source.style,
-                        ..Default::default()
-                    },
-                );
-                added.push(to);
             }
         }
         *xml = lengthen(text, by)?.into_bytes();
         table.range.end.row += by;
     }
+    for (from, to, style) in copies {
+        if cells.cell(to).is_some_and(|cell| cell.formula.is_some())
+            || cells.array_formulas().any(|(_, range)| range.contains(to))
+        {
+            continue;
+        }
+        let formula =
+            (cells.cell(from).and_then(|cell| cell.formula.as_ref())).context("Missing formula")?;
+        let formula = translate_formula(formula, from, to)?;
+        let a1 = to.to_a1();
+        let style_mark = style
+            .map(|style| format!(" s=\"{style}\""))
+            .unwrap_or_default();
+        let (mut mark, mut array) = (String::new(), String::new());
+        if cells.array_formula(from).is_some() {
+            // Excel's mark for an array formula that it entered itself.
+            let raw = taken.get(&from.to_a1()).context("Missing formula")?;
+            mark = (raw.split('>').next().unwrap_or_default().split(' '))
+                .filter(|mark| mark.starts_with("cm="))
+                .flat_map(|mark| [" ", mark])
+                .collect();
+            array = format!(" t=\"array\" ref=\"{a1}\"");
+            cells.set_array_formula(to, CellRange::new(to, to));
+        }
+        let text = quick_xml::escape::partial_escape(&*formula);
+        taken.insert(
+            a1.clone(),
+            format!("<c r=\"{a1}\"{mark}{style_mark}><f{array}>{text}</f></c>"),
+        );
+        let formula = Some(formula);
+        cells.set_cell(
+            to,
+            Cell {
+                formula,
+                style,
+                ..Default::default()
+            },
+        );
+        added.push(to);
+    }
+    // A new date takes the number format of the last question, and only that: colours and borders often mark answered
+    // questions.
+    let mut formats = BTreeMap::new();
+    for change in &batch.changes {
+        let (at, days) = (change.at()?, change.value["days"].as_i64());
+        let above = CellRef::new(prior, at.col);
+        let Some(days) = days.filter(|_| {
+            at.row > prior
+                && !shows_dates(&expected.styles, cells, at)
+                && shows_dates(&expected.styles, cells, above)
+        }) else {
+            continue;
+        };
+        let styles = &mut expected.styles.cell_xfs;
+        let [own, dated] = [at, above].map(|at| cells.effective_style(at).unwrap_or(0));
+        let style = match formats.get(&(own, dated)) {
+            Some(&style) => style,
+            None => {
+                let mut format = styles[own as usize].clone();
+                format.num_fmt_id = styles[dated as usize].num_fmt_id;
+                let (_, xml) = (parts.iter_mut())
+                    .find(|(key, _)| key.ends_with("/styles.xml"))
+                    .context("Missing styles")?;
+                let number = format.num_fmt_id.context("Missing number format")?;
+                *xml = add_format(std::str::from_utf8(xml)?, own, number)?.into_bytes();
+                styles.push(format);
+                formats.insert((own, dated), styles.len() as u32 - 1);
+                styles.len() as u32 - 1
+            }
+        };
+        let mut cell = cells.cell(at).cloned().unwrap_or_default();
+        cell.style = Some(style);
+        cells.set_cell(at, cell);
+        let (a1, value) = (at.to_a1(), serial(expected.date_system, days)?);
+        let xml = format!("<c r=\"{a1}\" s=\"{style}\"><v>{value}</v></c>");
+        taken.insert(a1, xml);
+    }
     if let Some(filter) = &mut cells.auto_filter
-        && let by @ 1.. = missing(filter.range, filter.range.end.row)?
+        && let by @ 1.. = missing(filter.range, filter.range.end.row)
     {
         let (_, xml) = (parts.iter_mut())
             .find(|(key, _)| *key == part)
@@ -269,6 +300,51 @@ pub fn grow(
         rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))?,
         added,
     ))
+}
+
+// Adds a copy of a cell format with another number format.
+fn add_format(xml: &str, own: u32, number: u16) -> Result<String> {
+    let mut reader = Reader::from_str(xml);
+    let (mut list, mut count, mut copy) = (None, 0, String::new());
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event()?;
+        let end = reader.buffer_position() as usize;
+        match &event {
+            Event::Eof => bail!("Unclear styles"),
+            Event::Start(node) if node.local_name().as_ref() == b"cellXfs" => list = Some(start),
+            Event::End(node) if node.local_name().as_ref() == b"cellXfs" => {
+                let list = list.context("Unclear styles")?;
+                let formats = xml[list..start].replacen(
+                    &format!("count=\"{count}\""),
+                    &format!("count=\"{}\"", count + 1),
+                    1,
+                );
+                return Ok([&xml[..list], &formats, &copy, &xml[start..]].concat());
+            }
+            Event::Start(node) | Event::Empty(node)
+                if list.is_some() && node.local_name().as_ref() == b"xf" =>
+            {
+                if count == own {
+                    let mut tag = node.to_owned().clear_attributes().to_owned();
+                    tag.extend_attributes((node.attributes().flatten()).filter(|attribute| {
+                        !matches!(attribute.key.as_ref(), b"numFmtId" | b"applyNumberFormat")
+                    }));
+                    tag.push_attribute(("numFmtId", number.to_string().as_str()));
+                    tag.push_attribute(("applyNumberFormat", "1"));
+                    let mut close = "/>";
+                    if let Event::Start(_) = event {
+                        reader.read_to_end(node.name())?;
+                        close = ">";
+                    }
+                    let rest = &xml[end..reader.buffer_position() as usize];
+                    copy = format!("<{}{close}{rest}", std::str::from_utf8(&tag)?);
+                }
+                count += 1;
+            }
+            _ => {}
+        }
+    }
 }
 
 // Lengthens the table or filter in this XML, and the filter inside a table.

@@ -296,7 +296,9 @@ export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.
 }
 
 type Log = ReturnType<typeof log>
-type Change = { cell: string; value: string | number | { date: string }; before: string | number; source?: string }
+// A new row can get the formula of another row, moved to its own cells.
+type Value = string | number | { date: string } | { formulaRow: number }
+type Change = { cell: string; value: Value; before: string | number; source?: string }
 
 // Some workbooks can't hold a date before 1904, and here it is a typo.
 const isExact = (date: string) =>
@@ -456,7 +458,7 @@ export function prepare(
   const targets = new Set<string>()
   const dates = [w.columns.raised, w.columns.date]
   const fallback = input.undated ? undefined : today
-  const add = (cell: string, value: string | number, source?: string) => {
+  const add = (cell: string, value: string | number | { formulaRow: number }, source?: string) => {
     const before = cells[cell] ?? ""
     if (!cell || String(value).trim() === "" || cells[cell] === null || targets.has(cell))
       throw new Error(
@@ -541,8 +543,13 @@ export function prepare(
             `Append row ${row} has no ${key} heading. Propose it in headings if the sheet has none, or omit the optional field.`,
           )
         const filled = formulas.has(cell) && ["number", "status", "raised"].includes(key)
-        if (filled && supplied) notes.push(`${sheet.name}!${cell} keeps its formula instead of ${value}`)
+        const formula = ["number", "status"].includes(key) && formulas.has(w.at(key as Field, questions.at(-1) ?? 0))
+        if ((filled || formula) && supplied) notes.push(`${sheet.name}!${cell} keeps its formula instead of ${value}`)
         if (!cell || filled) continue
+        if (formula) {
+          add(cell, { formulaRow: last })
+          continue
+        }
         if (key === "number" && value === undefined)
           throw new Error(
             `The last question number is ${used.at(-1)}, so the app can't tell the next one. Ask the banker, then supply number.`,

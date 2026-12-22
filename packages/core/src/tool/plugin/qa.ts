@@ -508,9 +508,13 @@ export const Plugin = {
               return yield* Effect.gen(function* () {
                 const { banker } = yield* active(call, scope)
                 yield* attempt(() => WorkbookFiles.verify(scope, pins))
+                const shown = (value: (typeof state.changes)[number]["value"]) => {
+                  if (typeof value !== "object") return JSON.stringify(value)
+                  return "date" in value ? JSON.stringify(value.date) : `same formula as row ${value.formulaRow}`
+                }
                 const changes = state.changes.map(
                   (c) =>
-                    `${sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${JSON.stringify(typeof c.value === "object" ? c.value.date : c.value)}${c.source ? "  ·  " + c.source : ""}`,
+                    `${sheet}!${c.cell}  ${JSON.stringify(c.before)} → ${shown(c.value)}${c.source ? "  ·  " + c.source : ""}`,
                 )
                 yield* permission.assert({
                   ...Permission.invocation(call),
