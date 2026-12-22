@@ -43,8 +43,10 @@ table inet egress {
 EOF
 
 # Proxy settings are dropped: a proxy on loopback would hide where the command was trying to go.
+# runuser drops root, not a second sudo: sudo looks up this machine's hostname, and where that needs DNS the
+# packets were counted as the command's.
 inside() {
-  sudo -E ip netns exec "$ns" sudo -E -u "$(id -un)" env -u http_proxy -u https_proxy -u all_proxy \
+  sudo -E ip netns exec "$ns" runuser -u "$(id -un)" -- env -u http_proxy -u https_proxy -u all_proxy \
     -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY "PATH=$PATH" "$@"
 }
 nft() { sudo ip netns exec "$ns" nft "$@"; }
