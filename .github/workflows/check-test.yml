@@ -63,9 +63,9 @@ jobs:
         run: |
           # Shows how long each TUI test took.
           sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
-          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          bash .github/probe/watch.sh "$RUN-${{ matrix.n }}" 240 100000
           code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || code=$?
-          touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/beat.txt"
+          touch "$RUNNER_TEMP/tests.done"; sleep 8
           exit $code
         env:
           BEAT_TOKEN: ${{ github.token }}
