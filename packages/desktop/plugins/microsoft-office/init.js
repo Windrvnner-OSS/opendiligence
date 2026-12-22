@@ -50,11 +50,12 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
     }
 
-    function viewer(id, title, kind) {
+    // `kind` is the engine's format; macro-enabled packages and templates open as their base format.
+    function viewer(id, title, kind, extensions) {
         ctx.AddFileViewer({
             id,
             title,
-            extensions: [kind],
+            extensions,
             render(v, props) {
                 const current = getState();
                 const file = current.files[props.path];
@@ -85,9 +86,9 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
-    viewer("document", "Word", "docx");
-    viewer("spreadsheet", "Excel", "xlsx");
-    viewer("presentation", "PowerPoint", "pptx");
+    viewer("document", "Word", "docx", ["docx", "docm"]);
+    viewer("spreadsheet", "Excel", "xlsx", ["xlsx", "xlsm", "xltx", "xltm"]);
+    viewer("presentation", "PowerPoint", "pptx", ["pptx", "pptm"]);
 
     ctx.Disposing.Connect(() => {
         if (state != null) {
