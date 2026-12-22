@@ -41,34 +41,33 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   const file = yield* Effect.tryPromise({ try: resolve, catch: unavailable })
   const result = yield* proc
     .run(ChildProcess.make(file, [], { cwd: path.dirname(file), extendEnv: false }), {
-      stdin: Buffer.concat([Buffer.from(JSON.stringify(batch ?? null) + "\n"), bytes]),
+      stdin: Buffer.concat([Buffer.from(encode(batch) + "\n"), bytes]),
       timeout: "30 seconds",
       maxOutputBytes: 20 << 20,
       maxErrorBytes: 512,
     })
     .pipe(Effect.mapError(unavailable))
   if (result.exitCode || result.stdoutTruncated || !result.stdout.length) {
-    const difference = result.stderr
-      .toString()
-      .trim()
-      .match(/^Error: (Unexpected change in [^\r\n]+)$/u)
-    if (difference)
+    const refused = reason(result.stderr.toString())
+    if (refused)
       return yield* new ToolFailure({
-        message: `${difference[1]}. The workbook is unchanged. Inspect the original and try again.`,
+        message: `${refused}. The workbook is unchanged. If you change it in Excel, inspect it again.`,
       })
     return yield* new ToolFailure({
       message: batch
-        ? `The workbook component could not safely apply ${batch.sheet}!${batch.changes
-            .slice(0, 8)
-            .map((change) => change.cell)
-            .join(
-              ", ",
-            )}${batch.changes.length > 8 ? " and other proposed cells" : ""}. The file is unchanged. Check the target cells and table boundaries in Excel, then inspect the workbook again.`
+        ? "The app couldn't make this change. The workbook is unchanged. Inspect it again, or make the change in Excel."
         : "The workbook component could not complete the inspection. Close the workbook in Excel and confirm the selected file opens before inspecting again.",
     })
   }
   return result.stdout
 })
+// The helper marks the refusals that are meant for the banker.
+export const reason = (stderr: string) => /^Error: Refused: (.+)$/su.exec(stderr.trim())?.[1]
+// The helper takes and gives dates as days since 1970-01-01.
+export const encode = (batch?: Batch) =>
+  JSON.stringify(batch ? { ...batch, notes: undefined } : null, (_key, v) =>
+    typeof v?.date === "string" ? { days: Date.parse(v.date) / 86400000 } : v,
+  )
 const decode = Schema.decodeUnknownSync(Schema.Array(Workbook.Sheet))
 export function sheets(data: Buffer) {
   return decode(

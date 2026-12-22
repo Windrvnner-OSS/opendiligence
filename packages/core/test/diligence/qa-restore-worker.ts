@@ -28,12 +28,15 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionTable } from "@opencode/core/session/sql"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
+import { Template } from "@opencode/core/diligence/qa/template"
 
 const [phase, scenario, root] = process.argv.slice(2)
 assert(root && (phase === "interrupt" || phase === "restart"))
 const data = path.join(root, "data")
 const projectRoot = AbsolutePath.make(path.join(root, "project"))
 const file = "Working.xlsx"
+// The second save adds a Status heading.
+const columns = { ...Template.columns, status: null }
 const firstSave = path.join(root, "first-save")
 const receiptFile = path.join(root, "installation.json")
 const installation = JSON.stringify({
@@ -99,7 +102,7 @@ await Effect.runPromise(
       yield* Diligence.update(
         kv,
         info,
-        { files: [file], folders: [], experimental: { qa: { file, sheet: "Questions", create: false } } },
+        { files: [file], folders: [], experimental: { qa: { file, sheet: "Questions", create: false, columns } } },
         true,
         db,
       )
@@ -123,7 +126,8 @@ await Effect.runPromise(
           WorkbookFiles.prepare(scope, pins, fs.readFileSync(path.join(root, name))),
         )
         const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + name), id: "call_" + name }
-        const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged), behavior)
+        const headings = name === "pending" ? (["status"] as const) : undefined
+        const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged, headings), behavior)
         if (name === "pending" && scenario === "before-replace") process.exit(42)
         const lock = yield* Effect.promise(async () => {
           const original = await WorkbookFiles.verify(scope, pins)
@@ -186,6 +190,7 @@ await Effect.runPromise(
       }),
     )
     const restore = yield* WorkbookRestore.make
+    const saved = Diligence.scopeFor(db, session, "chat").pipe(Effect.map((scope) => scope?.qa?.columns))
     if (scenario === "revoked") {
       yield* projects.update({ projectID: project.id, selection: { files: [], folders: [] } })
       assert.equal((yield* Diligence.scopeFor(db, session))?.qa, undefined)
@@ -207,6 +212,7 @@ await Effect.runPromise(
     assert.deepEqual(yield* store.messages({ sessionID: session }), messages)
     if (scenario === "external-edit" || scenario === "before-replace") {
       assert.equal(part?.state.status, "error")
+      assert.deepEqual(yield* saved, columns)
       assert(idle?.outcome === "failed")
       if (scenario === "before-replace") {
         assert.match(idle.error?.message ?? "", /original workbook is unchanged/)
@@ -223,7 +229,19 @@ await Effect.runPromise(
     assert.deepEqual(part.state.metadata?.restore, { id: record.id, file })
     assert(assistant?.content.some((part) => part.type === "text" && part.text.includes("workbook was saved")))
     assert.equal(yield* restore(session, previous), "stale")
-    assert.equal(yield* restore(session, record.id), "restored")
+    assert.deepEqual(yield* saved, Template.columns)
+    const latest = yield* Diligence.scopeFor(db, session, "chat")
+    assert(latest?.qa)
+    // The banker chose a column in Settings after the save, and the added heading for another field.
+    const chosen = { ...columns, status: "State", priority: "Status" }
+    if (scenario === "after-commit") yield* Diligence.saveLog(kv, latest, { ...latest.qa, columns: chosen })
+    if (scenario === "before-commit") {
+      // Restore stopped after it put the file back.
+      const backup = (yield* kv.get(key)) as WorkbookFiles.Prepared
+      assert.equal(yield* Effect.promise(() => WorkbookFiles.restore(latest, backup, data)), "restored")
+      yield* WorkbookRestore.recover
+    } else assert.equal(yield* restore(session, record.id), "restored")
+    assert.deepEqual(yield* saved, scenario === "after-commit" ? { ...chosen, priority: null } : columns)
     assert.equal(yield* restore(session, record.id), "stale")
   }).pipe(Effect.scoped, Effect.provide(layer)),
 )
