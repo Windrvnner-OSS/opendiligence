@@ -11,7 +11,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-from package_metadata import PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import PACKAGE_VERSION, package_name, service_version
 
 ROOT = Path(__file__).resolve().parents[2]
 DESK = ROOT / "packages/desktop"
@@ -58,7 +58,7 @@ def is_macho(path):
 
 def verify_backend(backend):
     expected = {
-        "--version": f"OpenDiligence {SERVICE_VERSION} {sys.platform}-{ARCH}",
+        "--version": f"OpenDiligence {os.environ['OPENCODE_VERSION']} {sys.platform}-{ARCH}",
         "--office-sha256": os.environ["OPENDILIGENCE_OFFICE_SHA256"],
         "--workbook-sha256": os.environ["OPENDILIGENCE_WORKBOOK_SHA256"],
     }
@@ -140,10 +140,11 @@ def fonts(engines):
         (dest / name).write_bytes(data)
 
 
-def build(work, dest):
+def build(work, dest, sha):
     engines = work / "engines"
-    os.environ.update(OPENCODE_VERSION=SERVICE_VERSION, OPENCODE_CHANNEL="latest",
-                      OPENCODE_CLI_VERSION=SERVICE_VERSION, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
+    version = service_version(sha)
+    os.environ.update(OPENCODE_VERSION=version, OPENCODE_CHANNEL="latest",
+                      OPENCODE_CLI_VERSION=version, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
                       OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
                       CEF_PATH=str(work / "cef"))
     os.environ.pop("OPENDILIGENCE_WORKBOOK_SHA256", None)
@@ -191,9 +192,9 @@ def main():
         raise ValueError("Expected absolute output directory")
     dest.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix="od-") as temp:
-        package = build(Path(temp), dest)
+        package = build(Path(temp), dest, sha)
     result = dict(sha=sha, arch=ARCH, version=PACKAGE_VERSION,
-                  service_version=SERVICE_VERSION, package=package.name,
+                  service_version=service_version(sha), package=package.name,
                   size=package.stat().st_size, sha256=digest(package), publisher_signed=False,
                   notarized=False, installed_test="separate job")
     (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")
