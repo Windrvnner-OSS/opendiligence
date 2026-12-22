@@ -1,0 +1,127 @@
+# Temporary: runs Core's deal and Q&A tests with their folders on a real loopback network share.
+# Never merge this file; it exists only on the pushed test copy of nas-parity.
+name: NAS share tests
+
+on:
+  push:
+    branches: [nas-parity]
+
+permissions:
+  contents: read
+
+jobs:
+  share:
+    name: ${{ matrix.os }} / ${{ matrix.where }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, where: smb }
+          - { os: windows-2025, where: smb }
+    env:
+      SUITES: test/diligence test/filesystem/file-watch.test.ts test/tool-read-filesystem.test.ts test/tool-read.test.ts test/tool-search.test.ts
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Use repository line endings and support long paths
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git config --global user.email "bot@example.com"
+          git config --global user.name "share-tests"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install pinned ripgrep for search tests
+        run: |
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            if (!helper) throw new Error("No pinned ripgrep for this runner")
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+
+      - name: Mount an SMB share (Windows)
+        if: runner.os == 'Windows' && matrix.where == 'smb'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force C:\nasprobe\Share\tmp, C:\nasprobe\Share\deal | Out-Null
+          New-SmbShare -Name ProbeShare -Path C:\nasprobe\Share -FullAccess Everyone | Out-Null
+          net use Z: "\\$env:COMPUTERNAME\ProbeShare" /persistent:no
+          if ($LASTEXITCODE) { exit 1 }
+          "SERVER=C:\nasprobe\Share" >> $env:GITHUB_ENV
+          "SHARE=\\$env:COMPUTERNAME\ProbeShare" >> $env:GITHUB_ENV
+
+      - name: Mount an SMB share (macOS)
+        if: runner.os == 'macOS' && matrix.where == 'smb'
+        run: |
+          set +e
+          base=/Users/Shared/nasprobe/Share
+          mkdir -p "$base/tmp" "$base/deal"
+          sudo launchctl enable system/com.apple.smbd </dev/null
+          sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.smbd.plist </dev/null 2>&1
+          sudo sharing -a "$base" -S ProbeShare </dev/null 2>&1
+          pass=$(openssl rand -hex 12)
+          echo "::add-mask::$pass"
+          sudo sysadminctl -addUser nasprobe -password "$pass" </dev/null 2>&1
+          sudo pwpolicy -u nasprobe -sethashtypes SMB-NT on </dev/null 2>&1
+          sudo dscl . -passwd /Users/nasprobe "$pass" </dev/null 2>&1
+          sudo chown -R nasprobe "$base"
+          sudo chmod -R 777 "$base"
+          sudo mkdir -p /Volumes/ProbeShare
+          sudo chown "$(id -un)" /Volumes/ProbeShare
+          mount_smbfs "//nasprobe:$pass@localhost/ProbeShare" /Volumes/ProbeShare </dev/null 2>&1
+          mount | grep /Volumes/ProbeShare || exit 1
+          # A second connection plays the colleague, so their edits go through the file server.
+          sudo mkdir -p /Volumes/Colleague
+          sudo chown "$(id -un)" /Volumes/Colleague
+          mount_smbfs "//nasprobe:$pass@127.0.0.1/ProbeShare" /Volumes/Colleague </dev/null 2>&1
+          mount | grep /Volumes/Colleague && echo "COLLEAGUE=/Volumes/Colleague" >> "$GITHUB_ENV"
+          echo "SERVER=$base" >> "$GITHUB_ENV"
+          echo "SHARE=/Volumes/ProbeShare" >> "$GITHUB_ENV"
+
+      - name: Mount an NFS share (macOS)
+        if: runner.os == 'macOS' && matrix.where == 'nfs'
+        run: |
+          set +e
+          base=/Users/Shared/nasprobe/Share
+          mkdir -p "$base/tmp" "$base/deal"
+          for exp in "$base" "/System/Volumes/Data$base"; do
+            echo "$exp -mapall=$(id -un) localhost" | sudo tee /etc/exports >/dev/null
+            if sudo nfsd checkexports 2>&1; then break; fi
+          done
+          sudo nfsd enable 2>&1
+          sudo nfsd restart 2>&1
+          sleep 5
+          sudo mkdir -p /Volumes/ProbeShare
+          sudo chown "$(id -un)" /Volumes/ProbeShare
+          # The lock service starts late on some runners, and macOS refuses the mount until it is up.
+          for try in 1 2 3 4 5 6; do
+            sudo mount -t nfs -o resvport,vers=3 "localhost:$exp" /Volumes/ProbeShare </dev/null 2>&1 && break
+            sudo launchctl kickstart -k system/com.apple.statd 2>&1
+            sudo launchctl kickstart -k system/com.apple.lockd 2>&1
+            pgrep rpc.statd || sudo /usr/sbin/rpc.statd 2>&1
+            sleep 5
+          done
+          mount | grep /Volumes/ProbeShare || exit 1
+          echo "SERVER=$base" >> "$GITHUB_ENV"
+          echo "SHARE=/Volumes/ProbeShare" >> "$GITHUB_ENV"
+
+      - name: Same deal at real second addresses
+        timeout-minutes: 6
+        working-directory: packages/core
+        run: |
+          set +e
+          if [ "$RUNNER_OS" = Windows ]; then
+            export FIRST='Z:\' SECOND="$SHARE" DROP='net use Z: /delete /y'
+          else
+            export FIRST="$SHARE" SECOND="$COLLEAGUE" DROP='umount -f /Volumes/ProbeShare'
+          fi
+          bun test --timeout=60000 test/diligence/same-deal-real.test.ts 2>&1 | grep -aE "^REAL|^\((pass|fail)|^error" | cut -c1-600
+          true
