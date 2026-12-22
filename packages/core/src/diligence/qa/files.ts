@@ -224,19 +224,9 @@ async function write(handle: fs.promises.FileHandle, file: string, bytes: Buffer
 // Resolves with the exit status, or null when the program could not start.
 function run(command: string, args: string[], options: SpawnOptions) {
   return new Promise<number | null>((resolve) => {
-    const from = performance.now()
-    const at = () => ((performance.now() - from) / 1000).toFixed(1)
     const child = spawn(command, args, options)
-    const called = at()
-    const seen: string[] = []
-    child.once("spawn", () => seen.push(`spawned ${at()}`))
-    child.once("exit", () => seen.push(`exit ${at()}`))
     child.once("error", () => resolve(null))
-    child.once("close", (code) => {
-      if (process.platform === "win32")
-        fs.appendFileSync("D:/a/_temp/qat.txt", `QAT ${new Date().toISOString().slice(11, 19)} ps called ${called} ${seen.join(" ")} close ${at()} code ${code}\n`)
-      resolve(code)
-    })
+    child.once("close", (code) => resolve(code))
   })
 }
 

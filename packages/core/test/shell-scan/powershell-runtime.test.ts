@@ -558,7 +558,6 @@ ConvertTo-Json -InputObject @($results) -Depth 10 -Compress
 test.skipIf(!pwsh)(
   "successful PowerShell scans cover real parser boundaries and executed probe calls",
   async () => {
-    const from = performance.now()
     const process = Bun.spawn([pwsh!, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", oracle], {
       stdin: new Blob([JSON.stringify(fixtures)]),
       stdout: "pipe",
@@ -570,8 +569,6 @@ test.skipIf(!pwsh)(
       new Response(process.stderr).text(),
       process.exited,
     ])
-    if (globalThis.process.platform === "win32")
-      (await import("node:fs")).appendFileSync("D:/a/_temp/qat.txt", `QAT ${new Date().toISOString().slice(11, 19)} scan ${((performance.now() - from) / 1000).toFixed(1)}s\n`)
     expect({ code, error }).toEqual({ code: 0, error: "" })
     const results: Array<{
       source: string

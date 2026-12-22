@@ -26,19 +26,12 @@ const it = testEffect(
 
 it.live("keeps recovery across rollback and unrelated withdrawal until the bound log is revoked", () =>
   Effect.gen(function* () {
-    const from = performance.now()
-    const mark = (name: string) => {
-      if (process.platform === "win32")
-        fs.appendFileSync("D:/a/_temp/qat.txt", `QAT ${new Date().toISOString().slice(11, 19)} ${((performance.now() - from) / 1000).toFixed(1)}s ${name}\n`)
-    }
-    mark("start")
     const global = yield* Global.Service
     const kv = yield* KV.Service
     const { db } = yield* Database.Service
     const projects = yield* Project.Service
     const dir = yield* tmpdirScoped()
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
-    mark("resolved")
     const file = "Working.xlsx"
     const qa = { file, sheet: "Questions", create: false }
     const selected = (yield* projects.update({
@@ -50,19 +43,15 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     const dest = path.join(scope.root, file)
     fs.writeFileSync(dest, "first")
     const session = Session.ID.make("ses_restore")
-    mark("updated")
     const save = Effect.fnUntraced(function* (bytes: string, rollback: boolean) {
       const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file))).pin]
       const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from(bytes)))
-    mark("prepared")
       const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + bytes), id: "call_" + bytes }
       const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
-    mark("begun")
       const lock = yield* Effect.promise(async () => {
         await WorkbookFiles.backup(global.data, staged, await WorkbookFiles.verify(scope, pins))
         return WorkbookFiles.settle(scope, pins, staged)
       })
-    mark("settled")
       return yield* db
         .transaction(() =>
           Effect.gen(function* () {
@@ -75,12 +64,10 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
         .pipe(Effect.ensuring(Effect.promise(async () => lock?.close())))
     })
     yield* save("second", false)
-    mark("saved")
     const key = WorkbookFiles.backupKey(scope)
     const before = yield* kv.get(key)
     const backups = path.join(global.data, "qa-backups")
     expect(yield* save("third", true).pipe(Effect.flip)).toBe("rollback")
-    mark("rolled back")
     expect(yield* kv.get(key)).toMatchObject({ previous: before })
     const readBackups = () =>
       fs
@@ -101,14 +88,12 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, observed))
     expect(current?.status).toBe("saved")
     yield* WorkbookRestore.retire(global.data, current?.previous)
-    mark("retired")
     expect(readBackups()).toEqual(["second"])
 
     yield* projects.update({ projectID: project.id, selection: { files: [], folders: [] } })
     expect(yield* kv.get(key)).toBeUndefined()
     expect(fs.readdirSync(backups)).toEqual([])
     expect(fs.readFileSync(dest, "utf8")).toBe("third")
-    mark("done")
   }),
 )
 
