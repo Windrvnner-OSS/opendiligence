@@ -28,7 +28,7 @@ const output = () => ({ title: lines.at(-1)!.split("\n")[0]!, summary: lines.sli
 await beat()
 const run = await send("POST", api, { name: `beat ${name}`, head_sha: process.env.GITHUB_SHA, status: "in_progress", output: output() })
 while (!fs.existsSync(done!)) {
-  for (let i = 0; i < 120 && !fs.existsSync(done!); i++) await Bun.sleep(1000)
+  for (let i = 0; i < 170 && !fs.existsSync(done!); i++) await Bun.sleep(1000)
   await beat()
   if (run) await send("PATCH", `${api}/${run.id}`, { output: output() })
 }

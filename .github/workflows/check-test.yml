@@ -79,11 +79,9 @@ jobs:
       fail-fast: false
       matrix:
         arm:
-          - { name: win2025-3, host: windows-2025, at_once: 3 }
-          - { name: win2022-3, host: windows-2022, at_once: 3 }
-          - { name: win2025-1, host: windows-2025, at_once: 1 }
-          - { name: win2025-2, host: windows-2025, at_once: 2 }
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+          - { name: script, host: windows-2025, at_once: script }
+          - { name: turbo, host: windows-2025, at_once: turbo }
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: ${{ matrix.arm.host }}
     timeout-minutes: 30
     defaults:
