@@ -654,8 +654,11 @@ describe("Identity", () => {
 
       idp.state.expiresIn = undefined
       idp.state.accessJwt = 600
+      const earliest = seconds(600) * 1000
       yield* signIn()
-      expect((yield* saved()).value.expires).toBe(seconds(600) * 1000)
+      const jwt = (yield* saved()).value.expires
+      expect(jwt).toBeGreaterThanOrEqual(earliest)
+      expect(jwt).toBeLessThanOrEqual(seconds(600) * 1000)
 
       idp.state.accessJwt = undefined
       const before = Date.now()
