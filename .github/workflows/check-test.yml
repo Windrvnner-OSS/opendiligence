@@ -76,3 +76,112 @@ jobs:
             echo "client $i $r $((SECONDS-s))s at $(date -u +%T)"
             [ $r = ok ] || grep -aE -B30 '^\(fail\)' "$RUNNER_TEMP/out.txt" | head -150
           done
+
+  drives:
+    name: drives ${{ matrix.temp }} ${{ matrix.n }}
+    if: ${{ inputs.packages == 'causes' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        temp: [C, D]
+        n: [1, 2, 3]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Machine
+        shell: pwsh
+        run: |
+          Get-PhysicalDisk | Format-Table DeviceId, FriendlyName, MediaType, BusType, Size
+          Get-Volume | Format-Table DriveLetter, FileSystemType, FileSystemLabel, SizeRemaining, Size
+          try { Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, AMRunningMode, BehaviorMonitorEnabled, IoavProtectionEnabled } catch { "no Defender status: $_" }
+          "TEMP=$env:TEMP"
+      - run: |
+          git config --global user.email "bot@opencode.ai"
+          git config --global user.name "opencode"
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+          bun .github/probe/disk.ts
+      - name: Move the temp folder
+        if: ${{ matrix.temp == 'D' }}
+        run: |
+          mkdir -p /d/tmp
+          echo 'TEMP=D:\tmp' >> "$GITHUB_ENV"
+          echo 'TMP=D:\tmp' >> "$GITHUB_ENV"
+      - name: Run unit tests
+        timeout-minutes: 25
+        run: |
+          bun .github/probe/sampler.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/samples.txt" 2>&1 &
+          code=0; s=$SECONDS
+          GITHUB_ACTIONS=false bun turbo test --concurrency=3 --continue || code=$?
+          echo "TOTAL $((SECONDS-s))s code=$code temp=$TEMP"
+          touch "$RUNNER_TEMP/tests.done"; wait
+          cat "$RUNNER_TEMP/samples.txt"
+          exit $code
+
+  watch:
+    name: watch ${{ matrix.kind }} ${{ matrix.n }}
+    if: ${{ inputs.packages == 'causes' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [parcel, fs]
+        n: [1, 2]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Events
+        run: bun .github/probe/watch-events.ts || echo "EVENTS exited $?"
+      - name: Loop
+        run: |
+          for i in 1 2 3 4; do
+            (bun .github/probe/watch-loop.ts ${{ matrix.kind }} 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") &
+          done
+          wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE 'LOOP|panic|bun.report'
+
+  powershell:
+    name: powershell
+    if: ${{ inputs.packages == 'causes' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Idle and next to three copies of itself
+        working-directory: packages/core
+        run: |
+          for i in 1 2 3; do bun test --timeout=60000 test/shell-scan/powershell-runtime.test.ts -t "real parser boundaries" 2>&1 | grep -aE 'pass\)|fail\)|Ran'; done
+          echo "--- four at once"
+          for i in 1 2 3 4; do (bun test --timeout=60000 test/shell-scan/powershell-runtime.test.ts -t "real parser boundaries" 2>&1 | grep -aE 'pass\)|fail\)|Ran') & done; wait
