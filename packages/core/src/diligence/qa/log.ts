@@ -98,6 +98,8 @@ const nextColumn = (col: string): string => {
   return col.slice(0, -1) + String.fromCharCode(col.charCodeAt(col.length - 1) + 1)
 }
 const byColumn = (a: string, b: string) => a.length - b.length || a.localeCompare(b)
+const covers = ([first, last]: readonly [string, string], col: string) =>
+  byColumn(first, col) <= 0 && byColumn(col, last) <= 0
 const whole = (value: number) => Number.isSafeInteger(value) && value > 0
 // Each row's text cells and the fields they head, by the banker's chosen headings or else the names above.
 function read(sheet: Sheet, chosen?: Project.Columns) {
@@ -415,9 +417,7 @@ function unseen(working: Log, returned: Log) {
 // The hidden rows and columns with content, such as "rows 7–9 and 12, column H".
 function whereHidden(sheet: Sheet, hidden: ReturnType<typeof split>[]) {
   const row = sheet.hiddenRows.filter(([first, last]) => hidden.some((cell) => first <= cell.row && cell.row <= last))
-  const column = sheet.hiddenColumns.filter(([first, last]) =>
-    hidden.some(({ col }) => byColumn(first, col) <= 0 && byColumn(col, last) <= 0),
-  )
+  const column = sheet.hiddenColumns.filter((span) => hidden.some(({ col }) => covers(span, col)))
   const places = Object.entries({ row, column }).flatMap(([name, spans]) => {
     if (!spans.length) return []
     const all = spans.map(([first, last]) => (first === last ? `${first}` : `${first}–${last}`))
@@ -466,8 +466,9 @@ export function prepare(
       )
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)
-    while (working.headings.some((cell) => cell.col === end))
-    if (end === "XFE") throw new Error("There is no free column to the right.")
+    while (working.headings.some((cell) => cell.col === end) || sheet.hiddenColumns.some((span) => covers(span, end)))
+    if (end === "XFE")
+      throw new Error("There is no visible free column to the right of the log. Unhide one in Excel to add a heading.")
     columns[key] = end
     changes.push({ cell: end + header, value, before: "" })
   }
@@ -554,12 +555,14 @@ export function prepare(
       .filter(({ cell, col, row }) => row > last && !(formulas.has(cell) && continued.has(col)))
       .filter(({ value }) => value === null || String(value).trim())
       .sort((a, b) => a.row - b.row)
-    // A row with only a number, and maybe a status, was prepared for a question. A formula there is a count.
+    const numbered = questions.filter((row) => w.get("number", row))
+    const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
+    // A row with only a number like the log's, and maybe a status, was prepared for a question. A formula is a count.
+    const kind = (number: unknown) => normalize(`${number}`).replace(/\d+$/, "")
+    const current = kind(numbers(numbered).at(-1) ?? "")
     const prepared = content
       .filter(({ cell, col }) => col === w.columns.number && !formulas.has(cell))
-      .filter(({ value }) =>
-        typeof value === "string" ? /\d\s*$/.test(value) && !isExact(value) : whole(Number(value)),
-      )
+      .filter(({ value }) => /\d\s*$/.test(`${value}`) && kind(value) === current)
       .map(({ row }) => row)
     const below = content.filter(
       ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
@@ -575,8 +578,6 @@ export function prepare(
     // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
     if (sheet.totals.map(split).some(({ col, row }) => col === w.columns.question && start <= row && row <= end))
       notes.push(`The totals row moves down to row ${end + 1}`)
-    const numbered = questions.filter((row) => w.get("number", row))
-    const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
     const used = [...numbers(prepared), ...numbers(numbered)]
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {
@@ -588,6 +589,9 @@ export function prepare(
       const row = start + i
       if (isHidden(sheet, row)) notes.push(`New question in hidden row ${row}`)
       const kept = prepared.includes(row) ? numbers([row])[0] : undefined
+      // The model never sees a hidden number.
+      const keeps =
+        kept === undefined ? undefined : `keeps ${w.at("number", row) in sheet.hidden ? "its number" : `No. ${kept}`}`
       const number = kept ?? entry.number ?? nextNumber(used)
       if (kept === undefined && used.some((n) => normalize(`${n}`) === normalize(`${number}`)))
         throw new Error(`Question number ${number} is already in use. Supply another, or leave it out.`)
@@ -618,7 +622,7 @@ export function prepare(
             `The last question number is ${secret ? `in hidden row ${source}` : used.at(-1)}, so the app can't tell the next one. Ask the banker, then supply number.`,
           )
         }
-        if (value !== undefined) add(cell, value)
+        if (value !== undefined) add(cell, value, key === "question" ? keeps : undefined)
       }
       if (number !== undefined) used.push(number)
     }
@@ -629,7 +633,8 @@ export function prepare(
   for (const change of written) {
     const { row } = split(change.cell)
     const twin = [...asked].find(([n, text]) => n !== row && normalize(text) === normalize(asked.get(row)!))
-    if (twin) change.source = `Same question as ${isHidden(sheet, twin[0]) ? "hidden " : ""}row ${twin[0]}`
+    const same = twin && `Same question as ${isHidden(sheet, twin[0]) ? "hidden " : ""}row ${twin[0]}`
+    change.source = [change.source, same].filter(Boolean).join(" · ") || undefined
   }
   const own = Object.values(working.columns).map((col) => col + header)
   return { changes, header, own, append: input.append?.length ?? 0, notes }

@@ -124,7 +124,12 @@ test("a missing Status heading is added first and used by the same batch", () =>
     [{ H4: "Call first" }, "G2"],
   ] as const)
     expect(added({ D2: "", ...cells }, status)[0]).toEqual([cell, "Status"])
-  expect(() => added({ D2: "", XFD4: "Notes", XFC2: "Notes" }, status)).toThrow("There is no free column to the right.")
+  // A hidden column is passed over.
+  const columns = (...hiddenColumns: Sheet["hiddenColumns"]) => added({ D2: "" }, status, { hiddenColumns })
+  expect(columns(["G", "H"], ["K", "XFD"])[0]).toEqual(["I2", "Status"])
+  const none = "There is no visible free column to the right of the log. Unhide one in Excel to add a heading."
+  expect(() => columns(["G", "XFD"])).toThrow(none)
+  expect(() => added({ D2: "", XFD4: "Notes", XFC2: "Notes" }, status)).toThrow(none)
   // The log doesn't need either column.
   expect(added({ A2: "", D2: "" })).toEqual([["B5", question]])
 })
@@ -440,6 +445,14 @@ test("a new question goes into the next prepared row and keeps its number and st
     const batch = prepare({ working }, { append: [{ question, number }, { question: "Other" }] })
     return [Object.fromEntries(batch.changes.map((c) => [c.cell, c.value])), batch.notes]
   }
+  // The question's line shows the number, unless its row is hidden from the model.
+  const lines = (question: string, change: Partial<Sheet> = {}) => {
+    const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A5: 13 }, ...change }])
+    return prepare({ working }, { append: [{ question }] }).changes.find((c) => c.cell === "B5")?.source
+  }
+  expect(lines(question)).toBe("keeps No. 13")
+  expect(lines("Please provide the schedule.")).toBe("keeps No. 13 · Same question as row 3")
+  expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe("keeps its number")
   const questions = { B5: question, B6: "Other" }
   expect(fill({ A5: 8, D5: "New", A6: 9 })).toEqual([{ ...questions, D6: "Open" }, []])
   expect(fill({ A3: "Q1", A4: "Q2", A5: "Q3" })).toEqual([{ ...questions, D5: "Open", A6: "Q4", D6: "Open" }, []])
@@ -457,6 +470,12 @@ test("a new question goes into the next prepared row and keeps its number and st
     [{ D5: "Open" }, "D5"],
     [{ A5: "End" }, "A5"],
     [{ A5: 1.5 }, "A5"],
+    // It isn't numbered like the log.
+    [{ A5: "Total 12" }, "A5"],
+    [{ A5: "Q3" }, "A5"],
+    [{ A3: "Q1", A4: "Q2", A5: "Total 12" }, "A5"],
+    [{ A3: "Q1", A4: "Q2", A5: 3 }, "A5"],
+    [{ A3: "", A4: "", A5: "Q3" }, "A5"],
   ] as const)
     expect(() => fill(cells)).toThrow(`Requests!${cell} has content below the last question.`)
 })
