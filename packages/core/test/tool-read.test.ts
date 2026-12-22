@@ -58,7 +58,7 @@ const listCalls: AbsolutePath[] = []
 const encoder = new TextEncoder()
 let readDefect: unknown
 let readBytes: Uint8Array | undefined
-let readFailure: Environment.WrongKind | undefined
+let readFailure: Environment.WrongKind | Environment.Failed | undefined
 let memory = Environment.makeFiles(Environment.makeMemoryDriver())
 // The memory driver keys paths with path.posix, so a Windows path reaches it as one flat name.
 const slash = (value: string) => value.replaceAll("\\", "/")
@@ -765,6 +765,36 @@ describe("ReadTool", () => {
           call: { type: "tool-call", id: "call-path-kind", name: "read", input: { path: "target" } },
         }),
       ).toEqual({ status: "error", error: { type: "unknown", message: "Path is not a file or directory: target" } })
+    }),
+  )
+
+  it.effect("says when a file is locked or its network share is unavailable", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      // Windows reports a file another app holds open as EBUSY and a removed share as EUNKNOWN (Bun) or UNKNOWN (Node).
+      for (const code of ["EBUSY", "EUNKNOWN", "UNKNOWN", "EHOSTDOWN"]) {
+        readFailure = new Environment.Failed({ path: "README.md", cause: Object.assign(new Error(code), { code }) })
+        expect(
+          yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-locked", name: "read", input: { path: "README.md" } },
+          }),
+        ).toMatchObject({
+          status: "error",
+          error: {
+            message: "Unable to read README.md. The file is locked or the network share is unavailable. Retry.",
+          },
+        })
+      }
+      readFailure = new Environment.Failed({ path: "README.md", cause: new Error("bad sector") })
+      expect(
+        yield* executeTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-failed", name: "read", input: { path: "README.md" } },
+        }),
+      ).toMatchObject({ status: "error", error: { message: "Unable to read README.md" } })
     }),
   )
 

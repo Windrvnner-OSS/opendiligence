@@ -20,6 +20,7 @@ const checks = [
   { name: "tables-check", script: join(here, "tables-check.mjs") },
   { name: "plugin-props", script: join(here, "plugin-props.mjs") },
   { name: "external-open", script: join(here, "external-open.mjs") },
+  { name: "egress-defaults", script: join(here, "egress-defaults.mjs") },
   { name: "net-trust", script: join(here, "net-trust.mjs") },
   { name: "engine-revision", script: join(here, "engine-revision.mjs") },
   { name: "office-engine-revision", script: join(here, "office-engine-revision.mjs") },

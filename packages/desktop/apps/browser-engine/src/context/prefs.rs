@@ -54,6 +54,29 @@ pub fn disable_non_proxied_udp(ctx: &RequestContext) {
     let _ = set_optional_bool_pref(ctx, "webrtc.nonproxied_udp_enabled", false);
 }
 
+/// Keeps Chromium from moving DNS to DNS-over-HTTPS on its own when the system resolver is a known
+/// DoH provider (8.8.8.8 sent lookups to `dns.google`). `dns_over_https.mode` lives in Local State,
+/// which no request context holds, so it is set once on the global manager. A mode an admin policy
+/// sets stays; the engine log names the refusal.
+pub fn disable_dns_over_https() {
+    const NAME: &str = "dns_over_https.mode";
+    let key = CefString::from(NAME);
+    let Some(global) = cef::preference_manager_get_global() else {
+        eprintln!("engine-prefs: global pref {NAME} has no preference manager");
+        return;
+    };
+    if global.has_preference(Some(&key)) == 0 || global.can_set_preference(Some(&key)) == 0 {
+        eprintln!("engine-prefs: global pref {NAME} is not settable");
+        return;
+    }
+    let Some(mut val) = cef::value_create() else { return };
+    val.set_string(Some(&CefString::from("off")));
+    let mut err = CefString::from(" ");
+    if global.set_preference(Some(&key), Some(&mut val), Some(&mut err)) == 0 {
+        eprintln!("engine-prefs: global pref {NAME} could not be set ({err})");
+    }
+}
+
 /// Applies full privacy/network lockdown (and mandatory `fixed_servers` + `<-loopback>` proxy for
 /// `RemoteServer` contexts) AND reads every required preference back via `ctx.preference(...)` to
 /// verify the written values actually took effect. Never falls back to `mode: "direct"`.

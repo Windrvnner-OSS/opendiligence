@@ -55,7 +55,7 @@ fn target(app: &App, session: Option<&str>, href: &str, mode: TargetMode) -> Opt
                 Some(_) => None,
                 None => {
                     let home_opt = (!home.is_empty()).then_some(&*home);
-                    (browser_policy::is_safe_workspace_root(&raw_dir, home_opt)
+                    (browser_policy::classify_local_workspace_root(&raw_dir, home_opt) == browser_policy::WorkspaceRootSafety::Safe
                         && browser_policy::safe_local_reveal_path(&raw_dir).is_some())
                         .then(|| raw_dir.clone())
                 }

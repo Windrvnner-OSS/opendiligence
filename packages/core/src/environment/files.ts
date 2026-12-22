@@ -11,6 +11,40 @@ import { Effect, Option, Stream } from "effect"
 
 export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
+/** What a person sees when a file is held open by another app or its network share is unavailable. */
+export const unavailableMessage = "The file is locked or the network share is unavailable. Retry."
+
+// Windows reports a file another app holds open as EBUSY and a removed share as EUNKNOWN from Bun or
+// UNKNOWN from Node. The rest are what a network mount reports when its server stops answering or
+// drops the connection.
+const unavailableCodes = new Set([
+  "EBUSY",
+  "EUNKNOWN",
+  "UNKNOWN",
+  "EIO",
+  "ESTALE",
+  "ETIMEDOUT",
+  "EHOSTDOWN",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "ENOTCONN",
+  "ECONNRESET",
+  "ECONNABORTED",
+])
+
+/** Whether a file operation failed because the file is locked or its share is unavailable, so a retry may work. */
+export const isUnavailable = (error: unknown): boolean => {
+  if (error instanceof Failed) return isUnavailable(error.cause)
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    unavailableCodes.has(error.code)
+  )
+}
+
 export const isValidReadRange = (range: { readonly offset: number; readonly length: number }) =>
   Number.isSafeInteger(range.offset) && range.offset >= 0 && Number.isSafeInteger(range.length) && range.length >= 0
 

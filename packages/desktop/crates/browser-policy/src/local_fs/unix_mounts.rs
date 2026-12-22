@@ -13,8 +13,46 @@ fn fstype_is(raw: &[libc::c_char], name: &[u8]) -> bool {
 #[cfg(target_os = "macos")]
 fn is_local_macos_statfs(stfs: &libc::statfs) -> bool {
     const BLOCKED: &[&[u8]] = &[b"autofs", b"smbfs", b"nfs", b"webdav", b"afpfs", b"ftp", b"cifs"];
-    (stfs.f_flags & libc::MNT_LOCAL as u32) != 0
-        && !BLOCKED.iter().any(|name| fstype_is(&stfs.f_fstypename, name))
+    ((stfs.f_flags & libc::MNT_LOCAL as u32) != 0
+        && !BLOCKED.iter().any(|name| fstype_is(&stfs.f_fstypename, name)))
+        || is_mounted_share_macos(stfs)
+}
+
+/// An SMB, NFS, AFP or WebDAV share that is already mounted, while network shares are enabled.
+/// Automount triggers (`autofs`) never count: touching one connects to a server.
+#[cfg(target_os = "macos")]
+pub(super) fn is_mounted_share_macos(stfs: &libc::statfs) -> bool {
+    const SHARES: &[&[u8]] = &[b"smbfs", b"nfs", b"webdav", b"afpfs", b"cifs"];
+    crate::shares::network_shares_enabled() && SHARES.iter().any(|name| fstype_is(&stfs.f_fstypename, name))
+}
+
+/// Whether a verified path is on a mounted share.
+pub(super) fn is_on_share(verified: &str) -> bool {
+    let Ok(path) = std::ffi::CString::new(verified) else {
+        return false;
+    };
+    let mut stfs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stfs` is valid writable memory for `statfs`.
+    if unsafe { libc::statfs(path.as_ptr(), stfs.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: `statfs` succeeded and initialized `stfs`.
+    let stfs = unsafe { stfs.assume_init() };
+    #[cfg(target_os = "macos")]
+    {
+        is_mounted_share_macos(&stfs)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        is_mounted_share_magic(stfs.f_type as u64)
+    }
+}
+
+/// NFS, SMB, SMB2 and CIFS superblock magics: shares that are already mounted. Automount
+/// triggers (`AUTOFS_SUPER_MAGIC`) are never in this list.
+#[cfg(target_os = "linux")]
+pub(super) fn is_mounted_share_magic(magic: u64) -> bool {
+    matches!(magic, 0x6969 | 0x517B | 0xFE53_4D42 | 0xFF53_4D42)
 }
 
 #[cfg(target_os = "macos")]
@@ -166,6 +204,9 @@ fn is_local_linux_mountinfo(fstype: &str, source: &str) -> bool {
     if LOCAL_FS.contains(&ft.as_str()) {
         return true;
     }
+    if matches!(ft.as_str(), "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs") {
+        return crate::shares::network_shares_enabled();
+    }
     if ft == "fuseblk" || ft == "fuse.fuse-overlayfs" {
         let src = source.to_ascii_lowercase();
         let remote = src.starts_with("//")
@@ -295,6 +336,9 @@ pub(super) fn is_local_media_mount(fd: i32, dev: Option<libc::dev_t>) -> bool {
     {
         const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
         let magic = stfs.f_type as u64;
+        if is_mounted_share_magic(magic) {
+            return crate::shares::network_shares_enabled();
+        }
         if magic == FUSE_SUPER_MAGIC {
             let Some(d) = dev.or_else(|| fstat_of(fd).map(|s| s.st_dev)) else {
                 return false;
