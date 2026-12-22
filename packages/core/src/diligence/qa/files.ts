@@ -592,12 +592,15 @@ export async function undone(scope: Diligence.Scope, saved: Saved & { file: stri
   }
 }
 
-// Times prove nothing here: a rename moves the change time, and Windows can give a replaced workbook the
-// creation time of the file that had its name before. The content hash settles whether it was edited.
 function sameSavedFile(current: string, saved: string) {
-  const [dev, ino, , , size, hash] = saved.split("/")
+  const [dev, ino, mtime, ctime, size, hash, birth] = saved.split("/")
   const actual = current.split("/")
-  return dev === actual[0] && ino === actual[1] && size === actual[4] && hash === actual[5]
+  if (!birth) return [dev, ino, mtime, ctime, size, hash].join("/") === actual.slice(0, 6).join("/")
+  if (dev !== actual[0] || ino !== actual[1] || size !== actual[4] || hash !== actual[5]) return false
+  // Linux can give a new file the inode of one just removed, and only the creation time tells them apart.
+  // macOS may move that time back when mtime is set earlier, and Windows can give a replaced workbook the
+  // creation time of the file that had its name before.
+  return process.platform !== "linux" || birth === actual[6]
 }
 
 const failure = (error: unknown) => {

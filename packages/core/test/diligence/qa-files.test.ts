@@ -739,8 +739,9 @@ test("a save is recognized when Windows gives it the creation time of the workbo
   fs.renameSync(dest + ".old", dest)
   const before = (await WorkbookFiles.read(scope, scope.qa.file)).pin.stamp
   const saved = await save("approved")
-  // Not every drive does that, so also record another creation time.
-  const other = { ...saved, stamp: [...saved.stamp.split("/").slice(0, 6), "1"].join("/") }
+  // Not every drive does that, so also record another creation time. Linux keeps it, and still compares it.
+  const birth = process.platform === "linux" ? [] : ["1"]
+  const other = { ...saved, stamp: [...saved.stamp.split("/").slice(0, 7 - birth.length), ...birth].join("/") }
   for (const record of [saved, other])
     expect(await WorkbookFiles.outcome(scope, { ...record, file: scope.qa.file, before }, temp.path)).toBe("saved")
   expect(await WorkbookFiles.restore(scope, other, temp.path)).toBe("restored")
