@@ -119,15 +119,19 @@ const room = Effect.fnUntraced(function* (root: string, names = files) {
   return deal
 })
 
-// Rewrites the times the app noted for the deal's files.
-const noted = Effect.fnUntraced(function* (deal: Deal, change: (time: bigint) => bigint) {
+// Rewrites when the app noted the deal's files, now in `folder`, as last changed.
+const noted = Effect.fnUntraced(function* (deal: Deal, folder: string, change: (time: bigint) => bigint) {
   const kv = yield* KV.Service
   const project = { id: deal.id, directory: deal.canonical, canonical: deal.canonical }
   const inventory = (yield* DealChanges.inventory(kv, project))!
-  const entries = inventory.entries.map((entry) => {
-    const [size, modified, changed, id] = (entry.stamp ?? "").split(":")
-    return { ...entry, stamp: [size, modified, change(BigInt(changed!)), id].join(":") }
-  })
+  const entries = yield* Effect.promise(() =>
+    Promise.all(
+      inventory.entries.map(async (entry) => {
+        const stat = await fs.lstat(path.join(folder, entry.path), { bigint: true })
+        return { ...entry, stamp: [stat.size, stat.mtimeNs, change(stat.ctimeNs), stat.ino].join(":") }
+      }),
+    ),
+  )
   yield* kv.set(DealChanges.key(project), { ...inventory, entries })
 })
 
@@ -321,8 +325,8 @@ for (const [name, change, status] of [
     Effect.gen(function* () {
       const at = yield* base()
       const old = yield* room(at("Atlas"))
-      yield* noted(old, change)
       yield* Effect.promise(() => fs.rename(at("Atlas"), at("Atlas-1")))
+      yield* noted(old, at("Atlas-1"), change)
       expect(yield* open(at("Atlas-1"))).toMatchObject({ status })
     }),
   )
