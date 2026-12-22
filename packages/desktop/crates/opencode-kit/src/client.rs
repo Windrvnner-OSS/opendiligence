@@ -627,7 +627,12 @@ impl Server {
         if let Some(answer) = answer {
             body["answer"] = answer.clone();
         }
-        let opened = self.write("POST", "/api/experimental/project/open", Some(body)).unwrap_or_default();
+        let opened = match self.write("POST", "/api/experimental/project/open", Some(body)) {
+            Ok(opened) => opened,
+            Err(error) if matches!(error.status(), Some(404 | 405 | 501)) => Value::Null,
+            // Opening the folder unchecked could start a second deal for it.
+            Err(error) => return Err(error),
+        };
         let kept = opened["directory"].as_str().unwrap_or(directory);
         let location = self.resolve_location(kept).or_else(|error| if kept == directory { Err(error) } else { self.resolve_location(directory) })?;
         let projects = self.projects()?;
