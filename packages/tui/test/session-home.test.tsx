@@ -5,7 +5,7 @@ import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
-import { waitForHighlightedFrame } from "./fixture/frame"
+import { untilFrame, waitForHighlightedFrame } from "./fixture/frame"
 
 test.each([
   "bottom",
@@ -126,9 +126,8 @@ test.each([
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
-    // Frame passes count from the app's first frame; before it, run() is still fetching the location and scanning plugins.
     await Promise.race([ready.promise, task])
-    await waitForHighlightedFrame(setup, (frame) => frame.includes("History message 0399"))
+    await untilFrame(setup, (frame) => frame.includes("History message 0399"))
     const findScrollBox = (root: Renderable): ScrollBoxRenderable | undefined =>
       root instanceof ScrollBoxRenderable && root.getRenderable("message-399")
         ? root

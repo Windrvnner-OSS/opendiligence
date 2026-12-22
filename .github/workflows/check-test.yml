@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: windows-2025
     defaults:
       run:
@@ -63,11 +63,9 @@ jobs:
         run: |
           # Shows how long each TUI test took.
           sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
-          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/beat.txt" 2>&1 &
-          echo "SVC before $(sc queryex StorSvc | grep STATE)"
-          code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue || code=$?
-          echo "SVC after $(sc queryex StorSvc | grep STATE)"
-          touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/beat.txt"; cat "$RUNNER_TEMP/qat.txt" || true
+          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue 2>&1 | tee "$RUNNER_TEMP/tests.log" || code=$?
+          touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/beat.txt"
           exit $code
         env:
           BEAT_TOKEN: ${{ github.token }}
