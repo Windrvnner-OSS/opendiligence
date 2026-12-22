@@ -282,6 +282,27 @@ jobs:
           for i in 1 2 3 4; do (bun loop.ts parcel 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") & done
           wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|error' | head -40
 
+  proc:
+    name: proc
+    if: ${{ inputs.packages == 'proc' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Burst
+        run: bun .github/probe/burst.ts
+      - name: Reused process IDs
+        run: bun .github/probe/taskkill.ts
+
   powershell:
     name: powershell
     if: ${{ inputs.packages == 'media' }}
