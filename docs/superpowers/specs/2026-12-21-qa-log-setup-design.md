@@ -26,7 +26,7 @@ The goal is that a banker can use the Q&A log they already have, in whatever lay
 ## Anti-goals
 
 - Any change to the file or the log setting that wasn't shown in an approval prompt. Every approval is fresh; the prompts refuse "always", as `qa_write` does today (`packages/core/src/permission.ts`).
-- Any silent failure. Every refusal names the sheet and the reason.
+- Any silent failure. Every refusal names the sheet and the reason, and says how to go on. That includes the workbook helper's refusals, a sheet that was renamed or protected after setup, and a chosen column that may be hidden.
 - Breaking logs that are already set up. A saved log without a column map behaves as today.
 
 ## How it works today
@@ -124,8 +124,10 @@ A committed `.xlsx`, embedded in the build like other bundled files (for example
 
 - Dates: the app sends a date. If the cell already displays full dates (day and year), through its own format or its column's, the helper writes a real Excel date. Otherwise it writes the text `YYYY-MM-DD`, as today. The helper never changes a cell's formatting. The template's date columns are formatted, so logs made from it always get real dates.
 - Formula cells are read as their calculated value, so a Number column filled by a formula is recognized. New rows get plain numbers, shown in the prompt. Writing into formula cells stays refused.
-- Formulas that depend on `TODAY()` or `NOW()`, such as a "Days Open" column, don't stop a save. The formulas stay exactly as they are. Their saved results are brought up to date as of the save, as Excel would do, and Excel updates them again when the file opens. The app never replaces a formula with a value or writes a date as a formula. If a save would change an array formula's range or text, such as an overdue list built with `FILTER` that gets longer, it is refused and the cell is named. A summary in one cell, such as the average days open, saves. Today such a log can't be written at all ("Incomplete calculation after edit").
-- A merged heading is read at its first cell, so merged headings are found. Writing into merged cells stays refused.
+- Formulas that depend on `TODAY()` or `NOW()`, such as a "Days Open" column, don't stop a save. The formulas stay exactly as they are. Their saved results are brought up to date as of the save, as Excel would do, and Excel updates them again when the file opens. The app never replaces a formula with a value or writes a date as a formula. When such a formula reads a date or number typed as text, or its result would turn into an error, its saved result is kept, and so are the results that depend on it, until Excel opens the file: the app can't know whether 04/12/2026 is in April or in December. If a save would change an array formula's range or text, such as an overdue list built with `FILTER` that gets longer, it is refused and the cell is named. A summary in one cell, such as the average days open, saves. Today such a log can't be written at all ("Incomplete calculation after edit").
+- A merged heading is read at its first cell, so merged headings are found. Writing into merged cells stays refused. In a log saved without columns, merged cells read as blank, as today. Merged text never counts as deal evidence, as today.
+- A formula filled down below the last question, with a blank result, doesn't stop new questions.
+- The size of a log doesn't stop a save: a log with 2,000 unnumbered questions can be numbered in one approval. If a save still has too many separate cells, the refusal says so and how to go on.
 - Hidden sheets are listed by name and visibility, without cells (part 1).
 
 ## Constraints
