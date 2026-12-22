@@ -2,19 +2,29 @@ export * as Documents from "./documents.js"
 
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
-import { Context, Effect, Schema } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { Environment } from "../environment/index.js"
 import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 
-const formats = new Set([".xlsx", ".docx", ".pptx", ".pdf"])
-const unsupported = new Set([".xls", ".xlsb", ".xlsm", ".doc", ".docm", ".ppt", ".pptm"])
+// The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
+// Excel saved.
+const workbooks = new Set([".xlsx", ".xlsm", ".xltx", ".xltm", ".xls", ".xlsb"])
+// Macro-enabled packages and templates read like their base formats. Macros never run.
+const formats = new Set([...workbooks, ".docx", ".docm", ".pptx", ".pptm", ".pdf"])
+// Recognized so that reads and searches refuse them clearly instead of reading raw bytes.
+const unsupported = new Set([".doc", ".ppt"])
 export function supports(file: string) {
   const ext = path.extname(file).toLowerCase()
   return formats.has(ext) || unsupported.has(ext)
+}
+
+export function workbook(file: string) {
+  return workbooks.has(path.extname(file).toLowerCase())
 }
 
 // Only the financial tool's nested read requests underlying numbers. Ordinary reads and searches use display text.
@@ -22,11 +32,17 @@ export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/
   defaultValue: () => "display",
 })
 
+// The financial tool's nested read takes a whole document as one input, up to the engine's 16 MiB output limit.
+// Ordinary reads page it for the model.
+export const WholeText = Context.Reference<boolean>("@opencode/Documents/WholeText", { defaultValue: () => false })
+const wholeLimit = 16 * 1024 * 1024
+
 const Row = Schema.Tuple([Schema.String, Schema.String])
 const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String)])),
 )
 type Row = typeof Row.Type
+type Numbers = "display" | "full"
 
 // Mirrors office_protocol::MAX_BIN_BYTES, the Office engine's stdin limit.
 const officeLimit = 512 * 1024 * 1024
@@ -65,17 +81,29 @@ const engine = Effect.fn("Documents.engine")(function* (proc: AppProcess.Interfa
   return bin
 })
 
-const office = Effect.fn("Documents.office")(function* (proc: AppProcess.Interface, ext: string, bytes: Uint8Array) {
+// Same local 1900-system serial as Rune's office registry.
+const localSerial = Effect.clockWith((clock) => clock.currentTimeMillis).pipe(
+  Effect.map((now) => (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569),
+)
+
+// Each engine run can take a gigabyte for a large workbook on top of the file itself, and runs outlive the callers
+// that started them.
+const engines = Semaphore.makeUnsafe(4)
+
+const office = Effect.fn("Documents.office")(function* (
+  proc: AppProcess.Interface,
+  ext: string,
+  bytes: Uint8Array,
+  numbers: Numbers,
+) {
   const bin = yield* engine(proc)
-  // Same local 1900-system serial as Rune's office registry. No filenames or shell commands.
-  const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis)
-  const serial = (now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000 + 25_569
-  // An older engine rejects the new command instead of silently supplying rounded figures.
-  const mode = ext === ".xlsx" && (yield* WorkbookNumbers) === "full" ? "--extract-values" : "--extract"
+  const serial = yield* localSerial
+  // An older engine rejects the new command instead of silently supplying rounded figures. No filenames or shell commands.
+  const mode = numbers === "full" ? "--extract-values" : "--extract"
   const result = yield* proc
     .run(ChildProcess.make(bin, [mode, ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
-      timeout: "20 seconds",
+      timeout: "80 seconds",
       maxOutputBytes: 16 * 1024 * 1024,
       maxErrorBytes: 0,
     })
@@ -145,7 +173,7 @@ export const locate = Effect.fn("Documents.locate")(
         }
       })
     }
-    if (ext === ".xlsx") {
+    if (workbooks.has(ext)) {
       const doc = yield* extract(proc, files, absolute, absolute)
       for (const [label] of doc.lines) {
         if (!label.endsWith(location)) continue
@@ -269,29 +297,128 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   }
 }
 
+// A file version is its path, number mode, local day and the size and time from stat. The day is part of it
+// because TODAY() and NOW() are evaluated at extraction; NOW() keeps the first read's time until the key changes.
+type Version = readonly [absolute: AbsolutePath, numbers: Numbers, day: number, size: number, mtimeMs: number]
+
+const snapshot = Effect.fn("Documents.snapshot")(function* (
+  proc: AppProcess.Interface,
+  files: Environment.Files,
+  version: Version,
+) {
+  const [absolute, numbers, , size] = version
+  const ext = path.extname(absolute).toLowerCase()
+  if (ext === ".pdf") {
+    if (size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
+      return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
+    const input = yield* ReadToolFileSystem.read(files, absolute, absolute)
+    if (input.type !== "media" || input.mime !== "application/pdf" || input.bytes.length !== size)
+      return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
+    if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
+      return yield* new ToolFailure({ message: "Password protected PDF." })
+    return yield* Effect.tryPromise((signal) => pdf(input, signal))
+  }
+  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+  // The file is read inside the permit, so files waiting for their turn take no memory.
+  const [rows, warnings] = yield* Effect.gen(function* () {
+    const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 }).pipe(
+      // A share that stops answering must not keep its place forever.
+      Effect.timeoutOrElse({
+        duration: "5 minutes",
+        orElse: () => Effect.fail(new ToolFailure({ message: Environment.unavailableMessage })),
+      }),
+    )
+    if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
+    // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
+    if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
+      return yield* new ToolFailure({
+        message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+      })
+    return yield* office(proc, ext, bytes, numbers)
+  }).pipe(engines.withPermit)
+  return { rows, warnings, media: undefined }
+})
+
+// Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
+// file or a dropped share is read again on the next call. Concurrent requests for one version share one run.
+// The cache and its entries keep the context they were made in. A span in it would hold the results of every caller
+// above, outside the memory budget, so none is passed on.
+const snapshots = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files) {
+  const prefix = crypto.randomUUID()
+  const id = (version: Version) => `${prefix}\0${version.join("\0")}`
+  const cache: Snapshots = yield* Cache.makeWith(
+    (version: Version) =>
+      snapshot(proc, files, version).pipe(
+        Effect.tap((result) => keep(id(version), { size: cost(result), drop: Cache.invalidate(cache, version) })),
+      ),
+    // Only the memory budget drops a kept extraction.
+    { capacity: Number.POSITIVE_INFINITY, timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : 0) },
+  )
+  return Effect.fnUntraced(function* (version: Version) {
+    const get = Cache.get(cache, version).pipe(
+      Effect.tap(() => keep(id(version))),
+      withoutParentSpan,
+    )
+    if (path.extname(version[0]).toLowerCase() === ".pdf") return yield* get
+    // A search can give up before a large workbook is extracted. The extraction still finishes, within the engine's
+    // own time limit, so the next search finds it instead of starting over.
+    return yield* Fiber.join(yield* Effect.forkDetach(get, { startImmediately: true }))
+  })
+}, withoutParentSpan)
+type Snapshot = Effect.Success<ReturnType<typeof snapshot>>
+type Snapshots = Cache.Cache<Version, Snapshot, Effect.Error<ReturnType<typeof snapshot>>>
+const caches = new WeakMap<Environment.Files, Effect.Success<ReturnType<typeof snapshots>>>()
+
+// Extractions stay in memory. Together they keep about this much, least recently used dropped first. The latest one
+// stays even when it alone is larger, so paging through a large workbook never extracts it again. Tests lower it.
+export const MemoryBudget = Context.Reference<number>("@opencode/Documents/MemoryBudget", {
+  defaultValue: () => 100 * 1024 * 1024,
+})
+const kept = new Map<string, { readonly size: number; readonly drop: Effect.Effect<void> }>()
+
+// Bun's heap statistics put a cached row at about 200 bytes plus 2 per character. PDF bytes stay in memory too.
+function cost(result: Snapshot) {
+  const rows: ReadonlyArray<Row> = result.rows
+  return rows.reduce(
+    (size, [label, value]) => size + 200 + 2 * (label.length + value.length),
+    result.media?.bytes.length ?? 0,
+  )
+}
+
+// Marks an extraction most recently used, adding a new one, then drops the oldest while the total is over budget.
+const keep = Effect.fnUntraced(function* (
+  id: string,
+  added?: { readonly size: number; readonly drop: Effect.Effect<void> },
+) {
+  const entry = kept.get(id) ?? added
+  // Already dropped by a newer extraction.
+  if (!entry) return
+  kept.delete(id)
+  kept.set(id, entry)
+  const budget = yield* MemoryBudget
+  let total = kept.values().reduce((size, entry) => size + entry.size, 0)
+  const dropped = [...kept].filter(([key, value]) => {
+    if (total <= budget || key === id) return false
+    total -= value.size
+    return true
+  })
+  dropped.forEach(([key]) => kept.delete(key))
+  yield* Effect.forEach(dropped, ([, value]) => value.drop, { discard: true })
+})
+
 // Only called after local scope and permissions have been checked. Both tools consume this same snapshot.
 export const extract = Effect.fn("Documents.extract")(
   function* (proc: AppProcess.Interface, files: Environment.Files, absolute: AbsolutePath, resource: string) {
     const ext = path.extname(absolute).toLowerCase()
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
     const info = yield* files.stat(absolute)
-    const { rows, warnings, media } = yield* Effect.gen(function* () {
-      if (ext === ".pdf") {
-        if (info.size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
-          return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
-        const input = yield* ReadToolFileSystem.read(files, absolute, resource)
-        if (input.type !== "media" || input.mime !== "application/pdf" || input.bytes.length !== info.size)
-          return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
-        if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
-          return yield* new ToolFailure({ message: "Password protected PDF." })
-        return yield* Effect.tryPromise((signal) => pdf(input, signal))
-      }
-      if (info.size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
-      const { bytes } = yield* files.read(absolute, { offset: 0, length: info.size + 1 })
-      if (bytes.length !== info.size) return yield* new ToolFailure({ message: "Incomplete read." })
-      const [rows, warnings] = yield* office(proc, ext, bytes)
-      return { rows, warnings, media: undefined }
-    })
+    // The cache keeps the context it was built in, so the caller's number mode travels in the key.
+    const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
+    const day = Math.floor(yield* localSerial)
+    const existing = caches.get(files)
+    const snapshotOf = existing ?? (yield* snapshots(proc, files))
+    if (!existing) caches.set(files, snapshotOf)
+    const { rows, warnings, media } = yield* snapshotOf([absolute, numbers, day, info.size, info.mtimeMs])
     if (!rows.length && !media) return yield* new ToolFailure({ message: "No readable text." })
     const lines = rows.map(
       ([label, value]) => [label.replace(/[\r\n\0]+/g, " "), value.replace(/[\r\n\0]+/g, " ")] as const,
@@ -302,15 +429,14 @@ export const extract = Effect.fn("Documents.extract")(
     return { lines, notice, media }
   },
   (effect, _proc, _files, _absolute, resource) =>
-    effect.pipe(
-      Effect.mapError(
-        (error) =>
-          new ToolFailure({
-            message: `Unreviewed ${resource}: ${error instanceof ToolFailure ? error.message : "Unreadable or unsupported document."}`,
-          }),
-      ),
-    ),
+    effect.pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` }))),
 )
+
+function reason(error: unknown) {
+  if (error instanceof ToolFailure) return error.message
+  if (Environment.isUnavailable(error)) return Environment.unavailableMessage
+  return "Unreadable or unsupported document."
+}
 
 export const read = Effect.fn("Documents.read")(function* (
   proc: AppProcess.Interface,
@@ -324,6 +450,13 @@ export const read = Effect.fn("Documents.read")(function* (
   if (!doc.lines.length && doc.media) {
     if (excerpt) return yield* new ToolFailure({ message: doc.notice ?? `No readable text in ${resource}.` })
     return { output: doc.media, notice: doc.notice }
+  }
+  if (yield* WholeText) {
+    const content = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
+    if (Buffer.byteLength(content) > wholeLimit)
+      return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
+    const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: doc.lines.length }
+    return { output, notice: doc.notice }
   }
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()
@@ -356,5 +489,11 @@ export const read = Effect.fn("Documents.read")(function* (
   const file = AbsolutePath.make("/document")
   yield* memory.write(file, encoder.encode(lines.join("\n")))
   const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
-  return { output, notice: doc.notice, attachment: excerpt ? undefined : doc.media }
+  // A large model would cost the agent hundreds of pages. Point it at search instead of the next offset.
+  const more =
+    output.type === "text" && output.next !== undefined && workbooks.has(path.extname(absolute).toLowerCase())
+      ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
+      : undefined
+  const notice = [doc.notice, more].filter(Boolean).join("\n") || undefined
+  return { output, notice, attachment: excerpt ? undefined : doc.media }
 })
