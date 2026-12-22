@@ -105,6 +105,8 @@ const chat = await Effect.gen(function* () {
     }
     assert.equal((await read("/api/location")).directory, profile)
     assert.deepEqual(await read("/api/project"), [])
+    // Rune adds a deal folder with this request.
+    assert.equal((await api(url)("experimental/project/open", "POST", { directory: room })).directory, room)
     await read("/api/location", room)
     assert.deepEqual(
       (await read("/api/project")).map((project: { canonical: string }) => project.canonical),
