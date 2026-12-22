@@ -111,8 +111,11 @@ if (controlled !== "hang") {
   process.on("SIGINT", () => void shutdown("SIGINT"))
 }
 
+// Like the CLI's registration, each process renames its own temporary file, so two that publish at once cannot take it
+// from each other.
+const temporary = `${registration}.${id}.tmp`
 await writeFile(
-  registration + ".tmp",
+  temporary,
   JSON.stringify({
     id,
     version,
@@ -122,7 +125,7 @@ await writeFile(
   }),
   { mode: 0o600 },
 )
-await rename(registration + ".tmp", registration)
+await rename(temporary, registration)
 
 async function shutdown(signal?: NodeJS.Signals) {
   if (signal !== undefined) await writeFile(registration + ".signal", signal)
