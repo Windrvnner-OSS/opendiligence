@@ -8,6 +8,7 @@ on:
         default: ""
 permissions:
   contents: read
+  checks: write
 jobs:
   unit:
     name: unit (windows) ${{ matrix.n }}
@@ -49,9 +50,13 @@ jobs:
         run: |
           # Shows how long each TUI test took.
           sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
-          code=0; GITHUB_ACTIONS=false AGENT=0 bun turbo test --concurrency=3 --continue || code=$?
+          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue || code=$?
+          touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/beat.txt"
           exit $code
         env:
+          BEAT_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
           OPENCODE_VERIFY: "1"
 
   stress:
