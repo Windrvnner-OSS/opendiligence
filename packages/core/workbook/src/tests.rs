@@ -534,8 +534,9 @@ fn new_questions_extend_tables_and_filters() {
     assert_ne!(cell("A9").unwrap().style, total.style);
     assert!(cell("F7").is_none() && cell("F10").is_some());
 
-    // A sorted filter, above formulas with a result that are filled down, and a cell with only a space.
-    let file = add("Sorted & filtered", 1, 5..=5, 6..=8);
+    // A sorted filter, above formulas with a result that are filled down, and a cell with only a space. Row 6 has no
+    // question.
+    let file = add("Sorted & filtered", 1, 5..=5, 7..=8);
     assert_eq!(formulas(&file), formulas(TABLES));
     let sheet = part(&file, "xl/worksheets/sheet2.xml");
     assert!(sheet.contains(r#"<autoFilter ref="A1:G8"><sortState ref="A1:G4">"#));
@@ -544,16 +545,16 @@ fn new_questions_extend_tables_and_filters() {
     let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$G$8");
     assert_eq!(part(&file, "xl/workbook.xml"), names);
 
-    // A table with two rows to spare. Excel fills only column G by itself.
-    let file = add("Spare", 1, 5..=5, 6..=7);
+    // A table with two rows to spare, and an empty row below with a note beside it. Excel fills only column G by itself.
+    let file = add("Spare", 1, 5..=5, 8..=8);
     let mut expected = formulas(TABLES);
     fill(
         expected.get_mut("xl/worksheets/sheet3.xml").unwrap(),
         "G6",
-        "7",
+        "8",
     );
     assert_eq!(formulas(&file), expected);
-    let table = part(TABLES, "xl/tables/table2.xml").replace("H6", "H7");
+    let table = part(TABLES, "xl/tables/table2.xml").replace("H6", "H8");
     assert_eq!(part(&file, "xl/tables/table2.xml"), table);
 
     // An emptied table with one prepared formula, one that only the table has, and one for the wrong row.
@@ -575,6 +576,12 @@ fn new_questions_extend_tables_and_filters() {
         part(&file, "xl/tables/table3.xml"),
         table.replace(" insertRow=\"1\"", "")
     );
+    // It stays as it is if the text in G4 is between, or if the log's headings are below it.
+    let table = part(TABLES, "xl/tables/table3.xml");
+    for (header, row) in [(1, 5), (3, 4)] {
+        let file = ask(TABLES, "Empty", header, row..=row).unwrap();
+        assert_eq!(part(&file, "xl/tables/table3.xml"), table);
+    }
 
     // An empty log with formulas already in place.
     let mut sheet = Sheet::new("Log");
@@ -787,6 +794,12 @@ fn names_what_stops_new_questions() {
         (
             sheet,
             end,
+            r#"</row><row r="8"><c r="B8"><v>4</v></c></row></sheetData>"#,
+            format!("Q&A!B8 {below}"),
+        ),
+        (
+            sheet,
+            end,
             r#"<c r="L7"><v>2</v></c></row></sheetData>"#,
             format!("Q&A!L7 {below}"),
         ),
@@ -816,8 +829,12 @@ fn names_what_stops_new_questions() {
         let text = std::str::from_utf8(xml).unwrap();
         assert!(text.contains(from));
         *xml = text.replace(from, to).into_bytes();
-        let error = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 7..=7).unwrap_err();
-        assert_eq!(error.to_string(), format!("Refused: {refusal}"));
+        let file = rezip_parts(&parts).unwrap();
+        // The first question can also go into a prepared row below the totals row.
+        for rows in [7..=7, 8..=8] {
+            let error = ask(&file, "Q&A", 3, rows).unwrap_err();
+            assert_eq!(error.to_string(), format!("Refused: {refusal}"));
+        }
     }
 }
 

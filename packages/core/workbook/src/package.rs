@@ -108,11 +108,21 @@ pub fn prepare(
         CellValue::Text { value } => cell.formula.is_none() && value.trim().is_empty(),
         _ => false,
     };
-    // How many rows a table or filter lacks for the new questions. One that ends elsewhere stays as it is.
+    // How many rows a table or filter lacks for the new questions. One that ends above the headings or other content stays
+    // as it is.
     let missing = |range: CellRange, end: u32| {
         let next = CellRange::new(range.start, CellRef::new(last, range.end.col));
         let new = |&(at, _): &(CellRef, _)| at.row > prior && next.contains(at);
-        if (prior..last).contains(&end) && changes.iter().any(new) {
+        let other = |(at, cell): (CellRef, &Cell)| {
+            (range.end.row + 1..=prior).contains(&at.row)
+                && next.contains(at)
+                && cell.formula.is_none()
+                && !blank(cell)
+        };
+        if (batch.header - 1..last).contains(&end)
+            && changes.iter().any(new)
+            && !sheet.iter_cells().any(other)
+        {
             last - end
         } else {
             0
