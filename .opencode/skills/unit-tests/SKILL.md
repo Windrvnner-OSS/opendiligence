@@ -18,8 +18,8 @@ Sibling skill: `tui-tests` (OpenTUI renderer tests in tui and cli). This skill o
 ## Know the budget
 
 - Bun's default per-test timeout is 5000ms. Check the package's `test` script:
-  - 30s: ai, cli, http-recorder, latex, merman, simulation, theme and tui pass `--timeout 30000`; core's `script/test.ts` passes `--timeout=30000`.
-  - 5s: client, httpapi-codegen and sdk pass `--timeout 5000`; codemode, plugin, plugin-browser, script, server, ui and util use the default.
+  - 30s: ai, cli, http-recorder, latex, merman, simulation, theme and tui pass `--timeout 30000`; core's `script/test.ts` passes `--timeout=30000`, for sdk too.
+  - 5s: client and httpapi-codegen pass `--timeout 5000`; codemode, plugin, plugin-browser, script, server, ui and util use the default.
 - Size Windows risk by counting spawns, not by local wall time.
   - npm.test.ts "installs a Git package from an npm ::path: subdirectory at a branch" takes 0.4s locally and hit 5000ms on Windows CI. Each Npm.add Git case makes about 75 git process events: 3 `clone --recurse-submodules`, which run the git-submodule shell script.
   - Assume roughly 40ms per Git-for-Windows spawn (estimated from an earlier git.test run on Windows CI: ~24s for 564 spawns). Some core file groups run 5-9x slower on Windows than locally.
