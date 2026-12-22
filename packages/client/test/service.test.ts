@@ -186,11 +186,14 @@ test("evicts an unresponsive registered service before starting its replacement"
   const original = await Bun.file(registration).json()
 
   const endpoint = await run(
-    ensure({
-      file: registration,
-      version: "test",
-      command: fixture.command("delayed", "10"),
-    }),
+    ensure(
+      {
+        file: registration,
+        version: "test",
+        command: fixture.command("delayed", "10"),
+      },
+      { requestTimeout: 100 },
+    ),
   )
   const replacement = await Bun.file(registration).json()
   fixture.track(replacement.pid)
@@ -366,7 +369,8 @@ test("reports overlapping contender failures without recruiting replacements", a
 
 test("retains a contender failure until the deadline while its survivor stalls", async () => {
   await using fixture = await serviceFixture()
-  const deadline = 500
+  // Both processes have to start within it.
+  const deadline = 1_500
   const started = Date.now()
   const pending = run(
     ensure(
@@ -406,7 +410,10 @@ test("accepts a surviving contender after a failure without recruiting replaceme
 test("recovers when an unresponsive contender is evicted after a prior failure", async () => {
   await using fixture = await serviceFixture()
   const pending = run(
-    ensure({ file: fixture.registration, version: "test", command: fixture.command("controlled") }, { spawnDelay: 50 }),
+    ensure(
+      { file: fixture.registration, version: "test", command: fixture.command("controlled") },
+      { spawnDelay: 50, requestTimeout: 100 },
+    ),
   )
   const [first, second] = await fixture.waitForStarts(2)
   await fixture.release(second, "hang")
