@@ -341,11 +341,8 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
         let current = chosen(sheet, field).map(|heading| Pick::Column(field, heading.clone()));
         select(s, p, label, options.collect(), current, on)
     }));
-    let absent = |field: &str| matches!(chosen(sheet, field), Some(None));
-    if absent("question") {
+    if matches!(chosen(sheet, "question"), Some(None)) {
         out.push(note("Choose the Question column."));
-    } else if absent("number") || absent("status") {
-        out.push(note("Adding questions needs Number and Status columns. The model can add them."));
     }
     out
 }
