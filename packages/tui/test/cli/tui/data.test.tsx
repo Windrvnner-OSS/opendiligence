@@ -740,6 +740,12 @@ test("restores running manual compaction before applying live deltas", async () 
 
 test("reconnects the event stream and resyncs active data", async () => {
   const events = createEventStream()
+  let step = 0
+  const started = performance.now()
+  const stall = setTimeout(
+    () => console.log(`DIAG-TUI hung step=${step} requests=${JSON.stringify(requests)} status=${client?.connection.status()} attempt=${client?.connection.attempt()} model=${data?.location.model.list()?.[0]?.id} stale=${data?.session.status("session-stale")} history=${JSON.stringify(client?.connection.internal?.history?.() ?? null)}`),
+    15_000,
+  )
   const requests = { active: 0, event: 0, message: 0, model: 0 }
   let resolveActive!: (response: Response) => void
   let resolveMessages!: (response: Response) => void
@@ -809,7 +815,9 @@ test("reconnects the event stream and resyncs active data", async () => {
   ))
 
   try {
+    step = 1
     await wait(() => data.location.model.list()?.[0]?.id === "model-1")
+    step = 2
     await wait(() => data.session.status("session-stale") === "running")
     await data.session.message.sync("session-stale")
     expect(data.session.message.get("session-stale", "message-stale")?.id).toBe("message-stale")
@@ -817,16 +825,21 @@ test("reconnects the event stream and resyncs active data", async () => {
     expect(client.connection.attempt()).toBe(0)
 
     events.disconnect()
+    step = 3
     await wait(() => client.connection.status() === "reconnecting")
     expect(client.connection.attempt()).toBe(1)
     expect(client.connection.error()).toBe("Event stream disconnected")
 
+    step = 4
     await wait(() => requests.active === 2 && client.connection.status() === "connected")
     resolveActive(json({ data: { "session-new": { type: "running" } } }))
     void data.session.message.sync("session-stale")
 
+    step = 5
     await wait(() => data.location.model.list()?.[0]?.id === "model-2")
+    step = 6
     await wait(() => data.session.status("session-stale") === "idle")
+    step = 7
     await wait(() => requests.message === 2)
     expect(data.session.message.get("session-stale", "message-stale")?.id).toBe("message-stale")
     resolveMessages(
@@ -835,8 +848,10 @@ test("reconnects the event stream and resyncs active data", async () => {
         cursor: {},
       }),
     )
+    step = 8
     await wait(() => data.session.message.get("session-stale", "message-fresh") !== undefined)
     expect(data.session.message.get("session-stale", "message-stale")).toBeUndefined()
+    step = 9
     await wait(() => data.session.status("session-new") === "running")
     expect(requests.event).toBe(2)
     expect(requests.message).toBe(2)
@@ -844,6 +859,8 @@ test("reconnects the event stream and resyncs active data", async () => {
     expect(client.connection.attempt()).toBe(0)
     expect(client.connection.error()).toBeUndefined()
   } finally {
+    clearTimeout(stall)
+    console.log(`DIAG-TUI done step=${step} ms=${Math.round(performance.now() - started)}`)
     app.renderer.destroy()
   }
 })
