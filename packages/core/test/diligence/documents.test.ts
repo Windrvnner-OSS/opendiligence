@@ -305,11 +305,13 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
         const { output } = yield* Documents.read(proc, files, file, name, {}).pipe(
           Effect.provideService(Documents.WholeText, true),
         )
-        const { lines } = yield* Documents.extract(proc, files, file, name)
-        return { output: new WeakRef(output), lines: new WeakRef(lines) }
+        const { values } = yield* Documents.text(proc, files, file, name)
+        return { output: new WeakRef(output), values: new WeakRef(values) }
       }).pipe(Effect.provideService(Documents.MemoryBudget, 0)),
     )
-    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.lines), ...refs.map((ref) => ref.output)])).toBe(true)
+    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.values), ...refs.map((ref) => ref.output)])).toBe(
+      true,
+    )
   }),
 )
 
@@ -445,6 +447,34 @@ it.live("deletes the saved text of a removed deal and keeps the others", () =>
     yield* launch(data, ({ store }) => store.remove("atlas"))
     expect(yield* openPdf(data, "beacon.pdf", "beacon")).toBe(0)
     expect(yield* openPdf(data, "atlas.pdf", "atlas")).toBe(2)
+  }),
+)
+
+it.live("gives the space of a removed deal's text back to the disk", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ store }) =>
+      Effect.gen(function* () {
+        const used = () =>
+          [...new Bun.Glob("**/*.db*").scanSync(data)].reduce(
+            (sum, name) => sum + Bun.file(path.join(data, name)).size,
+            0,
+          )
+        // Random bytes, because text this size would be compressed to almost nothing.
+        const values = Buffer.from(crypto.getRandomValues(new Uint8Array(60_000)))
+        yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (file) =>
+          store.set({
+            deal: "atlas",
+            file: `/${file}.pdf`,
+            stamp: "1",
+            text: { labels: Buffer.from(""), values, warnings: [], visual: false },
+          }),
+        )
+        expect(used()).toBeGreaterThan(8 * 60_000)
+        yield* store.remove("atlas")
+        expect(used()).toBeLessThan(2 * 60_000)
+      }),
+    )
   }),
 )
 

@@ -6,15 +6,18 @@ import { sqliteLayer } from "#sqlite"
 import { Zstd } from "#zstd"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { SqlClient } from "effect/sql"
 import { Database } from "../database/database.js"
 import { Installation } from "./installation.js"
 
-/** The text of one file, as Documents extracts it. */
+/**
+ * The text of one file, as Documents extracts it. Every line has its source label at the same place in `labels`. Each
+ * is one block, because a deal can have millions of spreadsheet cells and a search looks at the values alone.
+ */
 export interface Text {
-  /** Source label and value of each line. */
-  readonly rows: ReadonlyArray<readonly [label: string, value: string]>
+  readonly labels: Buffer
+  readonly values: Buffer
   readonly warnings: readonly string[]
   /** Whether the original PDF has content outside its text. */
   readonly visual: boolean
@@ -41,6 +44,10 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SavedText") {}
 
+const decodeNotes = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ warnings: Schema.Array(Schema.String), visual: Schema.Boolean })),
+)
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -55,11 +62,13 @@ const layer = Layer.effect(
         // auto_vacuum only takes effect before the first write, so WAL is turned on after it.
         const services = yield* Layer.buildWithScope(sqliteLayer({ filename: file, disableWAL: true }), child)
         const sql = Context.get(services, SqlClient.SqlClient)
+        yield* sql`PRAGMA busy_timeout = 5000`
         yield* sql`PRAGMA auto_vacuum = FULL`
         yield* sql`PRAGMA journal_mode = WAL`
         yield* sql`PRAGMA synchronous = NORMAL`
         yield* sql`CREATE TABLE IF NOT EXISTS document_text (
-          file TEXT PRIMARY KEY, deal TEXT NOT NULL, stamp TEXT NOT NULL, data BLOB NOT NULL
+          file TEXT PRIMARY KEY, deal TEXT NOT NULL, stamp TEXT NOT NULL,
+          labels BLOB NOT NULL, value BLOB NOT NULL, notes TEXT NOT NULL
         )`
         yield* sql`CREATE INDEX IF NOT EXISTS document_text_deal_idx ON document_text (deal)`
         return sql
@@ -69,7 +78,12 @@ const layer = Layer.effect(
       Promise.all(["", "-wal", "-shm"].map((suffix) => fs.rm(file + suffix, { force: true }))),
     )
     // Opened on first use: only OpenDiligence saves text.
-    const open = yield* Effect.cached(connect.pipe(Effect.catchCause(() => discard.pipe(Effect.andThen(connect)))))
+    const open = yield* Effect.cached(
+      connect.pipe(
+        Effect.catchCause(() => discard.pipe(Effect.andThen(connect))),
+        Effect.uninterruptible,
+      ),
+    )
     const attempt = <A, E>(use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
       open.pipe(
         Effect.flatMap(use),
@@ -86,30 +100,39 @@ const layer = Layer.effect(
       get: (file, stamps) =>
         attempt((sql) =>
           Effect.gen(function* () {
-            const [row] = yield* sql<{ data: Uint8Array }>`
-              SELECT data FROM document_text WHERE file = ${file} AND stamp IN ${sql.in(stamps)}
+            const [row] = yield* sql<{ labels: Uint8Array; value: Uint8Array; notes: string }>`
+              SELECT labels, value, notes FROM document_text WHERE file = ${file} AND stamp IN ${sql.in(stamps)}
             `
             if (!row) return undefined
-            // Checking a large workbook against a schema would take longer than reading it. Only `set` writes here.
-            return yield* Effect.tryPromise(
-              async (): Promise<Text> => JSON.parse((await Zstd.decompress(row.data)).toString("utf8")),
+            const [labels, values] = yield* Effect.promise(() =>
+              Promise.all([Zstd.decompress(row.labels), Zstd.decompress(row.value)]),
             )
+            return { labels, values, ...(yield* decodeNotes(row.notes)) }
           }),
         ),
-      set: ({ deal, file, stamp, text }) =>
+      set: ({ deal, file, stamp, text: { labels, values, ...notes } }) =>
         attempt((sql) =>
           Effect.gen(function* () {
-            const data = yield* Effect.promise(() => Zstd.compress(Buffer.from(JSON.stringify(text)), 3))
+            const packed = yield* Effect.promise(() =>
+              Promise.all([Zstd.compress(labels, 3), Zstd.compress(values, 3)]),
+            )
             yield* sql`
-              INSERT INTO document_text (file, deal, stamp, data) VALUES (${file}, ${deal}, ${stamp}, ${data})
-              ON CONFLICT (file) DO UPDATE SET deal = excluded.deal, stamp = excluded.stamp, data = excluded.data
+              INSERT INTO document_text (file, deal, stamp, labels, value, notes)
+              VALUES (${file}, ${deal}, ${stamp}, ${packed[0]}, ${packed[1]}, ${JSON.stringify(notes)})
+              ON CONFLICT (file) DO UPDATE SET deal = excluded.deal, stamp = excluded.stamp,
+                labels = excluded.labels, value = excluded.value, notes = excluded.notes
             `
           }),
         ),
       remove: (deal) =>
         Effect.gen(function* () {
           removals.set(deal, (removals.get(deal) ?? 0) + 1)
-          yield* attempt((sql) => sql`DELETE FROM document_text WHERE deal = ${deal}`)
+          yield* attempt((sql) =>
+            sql`DELETE FROM document_text WHERE deal = ${deal}`.pipe(
+              // The file only shrinks once the write-ahead log is folded into it.
+              Effect.andThen(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
+            ),
+          )
         }),
       removals: (deal) => removals.get(deal) ?? 0,
     })

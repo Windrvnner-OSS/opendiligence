@@ -12,7 +12,8 @@ import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 import type { SavedText } from "./saved-text.js"
 
-// Raise this whenever extraction returns something else for the same file, so that text saved before is read again.
+// Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
+// saved before is read again.
 const VERSION = 1
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
@@ -317,8 +318,9 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   version: Version,
 ) {
   const { rows, warnings, visual } = yield* contents(proc, files, version)
-  const line = (text: string) => text.replace(/[\r\n\0]+/g, " ")
-  return { rows: rows.map(([label, value]) => [line(label), line(value)] as const), warnings, visual }
+  const block = (column: 0 | 1) =>
+    Buffer.from(rows.map((row) => row[column].replace(/[\r\n\0]+/g, " ") + "\n").join(""))
+  return { labels: block(0), values: block(1), warnings, visual }
 })
 
 // Files are read inside the permit, so files waiting for their turn take no memory.
@@ -388,9 +390,8 @@ export const MemoryBudget = Context.Reference<number>("@opencode/Documents/Memor
 })
 const kept = new Map<string, { readonly size: number; readonly drop: Effect.Effect<void> }>()
 
-// Bun's heap statistics put a cached row at about 200 bytes plus 2 per character.
 function cost(result: Snapshot) {
-  return result.rows.reduce((size, [label, value]) => size + 200 + 2 * (label.length + value.length), 0)
+  return result.labels.length + result.values.length
 }
 
 // Marks an extraction most recently used, adding a new one, then drops the oldest while the total is over budget.
@@ -426,7 +427,7 @@ const stamps = (info: { readonly size: number; readonly mtimeMs: number }, day: 
   return { always, today: `${always}:${day}` }
 }
 // The engine shows every formula beside its value.
-const usesDate = (text: SavedText.Text) => text.rows.some(([, value]) => /\[formula =.*\b(?:TODAY|NOW)\(/i.test(value))
+const usesDate = (text: SavedText.Text) => /\[formula =.*\b(?:TODAY|NOW)\(/i.test(text.values.toString())
 
 /** Reads a document in the background so that a later search finds its text saved. */
 export const save = Effect.fn("Documents.save")(function* (
@@ -438,11 +439,14 @@ export const save = Effect.fn("Documents.save")(function* (
 ) {
   const stamp = stamps(yield* files.stat(absolute), Math.floor(yield* localSerial))
   if (yield* saved.store.has(absolute, [stamp.always, stamp.today])) return
-  yield* extract(proc, files, absolute, resource, saved)
+  yield* text(proc, files, absolute, resource, saved)
 })
 
-// Only called after local scope and permissions have been checked. Both tools consume this same snapshot.
-export const extract = Effect.fn("Documents.extract")(function* (
+/** The lines of a `Text` block. */
+export const lines = (block: Buffer) => block.toString().split("\n").slice(0, -1)
+
+// Only called after local scope and permissions have been checked. Reads and searches consume this same snapshot.
+export const text = Effect.fn("Documents.text")(function* (
   proc: AppProcess.Interface,
   files: Environment.Files,
   absolute: AbsolutePath,
@@ -467,16 +471,23 @@ export const extract = Effect.fn("Documents.extract")(function* (
       yield* keeping.store.set({
         deal: keeping.deal,
         file: absolute,
-        stamp: usesDate(text) ? stamp.today : stamp.always,
+        stamp: workbooks.has(ext) && usesDate(text) ? stamp.today : stamp.always,
         text,
       })
-    const { rows, warnings, visual } = text
-    if (!rows.length && !visual) return yield* new ToolFailure({ message: "No readable text." })
+    const { labels, values, warnings, visual } = text
+    if (!values.length && !visual) return yield* new ToolFailure({ message: "No readable text." })
     const notice = warnings.length
       ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
       : undefined
-    return { lines: rows, notice, visual }
+    return { labels, values, notice, visual }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
+})
+
+/** The same text, as pairs of source label and value. */
+export const extract = Effect.fn("Documents.extract")(function* (...input: Parameters<typeof text>) {
+  const { labels, values, notice, visual } = yield* text(...input)
+  const names = lines(labels)
+  return { lines: lines(values).map((value, index) => [names[index]!, value] as const), notice, visual }
 })
 
 function reason(error: unknown) {

@@ -21,6 +21,7 @@ import { Ripgrep } from "../../ripgrep.js"
 import { ToolOutput } from "../../tool-output.js"
 import { RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
+import { lazy } from "../../util/lazy.js"
 
 export const name = "grep"
 
@@ -90,9 +91,8 @@ export const toModelContent = (matches: EncodedOutput, truncated = false) => ren
 
 interface Extracted {
   readonly file: RelativePath
-  readonly lines: Effect.Success<ReturnType<typeof Documents.extract>>["lines"]
-  /** The lines' values, one per line. */
-  readonly text: Buffer
+  readonly labels: Buffer
+  readonly values: Buffer
 }
 
 /** Grep leaf that defaults its filesystem root to the active Location. */
@@ -189,27 +189,31 @@ export const Plugin = {
           ...options,
           targets: undefined,
           include: undefined,
-          stdin: Buffer.concat(documents.map((document) => document.text)),
+          stdin: Buffer.concat(documents.map((document) => document.values)),
           limit: options.limit - hits.length,
         })
-        const end = { line: 0, offset: 0 }
+        const end = { offset: 0 }
         const parts = documents.map((document) => {
-          const part = { ...document, ...end }
-          end.line += document.lines.length
-          end.offset += document.text.length
-          return part
+          const start = end.offset
+          end.offset += document.values.length
+          return {
+            file: document.file,
+            values: document.values,
+            start,
+            labels: lazy(() => Documents.lines(document.labels)),
+          }
         })
         hits.push(
           ...matches.map((match) => {
-            const part = parts.findLast((part) => part.line < match.line)!
-            const line = match.line - part.line
+            const part = parts.findLast((part) => part.start <= match.offset)!
+            const offset = match.offset - part.start
+            const line = Documents.lines(part.values.subarray(0, offset)).length
             return {
               ...match,
               entry: FileSystem.Entry.make({ path: part.file, type: "file" }),
-              line,
-              offset: match.offset - part.offset,
-              text:
-                part.lines[line - 1]![0] + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+              line: line + 1,
+              offset,
+              text: part.labels()[line]! + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
             }
           }),
         )
@@ -232,7 +236,7 @@ export const Plugin = {
             yield* scoped(context.sessionID)
             const source = yield* check(file)
             if (!source) return yield* advance(1)
-            const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file, {
+            const doc = yield* Documents.text(proc, source.environment.files, source.absolute, file, {
               store: saved,
               deal: scope.projectId,
             }).pipe(Effect.result)
@@ -244,11 +248,11 @@ export const Plugin = {
               return
             }
             if (doc.success.notice) notices.push(doc.success.notice)
-            if (!doc.success.lines.length) return
-            const lines = doc.success.lines
-            pending.push({ file, lines, text: Buffer.from(lines.map((line) => line[1]).join("\n") + "\n") })
+            const { labels, values } = doc.success
+            if (!values.length) return
+            pending.push({ file, labels, values })
             // Large workbooks are searched as they come instead of being held together.
-            if (pending.reduce((size, document) => size + document.text.length, 0) >= 16 * 1024 * 1024)
+            if (pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024)
               yield* extracted(pending.splice(0))
           }),
           { concurrency: 16, discard: true },
