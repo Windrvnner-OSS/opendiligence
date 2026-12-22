@@ -606,6 +606,80 @@ test("a reply that can't be matched or conflicts is left out with its reason, an
   expect(transfer({ C1: "" }).notes).toHaveLength(3)
 })
 
+test("a reference that the other side filled in, completed or cleared doesn't stop its reply", () => {
+  const cover = { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }
+  const { A4, B4, C4, D4, E4, ...asked } = sheet.cells
+  const transfer = (log: Record<string, string | number>, copy: Record<string, string | number>) =>
+    prepare(
+      {
+        working: Workbook.log([{ ...sheet, cells: { ...asked, ...log } }]),
+        returned: Workbook.log([{ ...replies, cells: { ...replies.cells, ...copy } }, cover]),
+      },
+      { transfers: [{ from: 2, to: 3 }] },
+    )
+  const reference = "North/Schedule.pdf"
+  const added = transfer({ E3: "" }, { B2: 7, C2: reference })
+  expect(added.changes.map((change) => change.cell)).toEqual(["C3", "F3"])
+  expect(added.changes[0]!.source).toContain(`their reference: "${reference}"`)
+  expect(transfer({}, { B2: 7, C2: reference }).changes).toHaveLength(2)
+  expect(transfer({}, { B2: 7, C2: "" }).changes[0]!.source).toContain("their reference: none")
+  expect(transfer({}, { B2: "", C2: "" }).changes).toHaveLength(2)
+  expect(transfer({}, {}).changes[0]!.source).not.toContain("their reference")
+  // The same words about another document.
+  const refused = (reason: string) => ({ changes: [], notes: ["Not copied: returned row 2 · " + reason] })
+  for (const other of [
+    { B2: 2, C2: reference },
+    { B2: 2, C2: "" },
+    { B2: "", C2: "South" },
+  ])
+    expect(transfer({}, other)).toMatchObject(refused("the log has another reference or number"))
+  // Two questions with the same words still need the reference. A blank one isn't enough.
+  expect(transfer({ A4: 2, B4, E4 }, { C2: "" })).toMatchObject(refused("no single matching question"))
+  expect(transfer({ E3: "", A4: 2, B4, E4 }, { C2: "", B2: 2 })).toMatchObject(refused("no single matching question"))
+})
+
+test("a question that another row or file repeats is only matched by its reference", () => {
+  const { A3, B3, D3, E3, A4, B4, C4, D4, E4, ...top } = sheet.cells
+  const [north, south] = [
+    { A3: 1, B3, E3: "North" },
+    { A4: 2, B4: B3, E4: "South" },
+  ]
+  const log = (cells: Sheet["cells"], hidden: Sheet["cells"] = {}) => {
+    const rows = Object.keys(hidden).map((cell) => Number(cell.slice(1)))
+    const hiddenRows: Sheet["hiddenRows"] = rows.length ? [[Math.min(...rows), Math.max(...rows)]] : []
+    return Workbook.log([{ ...sheet, cells: { ...top, ...cells }, hidden, hiddenRows }])
+  }
+  const answered = log({ ...north, C3: "North answer.", ...south, C4: "South answer." })
+  const from = (row: number, logs: Omit<Prepare[0], "returned">, returned = answered, to = 3) =>
+    prepare({ returned, ...logs }, { transfers: [{ from: row, to, ...(logs.sent && { sent: row }) }] }).changes
+  // North was deleted from the log after sending, and South renumbered or without its reference.
+  const sent = log({ ...north, ...south })
+  expect(from(3, { working: log({ A3: 1, B3, E3: "South" }), sent })).toEqual([])
+  expect(from(3, { working: log({ A3: 2, B3 }), sent })).toEqual([])
+  expect(from(4, { working: log({ A3: 1, B3, E3: "South" }), sent })).toMatchObject([{ cell: "C3" }])
+  // The log's only row with these words was added after sending, and the copy says nothing about the reference.
+  const cleared = log({ A3: 1, B3, C3: "North answer." })
+  const bare = { ...cleared, columns: { ...cleared.columns, reference: undefined } }
+  const later = { working: log({ A3: 5, B3, E3: "South" }), sent: log(north) }
+  expect(from(3, later, bare)).toEqual([])
+  expect(from(3, { ...later, sent: later.working }, bare)).toMatchObject([{ cell: "C3" }])
+  // Two rows without references aren't told apart by a number, which can change after sending.
+  const plain = log({ A3: 1, B3, C3: "North answer.", A4: 2, B4: B3, C4: "South answer." })
+  expect(from(3, { working: log({ A3: 1, B3 }) }, plain)).toEqual([])
+  // South is hidden in the log or North in the copy, so the model sees only the other one.
+  const copy = (reference: string) => log({ A3: 2, B3, C3: "South answer.", E3: reference })
+  expect(from(3, { working: log({ A3: 1, B3 }, south) }, copy("South"))).toEqual([])
+  expect(from(3, { working: log(north, south) }, copy(""))).toEqual([])
+  const half = log({ ...south, C4: "South answer." }, { A3: 1, B3, C3: "North answer." })
+  expect(from(4, { working: log({ A3: 1, B3 }) }, half)).toEqual([])
+  // The log and the copy each changed the reference after sending, and the number is another one.
+  const working = log({ A3: 5, B3, E3: "North" })
+  const blank = log({ A3: 1, B3 })
+  const moved = log({ A3: 1, B3, C3: "South answer.", E3: "South" })
+  expect(from(3, { working, sent: blank }, moved)).toEqual([])
+  expect(from(3, { working: blank, sent: blank }, moved)).toMatchObject([{ cell: "C3" }])
+})
+
 test("replies that a hidden row keeps from the model are listed", () => {
   const cover = { ...sheet, name: "Cover", cells: { A1: "Project Alder" } }
   // Hidden in the copy: a reply the log has already, a new one, and a request without a reply.

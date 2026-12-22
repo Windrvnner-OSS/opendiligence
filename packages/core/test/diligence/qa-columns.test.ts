@@ -160,8 +160,16 @@ test("reads a returned copy with the log's own headings", () => {
 })
 
 test.each([
-  [[{ ...sheet, cells: { ...returned, B2: "Points" } }], columns, 'The "Questions" heading is missing.'],
-  [[{ ...sheet, cells: { ...returned, A2: "Comments" } }], columns, 'The "Seller Response" heading is missing.'],
+  [
+    [{ ...sheet, cells: { ...returned, B2: "Points" } }],
+    columns,
+    'The "Questions" heading is missing. Rename that column in this copy to match the log.',
+  ],
+  [
+    [{ ...sheet, cells: { ...returned, A2: "Comments" } }],
+    columns,
+    'The "Seller Response" heading is missing. Rename that column in this copy to match the log.',
+  ],
   [[sheet, { ...sheet, name: "Return" }], columns, "This copy has more than one sheet. Name the one with the replies."],
   [[sheet], undefined, "Confirm a unique Q&A sheet and headings in Project Settings."],
 ])("names the copy and what stops it from being read (%#)", (book, columns, message) => {

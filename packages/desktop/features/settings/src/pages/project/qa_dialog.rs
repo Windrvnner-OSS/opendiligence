@@ -343,6 +343,8 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
     }));
     if matches!(chosen(sheet, "question"), Some(None)) {
         out.push(note("Choose the Question column."));
+    } else if !ready(sheet) {
+        out.push(note("Choose a column or “Not in this sheet” for every field."));
     }
     out
 }

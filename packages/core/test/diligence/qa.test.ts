@@ -504,7 +504,7 @@ if (Diligence.desktop) {
         ],
         ["qa_inspect", { create: "Room/New" }, naming],
         ["qa_inspect", { create: "Room/Q:A.xlsx" }, naming],
-        ["qa_inspect", { create: "Room/Q\\A.xlsx" }, naming],
+        ["qa_inspect", { create: "Room/\\A.xlsx" }, naming],
         ["qa_inspect", { create: log.file }, create.changed],
       ] as const)
         expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({ message })
