@@ -14,7 +14,7 @@ import tempfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
-from package_metadata import ARCHIVE_CHECK, PACKAGE_SUFFIXES, PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import ARCHIVE_CHECK, PACKAGE_SUFFIXES, PACKAGE_VERSION, package_name, service_version
 
 REPO = "Windrvnner-OSS/opendiligence"
 HISTORICAL_TAG = "v0.1.0-beta"
@@ -160,7 +160,7 @@ def collect_packages(run_id, source, workspace, historical):
         for target in TARGETS
     }
     version = HISTORICAL_PACKAGE_VERSION if historical else PACKAGE_VERSION
-    service_version = HISTORICAL_SERVICE_VERSION if historical else SERVICE_VERSION
+    service = HISTORICAL_SERVICE_VERSION if historical else service_version(source)
     downloads = workspace / "actions"
     assets = []
     call("gh", "run", "download", run_id, "--repo", REPO, "--dir", str(downloads),
@@ -178,7 +178,7 @@ def collect_packages(run_id, source, workspace, historical):
                 f"Unexpected artifact contents for {target}")
         require(package.is_file() and not package.is_symlink(), f"Missing regular package for {target}")
         digest = sha256(package)
-        common = dict(sha=source, version=version, service_version=service_version,
+        common = dict(sha=source, version=version, service_version=service,
                       arch=arch, package=filename, size=package.stat().st_size, sha256=digest)
         if historical:
             common["candidate"] = "F"
