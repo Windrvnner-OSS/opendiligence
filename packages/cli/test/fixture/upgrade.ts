@@ -1,3 +1,5 @@
+import "./diag-boot"
+import { diag } from "./diag"
 import { NodeServices } from "@effect/platform-node"
 import { Effect } from "effect"
 import { Command } from "effect/cli"
@@ -5,6 +7,7 @@ import { Commands } from "../../src/commands/commands"
 import upgrade from "../../src/commands/handlers/upgrade"
 import { Updater } from "../../src/services/updater"
 
+diag("child body")
 const record = (event: unknown) => console.log(`EVENT ${JSON.stringify(event)}`)
 
 await Effect.runPromise(
