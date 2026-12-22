@@ -74,6 +74,16 @@ test("a new log names the project and appends to the template", () => {
   expect(Template.bytes().toString("latin1", 0, 2)).toBe("PK")
 })
 
+test("a date that a filled-down formula fills in is left to it", () => {
+  const cells = { ...sheet.cells, G2: "Date of Question", G5: "" }
+  const working = Workbook.log([{ ...sheet, cells }])
+  const written = (raised?: string) =>
+    prepare({ working }, { append: [{ question, raised }] }).changes.map((c) => c.cell)
+  expect(written()).toEqual(["A5", "D5", "B5"])
+  // The helper refuses this one and says how to clear it.
+  expect(written("2026-12-21")).toEqual(["A5", "D5", "B5", "G5"])
+})
+
 const added = (cells: Sheet["cells"], input: Omit<Prepare[1], "append">, lastHidden = 0) =>
   prepare(
     { working: Workbook.log([{ ...sheet, lastHidden, cells: { ...sheet.cells, ...cells } }]) },

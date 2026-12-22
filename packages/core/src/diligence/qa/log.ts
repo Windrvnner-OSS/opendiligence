@@ -138,9 +138,10 @@ function locate(rows: Row[], chosen: Project.Columns, advice: string, lastHidden
   return best!
 }
 
-const without = (sheet: Sheet, cells: readonly string[]) => ({
+// Only the cells that are typed and not merged.
+const typed = (sheet: Sheet, formulas = sheet.formulas) => ({
   ...sheet,
-  cells: { ...sheet.cells, ...Object.fromEntries(cells.map((cell) => [cell, null])) },
+  cells: { ...sheet.cells, ...Object.fromEntries([...sheet.merged, ...formulas].map((cell) => [cell, null])) },
 })
 const hidden = {
   visible: undefined,
@@ -160,19 +161,20 @@ export function log(
   name?: string,
   chosen?: Project.Columns,
   advice = "Add or restore it in Excel, or check the Q&A log columns in Project Settings.",
+  renamed = "If it was renamed, choose the log again in Project Settings.",
 ) {
   if (name && !book.some((sheet) => sheet.name === name))
-    throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
+    throw new Error(`The workbook has no sheet named "${name}". ${renamed}`)
   // A title that is merged or a formula often holds a date, so it can't tell deals apart.
-  const evidence = book.map((sheet) => without(sheet, [...sheet.merged, ...sheet.formulas]))
-  const found = book.flatMap((original) => {
+  const evidence = book.map((sheet) => typed(sheet))
+  const found = book.flatMap((original, i) => {
     if (name && original.name !== name) return []
     if (name && original.visibility !== "visible") throw new Error(hidden[original.visibility])
-    // A log saved without columns can have merged group headings above its own.
-    const sheet = chosen ? original : without(original, original.merged)
+    // A log saved without columns can have merged group headings, or formulas that repeat its own.
+    const sheet = chosen ? original : typed(original, [])
     const rows = read(sheet, chosen)
     const matches = !chosen
-      ? rows.filter(recognized)
+      ? read(evidence[i]!).filter(recognized)
       : chosen.question
         ? [locate(rows, chosen, advice, sheet.lastHidden)]
         : []
@@ -226,7 +228,8 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
     if (chosen && !name && visible.length > 1)
       throw new Error("This copy has more than one sheet. Name the one with the replies.")
     const ignored = { raised: null, party: null, category: null, status: null, priority: null }
-    return log(name ? book : visible, name, chosen && { ...chosen, ...ignored })
+    const columns = chosen && { ...chosen, ...ignored }
+    return log(name ? book : visible, name, columns, undefined, "Name the sheet with the replies.")
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
@@ -272,11 +275,11 @@ export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.
   const sheet = book.find((sheet) => sheet.name === name)
   if (sheet) {
     if (!allowedName(name)) throw new Error("The name of this sheet isn't allowed in Excel. Rename the sheet.")
-    const { usable, reason } = describe(chosen ? sheet : without(sheet, sheet.merged))
+    const { usable, reason } = describe(chosen ? sheet : typed(sheet))
     if (reason && (!usable || !chosen)) throw new Error(reason)
   }
   if (chosen && !chosen.question) throw new Error("Choose the Question column.")
-  return log(book, name, chosen, advice)
+  return log(book, name, chosen, advice, "Choose the workbook again.")
 }
 
 type Log = ReturnType<typeof log>
@@ -422,6 +425,8 @@ export function prepare(
     if (!project) throw new Error("This log is new. Supply project, the name for its title, such as Alder.")
     add("E3", `Project ${project}`)
   }
+  // A formula without a result yet, filled down to take over its row.
+  const fillsItself = (cell: string) => w.sheet.cells[cell] === ""
   const revised = new Map<number, string>()
   const edits = input.edits ?? []
   for (const edit of edits) {
@@ -438,8 +443,7 @@ export function prepare(
     add(edit.cell, edit.value)
     if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)
-    // An empty formula result ("") fills itself in.
-    const blank = !w.get("date", row) && w.sheet.cells[date] !== ""
+    const blank = !w.get("date", row) && !fillsItself(date)
     if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
   const destinations = new Set<number>()
@@ -522,7 +526,8 @@ export function prepare(
     if (entry.raised) checkDate(entry.raised, `Append row ${row}`)
     add(w.at("number", row), number)
     add(w.at("status", row), "Open")
-    for (const [key, value] of Object.entries({ ...entry, raised: entry.raised ?? (w.columns.raised && fallback) })) {
+    const raised = entry.raised ?? (w.columns.raised && !fillsItself(w.at("raised", row)) ? fallback : undefined)
+    for (const [key, value] of Object.entries({ ...entry, raised })) {
       if (key === "row" || key === "number" || value === undefined) continue
       const cell = w.at(key as Field, row)
       if (!cell)

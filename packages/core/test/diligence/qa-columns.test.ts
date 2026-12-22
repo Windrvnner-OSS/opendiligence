@@ -85,7 +85,11 @@ test.each([
   ],
   [{ visibility: "hidden" as const, editable: false, cells: {} }, columns, "This sheet is hidden. Unhide it in Excel."],
   [{}, { ...columns, question: null }, "Confirm a unique Q&A sheet and headings in Project Settings."],
-  [{ name: "Log" }, columns, 'The workbook has no sheet named "Requests". Choose the workbook again.'],
+  [
+    { name: "Log" },
+    columns,
+    'The workbook has no sheet named "Requests". If it was renamed, choose the log again in Project Settings.',
+  ],
   [
     // Status is in a hidden column, which ends in the heading row.
     { cells: { ...sheet.cells, E3: "" }, lastHidden: 3 },
@@ -168,7 +172,7 @@ test("a sheet that was renamed, hidden or protected after setup says so, with or
   for (const columns of [undefined, map]) {
     const read = (change: object) => Workbook.log([{ ...log, ...change }], sheet.name, columns)
     expect(() => read({ name: "Log" })).toThrow(
-      'The workbook has no sheet named "Requests". Choose the workbook again.',
+      'The workbook has no sheet named "Requests". If it was renamed, choose the log again in Project Settings.',
     )
     expect(() => read({ visibility: "hidden", cells: {} })).toThrow("This sheet is hidden. Unhide it in Excel.")
     const edits = [{ cell: "C2", value: "Yes." }]
@@ -176,7 +180,7 @@ test("a sheet that was renamed, hidden or protected after setup says so, with or
       "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.",
     )
     expect(() => Workbook.copy("Return.xlsx", [log], "Replies", columns)).toThrow(
-      'Return.xlsx: The workbook has no sheet named "Replies". Choose the workbook again.',
+      'Return.xlsx: The workbook has no sheet named "Replies". Name the sheet with the replies.',
     )
   }
 })
@@ -221,6 +225,21 @@ test("merged group headings are read only with a map", () => {
   const own = { ...grouped, merged: [...grouped.merged, "B3"] }
   expect(() => Workbook.log([own], sheet.name)).toThrow("Confirm a unique Q&A sheet")
   expect(Workbook.log([own], sheet.name, { ...map, reference: "Reference" }).columns).toEqual(found)
+})
+
+test("a log without a map reads formulas, but not as headings", () => {
+  const cells = {
+    A1: "Number",
+    B1: "Question",
+    C1: "Status",
+    A2: 1,
+    B2: "Provide the lease.",
+    A40: "Number",
+    B40: "Question",
+  }
+  const log = Workbook.checkLog([{ ...sheet, formulas: ["A2", "A40", "B40"], cells }], sheet.name)
+  expect(log.header).toBe(1)
+  expect(log.get("number", 2)).toBe("1")
 })
 
 test("a merged heading isn't added again to a log without a map", () => {
