@@ -346,7 +346,7 @@ export function prepare(
       )
     if (key === "number" && untitled)
       throw new Error(
-        `Column ${untitled.col} has numbers but no heading in row ${working.header}. Give it one in Excel, then choose it in Project Settings.`,
+        `Column ${untitled.col} has numbers but no heading in row ${working.header}. Give it one in Excel. If these are the question numbers, also choose it in Project Settings.`,
       )
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)

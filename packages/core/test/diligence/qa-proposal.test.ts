@@ -136,7 +136,7 @@ test("a heading the log already has is refused, even if the banker marked it not
   // The number column has no heading, or one merged down from the row above.
   for (const cells of [{ A2: "" }, { A1: "Number", A2: null }, { A2: 2026, A3: "", A4: "101" }] as Sheet["cells"][])
     expect(() => added(cells, { headings: ["number"] })).toThrow(
-      "Column A has numbers but no heading in row 2. Give it one in Excel, then choose it in Project Settings.",
+      "Column A has numbers but no heading in row 2. Give it one in Excel. If these are the question numbers, also choose it in Project Settings.",
     )
   const none = { raised: null, party: null, category: null, status: null, priority: null, reference: null }
   const chosen = { ...none, number: "Number", question: "Question", answer: "Answer", date: null }
