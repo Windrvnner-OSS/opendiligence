@@ -78,8 +78,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [idle, server, ai, small]
-        n: [1, 2, 3, 4, 5, 6]
+        group: [service, turbo, both]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -99,7 +99,7 @@ jobs:
         run: |
           bun .github/probe/heartbeat.ts "$RUN-${{ matrix.group }}-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
           bash .github/probe/suspects.sh ${{ matrix.group }}
-          wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20
+          wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20 || true
         env:
           BEAT_TOKEN: ${{ github.token }}
           RUN: ${{ github.run_id }}
