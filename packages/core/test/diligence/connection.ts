@@ -74,6 +74,8 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "north-recovered",
       "north-pause-crash",
       "north-parked",
+      "north-renewal",
+      "north-renewal-restart",
       "incomplete-north",
     ],
     "https://api.anthropic.com": [
