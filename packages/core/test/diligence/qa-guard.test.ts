@@ -3,14 +3,19 @@ import path from "node:path"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { tmpdir } from "../fixture/tmpdir"
 
-test("only a selected lead gets workbook tools and an unbound source can only be inspected", () => {
+test("only a selected lead gets workbook tools and qa_select is offered only without a log", () => {
   const scope = { projectId: "Example", root: "/Example", revision: "1", files: ["Ledger.xlsx"], folders: [] }
   const bound = { ...scope, qa: { file: "Ledger.xlsx", sheet: "Requests", revision: "2", create: false } }
-  expect(Diligence.tools(scope, false, true).has("qa_inspect")).toBe(true)
-  expect(Diligence.tools(scope, false, true).has("qa_propose")).toBe(false)
-  expect(Diligence.tools(bound, false, true).has("qa_write")).toBe(true)
-  expect(Diligence.tools(bound, false, false).has("qa_write")).toBe(false)
-  expect(Diligence.tools(bound, true, true).has("qa_write")).toBe(false)
+  const tools = (...input: Parameters<typeof Diligence.tools>) =>
+    [...Diligence.tools(...input)].filter((name) => name.startsWith("qa_"))
+  expect(tools(scope, false, true)).toEqual(["qa_inspect", "qa_select", "qa_propose", "qa_write"])
+  expect(tools(bound, false, true)).toEqual(["qa_inspect", "qa_propose", "qa_write"])
+  for (const log of [scope, bound])
+    for (const [reviewer, workbook] of [
+      [true, true],
+      [false, false],
+    ] as const)
+      expect(tools(log, reviewer, workbook)).toEqual([])
 })
 
 test("an incomplete search blocks proposed questions until a narrower inspection", async () => {
