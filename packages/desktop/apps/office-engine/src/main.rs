@@ -2,6 +2,7 @@
 //! PowerPoint previews. Speaks the versioned binary-framed `office-protocol` over stdin/stdout so
 //! the installed engine survives across OpenCode desktop updates.
 
+mod binary;
 mod d3d_lane;
 mod raster;
 mod worker;
@@ -39,13 +40,21 @@ fn main() {
             use office_preview::extract::Numbers;
             use std::io::Read;
             let numbers = if mode == "--extract-values" { Numbers::FullPrecision } else { Numbers::Display };
-            let kind = args.next().and_then(|extension| office_preview::Kind::of(&extension));
+            let extension = args.next().unwrap_or_default();
             let now = args.next().and_then(|value| value.parse().ok());
             let mut bytes = Vec::new();
             let mut input = io::stdin().lock().take(office_protocol::MAX_BIN_BYTES as u64 + 1);
-            if input.read_to_end(&mut bytes).is_err() || bytes.len() > office_protocol::MAX_BIN_BYTES
-                || kind.is_none_or(|kind| office_preview::extract::write(kind, &bytes, now, numbers, &mut io::stdout().lock()).is_err())
-            {
+            if input.read_to_end(&mut bytes).is_err() || bytes.len() > office_protocol::MAX_BIN_BYTES {
+                std::process::exit(1);
+            }
+            let out = &mut io::stdout().lock();
+            // Binary workbooks come through calamine in this binary only, so the desktop app does not carry it.
+            let written = match (binary::Format::of(&extension), office_preview::Kind::of(&extension)) {
+                (Some(format), _) => binary::write(format, &bytes, numbers, out),
+                (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, out),
+                (None, None) => Err(anyhow::anyhow!("unsupported extension")),
+            };
+            if written.is_err() {
                 std::process::exit(1);
             }
             return;
