@@ -73,14 +73,18 @@ jobs:
           OPENCODE_VERIFY: "1"
 
   suspects:
-    name: suspects ${{ matrix.group }} ${{ matrix.n }}
+    name: suspects ${{ matrix.arm.name }} ${{ matrix.n }}
     if: ${{ inputs.packages == 'suspects' }}
     strategy:
       fail-fast: false
       matrix:
-        group: [service, turbo, both]
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    runs-on: windows-2025
+        arm:
+          - { name: win2025-3, host: windows-2025, at_once: 3 }
+          - { name: win2022-3, host: windows-2022, at_once: 3 }
+          - { name: win2025-1, host: windows-2025, at_once: 1 }
+          - { name: win2025-2, host: windows-2025, at_once: 2 }
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ${{ matrix.arm.host }}
     timeout-minutes: 30
     defaults:
       run:
@@ -97,8 +101,10 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 22
         run: |
-          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.group }}-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
-          bash .github/probe/suspects.sh ${{ matrix.group }}
+          powershell -NoProfile -NonInteractive -Command '$c = Get-CimInstance Win32_ComputerSystem; $p = Get-CimInstance Win32_Processor | Select-Object -First 1; $d = Get-PSDrive D; "HARDWARE " + $p.Name.Trim() + " | hypervisor " + $c.HypervisorPresent + " | D: " + [math]::Round($d.Free/1GB) + "G"' > "$RUNNER_TEMP/tests.log"
+          cat "$RUNNER_TEMP/tests.log"; grep -a "Region" "$RUNNER_TEMP/../"* 2>/dev/null | head -1 || true
+          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.arm.name }}-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          bash .github/probe/suspects.sh ${{ matrix.arm.at_once }}
           wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20 || true
         env:
           BEAT_TOKEN: ${{ github.token }}

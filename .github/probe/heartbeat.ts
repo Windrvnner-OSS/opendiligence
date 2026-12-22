@@ -14,8 +14,8 @@ const clean = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "")
 const running = async () => {
   if (!fs.existsSync(log!)) return "no output yet"
   const file = Bun.file(log!)
-  const rows = clean(await file.slice(Math.max(0, file.size - 20_000)).text()).split("\n").map((row) => row.trim()).filter(Boolean)
-  return rows.slice(-4).map((row) => row.slice(0, 120)).join("\n    ")
+  const rows = clean(await file.slice(0).text()).split("\n").map((row) => row.trim()).filter(Boolean)
+  return [...rows.filter((row) => row.startsWith("HARDWARE")), ...rows.slice(-3)].map((row) => row.slice(0, 120)).join("\n    ")
 }
 const beat = async () => {
   const cpu = os.cpus().reduce((sum, item) => ({ idle: sum.idle + item.times.idle, all: sum.all + Object.values(item.times).reduce((a, b) => a + b, 0) }), { idle: 0, all: 0 })
