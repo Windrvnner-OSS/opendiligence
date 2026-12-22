@@ -18,14 +18,14 @@ export const tmpdir = async (prefix = "opencode-core-test-") => {
 export const tmpdirScoped = (prefix = "opencode-core-test-") =>
   Effect.acquireRelease(
     Effect.tryPromise(() => make(prefix)),
-    (dir) => Effect.tryPromise(() => remove(dir)).pipe(Effect.orDie),
+    (dir) => Effect.promise(() => remove(dir).catch((error) => console.log("CLEANUP " + error.code))),
   ).pipe(Effect.map((path) => ({ path })))
 
 export const withTempDir = <A, E, R>(body: (tmp: TempDir) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
     Effect.tryPromise(() => make("opencode-core-test-")),
     (path) => body({ path }),
-    (dir) => Effect.tryPromise(() => remove(dir)).pipe(Effect.orDie),
+    (dir) => Effect.promise(() => remove(dir).catch((error) => console.log("CLEANUP " + error.code))),
   )
 
 const make = async (prefix: string) => fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
