@@ -79,7 +79,7 @@ const book = (rows: Record<string, string | number>, change = {}) =>
       hidden: {},
       hiddenRows: [],
       hiddenColumns: [],
-      totals: [],
+      tables: [],
       merged: [],
       formulas: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },

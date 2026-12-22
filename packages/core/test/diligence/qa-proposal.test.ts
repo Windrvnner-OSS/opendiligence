@@ -16,7 +16,7 @@ const sheet = {
   hidden: {},
   hiddenRows: [],
   hiddenColumns: [],
-  totals: [],
+  tables: [],
   merged: [],
   formulas: [],
   cells: {
@@ -89,6 +89,14 @@ test("a formula fills in the number and status of new questions, and a filled-do
   expect(add().notes).toEqual([])
   expect(written(add("2026-12-21"))).toEqual({ B5: question, ...second })
   expect(add("2026-12-21").notes).toEqual(["Requests!G5 keeps its formula instead of 2026-12-21"])
+  // Only a status is continued past a value that was typed over it.
+  const typed = Workbook.log([{ ...sheet, formulas: [["A3"], ["D3"]] }])
+  const { changes } = prepare({ working: typed }, { append: [{ question }] })
+  expect(changes.map(({ cell, value }) => [cell, value])).toEqual([
+    ["A5", 8],
+    ["D5", { formulaRow: 3 }],
+    ["B5", question],
+  ])
 })
 
 const add = (cells: Sheet["cells"], input: Omit<Prepare[1], "append"> = {}, change: Partial<Sheet> = {}) =>
@@ -427,25 +435,45 @@ test("new questions follow the last one, whatever is between the others, and onl
     [{ formulas: [["B9"]] }, { B9: 2 }, "B9"],
     [{}, { B9: "2026-12-18" }, "B9"],
     [{ formulas: [["A8"]] }, { A8: 2 }, "A8"],
+    // The text in another table isn't a question.
+    [{ tables: [{ columns: ["A", "C"], rows: [9, 11], totals: true }] }, { A9: "Firm", B9: "Contact", B10: "X" }, "A9"],
   ] as const)
     expect(() => row(change, more)).toThrow(
       `Requests!${cell} has content below the last question. Move or delete it in Excel first.`,
     )
   // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
-  const totals = (cells: string[], count: number, hiddenRows: Sheet["hiddenRows"] = []) => {
-    const working = Workbook.log([{ ...sheet, totals: cells, hiddenRows }])
+  const table = (last: number, totals = true, [from, to] = ["A", "F"]): Sheet["tables"][number] => ({
+    columns: [from!, to!],
+    rows: [2, last],
+    totals,
+  })
+  const totals = (own: ReturnType<typeof table>, count: number, hiddenRows: Sheet["hiddenRows"] = []) => {
+    const working = Workbook.log([{ ...sheet, tables: [own], hiddenRows }])
     return prepare({ working }, { append: Array.from({ length: count }, (_, i) => ({ question: `New ${i}` })) }).notes
   }
-  expect(totals(["A5", "B5"], 1)).toEqual(["The totals row moves down to row 6"])
-  expect(totals(["A7", "B7"], 2)).toEqual([])
-  expect(totals(["A7", "B7"], 4)).toEqual(["The totals row moves down to row 9"])
-  expect(totals(["H5", "I5"], 1)).toEqual([])
+  expect(totals(table(5), 1)).toEqual(["The totals row moves down to row 6"])
+  expect(totals(table(7), 2)).toEqual([])
+  expect(totals(table(7), 4)).toEqual(["The totals row moves down to row 9"])
+  expect(totals(table(5, true, ["H", "I"]), 1)).toEqual([])
   // It stays hidden, and the question that takes its row is shown.
-  expect(totals(["A5", "B5"], 2, [[5, 6]])).toEqual([
-    "The totals row moves down to row 7",
-    "New question in hidden row 6",
-  ])
-  expect(totals(["H5", "I5"], 1, [[5, 5]])).toEqual(["New question in hidden row 5"])
+  expect(totals(table(5), 2, [[5, 6]])).toEqual(["The totals row moves down to row 7", "New question in hidden row 6"])
+  expect(totals(table(5, true, ["H", "I"]), 1, [[5, 5]])).toEqual(["New question in hidden row 5"])
+  // Below the log's table, hidden content would keep the new question out of it.
+  const hide = (hidden: Sheet["hidden"], own = table(4, false), cells = {}) =>
+    add(cells, {}, { tables: [own], hidden, hiddenRows: [[6, 6]] }).changes.at(-1)?.cell
+  const stop = "Hidden row 6 has content directly below the table. Move or delete it in Excel first."
+  for (const cell of ["B6", "E6"]) expect(() => hide({ [cell]: "Note" })).toThrow(stop)
+  expect(() => hide({ E6: null }, table(5))).toThrow(stop)
+  const column = { tables: [table(4, false)], hidden: { E6: "Note" }, hiddenColumns: [["E", "E"]] as const }
+  expect(() => add({}, {}, column)).toThrow("Row 6 has hidden content directly below the table.")
+  // A hidden total in the table's last row would be continued as the formula of its column.
+  const total = { tables: [table(6, false)], hidden: { E6: null }, hiddenRows: [[6, 6]] as const }
+  expect(() => add({}, {}, { ...total, formulas: [["E6"]] })).toThrow(stop)
+  // A prepared row, a note in the table and other columns don't.
+  expect(hide({ A6: 8, D6: "Open" })).toBe("B6")
+  for (const own of [table(6, false), table(4, false, ["H", "I"])]) expect(hide({ E6: "Note" }, own)).toBe("B7")
+  // Visible questions can be below the table already.
+  expect(hide({ B6: "Note" }, undefined, { B7: "Supply it." })).toBe("B8")
   // An empty log takes over its prepared formulas.
   const empty = { A2: "Number", B2: "Question", A3: "", A4: null }
   const start = (formulas: Sheet["formulas"]) =>
@@ -482,7 +510,10 @@ test("a new question goes into the next prepared row and keeps its number and st
   // The number can be a formula that is filled down.
   const formulas = [["A3", "A4", "A5", "A6"]]
   expect(fill({ A5: 9, D5: "New", A6: 10 }, { formulas })).toEqual([{ ...questions, D6: "Open" }, []])
-  // In an empty log, the first number shows how it is numbered.
+  // Two of them are enough if the questions have typed numbers, or none yet.
+  const both = { ...questions, D5: "Open", D6: "Open" }
+  expect(fill({ A5: 9, A6: 10 }, { formulas: [["A5", "A6"]] })).toEqual([both, []])
+  // In an empty log, the number directly below the headings shows how it is numbered.
   const empty = { ...{ B3: "", C3: "", D3: "", E3: "" }, ...{ A4: "", B4: "", C4: "", D4: "", E4: "" }, A3: "Q1" }
   expect(fill({ ...empty, A4: "Q2", D4: "New", A5: "Q3" })).toEqual([{ B3: question, D3: "Open", B4: "Other" }, []])
   expect(fill({ A6: 9, A7: 10 })[0]).toEqual({ B6: question, D6: "Open", B7: "Other", D7: "Open" })
@@ -499,6 +530,7 @@ test("a new question goes into the next prepared row and keeps its number and st
     [{ A3: "Q1", A4: "Q2", A5: 3 }, "A5"],
     [{ A3: "", A4: "", A5: "Q3" }, "A5"],
     [{ ...empty, A4: "Q2", A5: "Total 2" }, "A5"],
+    [{ ...empty, A3: "", A12: "Version 1.2" }, "A12"],
     // A question has the number, or gets it now.
     [{ A3: 11, A4: 12, A5: "12" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: "q1" }, "A5"],

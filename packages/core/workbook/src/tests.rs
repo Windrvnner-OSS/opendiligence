@@ -228,7 +228,7 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
         );
     }
 }
@@ -242,7 +242,7 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
         json!([
             sheets[1]["hidden"],
             sheets[1]["formulas"],
-            sheets[1]["totals"],
+            sheets[1]["tables"],
             sheets[1]["hiddenRows"],
             sheets[1]["hiddenColumns"],
             shown
@@ -307,7 +307,8 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
         parts.push((name.into(), xml.into()));
     }
     // K7 is beside the table.
-    let shown = json!([{}, [], ["E7"], [], [], [true, false, true, true, true]]);
+    let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true});
+    let shown = json!([{}, [], [table], [], [], [true, false, true, true, true]]);
     assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
 }
 
@@ -908,7 +909,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"

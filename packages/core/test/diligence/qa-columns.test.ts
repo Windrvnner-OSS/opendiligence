@@ -9,7 +9,7 @@ const sheet = {
   hidden: {},
   hiddenRows: [],
   hiddenColumns: [],
-  totals: [],
+  tables: [],
   merged: [],
   formulas: [],
   cells: {

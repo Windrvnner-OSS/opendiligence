@@ -178,7 +178,7 @@ if (Diligence.desktop) {
     hidden: {},
     hiddenRows: [],
     hiddenColumns: [],
-    totals: [],
+    tables: [],
     merged: [],
     formulas: [],
     cells: headings,

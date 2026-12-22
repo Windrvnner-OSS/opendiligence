@@ -34,8 +34,15 @@ export const Sheet = Schema.Struct({
   visibility: Schema.Literals(["visible", "hidden", "veryHidden"]),
   editable: Schema.Boolean,
   internal: Schema.Boolean,
-  // The cells in the totals rows of tables. They are left out below.
-  totals: Schema.Array(Schema.String),
+  // The first and last column and row of each table, and whether the last row has its totals. Those cells are left out
+  // below.
+  tables: Schema.Array(
+    Schema.Struct({
+      columns: Schema.Tuple([Schema.String, Schema.String]),
+      rows: Schema.Tuple([Schema.Number, Schema.Number]),
+      totals: Schema.Boolean,
+    }),
+  ),
   // The merged cells that have a value.
   merged: Schema.Array(Schema.String),
   // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
@@ -77,7 +84,7 @@ export function blank() {
     visibility: "visible",
     editable: true,
     internal: false,
-    totals: [],
+    tables: [],
     merged: [],
     formulas: [],
     hidden: {},
@@ -175,14 +182,21 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
   // Only spaces look blank in Excel.
   const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
-  // Only text is a question. A number or date in its column is a count or a note.
-  const asked = (header: number) =>
-    Object.entries(sheet.cells)
+  // Only text is a question. A number or date in its column is a count or a note. The questions end where another table
+  // begins.
+  const asked = (header: number) => {
+    const others = sheet.tables.filter(
+      (table) => covers(table.columns, columns.question!) && table.rows[0] > header + 1,
+    )
+    const end = Math.min(...others.map((table) => table.rows[0]))
+    return Object.entries(sheet.cells)
       .map(([cell, value]) => ({ ...split(cell), value }))
-      .filter(({ col, row, value }) => col === columns.question && row > header && typeof value === "string")
+      .filter(({ col, row }) => col === columns.question && header < row && row < end)
+      .filter(({ value }) => typeof value === "string")
       .filter(({ value }) => String(value).trim() && !isExact(String(value)))
       .map(({ row }) => row)
       .sort((a, b) => a - b)
+  }
   return { columns, at, get, asked }
 }
 export function log(
@@ -553,10 +567,21 @@ export function prepare(
   }
   const questions = w.asked(header)
   if (input.append?.length) {
-    const last = questions.at(-1) ?? header
+    // The log's own table, unless visible questions are below it already.
+    const visible = questions.findLast((row) => !(w.at("question", row) in sheet.hidden)) ?? header
+    const table = sheet.tables.find(
+      ({ columns, rows: [top, bottom] }) =>
+        covers(columns, w.columns.question!) && top <= header + 1 && visible <= bottom,
+    )
+    const last = questions.findLast((row) => !table || row <= table.rows[1]) ?? header
     // In an empty log, the row below the headings can hold prepared formulas.
     const first = new Set(questions.length ? questions : [header + 1])
-    const filledDown = new Set(sheet.formulas.filter((same) => same.some((cell) => first.has(split(cell).row))).flat())
+    // Two equal formulas below typed numbers are numbers too. A count stands alone.
+    const numbering = (same: readonly string[]) =>
+      same.map(split).filter(({ col, row }) => col === w.columns.number && row > last).length > 1
+    const filledDown = new Set(
+      sheet.formulas.filter((same) => same.some((cell) => first.has(split(cell).row)) || numbering(same)).flat(),
+    )
     // A formula filled down from a question isn't content, nor is a status beside a number that is one.
     const content = Object.entries(cells)
       .map(([cell, value]) => ({ cell, value, ...split(cell) }))
@@ -574,8 +599,8 @@ export function prepare(
     const candidates = content
       .filter(({ cell, col }) => col === w.columns.number && !formulas.has(cell))
       .filter(({ value }) => /\d\s*$/.test(`${value}`))
-    // In a log without questions, the first number shows the kind.
-    const current = kind(used.at(-1) ?? candidates[0]?.value ?? "")
+    // In a log without questions, a number directly below the headings shows the kind.
+    const current = kind(used.at(-1) ?? candidates.find(({ row }) => row === header + 1)?.value ?? "")
     const prepared = candidates.filter(({ value }) => kind(value) === current && !inUse(value)).map(({ row }) => row)
     const below = content.filter(
       ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
@@ -585,13 +610,19 @@ export function prepare(
       throw new Error(
         `${sheet.name}!${blocked.cell} has content below the last question. Move or delete it in Excel first.`,
       )
+    // It would keep the new questions out of the table, or a total would be continued as their formula.
+    const under = below.find(
+      ({ cell, col, row }) => table && covers(table.columns, col) && (row > table.rows[1] || formulas.has(cell)),
+    )?.row
+    if (under)
+      throw new Error(
+        `${isHidden(sheet, under) ? `Hidden row ${under} has` : `Row ${under} has hidden`} content directly below the table. Move or delete it in Excel first.`,
+      )
     const free = (below.at(-1)?.row ?? last) + 1
     const start = prepared.find((row) => row >= free) ?? free
     const end = start + input.append.length - 1
     // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
-    const moved = sheet.totals
-      .map(split)
-      .find(({ col, row }) => col === w.columns.question && start <= row && row <= end)?.row
+    const moved = table?.totals && start <= table.rows[1] && table.rows[1] <= end && table.rows[1]
     if (moved) notes.push(`The totals row moves down to row ${end + 1}`)
     used.unshift(...numbers(prepared))
     if (!numbered.length)
@@ -621,12 +652,14 @@ export function prepare(
         const own = ["number", "status"].includes(key)
         const formula = formulas.has(cell) && (own || key === "raised")
         const filled = formula || (own && w.get(key as Field, row))
-        const copied = !filled && own && formulas.has(w.at(key as Field, questions.at(-1) ?? 0))
+        // A status can be typed over in single questions. A typed number is continued instead.
+        const from = questions.findLast((row) => formulas.has(w.at(key as Field, row)))
+        const copied = !filled && own && from && (key === "status" || from === last)
         if ((filled || copied) && supplied && `${value}` !== w.get(key as Field, row))
           notes.push(`${sheet.name}!${cell} keeps its ${formula || copied ? "formula" : "number"} instead of ${value}`)
         if (!cell || filled) continue
         if (copied) {
-          add(cell, { formulaRow: last })
+          add(cell, { formulaRow: from })
           continue
         }
         if (key === "number" && value === undefined) {

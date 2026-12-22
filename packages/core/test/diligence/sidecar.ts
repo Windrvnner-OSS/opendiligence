@@ -506,7 +506,7 @@ it.live(
           hidden: {},
           hiddenRows: [],
           hiddenColumns: [],
-          totals: [],
+          tables: [],
           merged: [],
           formulas: [],
           cells: {
