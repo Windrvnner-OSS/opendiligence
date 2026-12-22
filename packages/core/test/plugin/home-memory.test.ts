@@ -322,16 +322,12 @@ describe("HomeMemoryPlugin", () => {
       })
 
       // Activating only the project while global.home is cold triggers HomeMemoryPlugin init in global.home
-      // while the project tick holds the maintenance lock.
+      // while the project tick holds the maintenance lock. A deadlock runs into the test's own time limit. The commit gets
+      // no shorter one: it waits for global.home to load, which takes as long as the project did, 7 s on a slow CI runner.
       const maintenanceID = yield* Effect.gen(function* () {
         const plugins = yield* Plugin.Service
         yield* plugins.awaitActivation
-        return yield* waitForCommit.pipe(
-          Effect.timeoutOrElse({
-            duration: "5 seconds",
-            orElse: () => Effect.die(new Error("HomeMemoryPlugin tick deadlocked or timed out")),
-          }),
-        )
+        return yield* waitForCommit
       }).pipe(
         Effect.scoped,
         Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(project.path) }))),
