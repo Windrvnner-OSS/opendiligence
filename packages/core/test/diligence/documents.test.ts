@@ -122,7 +122,8 @@ function column(index: number): string {
   return (index < 26 ? "" : column(Math.floor(index / 26) - 1)) + String.fromCharCode(65 + (index % 26))
 }
 
-function longPdf() {
+// Extra bytes in an unused object make a file larger without changing its text.
+function longPdf(extra = 0) {
   const line = "A\\351".repeat(50)
   const text = `BT /F1 9 Tf 40 5700 Td 10 TL ${`(${line}) Tj T* `.repeat(560)}(FINAL MARKER) Tj ET 10 10 12 30 re f`
   const objects = [
@@ -131,6 +132,7 @@ function longPdf() {
     "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 5800]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
     `<</Length ${text.length}>>\nstream\n${text}\nendstream`,
     "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+    `<</Length ${extra}>>\nstream\n${" ".repeat(extra)}\nendstream`,
   ]
   let pdf = "%PDF-1.4\n"
   const offsets = objects.map((object, i) => {
@@ -211,6 +213,26 @@ function countedFiles() {
   return { files: counted, state }
 }
 
+it.live("reads the text of a PDF over the attachment limit without attaching it", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/long.pdf")
+    yield* files.write(file, longPdf())
+    expect((yield* Documents.extract(proc, files, file, "long.pdf")).media).toBeDefined()
+    yield* files.write(file, longPdf(ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES))
+    const doc = yield* Documents.extract(proc, files, file, "long.pdf")
+    expect(doc.lines[0]?.[1]).toContain("FINAL MARKER")
+    expect(doc.notice).toContain("Vector drawings on")
+    expect(doc.media).toBeUndefined()
+    expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "available" })
+    const stat: Environment.Files["stat"] = (path) =>
+      files.stat(path).pipe(Effect.map((info) => ({ ...info, size: 100 * 1024 * 1024 + 1 })))
+    const refused = yield* Documents.extract(proc, { ...files, stat }, file, "long.pdf").pipe(Effect.flip)
+    expect(refused.message).toBe("Unreviewed long.pdf: Exceeds 100 MiB PDF limit.")
+  }),
+)
+
 it.live("extracts a document once and again only after it changes", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -243,8 +265,8 @@ it.live("shares one extraction between concurrent readers of a file", () =>
       { concurrency: "unbounded" },
     )
     expect(docs.map((doc) => doc.lines.at(-1)?.[1].endsWith("FINAL MARKER"))).toEqual([true, true, true])
-    // One extraction: the PDF reader's first chunk and the whole file.
-    expect(state.reads).toBe(2)
+    // One extraction reads the file once.
+    expect(state.reads).toBe(1)
   }),
 )
 
