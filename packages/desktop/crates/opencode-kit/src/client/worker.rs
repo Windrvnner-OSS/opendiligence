@@ -605,7 +605,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::OpenProject { directory, start_session } => {
                             let requested = directory.clone();
                             match server.open_project(&directory, None).and_then(|(location, projects, opened)| {
-                                let session = if start_session { Some(server.create_session(&location.directory)?) } else { None };
+                                // A deal that waits for its running chat, with its own address gone, moves here
+                                // when that ends. A chat started here now would split it in two.
+                                let waits = opened["status"] == "waiting" && opened["directory"] != location.canonical.as_str();
+                                let session = if start_session && !waits { Some(server.create_session(&location.directory)?) } else { None };
                                 Ok((location, projects, session, opened))
                             }) {
                                 Ok((location, projects, session, opened)) => {
