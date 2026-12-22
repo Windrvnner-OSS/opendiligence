@@ -33,7 +33,6 @@ const end = Date.now() + 240_000
 let spawned = 0
 let hits = 0
 const ids = new Set<number>()
-const lostParents = new Set(orphans.map((row) => row.parent))
 const system = new Set<number>()
 const worker = async () => {
   while (Date.now() < end && hits < 5) {
@@ -42,7 +41,18 @@ const worker = async () => {
     spawned++
     const exited = new Promise((resolve) => child.once("exit", resolve))
     ids.add(child.pid!)
-    if (lostParents.has(child.pid!)) system.add(child.pid!)
+    const heirs = orphans.filter((row) => row.parent === child.pid)
+    if (heirs.length && !system.has(child.pid!)) {
+      system.add(child.pid!)
+      // Without /F nothing is forced: console and system processes have no window to close, so taskkill only names them.
+      const safe = heirs.every((row) => ["wininit.exe", "csrss.exe"].includes(row.name))
+      console.log(`PROC start ${spawned}: a plain cmd got pid ${child.pid}, the old parent of ${heirs.map((row) => `${row.name}(${row.id})`).join(" ")}`)
+      if (safe) {
+        const kill = Bun.spawn(["taskkill", "/pid", String(child.pid), "/T"], { stdout: "pipe", stderr: "pipe" })
+        const out = (await new Response(kill.stdout).text()) + (await new Response(kill.stderr).text())
+        console.log(out.trim().split("\n").map((line) => "PROC   taskkill /T without /F: " + line.trim()).join("\n"))
+      }
+    }
     const victim = wanted.get(child.pid!)
     if (victim && alive(victim.id)) {
       wanted.delete(child.pid!)

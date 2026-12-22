@@ -284,8 +284,12 @@ jobs:
           wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|error' | head -40
 
   proc:
-    name: proc
-    if: ${{ inputs.packages == 'watcher' }}
+    name: proc ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    if: ${{ inputs.packages == 'proc' }}
     runs-on: windows-2025
     timeout-minutes: 15
     defaults:
