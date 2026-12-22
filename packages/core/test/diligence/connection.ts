@@ -146,7 +146,7 @@ const copilot = "https://company.example/tenant/copilot"
 const cohere = "https://company.example/tenant/v2"
 const command = "command-a-plus-05-2026"
 const zenmux = "https://zenmux.ai/api/v1"
-const go = "https://opencode.ai/inference/go"
+const goRoot = "https://opencode.ai/inference/go"
 const goRoutes = {
   "claude-haiku-5-5": "/anthropic/v1/messages",
   "gemini-4-argon": "/google/v1beta/interactions",
@@ -160,10 +160,11 @@ const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
 const free = "seaglass-alpha-free"
-const go = "https://opencode.ai/inference/go/openai/v1"
+const go = goRoot + "/openai/v1"
 // The account's list also names Zen's free model, which Go does not serve.
 const goFree = ["beam-contributor", "subq-savant-1.4-free"]
-const goListed = [...goFree, ...(scenario === "go" ? ["glm-5.4"] : [])].sort()
+const goListed =
+  scenario === "go-routes" ? Object.keys(goRoutes) : [...goFree, ...(scenario === "go" ? ["glm-5.4"] : [])].sort()
 // A supported OpenCode route with no published price, isolated from the production catalog.
 const unpriced = {
   id: "unpriced",
@@ -281,8 +282,6 @@ const it = testEffect(
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === copilot + "/models")
             return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
-          if (req.url === go + "/openai/v1/models")
-            return Response.json({ data: Object.keys(goRoutes).map((id) => ({ id })) })
           if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
           if (req.url === cohere + "/models")
             return Response.json({ models: [{ name: "embed", endpoints: ["embed"] }], next_page_token: "more+1" })
@@ -1608,11 +1607,11 @@ it.live("sidecar connection: " + scenario, () =>
       return
     }
     if (scenario === "go-routes") {
-      yield* connect("opencode-go", "fixture-key", { baseURL: go + "/openai/v1" })
+      yield* connect("opencode-go", "fixture-key", { baseURL: go })
       const offered = yield* eventually(models.available(), (rows) => rows.length === 3)
       yield* Effect.forEach(Object.keys(goRoutes), (id) => record(offered.find((model) => model.id === id)!))
       expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual(
-        Object.values(goRoutes).map((route) => go + route),
+        Object.values(goRoutes).map((route) => goRoot + route),
       )
       return
     }
