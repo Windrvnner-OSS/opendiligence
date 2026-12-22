@@ -119,7 +119,8 @@ pub enum Incoming {
     /// A folder resolved and registered as a project (`Write::OpenProject`), carrying the
     /// originally `requested` directory so symlink/subfolder replies still correlate cleanly, with
     /// the updated project list and, when `start_session` was set, the new session opened in it.
-    ProjectOpened { requested: String, location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo> },
+    /// `opened` is the answer of `experimental.project.open`, null from an older server.
+    ProjectOpened { requested: String, location: model::LocationInfo, projects: Vec<model::Project>, session: Option<SessionInfo>, opened: serde_json::Value },
     /// `Write::OpenProject` failed for `directory`, carrying the typed error for normal failure
     /// reporting while letting Home settle the matching `Adding::Waiting` attempt cleanly.
     ProjectOpenFailed { directory: String, error: WireError },

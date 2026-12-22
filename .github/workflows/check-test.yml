@@ -53,6 +53,8 @@ jobs:
         # on Windows runners in about one run in five.
         settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate || inputs.packages) && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
+    # Two Windows machines stopped answering during the tests, where the step's own limit no longer works.
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -104,6 +106,29 @@ jobs:
             if (!helper) throw new Error("No pinned ripgrep for this runner")
             await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
           '
+
+      # The tests write thousands of small files and Git repositories to the temp folder. On C:, where Windows puts it,
+      # committing 2,000 files took 12 to 24 s; on the work drive, 1 to 2 s.
+      - name: Move the temp folder to the work drive
+        if: runner.os == 'Windows'
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      # On a new machine this service scans the disk a few minutes into the tests. It used 52 to 76 s of one core, and in
+      # one run 12 unrelated tests ran out their 30 s during it.
+      - name: Turn off the Windows storage service
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Service StorSvc -StartupType Disabled
+          Stop-Service StorSvc -Force
+
+      # The first start on a new machine took 2 to 12 s, later ones 0.3 s. The workbook restore test makes that start, and
+      # ran out its 30 s on a busy machine.
+      - name: Load Windows PowerShell before the tests
+        if: runner.os == 'Windows'
+        run: powershell -NoProfile -NonInteractive -Command 'exit 0'
 
       - name: Run unit tests
         timeout-minutes: 20

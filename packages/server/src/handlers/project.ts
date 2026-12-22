@@ -1,8 +1,11 @@
+import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Project } from "@opencode/core/project"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
@@ -19,6 +22,13 @@ function projectError(error: Project.NotFoundError | Project.WorkbookError) {
 export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handlers) =>
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
+    const global = yield* Global.Service
+    const deals = yield* SameDeal.make
+    // Read from the server's base configuration: loading the folder itself would already make a project of it.
+    const sameDeal = Flag.enabled("same_deal").pipe(
+      Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+      Effect.orElseSucceed(() => false),
+    )
     return handlers
       .handle("project.list", (ctx) => Project.Service.use((project) => project.list(ctx.query)))
       .handle("project.update", (ctx) =>
@@ -43,6 +53,12 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
         Project.Service.use((project) =>
           project.workbookSheets(ctx.params.projectID, ctx.query.file).pipe(Effect.mapError(projectError)),
         ),
+      )
+      .handle("project.open", ({ payload }) =>
+        Effect.gen(function* () {
+          if (Diligence.desktop && (yield* sameDeal)) return yield* deals.open(payload.directory, payload.answer)
+          return { directory: payload.directory, status: "unchanged" as const, previous: [] }
+        }),
       )
   }),
 )

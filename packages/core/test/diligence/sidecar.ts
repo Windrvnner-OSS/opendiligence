@@ -36,6 +36,9 @@ import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
+import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
@@ -500,8 +503,15 @@ it.live(
       const log = Workbook.log([
         {
           name: "Requests",
+          visibility: "visible",
           editable: true,
           internal: false,
+          hidden: {},
+          hiddenRows: [],
+          hiddenColumns: [],
+          tables: [],
+          merged: [],
+          formulas: [],
           cells: {
             A1: "Question",
             B1: "Answer",
@@ -709,6 +719,64 @@ function sparseTextPdf(fixture: string) {
     `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join("")}trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${pdf.length}\n%%EOF\n`
   )
 }
+
+it.live("a PDF attached to a prompt is left to the read tool when the model can't take PDFs", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const file = path.join(location.directory, "VDR/teaser.pdf")
+    yield* Effect.promise(() => fs.cp(path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"), file))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    const session = yield* sessions.create({ location })
+    yield* sessions.prompt({
+      sessionID: session.id,
+      text: "Summarize @teaser.pdf",
+      files: [{ uri: pathToFileURL(file).href, name: "teaser.pdf" }],
+      resume: false,
+    })
+    // Only a selected file on disk can be attached, so there is always a path to read.
+    const inline = `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`
+    for (const uri of [inline, `media:${"0".repeat(64)}`]) {
+      const refused = yield* sessions
+        .prompt({ sessionID: session.id, text: "Summarize", files: [{ uri, name: "inline.pdf" }], resume: false })
+        .pipe(Effect.flip)
+      expect(refused.message).toBe("Choose a file enabled in Project Settings.")
+    }
+    yield* inbox.promote(session.id, "input")
+    const messages = toLLMMessages(yield* sessions.messages({ sessionID: session.id }), {
+      id: Model.ID.make("model"),
+      providerID: Provider.ID.make("provider"),
+    })
+    const sent = (input: string[]) =>
+      SessionModelRequest.unsupportedParts(messages, { tools: true, input, output: ["text"] }).flatMap((message) =>
+        message.role === "user" ? message.content : [],
+      )
+    const text = [TextPart.make("Summarize @teaser.pdf"), TextPart.make(`Attached file: ${file}`)]
+    expect(sent(["text", "image"])).toEqual(text)
+    expect(sent(["text", "pdf"])).toMatchObject([...text, { type: "media", filename: "teaser.pdf" }])
+
+    // The read tool returns pages it found no text on as a PDF. The model has no other way to see those.
+    const scan = Message.tool(
+      ToolResultPart.make({
+        id: "call_1",
+        name: "read",
+        result: {
+          type: "content",
+          value: [
+            { type: "file", uri: "data:application/pdf;base64,JVBERg==", mime: "application/pdf", name: "scan.pdf" },
+          ],
+        },
+      }),
+    )
+    expect(
+      JSON.stringify(SessionModelRequest.unsupportedParts([scan], { tools: true, input: ["text"], output: ["text"] })),
+    ).toContain("this model does not support pdf input")
+  }),
+)
 
 it.live("selected documents carry source locations through read and grep for lead and child", () =>
   Effect.gen(function* () {
@@ -956,6 +1024,26 @@ if (modeling)
           ],
         },
       })
+      // A model larger than one read page reaches the program whole.
+      const large = "Model/Large.xlsx"
+      yield* Effect.promise(async () =>
+        Bun.write(
+          path.join(location.directory, large),
+          await Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes(),
+        ),
+      )
+      // Paging it steers the agent to search instead.
+      const paged = JSON.stringify((yield* invoke("read", { path: large })).content)
+      expect(paged).toContain("Continue reading with offset")
+      expect(paged).toContain("grep for their labels instead of reading every page")
+      expect(
+        yield* calculate(
+          large,
+          `const rows = input.split("\\n")
+          const total = rows.filter((row) => row.includes("!B")).reduce((sum, row) => sum + parseFloat(row.split(": ")[1]), 0)
+          return { rows: rows.length, last: rows.at(-1), total }`,
+        ),
+      ).toEqual({ rows: 6000, last: "Revenue!B3000: 4500", total: (1.5 * 3000 * 3001) / 2 })
       expect(JSON.stringify((yield* invoke("read", { path: source })).content)).toContain("Forecast!A1: 1,235")
       expect(JSON.stringify((yield* invoke("grep", { path: source, pattern: "12%" })).content)).toContain("12%")
       expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)

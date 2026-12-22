@@ -134,8 +134,8 @@ const attachmentContent = (
   if (file.mime === "text/plain") return [textAttachment(file)]
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
   const saved = paths?.get(file)
+  const location = attachmentLocation(file)
   if (isMediaAttachment(file)) {
-    const location = attachmentLocation(file)
     if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
     if (saved !== undefined) return [storedFile(file, saved, true), media(file)]
     const label = mediaLabel(file, labelAllInline)
@@ -143,7 +143,7 @@ const attachmentContent = (
   }
   // A type the model can't take as media is still a file its tools can open.
   if (saved !== undefined) return [storedFile(file, saved, false)]
-  return []
+  return location === undefined ? [] : [TextPart.make(`Attached file: ${location}`)]
 }
 
 export const userContent = (message: Prompt, paths?: AttachmentPaths) => [

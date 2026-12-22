@@ -38,10 +38,26 @@ export const Time = Schema.Struct({
 export interface Time extends Schema.Schema.Type<typeof Time> {}
 
 const item = Schema.String.check(Schema.isPattern(/^(?!\.{1,2}$)[^/\\\0]+$/u))
+const heading = Schema.NullOr(Schema.NonEmptyString)
+// The heading text of each Q&A log column. Null means it isn't in the sheet.
+export const Columns = Schema.Struct({
+  number: heading,
+  raised: heading,
+  party: heading,
+  category: heading,
+  status: heading,
+  priority: heading,
+  question: heading,
+  date: heading,
+  answer: heading,
+  reference: heading,
+}).annotate({ identifier: "Project.Columns" })
+export interface Columns extends Schema.Schema.Type<typeof Columns> {}
 const Log = Schema.Struct({
   file: Schema.NonEmptyString,
   sheet: Schema.NonEmptyString,
   create: Schema.Boolean,
+  columns: optional(Columns),
 })
 const selectionSources = {
   folders: Schema.Array(item),
@@ -78,6 +94,26 @@ export const Info = Schema.Struct({
   sandboxes: Schema.Array(Schema.String),
 }).annotate({ identifier: "Project" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
+
+/** Another address a deal was kept under. */
+export const Previous = Schema.Struct({
+  projectID: ID,
+  canonical: AbsolutePath,
+  name: optional(Schema.String),
+}).annotate({ identifier: "Project.Previous" })
+export interface Previous extends Schema.Schema.Type<typeof Previous> {}
+
+export const Opened = Schema.Struct({
+  directory: AbsolutePath.annotate({
+    description: "The address to open. The deal can already be kept at another one.",
+  }),
+  status: Schema.Literals(["unchanged", "moved", "combined", "waiting", "ask"]).annotate({
+    description:
+      "moved and combined: the deals in previous are now in directory. waiting: they will be when a running chat ends and the folder is opened again. ask: this folder has the files of the deal in previous, whose address now has a different folder.",
+  }),
+  previous: Schema.Array(Previous),
+}).annotate({ identifier: "Project.Opened" })
+export interface Opened extends Schema.Schema.Type<typeof Opened> {}
 
 export const UpdateInput = Schema.Struct({
   projectID: ID,

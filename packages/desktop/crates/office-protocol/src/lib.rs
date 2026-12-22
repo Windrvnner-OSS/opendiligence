@@ -51,10 +51,11 @@ pub enum Kind {
 
 impl Kind {
     pub fn of(path: &str) -> Option<Kind> {
+        // Macro-enabled packages and templates open as their base format. Macros never run.
         match path.rsplit('.').next()?.to_ascii_lowercase().as_str() {
-            "docx" => Some(Kind::Document),
-            "xlsx" => Some(Kind::Spreadsheet),
-            "pptx" => Some(Kind::Presentation),
+            "docx" | "docm" => Some(Kind::Document),
+            "xlsx" | "xlsm" | "xltx" | "xltm" => Some(Kind::Spreadsheet),
+            "pptx" | "pptm" => Some(Kind::Presentation),
             _ => None,
         }
     }

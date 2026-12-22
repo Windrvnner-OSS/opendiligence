@@ -609,6 +609,34 @@ Earlier work
     ])
   })
 
+  test("names a local file the model can't take as media, so its tools can open it", () => {
+    const location = path.resolve("/project/Revenue.xlsx")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-local-workbook-path"),
+          type: "user",
+          text: "Summarize @Revenue.xlsx",
+          files: [
+            FileAttachment.make({
+              data: Base64.make("UEsDBA=="),
+              mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              source: { type: "uri", uri: pathToFileURL(location).href },
+              name: "Revenue.xlsx",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "Summarize @Revenue.xlsx" },
+      { type: "text", text: `Attached file: ${location}` },
+    ])
+  })
+
   test("falls back to attachment names for invalid local source paths", () => {
     const data = Base64.make("AAECAw==")
     const messages = toLLMMessages(

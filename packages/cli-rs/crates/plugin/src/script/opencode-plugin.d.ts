@@ -1029,6 +1029,9 @@ declare module "opencode:plugin" {
 
   export type AbsolutePath = string
 
+  /** The address to open. The deal can already be kept at another one. */
+  export type AbsolutePath1 = string
+
   export type AgentColor = string
 
   export type AgentID = string
@@ -1479,6 +1482,7 @@ declare module "opencode:plugin" {
       workbook_editing?: boolean
       deal_changes?: boolean
       network_drives?: boolean
+      same_deal?: boolean
       document_readers?: boolean
       todo?: boolean
       media_blob?: boolean
@@ -3030,6 +3034,19 @@ declare module "opencode:plugin" {
     sandboxes: string[]
   }
 
+  export type ProjectColumns = {
+    number: string | null
+    raised: string | null
+    party: string | null
+    category: string | null
+    status: string | null
+    priority: string | null
+    question: string | null
+    date: string | null
+    answer: string | null
+    reference: string | null
+  }
+
   export type ProjectCommands = {
     start?: string
   }
@@ -3042,6 +3059,18 @@ declare module "opencode:plugin" {
     color?: string
   }
 
+  export type ProjectOpened = {
+    directory: AbsolutePath1
+    status: "unchanged" | "moved" | "combined" | "waiting" | "ask"
+    previous: ProjectPrevious[]
+  }
+
+  export type ProjectPrevious = {
+    projectID: ProjectID
+    canonical: AbsolutePath
+    name?: string
+  }
+
   export type ProjectSavedSelection = {
     folders: string[]
     files: string[]
@@ -3050,6 +3079,7 @@ declare module "opencode:plugin" {
         file: string
         sheet: string
         create: boolean
+        columns?: ProjectColumns
         revision: string
       }
     }
@@ -5412,13 +5442,39 @@ declare module "opencode:plugin" {
         }) => Promise<PersistentPtyInfo>
       }
       project: {
+        open: (input: {
+          directory: AbsolutePath
+          answer?: {
+            previousID: ProjectID
+            same: boolean
+          } | null
+        }) => Promise<ProjectOpened>
         workbookSheets: (input: {
           projectID: string
           file: string
         }) => Promise<{
           sheets: Array<{
             name: string
-            eligible: boolean
+            usable: boolean
+            reason?: string
+            header?: number
+            second?: number
+            rows: Array<{
+              row: number
+              cells: string[]
+              columns: {
+                number?: string | null
+                raised?: string | null
+                party?: string | null
+                category?: string | null
+                status?: string | null
+                priority?: string | null
+                question?: string | null
+                date?: string | null
+                answer?: string | null
+                reference?: string | null
+              }
+            }>
           }>
         }>
       }
@@ -5889,6 +5945,7 @@ declare module "opencode:plugin" {
               file: string
               sheet: string
               create: boolean
+              columns?: ProjectColumns
             } | null
           }
         }

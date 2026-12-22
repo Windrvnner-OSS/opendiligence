@@ -65,7 +65,7 @@ for (const client of clients) {
     const endpoint = await client.ensure({
       file: fixture.registration,
       version: "2.1.0-next.1",
-      command: fixture.command("compatible"),
+      command: fixture.command("delayed-compatible"),
       onStart: (reason) => starts.push(reason),
     })
     const replacement = await Bun.file(fixture.registration).json()

@@ -390,11 +390,17 @@ export type ProjectIcon = { url?: string; override?: string; color?: string }
 
 export type ProjectCommands = { start?: string }
 
-export type ProjectSavedSelection = {
-  folders: Array<string>
-  files: Array<string>
-  experimental?: { qa: { file: string; sheet: string; create: boolean; revision: string } }
-  revision: string
+export type ProjectColumns = {
+  number: string | null
+  raised: string | null
+  party: string | null
+  category: string | null
+  status: string | null
+  priority: string | null
+  question: string | null
+  date: string | null
+  answer: string | null
+  reference: string | null
 }
 
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
@@ -578,6 +584,8 @@ export type LocationPublicInfo = {
   directory: AbsolutePath
   project: { id: ProjectID; directory: AbsolutePath; canonical: AbsolutePath }
 }
+
+export type ProjectPrevious = { projectID: ProjectID; canonical: AbsolutePath; name?: string }
 
 export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
 
@@ -1120,16 +1128,11 @@ export type McpResourceCatalog = { resources: Array<McpResource>; templates: Arr
 
 export type McpResourceContent = { server: string; uri: string; contents: Array<McpResourceContentPart> }
 
-export type Project = {
-  id: ProjectID
-  canonical: AbsolutePath
-  vcs?: ProjectVcs
-  name?: string
-  icon?: ProjectIcon
-  commands?: ProjectCommands
-  selection?: ProjectSavedSelection
-  time: ProjectTime
-  sandboxes: Array<string>
+export type ProjectSavedSelection = {
+  folders: Array<string>
+  files: Array<string>
+  experimental?: { qa: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string } }
+  revision: string
 }
 
 export type PermissionRequest = {
@@ -1423,6 +1426,12 @@ export type V2EventServerConnected = {
 export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 
 export type WorktreeList = Array<WorktreeDirectory>
+
+export type ProjectOpened = {
+  directory: AbsolutePath
+  status: "unchanged" | "moved" | "combined" | "waiting" | "ask"
+  previous: Array<ProjectPrevious>
+}
 
 export type SessionMessageModelSelected = {
   id: SessionMessageID
@@ -2304,25 +2313,6 @@ export type PluginUpdated = {
   data: {}
 }
 
-export type ProjectUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "project.updated"
-  location?: LocationRef
-  data: {
-    id: ProjectID
-    canonical: AbsolutePath
-    vcs?: ProjectVcs
-    name?: string
-    icon?: ProjectIcon
-    commands?: ProjectCommands
-    selection?: ProjectSavedSelection
-    time: ProjectTime
-    sandboxes: Array<string>
-  }
-}
-
 export type WorktreeUpdated = {
   id: EventID
   created: number
@@ -2734,6 +2724,37 @@ export type VoiceSessionResponse = { data: { transport: VoiceTransport } }
 export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExternal
 
 export type ConnectionInfo = ConnectionCredentialInfo | ConnectionEnvInfo
+
+export type Project = {
+  id: ProjectID
+  canonical: AbsolutePath
+  vcs?: ProjectVcs
+  name?: string
+  icon?: ProjectIcon
+  commands?: ProjectCommands
+  selection?: ProjectSavedSelection
+  time: ProjectTime
+  sandboxes: Array<string>
+}
+
+export type ProjectUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "project.updated"
+  location?: LocationRef
+  data: {
+    id: ProjectID
+    canonical: AbsolutePath
+    vcs?: ProjectVcs
+    name?: string
+    icon?: ProjectIcon
+    commands?: ProjectCommands
+    selection?: ProjectSavedSelection
+    time: ProjectTime
+    sandboxes: Array<string>
+  }
+}
 
 export type PtyCreated = {
   id: EventID
@@ -3194,6 +3215,7 @@ export type ConfigEntry =
           workbook_editing?: boolean
           deal_changes?: boolean
           network_drives?: boolean
+          same_deal?: boolean
           document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -5161,7 +5183,23 @@ export type ProjectUpdateInput = {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
         readonly experimental?: {
-          readonly qa?: { readonly file: string; readonly sheet: string; readonly create: boolean } | null
+          readonly qa?: {
+            readonly file: string
+            readonly sheet: string
+            readonly create: boolean
+            readonly columns?: {
+              readonly number: string | null
+              readonly raised: string | null
+              readonly party: string | null
+              readonly category: string | null
+              readonly status: string | null
+              readonly priority: string | null
+              readonly question: string | null
+              readonly date: string | null
+              readonly answer: string | null
+              readonly reference: string | null
+            }
+          } | null
         }
       }
     | undefined
@@ -5175,7 +5213,38 @@ export type ProjectUpdateOutput = Project
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
 
-export type ExperimentalProjectWorkbookSheetsOutput = { sheets: Array<{ name: string; eligible: boolean }> }
+export type ExperimentalProjectWorkbookSheetsOutput = {
+  sheets: Array<{
+    name: string
+    usable: boolean
+    reason?: string
+    header?: number
+    second?: number
+    rows: Array<{
+      row: number
+      cells: Array<string>
+      columns: {
+        number?: string | null
+        raised?: string | null
+        party?: string | null
+        category?: string | null
+        status?: string | null
+        priority?: string | null
+        question?: string | null
+        date?: string | null
+        answer?: string | null
+        reference?: string | null
+      }
+    }>
+  }>
+}
+
+export type ExperimentalProjectOpenInput = {
+  readonly directory: string
+  readonly answer?: { readonly previousID: string; readonly same: boolean } | undefined
+}
+
+export type ExperimentalProjectOpenOutput = ProjectOpened
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

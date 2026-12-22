@@ -116,7 +116,7 @@ pub fn check_if_asked() {
     }
     let Some(path) = args.next() else { std::process::exit(0) };
     let (Some(kind), Ok(bytes)) = (Kind::of(&path), std::fs::read(&path)) else {
-        println!("office: {path} is not a readable .docx, .xlsx or .pptx file");
+        println!("office: {path} is not a readable Word, Excel or PowerPoint file");
         std::process::exit(2);
     };
     let opening = std::time::Instant::now();

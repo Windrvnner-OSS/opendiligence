@@ -2100,7 +2100,12 @@ export type ProjectUpdateInput = {
         readonly experimental?:
           | {
               readonly qa?:
-                | { readonly file: string; readonly sheet: string; readonly create: boolean }
+                | {
+                    readonly file: string
+                    readonly sheet: string
+                    readonly create: boolean
+                    readonly columns?: Project.Columns | undefined
+                  }
                 | null
                 | undefined
             }
@@ -2122,14 +2127,46 @@ export interface ProjectApi<E = never> {
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: Project.ID; readonly file: string }
 export type ExperimentalProjectWorkbookSheetsOutput = {
-  readonly sheets: ReadonlyArray<{ readonly name: string; readonly eligible: boolean }>
+  readonly sheets: ReadonlyArray<{
+    readonly name: string
+    readonly usable: boolean
+    readonly reason?: string | undefined
+    readonly header?: number | undefined
+    readonly second?: number | undefined
+    readonly rows: ReadonlyArray<{
+      readonly row: number
+      readonly cells: ReadonlyArray<string>
+      readonly columns: {
+        readonly number?: string | null
+        readonly raised?: string | null
+        readonly party?: string | null
+        readonly category?: string | null
+        readonly status?: string | null
+        readonly priority?: string | null
+        readonly question?: string | null
+        readonly date?: string | null
+        readonly answer?: string | null
+        readonly reference?: string | null
+      }
+    }>
+  }>
 }
 export type ExperimentalProjectWorkbookSheetsOperation<E = never> = (
   input: ExperimentalProjectWorkbookSheetsInput,
 ) => Effect.Effect<ExperimentalProjectWorkbookSheetsOutput, E>
 
+export type ExperimentalProjectOpenInput = {
+  readonly directory: AbsolutePath
+  readonly answer?: { readonly previousID: Project.ID; readonly same: boolean } | undefined
+}
+export type ExperimentalProjectOpenOutput = Project.Opened
+export type ExperimentalProjectOpenOperation<E = never> = (
+  input: ExperimentalProjectOpenInput,
+) => Effect.Effect<ExperimentalProjectOpenOutput, E>
+
 export interface ExperimentalProjectApi<E = never> {
   readonly workbookSheets: ExperimentalProjectWorkbookSheetsOperation<E>
+  readonly open: ExperimentalProjectOpenOperation<E>
 }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
