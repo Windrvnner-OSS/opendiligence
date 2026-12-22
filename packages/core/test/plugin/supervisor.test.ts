@@ -8,6 +8,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { AISDK } from "@opencode/core/aisdk"
+import { BlobStore } from "@opencode/core/blob-store"
 import { Command } from "@opencode/core/command"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { Instance } from "@opencode/core/instance"
@@ -19,6 +20,7 @@ import { Provider } from "@opencode/core/provider"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { AbsolutePath } from "@opencode/core/schema"
+import { VideoGeneration } from "@opencode/core/video-generation"
 import { Database } from "../../src/database/database"
 import { Bus } from "../../src/bus"
 import { tempGlobalLayer } from "../fixture/global"
@@ -69,6 +71,9 @@ const instances = Layer.effect(
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
+      // Both look for work every 5 seconds: about 35,000 times each when a test moves the clock two days.
+      BlobStore.node.replace(BlobStore.unsupportedLayer),
+      VideoGeneration.node.replace(VideoGeneration.unsupportedLayer),
       ConfigPluginSource.node.replace(sourceLayer),
       Npm.node.replace(
         Layer.succeed(

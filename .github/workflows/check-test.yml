@@ -162,7 +162,6 @@ jobs:
           fi
           GITHUB_ACTIONS=false bun turbo test --concurrency=3
         env:
-          OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER: ${{ runner.os == 'Windows' && 'true' || 'false' }}
           PACKAGES: ${{ inputs.packages }}
 
       - name: Run model-based tests

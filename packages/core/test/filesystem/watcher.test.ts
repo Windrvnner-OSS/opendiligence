@@ -1,5 +1,6 @@
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
+import { mkdirSync, rmSync, writeFileSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schedule, Stream } from "effect"
@@ -23,10 +24,13 @@ import { initRepo } from "../fixture/git"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { waitUntil } from "../lib/eventually"
 import { host } from "../plugin/host"
 
 type WatcherEvent = { file: string; event: "add" | "change" | "unlink" }
 const describeNative = process.env.CI ? describe.skip : describe
+// Windows uses its own directory watch, so CI covers it there.
+const describeDirectory = process.env.CI && process.platform !== "win32" ? describe.skip : describe
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node, Bus.node])))
 
@@ -586,6 +590,75 @@ function ready(file: string, eventFile = file) {
     ).pipe(Effect.asVoid)
   })
 }
+
+describeDirectory("directory watches", () => {
+  const watched = (directory: string) =>
+    Effect.gen(function* () {
+      const watcher = yield* Watcher.Service
+      const updates: Watcher.Update[] = []
+      const ready = yield* Deferred.make<void>()
+      const stream = yield* watcher.subscribe(
+        { path: directory, type: "directory", ignore: FSUtil.ignoreGlobs },
+        Deferred.succeed(ready, undefined),
+      )
+      yield* stream.pipe(
+        Stream.runForEach((update) => Effect.sync(() => updates.push(update))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Deferred.await(ready)
+      return updates
+    })
+
+  it.live("reports nested changes and leaves out ignored folders", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const modules = [path.join(directory, "node_modules"), path.join(directory, "nested", "node_modules")]
+        for (const folder of modules) mkdirSync(folder, { recursive: true })
+        const file = path.join(directory, "nested", "a.txt")
+        writeFileSync(file, "one")
+        const updates = yield* watched(directory)
+        for (const folder of modules) writeFileSync(path.join(folder, "package.json"), "{}")
+        writeFileSync(file, "two")
+        yield* waitUntil(Effect.sync(() => updates.some((update) => update.path === file && update.type === "update")))
+        rmSync(file)
+        yield* waitUntil(Effect.sync(() => updates.some((update) => update.path === file && update.type === "delete")))
+        expect(updates.filter((update) => update.path.includes("node_modules"))).toEqual([])
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+    ),
+  )
+
+  it.live("still reports folders that changed or went in a burst too large for the system's buffer", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const [noise, skills, agents] = ["node_modules", "skills", "agents"].map((name) => path.join(directory, name))
+        for (const folder of [noise, skills, agents]) mkdirSync(folder)
+        const updates = yield* watched(directory)
+        // Synchronous, so nothing reads the buffer until the burst is over.
+        for (let index = 0; index < 1_000; index++) writeFileSync(path.join(noise, `${index}`.padStart(150, "0")), "")
+        writeFileSync(path.join(skills, "a.md"), "")
+        rmSync(agents, { recursive: true })
+        yield* waitUntil(Effect.sync(() => updates.some((update) => FSUtil.contains(skills, update.path))))
+        yield* waitUntil(
+          Effect.sync(() => updates.some((update) => update.path === agents && update.type === "delete")),
+        )
+        expect(updates.filter((update) => update.path.includes("node_modules"))).toEqual([])
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+    ),
+  )
+
+  it.live("reports the removal of the watched folder once", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const target = path.join(directory, "target")
+        mkdirSync(target)
+        const updates = yield* watched(target)
+        rmSync(target, { recursive: true })
+        yield* waitUntil(Effect.sync(() => updates.length > 0))
+        expect(updates).toEqual([{ path: target, type: "delete" }])
+      }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
+    ),
+  )
+})
 
 describeNative("LocationWatcher", () => {
   it.live("limits file watches to the exact target", () =>
