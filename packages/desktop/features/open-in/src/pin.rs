@@ -22,18 +22,52 @@ enum PinnedRoot {
     Share(String),
     Home(Option<String>),
     Broad(Option<String>),
-    /// Refused at its last check, when it may only have been out of reach (a network drive that
-    /// dropped for a moment). Holds when that check ended, or `None` while another one runs.
-    Unsafe(Option<Instant>),
+    /// Refused by the check that ended at `checked`, when it may only have been out of reach (a
+    /// network drive that dropped for a moment).
+    Refused { checked: Instant },
+    /// Refused before, and being checked again.
+    Rechecking,
+}
+
+enum Event {
+    /// A caller wants the folder.
+    Asked { now: Instant },
+    /// The check that [`Effect::Recheck`] asked for ended.
+    Checked(PinnedRoot),
+}
+
+#[derive(PartialEq, Eq)]
+enum Effect {
+    None,
+    Recheck,
 }
 
 impl PinnedRoot {
+    /// The only way a table entry changes: an accepted root never does.
+    fn step(&mut self, event: Event) -> Effect {
+        match (&*self, event) {
+            (Self::Refused { checked }, Event::Asked { now }) if now.duration_since(*checked) >= RECHECK_AFTER => {
+                *self = Self::Rechecking;
+                Effect::Recheck
+            }
+            (Self::Rechecking, Event::Checked(result)) => {
+                *self = result;
+                Effect::None
+            }
+            (_, Event::Asked { .. } | Event::Checked(_)) => Effect::None,
+        }
+    }
+
+    fn refused() -> Self {
+        Self::Refused { checked: Instant::now() }
+    }
+
     fn status(&self) -> browser_policy::LocalWorkspaceRoot {
         match self {
             Self::Safe(path) | Self::Share(path) => browser_policy::LocalWorkspaceRoot::Safe(path.clone()),
             Self::Home(_) => browser_policy::LocalWorkspaceRoot::Home,
             Self::Broad(_) => browser_policy::LocalWorkspaceRoot::Broad,
-            Self::Unsafe(_) => browser_policy::LocalWorkspaceRoot::Unsafe,
+            Self::Refused { .. } | Self::Rechecking => browser_policy::LocalWorkspaceRoot::Unsafe,
         }
     }
 
@@ -41,7 +75,7 @@ impl PinnedRoot {
         match self {
             Self::Safe(path) | Self::Share(path) => Some(path.clone()),
             Self::Home(path) | Self::Broad(path) => path.clone(),
-            Self::Unsafe(_) => None,
+            Self::Refused { .. } | Self::Rechecking => None,
         }
     }
 }
@@ -89,21 +123,20 @@ pub fn cached_pinned_local_root_status(raw_dir: &str) -> Option<browser_policy::
 fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
     let key = table_key(raw_dir);
     if key.is_empty() {
-        return PinnedRoot::Unsafe(None);
+        return PinnedRoot::refused();
     }
     let lock = PINNED_ROOTS.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = map.get_mut(&key) {
-            if !matches!(cached, PinnedRoot::Unsafe(Some(checked)) if checked.elapsed() >= RECHECK_AFTER) {
+            if cached.step(Event::Asked { now: Instant::now() }) == Effect::None {
                 return cached.clone();
             }
-            *cached = PinnedRoot::Unsafe(None);
             drop(map);
             return recheck(key, raw_dir.to_owned(), home.map(str::to_owned));
         }
         if map.len() >= MAX_PINNED_ROOTS {
-            return PinnedRoot::Unsafe(None);
+            return PinnedRoot::refused();
         }
     }
     let resolved = resolve_entry(raw_dir, home);
@@ -112,9 +145,10 @@ fn pin_local_root_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
         return cached.clone();
     }
     if map.len() >= MAX_PINNED_ROOTS {
-        return PinnedRoot::Unsafe(None);
+        return PinnedRoot::refused();
     }
-    insert_entry(&mut map, key, resolved.clone());
+    pin_physical(&mut map, &key, &resolved);
+    map.insert(key, resolved.clone());
     resolved
 }
 
@@ -125,11 +159,16 @@ fn recheck(key: String, raw_dir: String, home: Option<String>) -> PinnedRoot {
     std::thread::spawn(move || {
         let resolved = resolve_entry(&raw_dir, home.as_deref());
         if let Some(lock) = PINNED_ROOTS.get() {
-            insert_entry(&mut lock.lock().unwrap_or_else(|e| e.into_inner()), key, resolved.clone());
+            let mut map = lock.lock().unwrap_or_else(|e| e.into_inner());
+            pin_physical(&mut map, &key, &resolved);
+            if let Some(cached) = map.get_mut(&key) {
+                cached.step(Event::Checked(resolved.clone()));
+            }
         }
-        let _ = tx.send(resolved);
+        // The caller may have stopped waiting; the table already has the answer.
+        drop(tx.send(resolved));
     });
-    rx.recv_timeout(RECHECK_WAIT).unwrap_or(PinnedRoot::Unsafe(None))
+    rx.recv_timeout(RECHECK_WAIT).unwrap_or(PinnedRoot::Rechecking)
 }
 
 fn resolve_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
@@ -144,18 +183,18 @@ fn resolve_entry(raw_dir: &str, home: Option<&str>) -> PinnedRoot {
         browser_policy::LocalWorkspaceRoot::Broad => {
             PinnedRoot::Broad(browser_policy::resolve_local_root(raw_dir).ok().map(|v| v.path))
         }
-        browser_policy::LocalWorkspaceRoot::Unsafe => PinnedRoot::Unsafe(Some(Instant::now())),
+        browser_policy::LocalWorkspaceRoot::Unsafe => PinnedRoot::refused(),
     }
 }
 
-fn insert_entry(map: &mut HashMap<String, PinnedRoot>, key: String, resolved: PinnedRoot) {
-    if let PinnedRoot::Safe(ref physical) | PinnedRoot::Share(ref physical) = resolved {
+/// Pins an accepted root under its physical path too.
+fn pin_physical(map: &mut HashMap<String, PinnedRoot>, key: &str, resolved: &PinnedRoot) {
+    if let PinnedRoot::Safe(physical) | PinnedRoot::Share(physical) = resolved {
         let phys_key = table_key(physical);
         if !phys_key.is_empty() && phys_key != key && map.len() + 1 < MAX_PINNED_ROOTS {
             map.entry(phys_key).or_insert_with(|| resolved.clone());
         }
     }
-    map.insert(key, resolved);
 }
 
 /// Resolves and pins a local workspace root once per normalized raw path across the whole process
