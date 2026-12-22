@@ -25,10 +25,6 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
-      - name: Update Microsoft Defender while the tools install
-        if: runner.os == 'Windows'
-        run: '"$PROGRAMFILES/Windows Defender/MpCmdRun.exe" -SignatureUpdate > "$RUNNER_TEMP/defender.txt" 2>&1 &'
-
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
@@ -49,6 +45,13 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
+      - name: Turn off the Windows storage service
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Service StorSvc -StartupType Disabled
+          Stop-Service StorSvc -Force
+
       # The first start on a new machine reads it from the slow drive. That took 2 to 12 s, and later starts 0.3 s. On a
       # busy machine it took the workbook restore test past its 30 s limit.
       - name: Load Windows PowerShell before the tests
@@ -61,9 +64,9 @@ jobs:
           # Shows how long each TUI test took.
           sed -i 's/ --only-failures --parallel=2/ --parallel=2/' packages/tui/package.json
           bun .github/probe/heartbeat.ts "$RUN-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/beat.txt" 2>&1 &
-          echo "DEF before $(date -u +%T) $(tasklist //fi "imagename eq MsMpEng.exe" //fo csv //nh; tasklist //fi "imagename eq MpCmdRun.exe" //fo csv //nh) $(tr '\r\n' '  ' < "$RUNNER_TEMP/defender.txt" | tail -c 120)"
+          echo "SVC before $(sc queryex StorSvc | grep STATE)"
           code=0; GITHUB_ACTIONS=false AGENT=0 env -u BEAT_TOKEN bun turbo test --concurrency=3 --continue || code=$?
-          echo "DEF after $(date -u +%T) $(tasklist //fi "imagename eq MsMpEng.exe" //fo csv //nh)"
+          echo "SVC after $(sc queryex StorSvc | grep STATE)"
           touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/beat.txt"; cat "$RUNNER_TEMP/qat.txt" || true
           exit $code
         env:
@@ -391,7 +394,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [as is, storage off]
+        kind: [race]
         n: [1, 2, 3, 4]
     if: ${{ inputs.packages == 'shells' }}
     runs-on: windows-2025
@@ -421,23 +424,17 @@ jobs:
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           dotnet tool install -g dotnet-stack 2>&1 | tail -1
           echo "$USERPROFILE\\.dotnet\\tools" >> "$GITHUB_PATH"
-      - name: Turn the storage service off
-        if: matrix.kind == 'storage off'
-        shell: pwsh
+      - name: Repeat the shell tests under load
+        timeout-minutes: 20
         run: |
-          Set-Service StorSvc -StartupType Disabled; Stop-Service StorSvc -Force; Get-Service StorSvc | Select-Object Status, StartType | Out-String
-      - name: Run unit tests
-        timeout-minutes: 25
-        env:
-          OPENCODE_VERIFY: "1"
-        run: |
-          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
-          "$PROGRAMFILES/Windows Defender/MpCmdRun.exe" -SignatureUpdate > /dev/null 2>&1 || true
-          bun .github/probe/cold.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/cold.txt" 2>&1 &
-          code=0; GITHUB_ACTIONS=false AGENT=0 bun turbo test --concurrency=3 --continue || code=$?
-          touch "$RUNNER_TEMP/tests.done"; sleep 15; cat "$RUNNER_TEMP/cold.txt"
-          bun .github/probe/rmrace.ts 60
-          exit $code
+          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP" GITHUB_ACTIONS=false
+          pwsh -NoProfile -Command 'Set-Service StorSvc -StartupType Disabled; Stop-Service StorSvc -Force'
+          cd packages/core; end=$((SECONDS + 600))
+          loop() { n=0; while [ $SECONDS -lt $end ]; do n=$((n+1)); bun run script/test.ts test/tool-shell.test.ts -t "$2" > "$RUNNER_TEMP/$1.txt" 2>&1 || { echo "LOOP $1 failed at ${SECONDS}s"; grep -aE '^\(fail|EPERM|EBUSY' "$RUNNER_TEMP/$1.txt" | sort -u | head -5 || true; }; done; echo "LOOP $1: $n runs"; }
+          for i in 1 2 3 4; do loop pid$i "returns the shell id and PID" & done
+          for i in 5 6; do loop back$i "background" & done
+          wait
+          echo "LOOP deletes that needed a retry:"; grep -a ' rm ' "$RUNNER_TEMP/qat.txt" | sed -E 's/^QAT [0-9:]+ //' | sort | uniq -c | sort -rn | head -20 || true
 
   proc:
     name: proc ${{ matrix.n }}
