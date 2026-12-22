@@ -321,23 +321,18 @@ test("signals an incompatible service before starting its replacement", async ()
 
 test("waits for a slow winner while bounding lock probes", async () => {
   await using fixture = await serviceFixture()
-  const registration = fixture.registration
-  const endpoint = await run(
-    ensure(
-      {
-        file: registration,
-        version: "test",
-        command: fixture.command("coordinated"),
-      },
-      { spawnDelay: 50 },
-    ),
+  const pending = run(
+    ensure({ file: fixture.registration, version: "test", command: fixture.command("controlled") }, { spawnDelay: 50 }),
   )
-  const info = await Bun.file(registration).json()
-  fixture.track(info.pid)
+  const [winner] = await fixture.waitForStarts(2)
+  // Neither attempt has finished, so several spawn delays must pass without a third.
+  await Bun.sleep(200)
+  expect(await fixture.starts()).toHaveLength(2)
+  await fixture.release(winner, "ready")
+  const endpoint = await pending
 
-  expect(endpoint.url).toBe(info.url)
-  expect(await status(endpoint.url)).toMatchObject({ version: "test", pid: info.pid })
-  expect((await Bun.file(registration + ".starts").text()).trim().split("\n")).toHaveLength(2)
+  expect(await status(endpoint.url)).toMatchObject({ version: "test", pid: winner })
+  expect((await Bun.file(fixture.registration).json()).url).toBe(endpoint.url)
 })
 
 test("waits for a live contender when another contender fails", async () => {
