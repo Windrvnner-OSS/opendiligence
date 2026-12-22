@@ -19,6 +19,8 @@ pub struct Text {
     warnings: std::collections::BTreeSet<String>,
     bytes: usize,
     stopped: Option<String>,
+    /// A formula or defined name uses the current date, so the text can be different on another day.
+    dated: bool,
 }
 
 // Core reads at most 16 MiB of output. Leave room for the coverage notes.
@@ -183,6 +185,11 @@ fn json_len(text: &str) -> usize {
         }).sum::<usize>()
 }
 
+fn uses_date(formula: &str) -> bool {
+    let calls = |function: &[u8]| formula.as_bytes().windows(function.len()).any(|at| at.eq_ignore_ascii_case(function));
+    calls(b"TODAY(") || calls(b"NOW(")
+}
+
 // A cell's text: the formatted value, or with full precision the raw number beside it.
 fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String) -> String {
     match (numbers, value) {
@@ -229,7 +236,7 @@ impl Text {
         self.incomplete.push(sheet);
     }
 
-    /// Writes JSON `(rows, coverage)`: where the output stopped, incomplete sheets, then notes in order, then warnings.
+    /// Writes JSON `(rows, coverage, dated)`. Coverage has where the output stopped, incomplete sheets, then notes in order, then warnings.
     /// Core shows only the first few, so what is missing comes first.
     pub fn finish(self, out: &mut dyn Write) -> Result<()> {
         let stopped = self.stopped.map(|label| {
@@ -238,13 +245,14 @@ impl Text {
         let incomplete = (!self.incomplete.is_empty())
             .then(|| format!("Sheets that could not be read, or only in part: {}", self.incomplete.join(", ")));
         let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(self.warnings).collect();
-        serde_json::to_writer(out, &(&self.rows, &coverage))?;
+        serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
         Ok(())
     }
 
     // One export's cells, labelled Sheet!A1 with visibility markers and formula notes. False once the output is full.
     // With `unsettled`, the export holds Excel's saved results.
     fn workbook(&mut self, content: XlsxStructuredContent, numbers: Numbers, unsettled: Option<&Unsettled>) -> bool {
+        self.dated |= content.defined_names.iter().any(|name| uses_date(&name.formula));
         for diagnostic in content.diagnostics {
             use XlsxExportDiagnosticCode::*;
             match diagnostic.code {
@@ -305,6 +313,7 @@ impl Text {
                 let unconfirmed = unsettled.is_some_and(|unsettled| cell.formula.is_some() && !unsettled.confirms(sheet.index, &a1, &cell.value));
                 let mut value = shown(numbers, cell.value, cell.display_text);
                 if let Some(formula) = &cell.formula {
+                    self.dated |= uses_date(formula);
                     // The export reports cache provenance, not a guarantee of formula freshness.
                     let missing = cell.formula_result == Some(XlsxFormulaResult::Missing);
                     if missing && unsettled.is_some() {

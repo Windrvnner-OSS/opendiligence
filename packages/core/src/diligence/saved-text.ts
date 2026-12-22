@@ -21,6 +21,8 @@ export interface Text {
   readonly warnings: readonly string[]
   /** Whether the original PDF has content outside its text. */
   readonly visual: boolean
+  /** Whether formulas use the current date, so that the text is only right on the day it was read. */
+  readonly dated: boolean
 }
 
 /**
@@ -35,6 +37,8 @@ export interface Interface {
     readonly file: string
     readonly stamp: string
     readonly text: Text
+    /** What `removals` said before the file was read. Text of a deal that was removed since is not saved. */
+    readonly removals: number
   }) => Effect.Effect<void>
   /** Deletes a deal's text and frees its space. */
   readonly remove: (deal: string) => Effect.Effect<void>
@@ -45,7 +49,9 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/SavedText") {}
 
 const decodeNotes = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ warnings: Schema.Array(Schema.String), visual: Schema.Boolean })),
+  Schema.fromJsonString(
+    Schema.Struct({ warnings: Schema.Array(Schema.String), visual: Schema.Boolean, dated: Schema.Boolean }),
+  ),
 )
 
 const layer = Layer.effect(
@@ -110,12 +116,13 @@ const layer = Layer.effect(
             return { labels, values, ...(yield* decodeNotes(row.notes)) }
           }),
         ),
-      set: ({ deal, file, stamp, text: { labels, values, ...notes } }) =>
+      set: ({ deal, file, stamp, text: { labels, values, ...notes }, removals: before }) =>
         attempt((sql) =>
           Effect.gen(function* () {
             const packed = yield* Effect.promise(() =>
               Promise.all([Zstd.compress(labels, 3), Zstd.compress(values, 3)]),
             )
+            if ((removals.get(deal) ?? 0) !== before) return
             yield* sql`
               INSERT INTO document_text (file, deal, stamp, labels, value, notes)
               VALUES (${file}, ${deal}, ${stamp}, ${packed[0]}, ${packed[1]}, ${JSON.stringify(notes)})

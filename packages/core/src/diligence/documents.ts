@@ -44,7 +44,7 @@ const wholeLimit = 16 * 1024 * 1024
 
 const Row = Schema.Tuple([Schema.String, Schema.String])
 const decode = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String)])),
+  Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String), Schema.Boolean])),
 )
 type Row = typeof Row.Type
 type Numbers = "display" | "full"
@@ -295,7 +295,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         annotationsOnly.length) &&
         "Inspect the original PDF for content outside the extracted text",
     ].filter((warning): warning is string => typeof warning === "string")
-    return { rows, warnings, visual: warnings.length > 0 }
+    return { rows, warnings, visual: warnings.length > 0, dated: false }
   } finally {
     await task.destroy()
   }
@@ -317,10 +317,10 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   files: Environment.Files,
   version: Version,
 ) {
-  const { rows, warnings, visual } = yield* contents(proc, files, version)
+  const { rows, warnings, visual, dated } = yield* contents(proc, files, version)
   const block = (column: 0 | 1) =>
     Buffer.from(rows.map((row) => row[column].replace(/[\r\n\0]+/g, " ") + "\n").join(""))
-  return { labels: block(0), values: block(1), warnings, visual }
+  return { labels: block(0), values: block(1), warnings, visual, dated }
 })
 
 // Files are read inside the permit, so files waiting for their turn take no memory.
@@ -349,8 +349,8 @@ const contents = Effect.fnUntraced(function* (proc: AppProcess.Interface, files:
     return yield* new ToolFailure({
       message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
     })
-  const [rows, warnings] = yield* office(proc, ext, bytes, numbers)
-  return { rows, warnings, visual: false }
+  const [rows, warnings, dated] = yield* office(proc, ext, bytes, numbers)
+  return { rows, warnings, visual: false, dated }
 }, engines.withPermit)
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
@@ -426,8 +426,6 @@ const stamps = (info: { readonly size: number; readonly mtimeMs: number }, day: 
   const always = `${VERSION}:${info.size}:${info.mtimeMs}`
   return { always, today: `${always}:${day}` }
 }
-// The engine shows every formula beside its value.
-const usesDate = (text: SavedText.Text) => /\[formula =.*\b(?:TODAY|NOW)\(/i.test(text.values.toString())
 
 /** Reads a document in the background so that a later search finds its text saved. */
 export const save = Effect.fn("Documents.save")(function* (
@@ -456,6 +454,7 @@ export const text = Effect.fn("Documents.text")(function* (
   return yield* Effect.gen(function* () {
     const ext = path.extname(absolute).toLowerCase()
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
+    const removals = saved?.store.removals(saved.deal) ?? 0
     const info = yield* files.stat(absolute)
     // The cache keeps the context it was built in, so the caller's number mode travels in the key.
     const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
@@ -471,8 +470,9 @@ export const text = Effect.fn("Documents.text")(function* (
       yield* keeping.store.set({
         deal: keeping.deal,
         file: absolute,
-        stamp: workbooks.has(ext) && usesDate(text) ? stamp.today : stamp.always,
+        stamp: text.dated ? stamp.today : stamp.always,
         text,
+        removals,
       })
     const { labels, values, warnings, visual } = text
     if (!values.length && !visual) return yield* new ToolFailure({ message: "No readable text." })

@@ -1,4 +1,4 @@
-# OFFICE_ENGINE_REVISION: 19
+# OFFICE_ENGINE_REVISION: 20
 # Inputs: apps/office-engine, crates/office-preview, crates/office-protocol
 
 c10a86416cefa5ddacc784ee94e7749e17ecedc5 apps/office-engine/Cargo.lock
@@ -24,7 +24,7 @@ ef6a497dc359065d1c5bcfbc24e017b5bc4e127d crates/office-preview/src/cjk.rs
 adc13bacbde72550299aa5dcbfeec6dc297e42d7 crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 9b1eaaca98dbbc6885233a656f3fc37a030ea8a7 crates/office-preview/src/docx/scene.rs
-d10a37fb703528c22163ab4b9b484e70d9d72959 crates/office-preview/src/extract.rs
+a40127a1460edda91aa6ab2d18fc400ca8df04a9 crates/office-preview/src/extract.rs
 af59341e7389d7a332f603171035e7b1d1b94156 crates/office-preview/src/fonts.rs
 841a9460a9ad72b06f87b8496dab94bc747c8760 crates/office-preview/src/lib.rs
 71b3ac40b4c0ec0ec3b5b9918a6fb66ca8de078a crates/office-preview/src/media.rs

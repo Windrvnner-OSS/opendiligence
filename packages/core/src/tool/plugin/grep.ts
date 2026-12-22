@@ -21,7 +21,6 @@ import { Ripgrep } from "../../ripgrep.js"
 import { ToolOutput } from "../../tool-output.js"
 import { RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
-import { lazy } from "../../util/lazy.js"
 
 export const name = "grep"
 
@@ -127,7 +126,8 @@ export const Plugin = {
         pattern: options.include ?? "**/*",
         limit: Number.POSITIVE_INFINITY,
       })
-      const files = entries.map((entry) => entry.path)
+      // ripgrep lists files in a different order each time, and the first matches are the ones that are shown.
+      const files = entries.map((entry) => entry.path).toSorted()
       const hits: FileSystem.Match[] = []
       const progress = { searched: 0, reportedAt: yield* Clock.currentTimeMillis }
       // Only a search that takes a while says how far it is.
@@ -168,18 +168,21 @@ export const Plugin = {
       })
 
       const texts = Effect.fnUntraced(function* (batch: string[]) {
-        const checked = yield* Effect.filter(batch, (file) => check(file).pipe(Effect.map((source) => !!source)), {
+        const readable = yield* Effect.filter(batch, (file) => check(file).pipe(Effect.map((source) => !!source)), {
           concurrency: 16,
         })
-        if (!checked.length) return
-        const found = yield* ripgrep.grep({
-          ...options,
-          include: undefined,
-          targets: checked.map((file) => "./" + file),
-          limit: options.limit - hits.length,
-        })
-        const kept = new Set(yield* Effect.filter(checked, unchanged, { concurrency: 16 }))
-        hits.push(...found.filter((match) => kept.has(match.entry.path)))
+        // When a file changed, search the others again: their matches may have been cut off at the limit.
+        for (let checked = readable; checked.length; ) {
+          const found = yield* ripgrep.grep({
+            ...options,
+            include: undefined,
+            targets: checked.map((file) => "./" + file),
+            limit: options.limit - hits.length,
+          })
+          const kept = yield* Effect.filter(checked, unchanged, { concurrency: 16 })
+          if (kept.length === checked.length) return void hits.push(...found)
+          checked = kept
+        }
       })
 
       // Extracted documents are searched together, because starting ripgrep for each takes longer than its search.
@@ -192,28 +195,26 @@ export const Plugin = {
           stdin: Buffer.concat(documents.map((document) => document.values)),
           limit: options.limit - hits.length,
         })
-        const end = { offset: 0 }
+        if (!matches.length) return
+        // ripgrep counts lines over all documents together. Its byte offsets leave out a leading byte order mark.
+        const end = { line: 0, offset: 0 }
         const parts = documents.map((document) => {
-          const start = end.offset
+          const labels = Documents.lines(document.labels)
+          const start = { ...end }
+          end.line += labels.length
           end.offset += document.values.length
-          return {
-            file: document.file,
-            values: document.values,
-            start,
-            labels: lazy(() => Documents.lines(document.labels)),
-          }
+          return { file: document.file, labels, start }
         })
         hits.push(
           ...matches.map((match) => {
-            const part = parts.findLast((part) => part.start <= match.offset)!
-            const offset = match.offset - part.start
-            const line = Documents.lines(part.values.subarray(0, offset)).length
+            const part = parts.findLast((part) => part.start.line < match.line)!
+            const line = match.line - part.start.line
             return {
               ...match,
               entry: FileSystem.Entry.make({ path: part.file, type: "file" }),
-              line: line + 1,
-              offset,
-              text: part.labels()[line]! + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+              line,
+              offset: Math.max(0, match.offset - part.start.offset),
+              text: part.labels[line - 1]! + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
             }
           }),
         )

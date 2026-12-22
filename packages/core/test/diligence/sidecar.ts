@@ -978,14 +978,17 @@ it.live("a search covers every file of a large deal, whose documents were read w
         await Promise.all(Array.from({ length: 100 }, (_, n) => fs.writeFile(file(`${i + n}.txt`), `clause ${i + n}.`)))
     })
     const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
-    const texts = Effect.promise(async () => {
+    const stored = async () => {
       const [name] = await Array.fromAsync(new Bun.Glob("opendiligence-text-*.db").scan(global.data))
       if (!name) return []
       const db = new SQLite(path.join(global.data, name), { readonly: true })
-      const rows = db.query<{ file: string }, []>("SELECT file FROM document_text ORDER BY file").all()
+      const rows = db
+        .query<{ file: string; stamp: string }, []>("SELECT file, stamp FROM document_text ORDER BY file")
+        .all()
       db.close()
-      return rows.map((row) => row.file).filter((name) => name.startsWith(file("")))
-    })
+      return rows.filter((row) => row.file.startsWith(file("")))
+    }
+    const texts = Effect.promise(stored).pipe(Effect.map((rows) => rows.map((row) => row.file)))
     yield* projects.update({ projectID: project.id, selection: { folders: ["Large"], files: [] } })
     // Nothing was asked yet: opening or selecting is enough.
     if (readers)
@@ -1050,6 +1053,28 @@ it.live("a search covers every file of a large deal, whose documents were read w
     const rest = yield* call({ pattern: "PINEAPPLE", include: "*.pdf" })
     expect(rest.output).toHaveLength(2)
     expect(JSON.stringify(rest.content)).toContain("Unreviewed Large/vanishing.pdf")
+
+    // Documents are searched together. Each match still names its own file and line, also after a byte order mark.
+    const rows = yield* Effect.promise(stored)
+    yield* Effect.forEach(
+      [
+        ["a.pdf", "Cell 1\nCell 2\nCell 3\n", "\uFEFFDate\nother\nneedle in a\n"],
+        ["b.pdf", "Cell 1\nCell 2\n", "needle in b\nneedle, too\n"],
+      ] as const,
+      ([name, labels, values]) =>
+        saved.set({
+          deal: project.id,
+          file: file(name),
+          stamp: rows.find((row) => row.file === file(name))!.stamp,
+          text: { labels: Buffer.from(labels), values: Buffer.from(values), warnings: [], visual: false, dated: false },
+          removals: saved.removals(project.id),
+        }),
+    )
+    expect((yield* call({ pattern: "^needle" })).output).toMatchObject([
+      { entry: { path: "Large/a.pdf" }, line: 3, text: "Cell 3: needle in a" },
+      { entry: { path: "Large/b.pdf" }, line: 1, text: "Cell 1: needle in b" },
+      { entry: { path: "Large/b.pdf" }, line: 2, text: "Cell 2: needle, too" },
+    ])
 
     yield* saved.remove(project.id)
     expect(yield* texts).toEqual([])

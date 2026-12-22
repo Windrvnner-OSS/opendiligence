@@ -316,7 +316,7 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
 )
 
 // Stands in for an Office engine that takes long: each run waits for `release`.
-const slowEngine = Effect.fnUntraced(function* (rows = [["Model!A1", "42"]]) {
+const slowEngine = Effect.fnUntraced(function* (dated = false) {
   const proc = yield* AppProcess.Service
   const release = yield* Deferred.make<void>()
   const state = { runs: 0 }
@@ -327,7 +327,7 @@ const slowEngine = Effect.fnUntraced(function* (rows = [["Model!A1", "42"]]) {
       return {
         command: "engine",
         exitCode: 0,
-        stdout: Buffer.from(JSON.stringify([rows, []])),
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", "42"]], [], dated])),
         stderr: Buffer.alloc(0),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -450,6 +450,33 @@ it.live("deletes the saved text of a removed deal and keeps the others", () =>
   }),
 )
 
+it.live("does not save text for a deal that was removed while it was read", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const data = (yield* tmpdirScoped()).path
+      const file = AbsolutePath.make("/slow.xlsx")
+      const open = (meanwhile: (store: SavedText.Interface) => Effect.Effect<void>) =>
+        launch(data, ({ files, store }) =>
+          Effect.gen(function* () {
+            const engine = yield* slowEngine()
+            yield* files.write(file, new Uint8Array([1]))
+            const read = yield* Documents.save(engine.proc, files, file, "slow.xlsx", { store, deal: "atlas" }).pipe(
+              Effect.andThen(Effect.sync(() => engine.state.runs)),
+              Effect.forkChild({ startImmediately: true }),
+            )
+            while (!engine.state.runs && !read.pollUnsafe()) yield* Effect.sleep("1 millis")
+            yield* meanwhile(store)
+            yield* engine.release
+            return yield* Fiber.join(read)
+          }),
+        )
+      expect(yield* open((store) => store.remove("atlas"))).toBe(1)
+      expect(yield* open(() => Effect.void)).toBe(1)
+      expect(yield* open(() => Effect.void)).toBe(0)
+    }),
+  ),
+)
+
 it.live("gives the space of a removed deal's text back to the disk", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
@@ -467,7 +494,8 @@ it.live("gives the space of a removed deal's text back to the disk", () =>
             deal: "atlas",
             file: `/${file}.pdf`,
             stamp: "1",
-            text: { labels: Buffer.from(""), values, warnings: [], visual: false },
+            text: { labels: Buffer.from(""), values, warnings: [], visual: false, dated: false },
+            removals: 0,
           }),
         )
         expect(used()).toBeGreaterThan(8 * 60_000)
@@ -511,25 +539,47 @@ it.effect("reads a saved workbook again on another day only if it uses the date"
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
     Effect.gen(function* () {
       const data = (yield* tmpdirScoped()).path
-      const open = (value: string) =>
+      const open = (dated: boolean) =>
         launch(data, ({ files, store }) =>
           Effect.gen(function* () {
-            const engine = yield* slowEngine([["Model!A1", value]])
+            const engine = yield* slowEngine(dated)
             yield* engine.release
-            const file = AbsolutePath.make(`/${value.length}.xlsx`)
+            const file = AbsolutePath.make(`/${dated}.xlsx`)
             yield* files.write(file, new Uint8Array([1]))
             yield* Documents.extract(engine.proc, files, file, "Model.xlsx", { store, deal: "atlas" })
             return engine.state.runs
           }),
         )
-      const plain = "42 [formula =SUM(B1:B2); verify result]"
-      const dated = "46377 [formula =TODAY()+30; verify result]"
-      expect([yield* open(plain), yield* open(dated)]).toEqual([1, 1])
-      expect([yield* open(plain), yield* open(dated)]).toEqual([0, 0])
+      expect([yield* open(false), yield* open(true)]).toEqual([1, 1])
+      expect([yield* open(false), yield* open(true)]).toEqual([0, 0])
       yield* TestClock.adjust("1 day")
-      expect([yield* open(plain), yield* open(dated)]).toEqual([0, 1])
+      expect([yield* open(false), yield* open(true)]).toEqual([0, 1])
     }),
   ),
+)
+
+const officeAt = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.effect : it.effect.skip
+officeAt("reads a saved workbook again on another day if only a name uses the date", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    const proc = yield* AppProcess.Service
+    const open = (names: string) =>
+      launch(data, ({ files, state, store }) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make(`/${names.length}.xlsx`)
+          const row = '<row r="1"><c r="A1"><f>ReportDate-30</f></c></row>'
+          yield* files.write(file, workbook([["Model", row]], names))
+          const doc = yield* Documents.extract(proc, files, file, "Model.xlsx", { store, deal: "atlas" })
+          return { value: Number.parseInt(shown(doc, "Model!A1")!), reads: state.reads }
+        }),
+      )
+    const dated = '<definedName name="ReportDate">TODAY()</definedName>'
+    const fixed = '<definedName name="ReportDate">46000</definedName>'
+    const [first] = [yield* open(dated), yield* open(fixed)]
+    yield* TestClock.adjust("1 day")
+    expect(yield* open(dated)).toEqual({ value: first.value + 1, reads: 1 })
+    expect(yield* open(fixed)).toEqual({ value: 45_970, reads: 0 })
+  }),
 )
 
 it.live("says that a file is locked or its share is unavailable, not that it is unreadable", () =>

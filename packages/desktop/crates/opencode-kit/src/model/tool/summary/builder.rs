@@ -76,7 +76,7 @@ impl MetaSummaryBuilder {
             | b(f.loaded_len.is_some() || !f.loaded.is_empty(), LOAD)
             | b(f.files_len.is_some() || !f.files.is_empty(), FILES)
             | b(f.execute.is_some(), EXEC)
-            | b(f.searched.is_some(), SEARCHED);
+            | b(f.total > 0, SEARCHED);
 
         let known_st = KnownStatus::from_opt(f.meta_status.as_deref());
         let nz_repeat = f.repeat_count.map(NonZeroU64::new);

@@ -2,7 +2,7 @@ export * as ReadAhead from "./read-ahead.js"
 
 import { Project } from "@opencode/schema/project"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Stream } from "effect"
+import { Effect, Semaphore, Stream } from "effect"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
@@ -14,6 +14,9 @@ import { ignored } from "./archive.js"
 import { Documents } from "./documents.js"
 import { SavedText } from "./saved-text.js"
 import { Diligence } from "./scope.js"
+
+// Shared by all open deals. Leaves half of the extractions that can run at once to searches and reads.
+const turns = Semaphore.makeUnsafe(2)
 
 /** Reads a deal's documents when it is opened or its selection changes, so that searches find their text saved. */
 export const Plugin = {
@@ -51,10 +54,11 @@ export const Plugin = {
             const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, file.path, "file"))
             const source = yield* access.resolve({ path: absolute })
             if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
-            yield* Documents.save(proc, source.environment.files, source.absolute, file.path, { store, deal })
+            yield* Documents.save(proc, source.environment.files, source.absolute, file.path, { store, deal }).pipe(
+              turns.withPermit,
+            )
             // Whoever searches or reads a file is told what is wrong with it.
           }).pipe(Effect.ignore),
-        // Leaves half of the extractions that can run at once to searches and reads.
         { concurrency: 2, discard: true },
       )
     }).pipe(Effect.ignoreCause({ log: "Warn", message: "Could not read the deal's documents ahead" }))
