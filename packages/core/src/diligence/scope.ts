@@ -8,6 +8,7 @@ import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
+import { comparablePathKey } from "@opencode/util/path"
 import type { Session } from "@opencode/schema/session"
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
@@ -210,7 +211,8 @@ export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   if (
     !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
     (first === relative && stat.isDirectory() !== folder) ||
-    (await fs.realpath(absolute)) !== absolute
+    // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
+    comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute)
   )
     throw new Error("Outside selection")
   return absolute

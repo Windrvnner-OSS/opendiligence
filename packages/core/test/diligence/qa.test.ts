@@ -1,7 +1,8 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import type { PathLike } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Cause, Effect, Layer, Stream } from "effect"
+import { Cause, Effect, Layer, Scope, Stream } from "effect"
 import { sql } from "drizzle-orm"
 import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
@@ -182,6 +183,24 @@ if (Diligence.desktop) {
   ]
   const unnamed = "The name of this sheet isn't allowed in Excel. Rename the sheet."
   const log = { file: "Room/Ledger.xlsx", sheet: "Requests", create: false }
+  // Runs something just before a file is opened for the nth time from now, as a slow share would allow.
+  const interrupt = <E, R>(file: string, nth: number, change: Effect.Effect<unknown, E, R>) =>
+    Effect.gen(function* () {
+      const run = Effect.runPromiseWith(yield* Effect.context<R>())
+      const open = fs.open
+      let count = 0
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+            // A Mac also opens it for writing, only to get its current state.
+            const reading = target === file && !(Number(flags) & fs.constants.O_RDWR)
+            if (reading && ++count === nth) await run(change)
+            return open(target, flags, mode)
+          }),
+        ),
+        (spy) => Effect.sync(() => spy.mockRestore()),
+      )
+    })
   const setup = Effect.gen(function* () {
     const projects = yield* Project.Service
     const dir = yield* tmpdirScoped()
@@ -192,7 +211,7 @@ if (Diligence.desktop) {
         .update({ projectID: project.id, selection: { files: [], folders, experimental: { qa } } })
         .pipe(Effect.map((saved) => saved.selection?.experimental?.qa))
     yield* save()
-    return { projects, project, save }
+    return { projects, project, save, file: path.join(project.canonical, log.file) }
   })
 
   it.live(`${checked} is refused with the reason`, () =>
@@ -259,6 +278,25 @@ if (Diligence.desktop) {
         return save(next, both.toReversed())
       })
       expect(yield* save(next, both)).toMatchObject(next)
+    }),
+  )
+
+  it.live(`${checked} is read again without holding the database`, () =>
+    Effect.gen(function* () {
+      const { save, file } = yield* setup
+      const first = { ...log, columns }
+      const next = { ...log, columns: { ...columns, status: null } }
+      yield* save(first)
+      const edit = Effect.promise(() => fs.writeFile(file, "Changed"))
+      // The first read is for the check itself.
+      for (const [nth, change, message] of [
+        [2, save(null), "The selected files or the Q&A log changed. Choose the workbook again."],
+        [3, edit, "The workbook changed. Choose the workbook again."],
+      ] as const) {
+        const error = yield* interrupt(file, nth, change).pipe(Effect.andThen(save(next)), Effect.flip, Effect.scoped)
+        expect(error).toMatchObject({ message })
+      }
+      expect(yield* save()).toBeUndefined()
     }),
   )
 
@@ -492,6 +530,11 @@ if (Diligence.desktop) {
       // Auto-accept may still answer for a save to the log that is set.
       // An approved heading joins the saved columns, even if the banker had marked it "Not in this sheet".
       const added = { ...columns, raised: "Date of Question" }
+      const addHeading = Effect.fnUntraced(function* (call: Effect.Success<typeof open>) {
+        const { inspection } = yield* call("qa_inspect", {})
+        const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
+        return yield* call("qa_write", { proposal })
+      })
       const undo =
         "Restore previous version below this reply can undo only the latest save. Later workbook edits are protected."
       for (const [approving, recovery, saved] of [
@@ -500,10 +543,7 @@ if (Diligence.desktop) {
       ] as const) {
         yield* save(choose.saved, both)
         waiting = approving
-        const call = yield* open
-        const { inspection } = yield* call("qa_inspect", {})
-        const { proposal } = yield* call("qa_propose", { inspection, headings: ["raised"] })
-        expect(yield* call("qa_write", { proposal })).toMatchObject({ recovery })
+        expect(yield* addHeading(yield* open)).toMatchObject({ recovery })
         expect(prompts.splice(0)).toEqual([
           ["qa_write", undefined, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
         ])
@@ -511,6 +551,54 @@ if (Diligence.desktop) {
       }
       yield* restart
       expect((yield* selection)?.experimental?.qa?.columns).toEqual(added)
+      waiting = Effect.void
+
+      // The chosen file is read again after the approval, without holding the database, and checked once more in the end.
+      const ledgerFile = path.join(room.path, log.file)
+      const text = yield* Effect.promise(() => fs.readFile(ledgerFile, "utf8"))
+      const edit = Effect.promise(() => fs.writeFile(ledgerFile, "Changed"))
+      for (const [nth, change, message] of [
+        [1, save(null, all), stale],
+        [2, edit, choose.changed],
+      ] as const) {
+        yield* save(null, both)
+        const error = yield* Effect.scopedWith((scope) => {
+          waiting = interrupt(ledgerFile, nth, change).pipe(Scope.provide(scope))
+          return open.pipe(
+            Effect.flatMap((call) => setUp(call, log.file)),
+            Effect.flip,
+          )
+        })
+        expect(error).toMatchObject({ message: expect.stringContaining(message) })
+        expect((yield* selection)?.experimental).toBeUndefined()
+      }
+      yield* Effect.promise(() => fs.writeFile(ledgerFile, text))
+      waiting = Effect.void
+
+      // A share can carry out the save and lose its reply. The file then tells, also for a log that isn't set yet.
+      const unavailable = "The file is locked or the network share is unavailable. Retry."
+      const dropped = () => Promise.reject(Object.assign(new Error("dropped"), { code: "EIO" }))
+      yield* Effect.promise(() => fs.rm(path.join(room.path, create.saved.file)))
+      const createLog = (call: Effect.Success<typeof open>) => setUp(call, create.saved.file)
+      for (const [step, qa, act, saved] of [
+        ["link", null, createLog, create.saved],
+        ["rename", choose.saved, addHeading, { ...log, columns: added }],
+      ] as const) {
+        yield* save(qa, both)
+        const real = fs[step]
+        const spy = spyOn(fs, step).mockImplementation((from: PathLike, to: PathLike) => real(from, to).then(dropped))
+        const error = yield* act(yield* open).pipe(Effect.flip, Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+        expect(error).toMatchObject({ message: unavailable })
+        expect((yield* selection)?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
+      }
+      // A share that dropped doesn't make the log a missing one.
+      const lost = yield* open
+      const spy = spyOn(fs, "lstat").mockImplementation(dropped)
+      const error = yield* lost("qa_inspect", {}).pipe(
+        Effect.flip,
+        Effect.ensuring(Effect.sync(() => spy.mockRestore())),
+      )
+      expect(error).toMatchObject({ message: unavailable })
     }),
   )
 } else

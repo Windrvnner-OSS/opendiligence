@@ -265,6 +265,17 @@ impl App {
         }
     }
 
+    /// [`Self::pinned_sidecar_root`] for the browser pane, whose engine reads only this machine's own
+    /// disk: `None` for a folder on a network share, so its HTML files open in the Files viewer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pinned_browser_root(&self, raw_dir: &str) -> Option<String> {
+        if raw_dir.is_empty() {
+            return None;
+        }
+        let home = (!self.home.is_empty()).then_some(self.home.as_str());
+        opencode_feature_open_in::pinned_browser_root(raw_dir, home)
+    }
+
     /// Why session `sid`'s folder is refused for browser previews as too broad (`$HOME` or a
     /// filesystem/system/broad-home root), if any.
     #[cfg(not(target_arch = "wasm32"))]

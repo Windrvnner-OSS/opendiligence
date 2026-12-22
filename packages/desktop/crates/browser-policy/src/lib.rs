@@ -22,6 +22,7 @@ mod local_fs;
 mod local_path;
 mod osc8_display;
 pub mod preview;
+mod shares;
 mod workspace_root;
 pub use app_links::{
     AppSchemeAction, AppSchemeSource, classify_app_link, is_confirmed_app_scheme_url,
@@ -35,7 +36,7 @@ pub use download::{
 #[cfg(unix)]
 pub use local_fs::{final_path_of, fstat_of};
 pub use local_fs::{
-    LocalPathError, VerifiedLocalPath, is_local_fixed_drive, is_macos_bundle, resolve_local_root,
+    LocalPathError, VerifiedLocalPath, is_local_fixed_drive, is_macos_bundle, is_on_network_share, resolve_local_root,
     reveal_in_file_manager, verify_local_path, verify_local_regular_file,
     verify_local_regular_file_within_root, verify_within_root,
 };
@@ -44,8 +45,9 @@ pub use local_path::{
     is_unc_or_device_path, is_unc_or_device_path_for, is_unix_autofs_path, safe_local_reveal_path,
 };
 pub use osc8_display::{Osc8Display, format_osc8_target, osc8_needs_confirm};
+pub use shares::{NetworkShares, network_shares_enabled, register_project_root};
 pub use workspace_root::{
-    LocalWorkspaceRoot, WorkspaceRootSafety, classify_workspace_root,
+    LocalWorkspaceRoot, WorkspaceRootSafety, classify_local_workspace_root, classify_workspace_root,
     is_safe_local_workspace_root, is_safe_workspace_root, path_within_root_lex,
     resolve_local_home, resolve_local_media_workspace_root, resolve_local_workspace_root_status,
 };

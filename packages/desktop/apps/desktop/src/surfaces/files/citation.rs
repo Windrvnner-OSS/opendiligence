@@ -1,6 +1,7 @@
 //! Deal citations are followed only on an explicit click. Even an already-visible
 //! document must pass the current selection and location check before jumping.
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use opencode_kernel::Slot;
 use opencode_kit::path;
@@ -106,6 +107,19 @@ impl Destination {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 pub(super) static JUMP: Slot<Jump> = Slot::new();
+/// Workbooks this window has open from a citation. A closed one goes when the next opens, and the
+/// oldest past [`MAX_WORKBOOKS`]: its next citation reads the file once more.
+#[cfg(feature = "office")]
+pub(super) static WORKBOOKS: Slot<Vec<Workbook>> = Slot::new();
+
+/// A workbook read right after its citation check saw it at `version`.
+#[cfg(feature = "office")]
+pub(super) struct Workbook {
+    path: String,
+    directory: String,
+    version: Box<str>,
+    doc: u64,
+}
 
 #[derive(Default)]
 pub(super) enum Jump {
@@ -121,6 +135,7 @@ pub(super) enum Jump {
         ticket: u64,
         session: String,
         path: String,
+        version: Option<Box<str>>,
         target: Option<(String, [u32; 2])>,
     },
 }
@@ -132,10 +147,19 @@ enum Event<'a> {
         source: &'a Source,
         root: &'a str,
         destination: Option<&'a Destination>,
+        version: Option<&'a str>,
     },
     PdfLoaded(&'a str, &'a str),
     #[cfg(feature = "office")]
     WorkbookLoaded(u64),
+}
+
+/// Where a workbook's citation points, and the version its check saw.
+#[cfg(feature = "office")]
+#[derive(Default)]
+pub(crate) struct Cited {
+    pub(crate) target: Option<(String, [u32; 2])>,
+    pub(crate) version: Option<Box<str>>,
 }
 
 enum Follow {
@@ -143,7 +167,7 @@ enum Follow {
     Apply,
     Page(u32),
     #[cfg(feature = "office")]
-    Cell(Option<(String, [u32; 2])>),
+    Cell(Cited),
 }
 
 // A second click supersedes the first, including any late reader replies.
@@ -155,12 +179,13 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
             source,
             root,
             destination,
+            version,
         } => {
             if !matches!(state, Jump::Checking(n) if *n == ticket) {
                 return Follow::Ignore;
             }
             #[cfg(not(feature = "office"))]
-            let _ = root;
+            let _ = (root, version);
             *state = match destination {
                 Some(Destination::Page(page)) => Jump::Pdf {
                     source: source.clone(),
@@ -181,6 +206,7 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
                         ticket,
                         session: source.session.clone(),
                         path: path::absolute(root, &source.file),
+                        version: version.map(Box::from),
                         target,
                     }
                 }
@@ -200,12 +226,20 @@ fn step(state: &mut Jump, event: Event<'_>) -> Follow {
         }
         #[cfg(feature = "office")]
         Event::WorkbookLoaded(id) => {
-            if let Jump::Workbook { ticket, target, .. } = state
+            if let Jump::Workbook {
+                ticket,
+                version,
+                target,
+                ..
+            } = state
                 && id == *ticket
             {
-                let target = target.take();
+                let cited = Cited {
+                    target: target.take(),
+                    version: version.take(),
+                };
                 *state = Jump::Idle;
-                return Follow::Cell(target);
+                return Follow::Cell(cited);
             }
         }
     }
@@ -313,7 +347,8 @@ fn check(app: &mut App, source: Source, destination: Destination) {
         route.push_str(&crate::switcher::encode(&label));
     }
     app.job(move |server| {
-        let checked = server.get(&route).ok();
+        // Checking a page or cell reads the document, which can take a while on a network share.
+        let checked = server.get_within(&route, Duration::from_secs(120)).ok();
         Box::new(move |app: &mut App, tx: &mut Tx| {
             let active = app.active_session_id() == Some(&source.session)
                 && app.session_directory(&source.session) == Some(&root);
@@ -326,6 +361,7 @@ fn check(app: &mut App, source: Source, destination: Destination) {
             // Never select a hidden sheet or scroll to a neighboring visible cell.
             // Opening just the workbook requires its own click and access check.
             let visibility = checked.and_then(|c| c["visibility"].as_str());
+            let version = checked.and_then(|c| c["version"].as_str());
             let valid = active
                 && status == Some("available")
                 && visibility.is_none()
@@ -335,12 +371,13 @@ fn check(app: &mut App, source: Source, destination: Destination) {
                 source: &source,
                 root: &root,
                 destination: valid.then_some(&destination),
+                version,
             };
             if !matches!(step(app.kernel.slots.get_mut(&JUMP), event), Follow::Apply) || !active {
                 return;
             }
             match status {
-                Some("available") if valid => open(app, source, destination, tx),
+                Some("available") if valid => open(app, source, destination, version, tx),
                 Some("stale" | "available") => {
                     let reason = match destination {
                         Destination::Lines(..) => "Cited lines missing",
@@ -375,27 +412,48 @@ fn unavailable(app: &mut App) {
     );
 }
 
-fn open(app: &mut App, source: Source, dest: Destination, tx: &mut Tx) {
+fn open(app: &mut App, source: Source, dest: Destination, version: Option<&str>, tx: &mut Tx) {
     let (sid, file) = (&source.session, &source.file);
-    // The last successful preview can predate the file on disk. Supersede old
-    // reads and let Files seed the new read's highlight/scroll at the requested line.
-    let files = app.files_mut();
-    files.reads.clear(sid, file);
-    if let Some(ws) = files.sessions.get_mut(sid) {
-        ws.link_opens.remove(file);
-        ws.pending_jump.remove(file);
-        // Detach the old private renderer before replacing the URL. A late
-        // navigation event for its revoked token isn't a user-clicked PDF link.
-        if ws.invalidate_document(file) {
-            app.close_pdf_preview(sid, file);
+    #[cfg(feature = "office")]
+    if let Some(version) = version {
+        follow_open_workbook(app, sid, version);
+    }
+    if !version.is_some_and(|v| app.files().shows_version(sid, file, v)) {
+        // The last successful preview can predate the file on disk. Supersede old
+        // reads and let Files seed the new read's highlight/scroll at the requested line.
+        let files = app.files_mut();
+        files.reads.clear(sid, file);
+        if let Some(version) = version {
+            files.reads.checked(sid, file, version);
+        }
+        if let Some(ws) = files.sessions.get_mut(sid) {
+            ws.link_opens.remove(file);
+            ws.pending_jump.remove(file);
+            // Detach the old private renderer before replacing the URL. A late
+            // navigation event for its revoked token isn't a user-clicked PDF link.
+            if ws.invalidate_document(file) {
+                app.close_pdf_preview(sid, file);
+            }
         }
     }
     if let Destination::Lines(first, last) = dest {
         return app.open_workspace_file_source(sid, file, false, Some((first, last)), false, tx);
     }
     app.open_workspace_file_viewer(sid, file, false, None, false, tx);
+    // A PDF being read takes the cited page when it loads. One that already shows moves there now.
+    let files = app.files();
+    if matches!(dest, Destination::Page(_))
+        && !files.reads.running(sid, file)
+        && let Some(bytes) = files
+            .sessions
+            .get(sid)
+            .and_then(|ws| ws.pdfs.get(file)?.bytes.clone())
+    {
+        super::pdf::sync_preview(app, sid, file, bytes);
+    }
 }
 
+/// The cited page to show once `file`'s PDF loads.
 pub(super) fn take_page(app: &mut App, sid: &str, file: &str) -> Option<u32> {
     match step(app.kernel.slots.get_mut(&JUMP), Event::PdfLoaded(sid, file)) {
         Follow::Page(page) => Some(page),
@@ -417,12 +475,78 @@ pub(crate) fn workbook_request(app: &App, sid: &str, file: &str) -> Option<u64> 
 }
 
 #[cfg(feature = "office")]
-pub(crate) fn take_cell(app: &mut App, ticket: u64) -> Option<(String, [u32; 2])> {
+pub(crate) fn take_cell(app: &mut App, ticket: u64) -> Cited {
     match step(
         app.kernel.slots.get_mut(&JUMP),
         Event::WorkbookLoaded(ticket),
     ) {
-        Follow::Cell(target) => target,
-        _ => None,
+        Follow::Cell(cited) => cited,
+        _ => Cited::default(),
+    }
+}
+
+/// Remembers `doc`, read for a citation whose check saw it at `version`, for the next citation.
+#[cfg(feature = "office")]
+pub(crate) fn workbook_opened(
+    app: &mut App,
+    path: String,
+    directory: String,
+    version: Box<str>,
+    doc: u64,
+) {
+    let open = app.kernel.slots.get_mut(&WORKBOOKS);
+    open.retain(|w| opencode_feature_office::registry::version(w.doc) != 0);
+    if open.len() >= MAX_WORKBOOKS {
+        open.remove(0);
+    }
+    open.push(Workbook {
+        path,
+        directory,
+        version,
+        doc,
+    });
+    if open.capacity() > open.len() * 4 {
+        open.shrink_to(open.len() * 2);
+    }
+}
+
+#[cfg(feature = "office")]
+const MAX_WORKBOOKS: usize = 32;
+
+/// Heap bytes of the open workbooks' paths and versions, for the memory breakdown.
+#[cfg(feature = "office")]
+pub(crate) fn workbooks_bytes(app: &App) -> usize {
+    app.kernel.slots.try_untracked(&WORKBOOKS).map_or(0, |open| {
+        open.iter().fold(open.capacity() * size_of::<Workbook>(), |sum, w| {
+            sum + w.path.capacity() + w.directory.capacity() + w.version.len()
+        })
+    })
+}
+
+/// Moves the cited workbook to its cell when it's still open at `version`. Otherwise the jump
+/// stays waiting, and the viewer reads the file again to take it.
+#[cfg(feature = "office")]
+fn follow_open_workbook(app: &mut App, sid: &str, version: &str) {
+    let directory = app.link_directory(sid);
+    let Some(Jump::Workbook {
+        ticket,
+        path,
+        target,
+        ..
+    }) = app.kernel.slots.try_untracked(&JUMP)
+    else {
+        return;
+    };
+    let ticket = *ticket;
+    let followed = app.kernel.slots.try_untracked(&WORKBOOKS).is_some_and(|open| {
+        open.iter()
+            .rfind(|w| path::same(&w.path, path) && path::same(&w.directory, &directory))
+            .filter(|w| *w.version == *version)
+            .is_some_and(|w| {
+                opencode_feature_office::registry::follow_citation(w.doc, target.clone())
+            })
+    });
+    if followed {
+        take_cell(app, ticket);
     }
 }

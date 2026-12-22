@@ -110,6 +110,17 @@ it.live("Atlas sees only selected folders", () =>
     })
   }),
 )
+// Windows keeps a project folder's typed casing when it differs from the disk only in case (FSUtil resolve),
+// while realpath returns the disk's casing.
+test.skipIf(process.platform !== "win32")("a project folder opened in another case reads its selection", async () => {
+  await using tmp = await tmpdir()
+  const parent = await fs.realpath(tmp.path)
+  await Bun.write(path.join(parent, "Atlas", "VDR", "Model.xlsx"), "model")
+  const root = path.join(parent, "atlas")
+  const scope = { projectId: "Atlas", root, folders: ["VDR"], files: [], revision: "1" }
+  expect(await Diligence.resolveRead(scope, "VDR/Model.xlsx")).toBe(path.join(root, "VDR", "Model.xlsx"))
+  expect(await Diligence.resolveRead(scope, "VDR")).toBe(path.join(root, "VDR"))
+})
 it.live("ordinary folders keep independent selections and revisions", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service

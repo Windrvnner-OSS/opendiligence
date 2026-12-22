@@ -59,7 +59,8 @@ pub use extensions::{
 };
 pub use isolated::{ContextHooks, ResourceHook};
 pub use prefs::{
-    disable_non_proxied_udp, lock_chrome_services, proxy_matches_challenge, validate_proxy,
+    disable_dns_over_https, disable_non_proxied_udp, lock_chrome_services, proxy_matches_challenge,
+    validate_proxy,
 };
 
 use isolated::{ContextEntry, ProxyApplyResult, close_connections, create_isolated_context};

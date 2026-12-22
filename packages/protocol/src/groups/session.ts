@@ -536,6 +536,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           status: Schema.Literals(["available", "stale", "unavailable"]),
           directory: Schema.optionalKey(Schema.String),
           visibility: Schema.optionalKey(Schema.Literals(["hidden", "unknown"])),
+          version: Schema.optionalKey(Schema.String),
         }),
         error: [SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
@@ -543,7 +544,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "experimental.session.citation",
           summary: "Check a selected source and its cited location",
           description:
-            "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. Experimental: may change without compatibility guarantees.",
+            "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
         }),
       ),
     )

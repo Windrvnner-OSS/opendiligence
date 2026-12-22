@@ -1,7 +1,8 @@
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { Effect, Layer, Stream } from "effect"
+import { Effect, Fiber, Layer, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -69,8 +70,8 @@ const begin = (qa: { file: string; sheet: string; create: boolean } | null) =>
     })
     yield* Diligence.bind(db, sessionID, project.id, project.canonical)
     const scope = yield* Diligence.check(db, sessionID)
-    const pins = [WorkbookFiles.read(scope, file, true).pin]
-    const staged = WorkbookFiles.prepare(scope, pins, Buffer.from("approved"))
+    const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file, true))).pin]
+    const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from("approved")))
     const call = { sessionID, messageID: SessionMessage.ID.create(), id: "call_create" }
     const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
     return { project, sessionID, scope, pins, staged, call, pending }
@@ -80,7 +81,6 @@ const finishes = (qa: Parameters<typeof begin>[0]) =>
     const { db } = yield* Database.Service
     const kv = yield* KV.Service
     const store = yield* SessionStore.Service
-    const global = yield* Global.Service
     const { project, sessionID, scope, pins, staged, pending } = yield* begin(qa)
     const updates: Project.Info[] = []
     const bus = yield* Bus.Service
@@ -91,7 +91,7 @@ const finishes = (qa: Parameters<typeof begin>[0]) =>
     const rollback = yield* db
       .transaction(() =>
         Effect.gen(function* () {
-          WorkbookFiles.commit(scope, pins, staged, global.data)
+          yield* Effect.promise(() => WorkbookFiles.commit(scope, pins, staged))
           yield* WorkbookRestore.finish(kv, scope, pending)
           return yield* Effect.fail("rollback")
         }),
@@ -141,6 +141,32 @@ it.live("an interrupted create says that no log was created", () =>
       outcome: "failed",
       error: { message: "Saving was interrupted. The Q&A log was not created." },
     })
+  }),
+)
+
+it.effect("a share that doesn't answer can't hold up the start after a save that added headings", () =>
+  Effect.gen(function* () {
+    const kv = yield* KV.Service
+    const { scope, pending } = yield* begin({ file, sheet: "Requests", create: true })
+    const { before: _, ...finished } = pending
+    const key = WorkbookFiles.backupKey(scope)
+    yield* kv.set(key, { ...finished, headings: ["status"] })
+    const reached = Promise.withResolvers<void>()
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(fs.promises, "lstat").mockImplementation((() => {
+          reached.resolve()
+          return new Promise(() => {})
+        }) as typeof fs.promises.lstat),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    const starting = yield* Effect.forkChild(WorkbookRestore.recover, { startImmediately: true })
+    yield* Effect.promise(() => reached.promise)
+    yield* Effect.yieldNow
+    yield* TestClock.adjust("5 seconds")
+    yield* Fiber.join(starting)
+    expect(yield* kv.get(key)).toEqual({ ...finished, headings: ["status"] })
   }),
 )
 

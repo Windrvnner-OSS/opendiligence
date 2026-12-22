@@ -3160,6 +3160,8 @@ pub struct ExperimentalSessionCitationOutput {
     pub directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<ExperimentalSessionCitationOutputVisibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// Input of `Client::experimental_session_restore_workbook`.
@@ -15153,6 +15155,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub workbook_editing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deal_changes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_drives: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_readers: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

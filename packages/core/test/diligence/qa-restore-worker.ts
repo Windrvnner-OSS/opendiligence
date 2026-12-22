@@ -121,16 +121,24 @@ await Effect.runPromise(
     const key = WorkbookFiles.backupKey(scope)
     if (phase === "interrupt") {
       const save = Effect.fnUntraced(function* (name: "approved" | "pending") {
-        const pins = [WorkbookFiles.read(scope, file).pin]
-        const staged = WorkbookFiles.prepare(scope, pins, fs.readFileSync(path.join(root, name)))
+        const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file))).pin]
+        const staged = yield* Effect.promise(() =>
+          WorkbookFiles.prepare(scope, pins, fs.readFileSync(path.join(root, name))),
+        )
         const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + name), id: "call_" + name }
         const headings = name === "pending" ? (["status"] as const) : undefined
         const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged, headings), behavior)
+        if (name === "pending" && scenario === "before-replace") process.exit(42)
+        const lock = yield* Effect.promise(async () => {
+          const original = await WorkbookFiles.verify(scope, pins)
+          await WorkbookFiles.backup(data, staged, original)
+          await WorkbookFiles.archive(scope, pins[0]!, staged, original)
+          return WorkbookFiles.settle(scope, pins, staged)
+        })
         const saved = yield* db.transaction(
           () =>
             Effect.gen(function* () {
-              if (name === "pending" && scenario === "before-replace") process.exit(42)
-              WorkbookFiles.commit(scope, pins, staged, data)
+              yield* Effect.promise(() => WorkbookFiles.commit(scope, pins, staged))
               if (name === "pending" && scenario !== "before-commit" && scenario !== "after-commit") process.exit(42)
               const finished = yield* WorkbookRestore.finish(kv, scope, pending)
               if (name === "pending" && scenario === "before-commit") process.exit(42)
@@ -139,6 +147,7 @@ await Effect.runPromise(
           behavior,
         )
         if (name === "pending" && scenario === "after-commit") process.exit(42)
+        yield* Effect.promise(async () => lock?.close())
         yield* WorkbookRestore.retire(data, saved.previous)
         return saved.id
       })
@@ -229,7 +238,7 @@ await Effect.runPromise(
     if (scenario === "before-commit") {
       // Restore stopped after it put the file back.
       const backup = (yield* kv.get(key)) as WorkbookFiles.Prepared
-      assert.equal(WorkbookFiles.restore(latest, backup, data), "restored")
+      assert.equal(yield* Effect.promise(() => WorkbookFiles.restore(latest, backup, data)), "restored")
       yield* WorkbookRestore.recover
     } else assert.equal(yield* restore(session, record.id), "restored")
     assert.deepEqual(yield* saved, scenario === "after-commit" ? { ...chosen, priority: null } : columns)

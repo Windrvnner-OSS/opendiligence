@@ -57,6 +57,7 @@ const workbookUnavailable = new WorkbookError({
   message: WorkbookEngine.unavailableMessage,
   unavailable: true,
 })
+const workbookChanged = new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
 const selectedWorkbook = (project: Info, file: string, create = false, proposed?: UpdateInput["selection"]) =>
   Effect.tryPromise({
     try: async () => {
@@ -69,7 +70,7 @@ const selectedWorkbook = (project: Info, file: string, create = false, proposed?
       if (proposed)
         await Diligence.resolveRead({ ...scope, files: proposed.files, folders: proposed.folders }, resource, kind)
       await Diligence.resolveRead(scope, resource, kind)
-      return WorkbookFiles.read(scope, file, create)
+      return await WorkbookFiles.read(scope, file, create)
     },
     catch: () =>
       new WorkbookError({
@@ -380,8 +381,7 @@ const layer = Layer.effect(
       if (!refreshed || refreshed.canonical !== project.canonical)
         return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
       const current = yield* selectedWorkbook(refreshed, file)
-      if (!isDeepStrictEqual(current.pin, entry.pin))
-        return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
+      if (!isDeepStrictEqual(current.pin, entry.pin)) return yield* workbookChanged
       return { sheets: sheets.map(Workbook.describe) }
     })
 
@@ -419,6 +419,10 @@ const layer = Layer.effect(
             catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
           })
         }
+        // Read the workbook again in full here, so a slow share never holds the database lock.
+        // The transaction below only checks its stat.
+        const current = yield* selectedWorkbook(project, qa.file, qa.create, input.selection)
+        if (!isDeepStrictEqual(current.pin, entry.pin)) return yield* workbookChanged
         return { project, pin: entry.pin }
       })
       const checked = yield* validateBinding
@@ -439,11 +443,11 @@ const layer = Layer.effect(
             return yield* new WorkbookError({
               message: "The selected files or the Q&A log changed. Choose the workbook again.",
             })
-          if (checked.pin) {
+          const { pin } = checked
+          if (pin) {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
-            const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create, input.selection)
-            if (!isDeepStrictEqual(current.pin, checked.pin))
-              return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
+            const scope = { ...now!, root: saved.canonical, projectId: saved.id }
+            yield* Effect.tryPromise({ try: () => WorkbookFiles.samePin(scope, pin), catch: () => workbookChanged })
           }
         }
         const row = yield* db
@@ -472,7 +476,7 @@ const layer = Layer.effect(
       const { project, previous } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
         : persist
-      if (previous !== undefined && !WorkbookFiles.discard(global.data, previous))
+      if (previous !== undefined && !(yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous))))
         yield* Effect.logWarning("Could not discard revoked workbook backup")
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project

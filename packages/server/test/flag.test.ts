@@ -43,6 +43,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         sidebar_multi_select: true,
         no_project: true,
         live_access_expansion: false,
+        network_drives: true,
       },
     })
   }),
@@ -58,6 +59,7 @@ it.live("reports full_codemode off by default in releases", () =>
       sidebar_multi_select: false,
       no_project: false,
       live_access_expansion: false,
+      network_drives: false,
     })
   }),
 )
@@ -73,6 +75,7 @@ it.live("follows the project's opencode.json", () =>
       sidebar_multi_select: false,
       no_project: false,
       live_access_expansion: false,
+      network_drives: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -81,6 +84,7 @@ it.live("follows the project's opencode.json", () =>
       sidebar_multi_select: true,
       no_project: true,
       live_access_expansion: false,
+      network_drives: true,
     })
   }),
 )
@@ -100,6 +104,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       sidebar_multi_select: false,
       no_project: false,
       live_access_expansion: false,
+      network_drives: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -108,6 +113,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       sidebar_multi_select: true,
       no_project: true,
       live_access_expansion: false,
+      network_drives: true,
     })
   }),
 )
@@ -122,6 +128,7 @@ it.live("only reports allowlisted flags", () =>
       "sidebar_multi_select",
       "no_project",
       "live_access_expansion",
+      "network_drives",
     ])
   }),
 )

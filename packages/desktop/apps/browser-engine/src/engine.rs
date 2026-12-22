@@ -192,6 +192,7 @@ impl EngineManager {
         extensions: Option<crate::extensions::ExtensionHost>,
         rejected_exts: Vec<String>,
     ) -> Self {
+        crate::context::disable_dns_over_https();
         if let Some(global) = cef::request_context_get_global_context() {
             crate::permissions::block_device_permission_guards(&global);
             crate::permissions::scrub_legacy_content_settings(&global);
