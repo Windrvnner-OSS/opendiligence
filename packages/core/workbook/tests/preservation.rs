@@ -195,6 +195,14 @@ fn array_formulas_are_never_changed() {
         (mark, "C1", "TODAY()-A2:B2", "46366", changed),
         (mark, "C1", "MAX(TODAY()-A2:B2)", "46366", Ok("46377")),
         (mark, "C1", average, "46366", Ok("46377")),
+        // A text that isn't a date leaves the library without a result. Excel had one.
+        (
+            mark,
+            "C1",
+            "MAX(TODAY()-DATEVALUE(A1:B1))",
+            "46366",
+            Ok("46366"),
+        ),
         (mark, "C1", count, "2", Ok("1")),
         (mark, "C1", "TODAY()", "46377", Ok("46377")),
         (bad, "C1", "INDIRECT(&quot;D&quot;)", "#REF!", Ok("#REF!")),

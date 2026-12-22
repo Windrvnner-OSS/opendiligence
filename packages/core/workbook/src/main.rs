@@ -27,6 +27,7 @@ macro_rules! refuse {
 mod package;
 #[cfg(test)]
 mod tests;
+mod volatile;
 
 #[derive(Deserialize)]
 struct Batch {
@@ -329,10 +330,9 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // apply_edits already validates the entire plan before changing the model.
     book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    // A cell the library skips keeps its saved result. That is fine for a volatile formula, such as TODAY() minus a date
-    // typed as text, because Excel recalculates it when it opens the file.
-    let volatile = HashSet::<_>::from_iter(DepGraph::build(book.model()).volatile_cells());
-    check_calculated(&book, &volatile)?;
+    let mut saved = book.model().clone();
+    let kept = volatile::keep_saved(&original, &mut saved, now);
+    check_calculated(&book, &kept)?;
     let calculation = book.last_calculation();
     // The library can't follow every range or keep every array formula in one cell, and Excel may not correct that.
     for changed in &calculation.changed {
@@ -345,11 +345,13 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             refuse!("{}!{at} would become {}", sheet.name, value.as_str());
         }
     }
+    let changed =
+        Vec::from_iter((calculation.changed.iter()).filter(|a| !kept.contains(&(a.sheet, a.cell))));
     let staged = if text_only
         // Even unchanged cached values can accompany an array resize.
         && original.sheets.iter().zip(&book.model().sheets)
             .all(|(before, after)| before.array_formulas().eq(after.array_formulas()))
-        && calculation.changed.iter().all(|a| {
+        && changed.iter().all(|a| {
             [&original, book.model()].iter().all(|model| {
                 model
                     .sheet(a.sheet)
@@ -368,7 +370,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 formula_cache: false,
             });
         }
-        for changed in &calculation.changed {
+        for changed in changed {
             let cell = book
                 .sheet(changed.sheet)?
                 .cell(changed.cell)
@@ -413,7 +415,17 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             }
         }
     }
-    verify(original, batch, &book, &staged, now, seed)?;
+    let mut results = BTreeMap::<_, Vec<_>>::new();
+    for (sheet, at) in kept {
+        if saved.sheet(sheet).and_then(|s| s.cell(at)) != book.sheet(sheet)?.cell(at) {
+            results.entry(sheet).or_default().push(at);
+        }
+    }
+    let results = (results.into_iter())
+        .map(|(sheet, cells)| Ok((part(&book, sheet.0)?, cells)))
+        .collect::<Result<_>>()?;
+    let staged = package::restore_results(bytes, staged, results)?;
+    verify(&original, batch, &saved, &staged, now, seed)?;
     Ok(staged)
 }
 
@@ -464,18 +476,19 @@ fn part(book: &Workbook, sheet: u32) -> Result<String> {
 // Start with the source, including only the range extensions checked by grow.
 // The writer's own model can be internally consistent even after a stray edit.
 fn verify(
-    mut expected: WorkbookModel,
+    original: &WorkbookModel,
     batch: &Batch,
-    book: &Workbook,
+    saved: &WorkbookModel,
     staged: &[u8],
     now: Option<f64>,
     seed: Option<u32>,
 ) -> Result<()> {
     let reopened = Workbook::open_for_read(staged)?;
     ensure!(
-        reopened.model() == book.model(),
+        reopened.model() == saved,
         "Edited workbook failed round-trip verification"
     );
+    let mut expected = original.clone();
     let mut graph = DepGraph::build(&expected);
     let (id, _) = expected
         .sheet_by_name(&batch.sheet)
@@ -498,6 +511,7 @@ fn verify(
     }
     // Check affected formulas even if the writer reported no cache changes.
     recalc_after_with_seed(&mut expected, &mut graph, &seeds, now, seed);
+    volatile::keep_saved(original, &mut expected, now);
     if &expected != reopened.model() {
         for (before, after) in expected.sheets.iter().zip(&reopened.model().sheets) {
             if before == after {

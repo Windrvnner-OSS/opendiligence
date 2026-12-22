@@ -9,7 +9,7 @@ use quick_xml::{
     escape::unescape,
     events::{BytesStart, Event},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
     Save a copy without them in Excel";
@@ -262,6 +262,62 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
         *data = next;
     }
     rezip_parts_preserving(&original, source).map_err(|e| anyhow!(e))
+}
+
+// Put back the original result of each of these formulas, by worksheet. Their formulas are the same in both files.
+pub fn restore_results(
+    source: &[u8],
+    saved: Vec<u8>,
+    results: BTreeMap<String, Vec<CellRef>>,
+) -> Result<Vec<u8>> {
+    if results.is_empty() {
+        return Ok(saved);
+    }
+    let original = BTreeMap::from_iter(unpack(source)?);
+    let mut parts = unpack(&saved)?;
+    for (part, cells) in results {
+        let before = original.get(&part).context("Missing worksheet")?;
+        let (_, data) = (parts.iter_mut())
+            .find(|(key, _)| *key == part)
+            .context("Missing worksheet")?;
+        let (from, to) = (cell_spans(before)?, cell_spans(data)?);
+        let mut spans = Vec::new();
+        for at in cells {
+            let to = to.get(&at.to_a1()).context("Missing result")?;
+            let from = from
+                .get(&at.to_a1())
+                .map_or(&[][..], |span| &before[span.clone()]);
+            spans.push((to.clone(), from));
+        }
+        spans.sort_by_key(|(to, _)| to.start);
+        for (to, from) in spans.into_iter().rev() {
+            data.splice(to, from.iter().copied());
+        }
+    }
+    rezip_parts_preserving(&parts, &saved).map_err(|e| anyhow!(e))
+}
+
+fn cell_spans(data: &[u8]) -> Result<BTreeMap<String, Range<usize>>> {
+    let mut reader = Reader::from_reader(data);
+    let mut spans = BTreeMap::new();
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event()?;
+        let (Event::Start(node) | Event::Empty(node)) = &event else {
+            if matches!(event, Event::Eof) {
+                return Ok(spans);
+            }
+            continue;
+        };
+        if node.local_name().as_ref() != b"c" {
+            continue;
+        }
+        let at = attribute(node, "r")?;
+        if matches!(event, Event::Start(_)) {
+            reader.read_to_end(node.name())?;
+        }
+        spans.insert(at, start..reader.buffer_position() as usize);
+    }
 }
 
 fn metadata(data: &[u8]) -> Result<Vec<u8>> {

@@ -1,7 +1,7 @@
 use super::*;
 use betteroffice_xlsx::{Cell, CellRange, Sheet};
 use ooxml_opc::{rezip_parts, unzip_parts};
-use xlsx_model::{Color, Fill, HAlign, VAlign};
+use xlsx_model::{Color, DefinedName, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
@@ -69,9 +69,9 @@ fn rejects_extra_edits_even_when_the_writer_and_reopened_output_agree() {
         // Simulate an unintended edit made in memory before the writer saved.
         let edited = Workbook::open(&bytes).unwrap();
         verify(
-            original.model().clone(),
+            original.model(),
             &batch(),
-            &edited,
+            edited.model(),
             &bytes,
             None,
             None,
@@ -151,7 +151,7 @@ fn volatile_results_change_only_to_the_recalculated_ones() {
             let bytes = package(stray);
             let book = Workbook::open(&bytes).unwrap();
             let now = Some(46_377.75);
-            let error = verify(original.clone(), &batch(), &book, &bytes, now, None).unwrap_err();
+            let error = verify(&original, &batch(), book.model(), &bytes, now, None).unwrap_err();
             assert_eq!(error.to_string(), "Refused: Unexpected change in Log!B1");
         }
     }
@@ -531,6 +531,45 @@ fn refuses_formulas_it_cannot_calculate() {
 }
 
 #[test]
+fn tells_dates_and_numbers_from_other_texts() {
+    for text in [
+        "04/12/2026",
+        " 4.12.26",
+        "2026-12-04T10:00:00Z",
+        "04/12/2026 14:30 GMT",
+        "4 Dec 2026",
+        "Friday, 4 December 2026, 2:30 PM",
+        "Sept 2026",
+        ">=4/12",
+        "1,500",
+        "£5",
+        "12",
+    ] {
+        assert!(volatile::numeric(text), "{text}");
+    }
+    for text in [
+        "",
+        "Open",
+        "P1",
+        "No 5",
+        "3.1 Leases",
+        "14 days",
+        "Lease of 04/12/2026",
+        "Marketing 2",
+    ] {
+        assert!(!volatile::numeric(text), "{text}");
+    }
+    for (formula, holds) in [
+        ("COUNTIF(B1:B9,\">=01/12/2026\")+TODAY()", true),
+        ("=TODAY()-DATEVALUE(\"4 Dec 2026\")", true),
+        ("COUNTIF(G1:G9,\">14\")&\" of \"&TODAY()", false),
+        ("TEXT(TODAY(),\"dd/mm/yyyy\")&TEXT(A1,\"#,##0.00\")", false),
+    ] {
+        assert_eq!(volatile::ambiguous(formula), holds, "{formula}");
+    }
+}
+
+#[test]
 fn numbers_many_questions_in_one_save() {
     let mut sheet = Sheet::new("Log");
     for row in 1..=2000 {
@@ -604,6 +643,41 @@ fn keeps_today_formulas_up_to_date() {
             ("L4", "G4+1", json!([8, 18, 18, 18])),
             ("M4", "TODAY()-B4", json!([null, 17, 17, 17])),
             ("N4", "NOW()-B4", json!([7.5, 17.75, 17.75, 17.75])),
+            // The library reads B5 as 12 April, or not at all. Neither that nor what follows from it may be saved.
+            ("H5", "TODAY()-DATEVALUE(B5)", json!([7, 7, 7, 7])),
+            ("I5", "IFERROR(TODAY()-VALUE(B5),\"\")", json!([7, 7, 7, 7])),
+            ("J5", "TODAY()", json!([today - 10, today, today, today])),
+            ("K5", "J5-DATEVALUE(B5)", json!([7, 7, 7, 7])),
+            ("L5", "AVERAGE(H5:I5)", json!([7, 7, 7, 7])),
+            (
+                "M5",
+                "TODAY()-DATEVALUE(B5)",
+                json!([null, null, null, null]),
+            ),
+            (
+                "N5",
+                "TODAY()-DATEVALUE(INDIRECT(\"B5\"))",
+                json!([7, 7, 7, 7]),
+            ),
+            (
+                "O4",
+                "TODAY()-DATEVALUE(\"04/12/2026\")",
+                json!([7, 7, 7, 7]),
+            ),
+            ("O5", "TODAY()-Cutoff", json!([7, 7, 7, 7])),
+            // This one doesn't read B5 once the question is closed.
+            (
+                "P4",
+                "IF(C4=\"Open\",TODAY()-DATEVALUE(B5),\"\")",
+                json!([7, 7, "", 7]),
+            ),
+            // Texts that aren't dates or numbers typed by the banker.
+            (
+                "P5",
+                "TEXT(TODAY()-B4,\"0\")&\" days\"",
+                json!(["7 days", "17 days", "17 days", "17 days"]),
+            ),
+            ("Q4", "COUNTIF(G4,\">14\")", json!([0, 1, 1, 1])),
             // Filled down below the last question.
             ("Q6", "IF(C6=\"\",\"\",TODAY()-B4)", json!(["", "", "", 17])),
             ("Q7", "IF(C7=\"\",\"\",TODAY()-B4)", json!(["", "", "", ""])),
@@ -629,6 +703,12 @@ fn keeps_today_formulas_up_to_date() {
             }
             let mut parts = unzip_parts(&package(WorkbookModel {
                 sheets: vec![sheet],
+                defined_names: vec![DefinedName {
+                    name: "Cutoff".into(),
+                    formula: "DATEVALUE(\"04/12/2026\")".into(),
+                    local_sheet: None,
+                    hidden: false,
+                }],
                 date_system,
                 ..Default::default()
             }))
