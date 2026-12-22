@@ -254,11 +254,8 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
     let book = Workbook::open(bytes)?;
     let mut original = book.model().clone();
-    let (mut bytes, mut formulas) = package::take_out(bytes)?;
-    let mut added = Vec::new();
-    if batch.append > 0 {
-        (bytes, added) = package::grow(&bytes, batch, &book, &mut original, &mut formulas)?;
-    }
+    let (bytes, mut formulas) = package::take_out(bytes)?;
+    let (bytes, added) = package::prepare(&bytes, batch, &book, &mut original, &mut formulas)?;
     resolve_dates(&original, batch)?;
     let mut book = Workbook::open(&bytes)?;
     let (id, sheet) = book
@@ -421,7 +418,7 @@ fn part(book: &Workbook, sheet: u32) -> Result<String> {
     Ok(source.part.trim_start_matches('/').to_owned())
 }
 
-// Start with the source, including only the range extensions checked by grow.
+// Start with the source, including only the extensions and date formats that package::prepare checked.
 // The writer's own model can be internally consistent even after a stray edit.
 fn verify(mut expected: WorkbookModel, batch: &Batch, staged: &[u8]) -> Result<()> {
     let reopened = Workbook::open_for_read(staged)?;

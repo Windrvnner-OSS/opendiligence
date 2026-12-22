@@ -588,12 +588,12 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
         ]
     };
     let file = add(CONTINUED, 1, row(5, 4).into());
-    let file = add(&file, 2, [row(6, 5), row(7, 5)].concat());
+    let file = add(&file, 4, [6, 7, 8, 9].map(|new| row(new, 5)).concat());
 
     let source = part(CONTINUED, "xl/worksheets/sheet1.xml");
     let empty = source.find("<row r=\"6\"").unwrap();
-    let mut sheet = source[..empty].to_owned();
-    for (row, style) in [(5, 6), (6, 7), (7, 5)] {
+    let mut sheet = source[..empty].replace("A1:F7", "A1:F9");
+    for (row, style) in [(5, 6), (6, 7), (7, 5), (8, 8), (9, 8)] {
         sheet += &format!(
             "<row r=\"{row}\"><c r=\"A{row}\"><f>ROW()-ROW(Log[[#Headers],[Number]])</f></c>\
              <c r=\"B{row}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">New</t></is></c>\
@@ -603,9 +603,10 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
     }
     sheet += &source[source.find("</sheetData>").unwrap()..];
     assert_eq!(part(&file, "xl/worksheets/sheet1.xml"), sheet);
-    let table = part(CONTINUED, "xl/tables/table1.xml").replace("A1:C4", "A1:C7");
+    let table = part(CONTINUED, "xl/tables/table1.xml").replace("A1:C4", "A1:C9");
     assert_eq!(part(&file, "xl/tables/table1.xml"), table);
-    // Only the date format of the last question. E6 keeps its own look, and E7 has its own date format.
+    // Only the date format of the question above. E6 keeps its own look, and E7 has its own date format, which E8 and E9
+    // share.
     let dated = |look: &str| format!("<xf {look} numFmtId=\"14\" applyNumberFormat=\"1\"");
     let plain =
         dated(r#"fontId="0" fillId="0" borderId="0" pivotButton="0" quotePrefix="0" xfId="0""#)
@@ -614,12 +615,14 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
         r#"fontId="0" fillId="3" borderId="0" applyAlignment="1" pivotButton="0" quotePrefix="0" xfId="0""#,
     ) + "><alignment horizontal=\"left\"/></xf>";
     let styles = (part(CONTINUED, "xl/styles.xml"))
-        .replace("<cellXfs count=\"6\">", "<cellXfs count=\"8\">")
-        .replace("</cellXfs>", &[&plain, &own, "</cellXfs>"].concat());
+        .replace("<cellXfs count=\"6\">", "<cellXfs count=\"9\">")
+        .replace(
+            "</cellXfs>",
+            &[&plain, &own, &plain.replace("14", "165"), "</cellXfs>"].concat(),
+        );
     assert_eq!(part(&file, "xl/styles.xml"), styles);
 
-    // A number that was asked for, an array formula that already covers the new row, and an older question without a
-    // date.
+    // A number that was asked for, an array formula that already covers the new row, and questions without a date.
     let mut parts = unzip_parts(CONTINUED).unwrap();
     let (_, xml) = parts
         .iter_mut()
@@ -628,20 +631,30 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
     *xml = source
         .replace("<f>IF(C4", "<f t=\"array\" ref=\"D4:D6\">IF(C4")
         .replace("<c r=\"E3\" s=\"1\" t=\"n\"><v>46370</v></c>", "")
+        .replace(
+            "<c r=\"E4\" s=\"3\" t=\"n\"><v>46371</v></c>",
+            "<c r=\"E4\" s=\"2\"/>",
+        )
+        .replacen("</row>", "<c r=\"G1\" s=\"1\"/></row>", 1)
         .into_bytes();
     let [_, question, status, date] = row(5, 4);
-    let cells = vec![
-        ("A5".into(), json!(9)),
-        question,
-        status,
-        ("E3".into(), date.1),
-    ];
-    let sheet = part(
-        &add(&rezip_parts(&parts).unwrap(), 1, cells),
-        "xl/worksheets/sheet1.xml",
-    );
+    let days = date.1.clone();
+    let cells = vec![("A5".into(), json!(9)), question, status, date];
+    let file = add(&rezip_parts(&parts).unwrap(), 1, cells);
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
     assert!(sheet.contains("<c r=\"A5\"><v>9</v></c>") && !sheet.contains("<c r=\"D5\""));
-    assert!(sheet.contains("<c r=\"E3\" t=\"inlineStr\">"));
+    assert!(sheet.contains("<c r=\"E5\" s=\"6\"><v>46378</v></c>"));
+
+    // Later dates for older questions, and one in a column where only the heading has a date format.
+    let dates = ["E3", "E4", "G4"].map(|cell| (cell.into(), days.clone()));
+    let file = add(&file, 0, dates.into());
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("<c r=\"E3\" s=\"7\"><v>46378</v></c>"));
+    assert!(sheet.contains("<c r=\"E4\" s=\"8\"><v>46378</v></c>"));
+    assert!(sheet.contains("<c r=\"G4\" t=\"inlineStr\">"));
+    let own =
+        dated(r#"fontId="0" fillId="2" borderId="0" pivotButton="0" quotePrefix="0" xfId="0""#);
+    assert!(part(&file, "xl/styles.xml").contains(&(plain + &own + "/></cellXfs>")));
 }
 
 // Other apps can put a prefix before every tag, leave out the addresses, and save blank cells with an empty text.

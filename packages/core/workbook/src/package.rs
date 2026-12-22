@@ -83,8 +83,9 @@ pub fn add_addresses(file: Vec<u8>) -> Result<Vec<u8>> {
     rezip_parts_preserving(&parts, &file).map_err(|e| anyhow!(e))
 }
 
-// Also returns where the formulas of the new rows and the totals row go. put_back writes them.
-pub fn grow(
+// Makes room for new questions and formats new dates. Also returns where the formulas of the new rows and the totals
+// row go. put_back writes them.
+pub fn prepare(
     file: &[u8],
     batch: &Batch,
     book: &Workbook,
@@ -98,7 +99,7 @@ pub fn grow(
     let changes = (batch.changes.iter())
         .map(|change| Ok((change.at()?, change.value["formulaRow"].as_u64())))
         .collect::<Result<Vec<_>>>()?;
-    let last = (changes.iter().map(|(at, _)| at.row).max()).context("Missing append row")?;
+    let last = (changes.iter().map(|(at, _)| at.row).max()).context("Missing changes")?;
     let prior = last
         .checked_sub(batch.append)
         .context("Missing prior row")?;
@@ -297,33 +298,32 @@ pub fn grow(
         );
         added.push(to);
     }
-    // A new date takes the number format of the last question, and only that: colours and borders often mark answered
-    // questions.
+    // A date takes the number format of the last question above that shows one, and only that: colours and borders often
+    // mark answered questions.
     let mut formats = BTreeMap::new();
     for change in &batch.changes {
         let (at, days) = (change.at()?, change.value["days"].as_i64());
-        let above = CellRef::new(first, at.col);
-        let Some(days) = days.filter(|_| {
-            at.row > prior
-                && !shows_dates(&expected.styles, cells, at)
-                && shows_dates(&expected.styles, cells, above)
-        }) else {
+        let Some(days) = days.filter(|_| !shows_dates(&expected.styles, cells, at)) else {
+            continue;
+        };
+        let mut rows = (batch.header..at.row).map(|row| CellRef::new(row, at.col));
+        let Some(above) = rows.rfind(|&above| shows_dates(&expected.styles, cells, above)) else {
             continue;
         };
         let styles = &mut expected.styles.cell_xfs;
         let [own, dated] = [at, above].map(|at| cells.effective_style(at).unwrap_or(0));
-        let style = match formats.get(&(own, dated)) {
+        let number = (styles[dated as usize].num_fmt_id).context("Missing number format")?;
+        let style = match formats.get(&(own, number)) {
             Some(&style) => style,
             None => {
                 let mut format = styles[own as usize].clone();
-                format.num_fmt_id = styles[dated as usize].num_fmt_id;
+                format.num_fmt_id = Some(number);
                 let (_, xml) = (parts.iter_mut())
                     .find(|(key, _)| key.ends_with("/styles.xml"))
                     .context("Missing styles")?;
-                let number = format.num_fmt_id.context("Missing number format")?;
                 *xml = add_format(std::str::from_utf8(xml)?, own, number)?.into_bytes();
                 styles.push(format);
-                formats.insert((own, dated), styles.len() as u32 - 1);
+                formats.insert((own, number), styles.len() as u32 - 1);
                 styles.len() as u32 - 1
             }
         };
