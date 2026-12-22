@@ -288,6 +288,58 @@ jobs:
           for i in 1 2 3 4; do (bun loop.ts parcel 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") & done
           wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|error' | head -40
 
+  stall:
+    name: stall ${{ matrix.set.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        set:
+          - { name: all 1, filter: "" }
+          - { name: all 2, filter: "" }
+          - { name: cli, filter: "--filter=@opencode/cli" }
+          - { name: core, filter: "--filter=@opencode/core" }
+          - { name: sdk server tui, filter: "--filter=@opencode/sdk --filter=@opencode/server --filter=@opencode/tui" }
+    if: ${{ inputs.packages == 'stall' }}
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - run: |
+          git config --global user.email "bot@opencode.ai"
+          git config --global user.name "opencode"
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Trace the Windows management service
+        shell: pwsh
+        run: wevtutil sl Microsoft-Windows-WMI-Activity/Trace /e:true /q:true /ms:209715200
+      - name: Tests with samples
+        timeout-minutes: 25
+        run: |
+          bun .github/probe/stall.ts "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/names.json" > "$RUNNER_TEMP/stall.txt" 2>&1 &
+          GITHUB_ACTIONS=false AGENT=0 bun turbo test --concurrency=3 --continue ${{ matrix.set.filter }} > "$RUNNER_TEMP/tests.txt" 2>&1 || echo "TESTS FAILED"
+          touch "$RUNNER_TEMP/tests.done"; wait; cat "$RUNNER_TEMP/stall.txt"
+          grep -aE '^\(fail|^ *Tasks:|:test: (cache|\$)' "$RUNNER_TEMP/tests.txt" | head -60
+      - name: Who used it
+        if: always()
+        shell: pwsh
+        run: .github/probe/wmi.ps1 "$env:RUNNER_TEMP/names.json"
+
   proc:
     name: proc ${{ matrix.n }}
     strategy:
