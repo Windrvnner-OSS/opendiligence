@@ -1,4 +1,4 @@
-//! Grow the exact containing table/filter before calculation. BetterOffice writes
+//! Grow the exact containing table/filter before the edit. BetterOffice writes
 //! new cells outside the original range but leaves both references unchanged.
 use crate::Batch;
 use anyhow::{Context, Error, Result, anyhow, ensure};
@@ -6,10 +6,9 @@ use betteroffice_xlsx::{CellRange, CellRef, CellValue, Workbook, WorkbookModel};
 use ooxml_opc::{rezip_parts_preserving, unzip_parts_with_limits};
 use quick_xml::{
     Reader,
-    escape::unescape,
     events::{BytesStart, Event},
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
     Save a copy without them in Excel";
@@ -241,19 +240,9 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
         if !key.starts_with("xl/worksheets/") || !key.ends_with(".xml") {
             continue;
         }
-        let mut next = updates.remove(key).context("Lost worksheet")?;
+        let next = updates.remove(key).context("Lost worksheet")?;
         if *data == next {
             continue;
-        }
-        // The library drops the mark of an array formula that gets a new result. Put back the original one.
-        let rewritten = worksheet_arrays(&next)?;
-        for [at, mark, range, text] in worksheet_arrays(data)? {
-            let cell = format!("<c r=\"{at}\"");
-            if !mark.is_empty() && rewritten.contains(&[at, String::new(), range, text]) {
-                next = std::str::from_utf8(&next)?
-                    .replacen(&cell, &format!("{cell} cm=\"{mark}\""), 1)
-                    .into_bytes();
-            }
         }
         ensure!(
             metadata(data)? == metadata(&next)?,
@@ -267,38 +256,41 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
 // The XML of a worksheet's cells, by worksheet and address.
 type Cells = BTreeMap<String, BTreeMap<String, String>>;
 
-// Leaves only the results of these formulas. Also returns the cells as they were.
-pub fn take_out(
-    file: &[u8],
-    volatile: &BTreeMap<String, HashSet<String>>,
-) -> Result<(Vec<u8>, Cells)> {
+// Excel calculates every formula when it opens the file. Until then each keeps the result it saved, so take the formula
+// cells out before the edit, and put them back as they were at the end.
+pub fn take_out(file: &[u8]) -> Result<(Vec<u8>, Cells)> {
+    let mut parts = unpack(file)?;
     let mut taken = Cells::new();
-    let file = replace_cells(file, |part, at, cell| {
-        if !volatile.get(part).is_some_and(|cells| cells.contains(at)) {
-            return None;
-        }
+    replace_cells(&mut parts, |part, at, cell| {
+        let mut tags = cell
+            .split('<')
+            .filter_map(|tag| tag.split([' ', '\t', '\r', '\n', '/', '>']).next());
+        tags.find(|&tag| tag == "f" || tag.ends_with(":f"))?;
         (taken.entry(part.into()).or_default()).insert(at.into(), cell.into());
-        let start = cell.find("<f")?;
-        let tag = start + cell[start..].find('>')? + 1;
-        let end = match cell[..tag].ends_with("/>") {
-            true => tag,
-            false => tag + cell[tag..].find("</f>")? + 4,
-        };
-        Some(cell[..start].to_owned() + &cell[end..])
+        Some(format!("<c r=\"{at}\"><v>0</v></c>"))
     })?;
+    if !taken.is_empty() {
+        let (_, data) = (parts.iter_mut())
+            .find(|(key, _)| key == "xl/workbook.xml")
+            .context("Missing workbook")?;
+        calculate_on_load(data)?;
+    }
+    let file = rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))?;
     Ok((file, taken))
 }
 
-pub fn put_back(file: &[u8], taken: &Cells) -> Result<Vec<u8>> {
-    replace_cells(file, |part, at, _| taken.get(part)?.get(at).cloned())
+pub fn put_back(file: &[u8], mut taken: Cells) -> Result<Vec<u8>> {
+    let mut parts = unpack(file)?;
+    replace_cells(&mut parts, |part, at, _| taken.get_mut(part)?.remove(at))?;
+    ensure!(taken.values().all(BTreeMap::is_empty), "Lost formula");
+    rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))
 }
 
 fn replace_cells(
-    file: &[u8],
+    parts: &mut [(String, Vec<u8>)],
     mut replace: impl FnMut(&str, &str, &str) -> Option<String>,
-) -> Result<Vec<u8>> {
-    let mut parts = unpack(file)?;
-    for (part, data) in &mut parts {
+) -> Result<()> {
+    for (part, data) in parts {
         if !part.starts_with("xl/worksheets/") || !part.ends_with(".xml") {
             continue;
         }
@@ -310,11 +302,11 @@ fn replace_cells(
             match reader.read_event()? {
                 Event::Eof => break,
                 Event::Start(node) if node.local_name().as_ref() == b"c" => {
-                    let at = attribute(&node, "r")?;
+                    let at = node.try_get_attribute("r")?.map(|at| at.value);
+                    let at = std::str::from_utf8(at.as_deref().unwrap_or_default())?;
                     reader.read_to_end(node.name())?;
                     let end = reader.buffer_position() as usize;
-                    if let Some(cell) = replace(part, &at, std::str::from_utf8(&data[start..end])?)
-                    {
+                    if let Some(cell) = replace(part, at, std::str::from_utf8(&data[start..end])?) {
                         next.extend_from_slice(&data[copied..start]);
                         next.extend_from_slice(cell.as_bytes());
                         copied = end;
@@ -326,7 +318,53 @@ fn replace_cells(
         next.extend_from_slice(&data[copied..]);
         *data = next;
     }
-    rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))
+    Ok(())
+}
+
+fn calculate_on_load(workbook: &mut Vec<u8>) -> Result<()> {
+    let mut reader = Reader::from_reader(workbook.as_slice());
+    while !matches!(reader.read_event()?, Event::Start(_) | Event::Eof) {}
+    // Without a calcPr, it goes after the last of the elements that come before it.
+    let mut place = None;
+    loop {
+        let start = reader.buffer_position() as usize;
+        let node = match reader.read_event()? {
+            Event::Start(node) => {
+                reader.read_to_end(node.name())?;
+                node
+            }
+            Event::Empty(node) => node,
+            Event::End(_) | Event::Eof => break,
+            _ => continue,
+        };
+        let end = reader.buffer_position() as usize;
+        match node.local_name().as_ref() {
+            b"calcPr" => {
+                place = Some((start..end, node));
+                break;
+            }
+            b"sheets" | b"functionGroups" | b"externalReferences" | b"definedNames" => {
+                let name = std::str::from_utf8(node.name().into_inner())?;
+                let prefix = name.rfind(':').map_or("", |i| &name[..=i]);
+                place = Some((end..end, BytesStart::new(format!("{prefix}calcPr"))));
+            }
+            _ => {}
+        }
+    }
+    let (range, node) = place.context("Missing sheets")?;
+    let mut next = node.clone();
+    next.clear_attributes();
+    for attribute in node.attributes() {
+        let attribute = attribute?;
+        if attribute.key.as_ref() != b"fullCalcOnLoad" {
+            next.push_attribute(attribute);
+        }
+    }
+    next.push_attribute(("fullCalcOnLoad", "1"));
+    let mut writer = quick_xml::Writer::new(Vec::new());
+    writer.write_event(Event::Empty(next))?;
+    workbook.splice(range, writer.into_inner());
+    Ok(())
 }
 
 fn metadata(data: &[u8]) -> Result<Vec<u8>> {
@@ -351,75 +389,25 @@ fn metadata(data: &[u8]) -> Result<Vec<u8>> {
     Ok(result)
 }
 
-pub fn array_formulas(file: &[u8], part: &str) -> Result<Vec<[String; 4]>> {
-    let parts = unpack(file)?;
-    let (_, data) = parts
-        .iter()
-        .find(|(key, _)| key == part)
-        .context("Missing worksheet")?;
-    worksheet_arrays(data)
-}
-
-// The cell, `cm` mark, range and text of each array formula in a worksheet. Without the mark, Excel no longer resizes a
-// formula that spills by itself.
-fn worksheet_arrays(data: &[u8]) -> Result<Vec<[String; 4]>> {
-    let mut reader = Reader::from_reader(data);
-    let mut formulas = Vec::new();
-    let mut cell = Default::default();
-    loop {
-        match reader.read_event()? {
-            Event::Eof => return Ok(formulas),
-            Event::Start(node) if node.local_name().as_ref() == b"c" => {
-                cell = (attribute(&node, "r")?, attribute(&node, "cm")?);
-            }
-            Event::Start(node)
-                if node.local_name().as_ref() == b"f" && attribute(&node, "t")? == "array" =>
-            {
-                let (at, mark) = std::mem::take(&mut cell);
-                let text = reader.read_text(node.name())?.decode()?.into_owned();
-                formulas.push([at, mark, attribute(&node, "ref")?, unescape(&text)?.into()]);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn attribute(node: &BytesStart, name: &str) -> Result<String> {
-    let found = node.try_get_attribute(name)?;
-    Ok(found.map_or(String::new(), |a| String::from_utf8_lossy(&a.value).into()))
-}
-
-pub struct TextPatch {
-    pub address: CellRef,
-    pub text: String,
-    pub formula_cache: bool,
-}
-
 // Keep all unedited XML and the shared string table. Updating a shared string
 // in place would change every cell that uses the same index.
-pub fn replace_text(source: &[u8], sheets: BTreeMap<String, Vec<TextPatch>>) -> Result<Vec<u8>> {
+pub fn replace_text(
+    source: &[u8],
+    sheet: &str,
+    texts: BTreeMap<(u32, u32), &str>,
+) -> Result<Vec<u8>> {
     let mut parts = unpack(source)?;
     ensure!(parts.iter().all(|(key, _)| !key.starts_with("_xmlsignatures/")
         && !key.ends_with("vbaProject.bin")), SIGNED);
-    for (part, changes) in sheets {
-        let (_, data) = parts
-            .iter_mut()
-            .find(|(key, _)| key == &part)
-            .context("Missing worksheet")?;
-        patch_sheet(data, changes)?;
-    }
+    let (_, data) = parts
+        .iter_mut()
+        .find(|(key, _)| key == sheet)
+        .context("Missing worksheet")?;
+    patch_sheet(data, texts)?;
     rezip_parts_preserving(&parts, source).map_err(|e| anyhow!(e))
 }
 
-fn patch_sheet(data: &mut Vec<u8>, changes: Vec<TextPatch>) -> Result<()> {
-    let mut targets = BTreeMap::new();
-    for change in changes {
-        let address = change.address;
-        ensure!(
-            targets.insert((address.row, address.col), change).is_none(),
-            "Duplicate target"
-        );
-    }
+fn patch_sheet(data: &mut Vec<u8>, mut targets: BTreeMap<(u32, u32), &str>) -> Result<()> {
     let mut reader = Reader::from_reader(data.as_slice());
     let mut path: Vec<Vec<u8>> = Vec::new();
     let mut patches = Vec::new();
@@ -437,39 +425,12 @@ fn patch_sheet(data: &mut Vec<u8>, changes: Vec<TextPatch>) -> Result<()> {
                 let address = CellRef::parse_a1(std::str::from_utf8(&address.value)?)
                     .ok()
                     .context("Invalid source address")?;
-                let Some(change) = targets.remove(&(address.row, address.col)) else {
+                let Some(text) = targets.remove(&(address.row, address.col)) else {
                     reader.read_to_end(node.name())?;
                     continue;
                 };
                 let kind = node.try_get_attribute("t")?.context("Missing text type")?;
-                let text = quick_xml::escape::escape(&change.text).replace('\r', "&#13;");
-                if change.formula_cache {
-                    ensure!(
-                        kind.value.as_ref() == b"str",
-                        "Unsupported formula cache type"
-                    );
-                    match reader.read_event()? {
-                        // A formula filled down from another cell.
-                        Event::Empty(node) if node.name().as_ref() == b"f" => {}
-                        Event::Start(node) if node.name().as_ref() == b"f" => {
-                            reader.read_to_end(node.name())?;
-                        }
-                        _ => anyhow::bail!("Missing source formula"),
-                    }
-                    ensure!(
-                        matches!(reader.read_event()?, Event::Start(node) if node.name().as_ref() == b"v"),
-                        "Missing source cache"
-                    );
-                    let cache_start = reader.buffer_position() as usize;
-                    let cache = reader.read_to_end(quick_xml::name::QName(b"v"))?;
-                    ensure!(
-                        matches!(reader.read_event()?, Event::End(node) if node.name().as_ref() == b"c"),
-                        "Unsupported formula cache contents"
-                    );
-                    ensure!(cache_start as u64 == cache.start, "Unexpected cache offset");
-                    patches.push((cache_start..cache.end as usize, text.into_bytes()));
-                    continue;
-                }
+                let text = quick_xml::escape::escape(text).replace('\r', "&#13;");
                 let child = match kind.value.as_ref() {
                     b"s" | b"str" => b"v".as_slice(),
                     b"inlineStr" => b"is".as_slice(),

@@ -81,17 +81,9 @@ const book = (rows: Record<string, string | number>) =>
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
     },
   ])
-const log = book({
-  A2: 1,
-  B2: "Provide the schedule.",
-  D2: "Open",
-  A3: 2,
-  B3: "Provide the ledger.",
-  D3: "Open",
-})
 
 // A deal with one open request for each save a test makes, in a chat where the banker just asked for a save.
-const deal = Effect.gen(function* () {
+const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array) {
   const projects = yield* Project.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
@@ -181,6 +173,16 @@ const deal = Effect.gen(function* () {
     backups,
   }
 })
+const deal = dealWith(
+  book({
+    A2: 1,
+    B2: "Provide the schedule.",
+    D2: "Open",
+    A3: 2,
+    B3: "Provide the ledger.",
+    D3: "Open",
+  }),
+)
 
 // Stops the save at one of its file operations until the test continues it, the way a slow share would.
 const holdAt = (matches: (file: string, flags: unknown) => boolean) =>
@@ -364,3 +366,22 @@ for (const held of ["staging", "replacing"] as const)
       })
     }),
   )
+
+const installed = process.env.FORMULAS ? it.live : it.live.skip
+installed("a save keeps every formula as it is and has Excel calculate them", () =>
+  Effect.gen(function* () {
+    const source = path.join(import.meta.dir, "formulas.xlsx")
+    const read = (file: string) =>
+      Effect.promise(async () => ({
+        formulas: (await Bun.$`unzip -p ${file} xl/worksheets/sheet1.xml`.text()).match(/<c [^>]*><f>.*?<\/c>/g),
+        settings: (await Bun.$`unzip -p ${file} xl/workbook.xml`.text()).match(/<calcPr.*?>/)?.[0],
+      }))
+    const { formulas } = yield* read(source)
+    expect(formulas).toHaveLength(5)
+    const room = yield* dealWith(fs.readFileSync(source))
+    for (const cell of ["C2", "C3"]) {
+      yield* room.save(cell, "Included.")
+      expect(yield* read(room.workbook)).toEqual({ formulas, settings: '<calcPr calcId="124519" fullCalcOnLoad="1"/>' })
+    }
+  }),
+)

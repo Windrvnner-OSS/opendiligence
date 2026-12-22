@@ -16,9 +16,18 @@ process.stdout.write(JSON.stringify(sheets))
 `
 
 // Windows runs only a real executable as the workbook component, not a script.
-test.skipIf(process.platform === "win32")("saves through the real tool on a slow share", async () => {
+test.skipIf(process.platform === "win32")("saves through the real tool on a slow share", () => save())
+
+// The installed component is beside the Office engine.
+const office = process.env.OPENDILIGENCE_OFFICE_ENGINE
+test.skipIf(process.platform === "win32" || !office)("saves a log with formulas through the real tool", async () =>
+  save(await fs.readFile(path.join(path.dirname(office!), "opencode-workbook"))),
+)
+
+async function save(installed?: Buffer) {
   await using dir = await tmpdir()
   const bun = path.join(dir.path, "bun")
+  const helper = installed ?? engine(bun)
   const component = path.join(
     dir.path,
     "engines",
@@ -31,7 +40,7 @@ test.skipIf(process.platform === "win32")("saves through the real tool on a slow
   await Promise.all([
     // Core looks for the component beside the running executable.
     fs.copyFile(process.execPath, bun, fs.constants.COPYFILE_FICLONE),
-    fs.writeFile(component, engine(bun), { mode: 0o755 }),
+    fs.writeFile(component, helper, { mode: 0o755 }),
     fs.writeFile(
       installation,
       JSON.stringify({
@@ -54,19 +63,25 @@ test.skipIf(process.platform === "win32")("saves through the real tool on a slow
       "--define",
       "OPENDILIGENCE_BACKEND:true",
       "--define",
-      `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify(Hash.sha256(engine(bun)))}`,
+      `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify(Hash.sha256(helper))}`,
       "--preload",
       "./test/diligence/preload.ts",
       "--timeout",
       "25000",
+      ...(installed ? ["-t", "formula"] : []),
       "./test/diligence/qa-save-sidecar.ts",
     ],
     {
       cwd: path.join(import.meta.dir, "../.."),
-      env: { ...process.env, OPENCODE_FLAGS: "workbook_editing", OPENDILIGENCE_INSTALLATION: installation },
+      env: {
+        ...process.env,
+        OPENCODE_FLAGS: "workbook_editing",
+        OPENDILIGENCE_INSTALLATION: installation,
+        FORMULAS: installed && "1",
+      },
       stderr: "pipe",
     },
   )
   const output = await new Response(child.stderr).text()
   expect(await child.exited, output).toBe(0)
-})
+}

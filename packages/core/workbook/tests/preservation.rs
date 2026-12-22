@@ -50,29 +50,6 @@ fn edit(source: &[u8], cell: &str, before: &str, value: &str) -> Output {
 }
 
 #[test]
-fn only_requested_text_and_dependent_text_cache_change() {
-    // E1 is filled from D1, and G1 from F1.
-    let other = r#"<c r="C1"><f>1+1</f><v>99</v></c><c r="D1" t="str"><f t="shared" ref="D1:E1" si="0">$A1</f><v>Original</v></c><c r="E1" t="str"><f t="shared" si="0"/><v>Original</v></c><c r="F1"><f t="shared" ref="F1:G1" si="1">TODAY()</f><v>46366</v></c><c r="G1"><f t="shared" si="1"/><v>46366</v></c>"#;
-    let source = fixture(other, r#" ht="25" customHeight="1""#, "");
-    let output = edit(&source, "A1", "Original", "  Revised & <checked>  ");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut expected = BTreeMap::from_iter(unzip_parts(&source).unwrap());
-    let worksheet = std::str::from_utf8(expected.get(SHEET).unwrap()).unwrap();
-    let changed = worksheet
-        .replace(TARGET, r#"<c r="A1" t="inlineStr"><is><t xml:space="preserve">  Revised &amp; &lt;checked&gt;  </t></is></c>"#)
-        .replace("<v>Original</v>", "<v>  Revised &amp; &lt;checked&gt;  </v>");
-    expected.insert(SHEET.to_owned(), changed.into_bytes());
-    assert_eq!(
-        BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap()),
-        expected
-    );
-}
-
-#[test]
 fn protected_unsupported_and_stale_targets_produce_no_workbook() {
     let formula = r#"<c r="C1" t="str"><f>A1</f><v>Original</v></c>"#;
     let array = r#"<c r="C1" t="str"><f t="array" ref="C1:D1">A1:B1</f><v>Original</v></c><c r="D1" t="str"><v>Original</v></c>"#;
@@ -130,16 +107,6 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             "Original",
             "Refused: Example!A1 is hidden, merged or linked",
         ),
-        (
-            fixture(
-                r#"<c r="C1" t="str"><f>UNKNOWNFUNCTION(A1)</f><v>Original</v></c>"#,
-                "",
-                "",
-            ),
-            "A1",
-            "Original",
-            "Refused: Example!C1 has a formula the app can't calculate. ",
-        ),
     ] {
         let output = edit(&source, cell, before, "Revised");
         assert!(!output.status.success(), "unexpected success for {refusal}");
@@ -150,53 +117,72 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
 }
 
 #[test]
-fn array_formulas_are_never_changed() {
-    let resizes = |cell: &str, text: &str| {
-        format!("IF({cell}=&quot;{text}&quot;,_xlfn.SEQUENCE(2,1,0,0),_xlfn.SEQUENCE(3,1,0,0))")
-    };
-    let average = "AVERAGE(IF(A1:B1=&quot;Original&quot;,TODAY()-A2:B2))";
-    let count = "SUM(IF(A1:B1=&quot;Original&quot;,1,0))";
-    let grows = |range: &str| format!("IF(A1=&quot;Revised&quot;,{range},0)");
-    let changed = Err("Example!C1 holds an array formula that this save would change");
-    let spill = Err("Example!C1 would become #SPILL!");
-    let (mark, bad) = (r#" cm="2""#, r#" t="e""#);
-    for (attributes, range, formula, saved, result) in [
-        // The first one shrinks. The second doesn't read A1.
-        ("", "C1:C3", &*resizes("A1", "Revised"), "0", changed),
-        ("", "C1:C3", &resizes("B1", "Original"), "0", Ok("0")),
-        // Grows into D1, or is blocked by C2.
-        ("", "C1", &grows("A2:B2"), "0", changed),
-        ("", "C1", &grows("A2:A3"), "0", spill),
-        // Excel marks these when they are typed without Ctrl+Shift+Enter.
-        (mark, "C1", &grows("A2:B2"), "0", changed),
-        (mark, "C1", count, "2", Ok("1")),
-        // Excel calculates these again when it opens the file, and changes their range if it has to.
-        ("", "C1", "TODAY()-A2:B2", "46366", Ok("46366")),
-        (mark, "C1:D1", "TODAY()-A2:B2", "46366", Ok("46366")),
-        (mark, "C1", average, "46366", Ok("46366")),
-        (bad, "C1", "INDIRECT(&quot;D&quot;)", "#REF!", Ok("#REF!")),
+fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
+    let formulas = [
+        r#"<c r="C1"><f>COUNTIF(A1:B1,"Original")</f><v>2</v></c>"#,
+        r#"<c r="D1"><f>TODAY()-B2</f><v>7</v></c>"#,
+        r#"<c r="E1"><f>DAYS(B2,"21/12/2026")&amp;IF(A1="Revised",B1,"")</f><v>-17</v></c>"#,
+        r#"<c r="F1" t="b"><f>COUNTIF(A1:B2,"&gt;=04/12/2026")=0</f><v>1</v></c>"#,
+        r#"<c r="G1" t="str"><f>UNKNOWNFUNCTION(A1)</f><v>Original</v></c>"#,
+        r#"<c r="H1" t="e"><f>H1+LEN(A1)</f><v>#REF!</v></c>"#,
+        // Filled down, once without a result yet.
+        r#"<c r="I1" t="str"><f t="shared" ref="I1:K1" si="0">$A1&amp;$B2</f><v>Original04/12/2026</v></c>"#,
+        r#"<c r="J1" t="str"><f t="shared" si="0"/><v></v></c>"#,
+        r#"<c r="K1"><f t="shared" si="0"/></c>"#,
+        r#"<c r="L1"><f t="array" ref="L1">SUM(IF(A1:B1="Original",1,0))</f><v>2</v></c>"#,
+        // Longer once A1 is revised.
+        r#"<c r="M1" t="str" cm="1"><f t="array" ref="M1:M2">_xlfn._xlws.FILTER(B1:B3,(B1:B3&lt;&gt;"")*(A1="Original")+(A1="Revised"))</f><v>Original</v></c>"#,
+    ];
+    let rest = r#"</row><row r="2"><c r="B2" t="inlineStr"><is><t>04/12/2026</t></is></c><c r="M2" t="str"><v>04/12/2026</v></c>"#;
+    let calc = r#"<calcPr iterate="1" iterateCount="20"/>"#;
+    let flagged = r#"<calcPr iterate="1" iterateCount="20" fullCalcOnLoad="1"/>"#;
+    let names =
+        r#"<definedNames><definedName name="Due">Example!$B$2</definedName></definedNames>"#;
+    for (formulas, before, after) in [
+        (&formulas[..], calc, flagged.to_owned()),
+        // Without a calcPr, it goes behind the names.
+        (
+            &formulas,
+            names,
+            format!(r#"{names}<calcPr fullCalcOnLoad="1"/>"#),
+        ),
+        (&[], calc, calc.to_owned()),
     ] {
-        let cell = |result| {
-            format!(
-                r#"<c r="C1"{attributes}><f t="array" ref="{range}">{formula}</f><v>{result}</v></c>"#
-            )
-        };
-        let rest = r#"</row><row r="2"><c r="C2"><v>0</v></c></row><row r="3"><c r="C3"/>"#;
-        let source = fixture(&(cell(saved) + rest), "", "");
-        let output = edit(&source, "A1", "Original", "Revised");
-        let error = String::from_utf8_lossy(&output.stderr);
-        match result {
-            Ok(result) => {
-                assert!(output.status.success(), "{formula}: {error}");
-                let parts = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
-                let sheet = std::str::from_utf8(&parts[SHEET]).unwrap();
-                assert!(sheet.contains(&cell(result)), "{sheet}");
+        let mut parts = unzip_parts(&fixture(&(formulas.concat() + rest), "", "")).unwrap();
+        let (_, workbook) = (parts.iter_mut())
+            .find(|(name, _)| name == "xl/workbook.xml")
+            .unwrap();
+        let xml = String::from_utf8(workbook.clone()).unwrap();
+        *workbook = xml.replace(calc, before).into_bytes();
+        let mut file = rezip_parts(&parts).unwrap();
+        let mut expected = BTreeMap::from_iter(parts);
+        expected.insert(
+            "xl/workbook.xml".into(),
+            xml.replace(calc, &after).into_bytes(),
+        );
+        // The first edit replaces text, the second one fills in a blank cell. Then the same again.
+        for (cell, before, value) in [
+            ("A1", "Original", "  Revised & <checked>  "),
+            ("A3", "", "Answered."),
+            ("A1", "  Revised & <checked>  ", "Revised"),
+            ("A3", "Answered.", ""),
+        ] {
+            let output = edit(&file, cell, before, value);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{cell}: {error}");
+            let mut saved = BTreeMap::from_iter(unzip_parts(&output.stdout).unwrap());
+            let sheet = String::from_utf8(saved[SHEET].clone()).unwrap();
+            for formula in formulas {
+                assert!(sheet.contains(formula), "{formula}: {sheet}");
             }
-            Err(refusal) => assert_eq!(
-                error.trim(),
-                format!("Error: Refused: {refusal}"),
-                "{formula}"
-            ),
+            if value.contains('&') {
+                let text = r#"<c r="A1" t="inlineStr"><is><t xml:space="preserve">  Revised &amp; &lt;checked&gt;  </t></is></c>"#;
+                let source = std::str::from_utf8(&expected[SHEET]).unwrap();
+                assert_eq!(sheet, source.replace(TARGET, text));
+            }
+            saved.insert(SHEET.into(), expected[SHEET].clone());
+            assert_eq!(saved, expected);
+            file = output.stdout;
         }
     }
 }

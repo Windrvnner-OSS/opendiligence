@@ -465,7 +465,6 @@ dependencies = [
  "anyhow",
  "betteroffice-opc",
  "betteroffice-xlsx",
- "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "quick-xml",
  "serde",
