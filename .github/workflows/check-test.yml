@@ -139,6 +139,51 @@ jobs:
           cat "$RUNNER_TEMP/samples.txt"
           exit $code
 
+  latency:
+    name: latency ${{ matrix.n }}
+    if: ${{ inputs.packages == 'latency' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - run: |
+          git config --global user.email "bot@opencode.ai"
+          git config --global user.name "opencode"
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+      - name: Move the temp folder to the work drive
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Run unit tests
+        timeout-minutes: 25
+        run: |
+          bun .github/probe/latency.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/latency.txt" 2>&1 &
+          until [ -f "$RUNNER_TEMP/tests.done.go" ]; do sleep 1; done
+          code=0
+          GITHUB_ACTIONS=false bun turbo test --concurrency=3 --continue || code=$?
+          touch "$RUNNER_TEMP/tests.done"; wait
+          cat "$RUNNER_TEMP/latency.txt"
+          exit $code
+
   watch:
     name: watch ${{ matrix.kind }} ${{ matrix.n }}
     if: ${{ inputs.packages == 'causes' }}
@@ -230,7 +275,7 @@ jobs:
 
   powershell:
     name: powershell
-    if: ${{ inputs.packages == 'causes' }}
+    if: ${{ inputs.packages == 'latency' }}
     runs-on: windows-2025
     timeout-minutes: 15
     defaults:
@@ -244,9 +289,5 @@ jobs:
         with:
           node-version: "24"
       - uses: ./.github/actions/setup-bun
-      - name: Idle and next to three copies of itself
-        working-directory: packages/core
-        run: |
-          for i in 1 2 3; do bun test --timeout=60000 test/shell-scan/powershell-runtime.test.ts -t "real parser boundaries" 2>&1 | grep -aE 'pass\)|fail\)|Ran'; done
-          echo "--- four at once"
-          for i in 1 2 3 4; do (bun test --timeout=60000 test/shell-scan/powershell-runtime.test.ts -t "real parser boundaries" 2>&1 | grep -aE 'pass\)|fail\)|Ran') & done; wait
+      - name: Phases
+        run: bun .github/probe/scan-phases.ts
