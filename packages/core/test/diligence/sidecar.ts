@@ -251,6 +251,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
       "Atlas unique phrase",
     )
+    // OpenCode repairs small argument mistakes, such as a number sent as text, before the tool sees them.
+    expect(JSON.stringify((yield* call("read", { path: "VDR", offset: "1", limit: "1" })).content)).toContain("VDR")
     const listing = yield* call("read", { path: "." })
     expect(JSON.stringify(listing.content)).toContain("VDR")
     expect(JSON.stringify(listing.content)).not.toContain("Private")
