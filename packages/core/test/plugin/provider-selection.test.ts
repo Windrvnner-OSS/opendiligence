@@ -125,6 +125,14 @@ test("Google sends GenerateContent only for the chosen model and local tools", a
   await launchCore(file, "google")
 })
 
+test("North renews an expired browser sign-in and resends the message", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "north-renewal")
+  await launchCore(file, "north-renewal-restart")
+}, 60000)
+
 async function northProfile(root: string) {
   const file = path.join(root, "installation.json")
   await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))

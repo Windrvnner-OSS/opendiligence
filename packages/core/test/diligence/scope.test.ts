@@ -262,5 +262,7 @@ test.each(["document_readers,financial_modeling", "-document_readers"])(
     const output = await new Response(child.stderr).text()
     expect(await child.exited, output).toBe(0)
   },
-  30000,
+  // The child loads all of Core and runs a suite of its own: 5s alone, several times that on a busy runner. Its own
+  // 25s limit per test reports a hang, so it has to run out first.
+  60_000,
 )

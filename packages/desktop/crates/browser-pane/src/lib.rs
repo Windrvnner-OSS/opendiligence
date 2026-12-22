@@ -74,8 +74,11 @@ pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
 #[cfg(not(feature = "engine"))]
 impl BrowserHost {
-    pub fn temporary() -> Result<Self, &'static str> {
+    pub fn dedicated(_name: &'static str) -> Result<Self, &'static str> {
         Err("The integrated browser is unavailable.")
+    }
+    pub fn forget_dedicated(_name: &'static str) -> Option<std::thread::JoinHandle<()>> {
+        None
     }
 }
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};

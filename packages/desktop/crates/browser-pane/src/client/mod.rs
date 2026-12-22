@@ -295,7 +295,7 @@ pub struct BrowserHost {
     shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg(feature = "engine")]
-    pub(crate) profile_dir: Option<Arc<crate::profile::Temporary>>,
+    pub(crate) profile_dir: Option<PathBuf>,
     /// Capabilities advertised by the running (or last run) engine's `Ready`.
     pub(crate) caps: EngineCaps,
     next_tab_id: u64,

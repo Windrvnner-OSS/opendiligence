@@ -665,7 +665,7 @@ export const layer = Layer.effect(
         dependencies,
       )
       const guard = Installation.desktop
-        ? DiligenceSend.guarded(model, selected, credentialID, integrations, models, send)
+        ? DiligenceSend.guarded(model, selected, credentialID, credential, integrations, models, send)
         : undefined
       if (Installation.desktop && !guard) return yield* unavailable()
       // The ChatGPT endpoint rejects uncompressed requests over approximately 1 MiB.

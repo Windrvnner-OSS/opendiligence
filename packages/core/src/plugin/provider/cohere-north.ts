@@ -1,10 +1,12 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
-import { Integration } from "@opencode/schema/integration"
-import { Effect, Result } from "effect"
+import { Hash } from "@opencode/util/hash"
+import { Effect, Option, Result, Schema } from "effect"
 import { HttpClient } from "effect/http"
+import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
 import { ManualModels } from "../../diligence/manual-models.js"
+import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
 import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
@@ -16,6 +18,24 @@ export { model } from "./cohere-north-chat.js"
 
 const integrationID = Integration.ID.make(providerID)
 const name = "Cohere North"
+const Models = Schema.Array(Model.Info)
+const decodeModels = Schema.decodeUnknownOption(Models)
+const encodeModels = Schema.encodeEffect(Models)
+
+/** The approved account's last model list, kept while its expired token is renewed. */
+const saved = Effect.fnUntraced(function* (kv: KV.Interface) {
+  const marker = Installation.current()
+  const login = marker?.connection
+  const at = `diligence.north-models:${marker?.id}:${Hash.sha256(JSON.stringify([login?.baseURL, login?.northAccount]))}`
+  return {
+    read: kv.get(at).pipe(Effect.map((value) => Option.getOrUndefined(decodeModels(value)))),
+    write: (models: readonly Model.Info[]) =>
+      encodeModels(models).pipe(
+        Effect.flatMap((value) => kv.set(at, value)),
+        Effect.ignore,
+      ),
+  }
+})
 
 export const CohereNorthPlugin = define({
   id: "opencode.provider.cohere-north",
@@ -23,6 +43,7 @@ export const CohereNorthPlugin = define({
     const client = yield* HttpClient.HttpClient
     const cache = yield* SharedCache.Service
     const kv = yield* KV.Service
+    const integrations = yield* Integration.Service
     yield* ctx.integration.transform((editor) => {
       editor.update(integrationID, (item) => {
         item.name = name
@@ -81,6 +102,9 @@ export const CohereNorthPlugin = define({
           }
         | undefined,
       reload: ctx.provider.reload(),
+      keep: activeCredential(ctx, integrationID).pipe(
+        Effect.map(({ credential }) => Installation.renewable(credential)),
+      ),
       load: Effect.fn("North.refresh")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
         const baseURL = normalizeNorthURL(credential?.metadata?.baseURL)
@@ -94,7 +118,18 @@ export const CohereNorthPlugin = define({
             keep: () => false,
           })
           .pipe(Effect.result)
-        const answer = Result.isSuccess(listed) ? listed.success : listed.failure
+        const history = Installation.renewable(credential) ? yield* saved(kv) : undefined
+        if (history && Result.isSuccess(listed)) yield* history.write(listed.success)
+        const expired = history && Result.isFailure(listed) && ManualModels.unauthenticated(listed.failure)
+        // The desktop signs in again by itself. Keep the models it had, so a message can wait for the new token.
+        if (expired)
+          yield* integrations.renew({
+            credentialID: Credential.ID.make(connection.id),
+            rejected: credential.key,
+            background: true,
+          })
+        const known = expired ? yield* history.read : undefined
+        const answer = known ? [...known] : Result.isSuccess(listed) ? listed.success : listed.failure
         const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
         if (answer instanceof Error && (!manual.length || ManualModels.unauthenticated(answer)))
           return { connection, value: undefined }

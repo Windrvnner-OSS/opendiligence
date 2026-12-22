@@ -98,6 +98,8 @@ fn replace_installation(id: &str, profile: &Path) -> Result<(), String> {
     let file = profile.join("opencode/service.json");
     super::service::stop(&file, super::service::PtyMode::Clear, super::service::DEFAULT_TIMING)?;
     run(&resolve()?, &["--reinstall", id])?;
+    // A new installation doesn't start with the old one's company login.
+    crate::connect::forget_north_login();
     Ok(())
 }
 
