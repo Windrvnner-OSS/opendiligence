@@ -1090,6 +1090,8 @@ if (modeling)
       const pdf = yield* Effect.promise(() => Bun.file(path.join(fixtures, "pdf/plain.pdf")).text())
       yield* Effect.promise(() => Bun.write(path.join(directory, "terms.pdf"), pdf))
       yield* Effect.promise(() => Bun.write(path.join(directory, "partial.pdf"), sparseTextPdf(pdf)))
+      const scan = pdf.replace(/BT .* ET/, (s) => "BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "scan.pdf"), scan))
       yield* Effect.promise(() => Bun.write(path.join(directory, "teaser.txt"), "Sales 125"))
       yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
       const lead = yield* sessions.create({ location })
@@ -1120,6 +1122,10 @@ if (modeling)
         notice: expect.stringContaining("No readable text on pages 1–10, 12"),
         result: true,
       })
+      // Without readable text there is nothing to calculate from. An empty input could pass for a zero.
+      expect((yield* calculate("Model/scan.pdf", "return Number(input)").pipe(Effect.flip)).message).toContain(
+        "Choose a complete input",
+      )
       expect(yield* calculate("Model/teaser.txt", "return Number(input.split(' ')[1]) * 2")).toMatchObject({
         approximate: true,
         partial: false,

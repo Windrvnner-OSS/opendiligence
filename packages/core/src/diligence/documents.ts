@@ -425,6 +425,8 @@ const keep = Effect.fnUntraced(function* (
 export interface Saved {
   readonly store: SavedText.Interface
   readonly deal: string
+  /** `store.removals` from when a background read was planned. Without it, from when the file is read. */
+  readonly removals?: number
 }
 
 // The saved text of a file is current while its size and time are, and the day where the workbook uses it.
@@ -460,7 +462,7 @@ export const text = Effect.fn("Documents.text")(function* (
   return yield* Effect.gen(function* () {
     const ext = path.extname(absolute).toLowerCase()
     if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
-    const removals = saved?.store.removals(saved.deal) ?? 0
+    const removals = saved?.removals ?? saved?.store.removals(saved.deal) ?? 0
     const info = yield* files.stat(absolute)
     // The cache keeps the context it was built in, so the caller's number mode travels in the key.
     const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
@@ -514,7 +516,8 @@ export const read = Effect.fn("Documents.read")(function* (
   const excerpt = ReadToolFileSystem.isExcerpt(page)
   if (!doc.lines.length && excerpt)
     return yield* new ToolFailure({ message: doc.notice ?? `No readable text in ${resource}.` })
-  if (yield* WholeText) {
+  // Without any text, the original below tells the modeling tool that this is no input for it.
+  if (doc.lines.length && (yield* WholeText)) {
     const content = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
     if (Buffer.byteLength(content) > wholeLimit)
       return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })

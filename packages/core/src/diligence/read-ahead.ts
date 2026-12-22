@@ -58,9 +58,11 @@ export const Plugin = {
             const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, file.path, "file"))
             const source = yield* access.resolve({ path: absolute })
             if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
-            yield* Documents.save(proc, source.environment.files, source.absolute, file.path, { store, deal }).pipe(
-              turns.withPermit,
-            )
+            yield* Documents.save(proc, source.environment.files, source.absolute, file.path, {
+              store,
+              deal,
+              removals,
+            }).pipe(turns.withPermit)
             // Whoever searches or reads a file is told what is wrong with it.
           }).pipe(Effect.ignore),
         { concurrency: 2, discard: true },

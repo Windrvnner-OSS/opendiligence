@@ -492,6 +492,24 @@ it.live("does not save text for a deal that was removed while it was read", () =
   ),
 )
 
+it.live("does not save text for a deal that was removed before its turn to be read", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ files, store }) =>
+      Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make("/long.pdf")
+        yield* files.write(file, longPdf())
+        const saved = { store, deal: "atlas", removals: store.removals("atlas") }
+        yield* store.remove("atlas")
+        yield* Documents.save(proc, files, file, "long.pdf", saved)
+      }),
+    )
+    // The document has to be read again: 2 reads, as for one that was never saved.
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(2)
+  }),
+)
+
 it.live("gives the space of a removed deal's text back to the disk", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
