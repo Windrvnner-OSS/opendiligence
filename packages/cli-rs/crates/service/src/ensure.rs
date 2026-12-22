@@ -87,11 +87,7 @@ const UNRESPONSIVE: u32 = 3;
 
 /// The service registered in `file` once it can answer (`Service.settled`): waits while it is starting or misses a probe.
 /// Starts nothing. `None` means none is running; a service that cannot answer is an error.
-pub async fn settled(
-    transport: &dyn Transport,
-    file: &Path,
-    timing: &Timing,
-) -> Result<Option<LocalService>, Error> {
+pub async fn settled(transport: &dyn Transport, file: &Path, timing: &Timing) -> Result<Option<LocalService>, Error> {
     let start = Instant::now();
     let mut timeouts = 0;
     loop {
@@ -326,8 +322,7 @@ mod tests {
         const INFO: &str = r#"{"version":"1.0.0","pid":7}"#;
         let dir = opencode_util::temp::tempdir().unwrap();
         let file = dir.path().join("service.json");
-        let timing =
-            Timing { poll: Duration::from_millis(1), request: Duration::from_millis(20), ..Timing::default() };
+        let timing = Timing { poll: Duration::from_millis(1), request: Duration::from_millis(20), ..Timing::default() };
         let settle = |replies: Vec<Reply>| {
             let (file, timing) = (&file, &timing);
             async move {
