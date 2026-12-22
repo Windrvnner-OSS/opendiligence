@@ -24,8 +24,8 @@ import { Diligence } from "./scope.js"
 
 // A deal is kept under its folder's address: the project ID is a hash of it, and the chats, file
 // selection, change inventory and last Q&A save are stored under that ID and address. One folder
-// can have several addresses (Z:\deals and \\nas\deals, or /Volumes/Deals-1 after a remount), and
-// every one of them must open the same deal.
+// can have several addresses (\\nas\deals and \\192.168.1.20\deals, or /Volumes/Deals-1 after a
+// remount), and every one of them must open the same deal.
 
 /** How long a deal's own address may take to answer before it counts as gone. */
 const ADDRESS_TIMEOUT = "2 seconds"
