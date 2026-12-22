@@ -57,6 +57,7 @@ const workbookUnavailable = new WorkbookError({
   message: WorkbookEngine.unavailableMessage,
   unavailable: true,
 })
+const workbookChanged = new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
 const selectedWorkbook = (project: Info, file: string, create = false, proposed?: UpdateInput["selection"]) =>
   Effect.tryPromise({
     try: async () => {
@@ -88,7 +89,7 @@ const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface,
     ),
   )
   return yield* Effect.try({
-    try: () => WorkbookEngine.sheets(output).map((sheet) => ({ name: sheet.name, eligible: Workbook.eligible(sheet) })),
+    try: () => WorkbookEngine.sheets(output),
     catch: () =>
       new WorkbookError({ message: "Could not inspect workbook sheets. Confirm the selected file opens in Excel." }),
   })
@@ -164,7 +165,7 @@ export interface Interface {
   readonly workbookSheets: (
     projectID: ID,
     file: string,
-  ) => Effect.Effect<{ sheets: { name: string; eligible: boolean }[] }, NotFoundError | WorkbookError>
+  ) => Effect.Effect<{ sheets: ReturnType<typeof Workbook.describe>[] }, NotFoundError | WorkbookError>
   readonly update: (input: UpdateInput, options?: UpdateOptions) => Effect.Effect<Info, NotFoundError | WorkbookError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
@@ -382,9 +383,8 @@ const layer = Layer.effect(
       if (!refreshed || refreshed.canonical !== project.canonical)
         return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
       const current = yield* selectedWorkbook(refreshed, file)
-      if (!isDeepStrictEqual(current.pin, entry.pin))
-        return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
-      return { sheets }
+      if (!isDeepStrictEqual(current.pin, entry.pin)) return yield* workbookChanged
+      return { sheets: sheets.map(Workbook.describe) }
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput, options?: UpdateOptions) {
@@ -408,17 +408,24 @@ const layer = Layer.effect(
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa
-        if (old && old.file === qa.file && old.sheet === qa.sheet && old.create === qa.create)
-          return { project, existing: old.revision } as const
+        if (!qa.columns && isDeepStrictEqual({ ...old, ...qa }, old)) return { project }
+        if (qa.create && qa.columns)
+          return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
         if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
         const entry = yield* selectedWorkbook(project, qa.file, qa.create)
         if (!qa.create) {
           const sheets = yield* workbookCatalog(proc, entry.bytes)
-          if (!sheets.some((sheet) => sheet.name === qa.sheet && sheet.eligible))
-            return yield* new WorkbookError({ message: "Choose a visible, editable Q&A sheet from the workbook." })
+          yield* Effect.try({
+            try: () => Workbook.checkLog(sheets, qa.sheet, qa.columns),
+            catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
+          })
         }
-        return { project, pin: entry.pin } as const
+        // Read the workbook again in full here, so a slow share never holds the database lock.
+        // The transaction below only checks its stat.
+        const current = yield* selectedWorkbook(project, qa.file, qa.create, input.selection)
+        if (!isDeepStrictEqual(current.pin, entry.pin)) return yield* workbookChanged
+        return { project, pin: entry.pin }
       })
       const checked = yield* validateBinding
       const persist = Effect.gen(function* () {
@@ -426,14 +433,23 @@ const layer = Layer.effect(
           const saved = (yield* list()).find((project) => project.id === input.projectID)
           if (!saved || saved.canonical !== checked.project.canonical)
             return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
-          if ("existing" in checked) {
-            if (checked.existing !== saved.selection?.experimental?.qa.revision)
-              return yield* new WorkbookError({ message: "The workbook selection changed. Choose the workbook again." })
-          } else {
+          // This save replaces the log and the file access. Refuse it if either changed, unless it asks for the same.
+          const now = saved.selection
+          const asked = [
+            new Set(input.selection?.folders),
+            new Set(input.selection?.files),
+            { ...now?.experimental?.qa, ...qa },
+          ]
+          const stored = [new Set(now?.folders), new Set(now?.files), now?.experimental?.qa]
+          if (!isDeepStrictEqual(checked.project.selection, now) && !isDeepStrictEqual(asked, stored))
+            return yield* new WorkbookError({
+              message: "The selected files or the Q&A log changed. Choose the workbook again.",
+            })
+          const { pin } = checked
+          if (pin) {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
-            const current = yield* selectedWorkbook(saved, checked.pin.file, checked.pin.create, input.selection)
-            if (!isDeepStrictEqual(current.pin, checked.pin))
-              return yield* new WorkbookError({ message: "The workbook changed. Choose the workbook again." })
+            const scope = { ...now!, root: saved.canonical, projectId: saved.id }
+            yield* Effect.tryPromise({ try: () => WorkbookFiles.samePin(scope, pin), catch: () => workbookChanged })
           }
         }
         const row = yield* db

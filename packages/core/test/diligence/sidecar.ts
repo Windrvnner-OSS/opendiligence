@@ -500,8 +500,15 @@ it.live(
       const log = Workbook.log([
         {
           name: "Requests",
+          visibility: "visible",
           editable: true,
           internal: false,
+          hidden: {},
+          hiddenRows: [],
+          hiddenColumns: [],
+          tables: [],
+          merged: [],
+          formulas: [],
           cells: {
             A1: "Question",
             B1: "Answer",

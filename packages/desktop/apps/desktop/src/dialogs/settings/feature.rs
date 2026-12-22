@@ -3,7 +3,7 @@
 
 use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
+    ABOUT_NOTICES_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, QA_LOG_OVERLAY_ID, Scheme, Settings,
     THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, back_to_app, change_settings, close_settings, open_settings,
     open_settings_at, pages, search, set_fold_user, set_scheme, set_show_agent, settings_key,
     toggle_settings,
@@ -263,6 +263,14 @@ impl Feature<App> for SettingsFeature {
                     tx.instant();
                     pages::about::close_notices(s);
                 }),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(QA_LOG_OVERLAY_ID)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    pages::project::qa_dialog::view(s, p, cx)
+                })
+                .with_dismiss(|s, tx| pages::project::qa_dialog::cancel(s, tx)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(WORKTREE_DELETE_OVERLAY_ID)
