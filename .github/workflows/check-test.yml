@@ -73,17 +73,45 @@ jobs:
           OPENCODE_VERIFY: "1"
 
   suspects:
-    name: suspects ${{ matrix.arm.name }} ${{ matrix.n }}
+    name: suspects ${{ matrix.arm.name }}
     if: ${{ inputs.packages == 'suspects' }}
     strategy:
       fail-fast: false
       matrix:
         arm:
-          - { name: end-winlogon, host: windows-2025, at_once: end-winlogon, turbo: 2.10.9, every: 20 }
-          - { name: end-explorer, host: windows-2025, at_once: end-explorer, turbo: 2.10.9, every: 20 }
-        n: [1, 2]
-    runs-on: ${{ matrix.arm.host }}
-    timeout-minutes: 12
+          - { name: end-winlogon-1, at_once: end-winlogon, turbo: 2.10.9, every: 170 }
+          - { name: tiny-old-1, at_once: tiny, turbo: 2.10.2, every: 170 }
+          - { name: tiny-old-2, at_once: tiny, turbo: 2.10.2, every: 170 }
+          - { name: tiny-old-3, at_once: tiny, turbo: 2.10.2, every: 170 }
+          - { name: tiny-old-4, at_once: tiny, turbo: 2.10.2, every: 170 }
+          - { name: tiny-old-5, at_once: tiny, turbo: 2.10.2, every: 170 }
+          - { name: tiny-old-6, at_once: tiny, turbo: 2.10.2, every: 170 }
+          - { name: tiny-2109-1, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-2, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-3, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-4, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-5, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-6, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-7, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-8, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-9, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-10, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-11, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2109-12, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-2117-1, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-2, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-3, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-4, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-5, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-6, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-7, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-8, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-9, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-10, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-11, at_once: tiny, turbo: 2.11.17, every: 170 }
+          - { name: tiny-2117-12, at_once: tiny, turbo: 2.11.17, every: 170 }
+    runs-on: windows-2025
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
@@ -98,11 +126,11 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bun add -d --exact turbo@${{ matrix.arm.turbo }} && bun turbo --version
       - name: Run unit tests
-        timeout-minutes: 22
+        timeout-minutes: 16
         run: |
           powershell -NoProfile -NonInteractive -Command '$c = Get-CimInstance Win32_ComputerSystem; $p = Get-CimInstance Win32_Processor | Select-Object -First 1; $d = Get-PSDrive D; "HARDWARE " + $p.Name.Trim() + " | hypervisor " + $c.HypervisorPresent + " | D: " + [math]::Round($d.Free/1GB) + "G"' > "$RUNNER_TEMP/tests.log"
           cat "$RUNNER_TEMP/tests.log"; grep -a "Region" "$RUNNER_TEMP/../"* 2>/dev/null | head -1 || true
-          bun .github/probe/heartbeat.ts "$RUN-${{ matrix.arm.name }}-${{ matrix.n }}" "$RUNNER_TEMP/tests.done" "$RUNNER_TEMP/tests.log" > "$RUNNER_TEMP/beat.txt" 2>&1 &
+          bash .github/probe/watch.sh "$RUN-${{ matrix.arm.name }}" 170 60
           bash .github/probe/suspects.sh ${{ matrix.arm.at_once }}
           wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20 || true
         env:
