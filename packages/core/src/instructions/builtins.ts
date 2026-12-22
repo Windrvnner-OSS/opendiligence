@@ -19,6 +19,16 @@ export interface Interface {
   readonly load: (input?: { readonly cwd?: Cwd }) => Effect.Effect<Instructions.List>
 }
 
+export const date = Instructions.make({
+  key: Instructions.Key.make("core/date"),
+  codec: Schema.toCodecJson(Schema.String),
+  read: DateTime.nowAsDate.pipe(Effect.map((date) => date.toDateString())),
+  render: {
+    initial: (date) => `Today's date: ${date}`,
+    changed: (_previous, date) => `Today's date is now: ${date}`,
+  },
+})
+
 export class Service extends Context.Service<Service, Interface>()("@opencode/InstructionBuiltIns") {}
 
 const layer = Layer.effect(
@@ -30,15 +40,7 @@ const layer = Layer.effect(
       load: (input) =>
         Effect.succeed(
           Instructions.combine([
-            Instructions.make({
-              key: Instructions.Key.make("core/date"),
-              codec: Schema.toCodecJson(Schema.String),
-              read: DateTime.nowAsDate.pipe(Effect.map((date) => date.toDateString())),
-              render: {
-                initial: (date) => `Today's date: ${date}`,
-                changed: (_previous, date) => `Today's date is now: ${date}`,
-              },
-            }),
+            date,
             Instructions.make({
               key: Instructions.Key.make("core/environment"),
               codec: Schema.toCodecJson(Schema.String),

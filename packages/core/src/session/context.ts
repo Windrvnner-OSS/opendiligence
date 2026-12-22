@@ -273,16 +273,20 @@ const layer = Layer.effect(
                     Effect.tap(() => current),
                   ),
           },
-          instructions: AgentInstructions.make(
-            {
-              ...agent.info,
-              instructions:
-                typeof instructions === "object"
-                  ? { ...instructions, selected: instructions.selected + "\n\n" + hint }
-                  : [instructions, hint].filter(Boolean).join("\n\n"),
-            },
-            AgentInstructions.diligenceKey,
-          ),
+          instructions: Instructions.combine([
+            // The other built-ins describe the server's folders and platform, which deal chats leave out.
+            InstructionBuiltIns.date,
+            AgentInstructions.make(
+              {
+                ...agent.info,
+                instructions:
+                  typeof instructions === "object"
+                    ? { ...instructions, selected: instructions.selected + "\n\n" + hint }
+                    : [instructions, hint].filter(Boolean).join("\n\n"),
+              },
+              AgentInstructions.diligenceKey,
+            ),
+          ]),
         }
       }
       const cwd = yield* sessionCwd.current(session.id)
