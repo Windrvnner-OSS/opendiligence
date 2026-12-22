@@ -12,7 +12,6 @@ const sheet = {
   totals: [],
   merged: [],
   formulas: [],
-  filledDown: [],
   cells: {
     A1: "Project Alder",
     A3: "Q #",
@@ -247,7 +246,7 @@ test("a log without a map reads formulas, but not as headings", () => {
     A40: "Number",
     B40: "Question",
   }
-  const log = Workbook.checkLog([{ ...sheet, formulas: ["A2", "A40", "B40"], cells }], sheet.name)
+  const log = Workbook.checkLog([{ ...sheet, formulas: [["A2"], ["A40"], ["B40"]], cells }], sheet.name)
   expect(log.header).toBe(1)
   expect(log.get("number", 2)).toBe("1")
 })
@@ -263,7 +262,7 @@ test("a merged heading isn't added again to a log without a map", () => {
 
 test.each([
   ["merged", { merged: grouped.merged }],
-  ["a formula", { merged: ["B2", "D2"], formulas: ["A1"] }],
+  ["a formula", { merged: ["B2", "D2"], formulas: [["A1"]] }],
 ])("a title that is %s doesn't hold a return with another date", (_, marks) => {
   const answered = { A1: "Project Alder Q&A list - 18 December", D4: "Uploaded." }
   for (const columns of [undefined, { ...map, reference: "Reference" }]) {

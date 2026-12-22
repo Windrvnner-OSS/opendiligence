@@ -19,7 +19,6 @@ const sheet = {
   totals: [],
   merged: [],
   formulas: [],
-  filledDown: [],
   cells: {
     A1: "Project Alder",
     A2: "Number",
@@ -80,9 +79,8 @@ test("a new log names the project and appends to the template", () => {
 test("a formula fills in the number and status of new questions, and a filled-down one also the date", () => {
   // Only the first new row has them.
   const cells = { ...sheet.cells, A5: 3, D5: null, G2: "Date of Question", G4: "2026-12-18", G5: "" }
-  const working = Workbook.log([
-    { ...sheet, formulas: ["A4", "A5", "D4", "D5", "G4", "G5"], filledDown: ["A5", "D5", "G5"], cells },
-  ])
+  const formulas = ["A", "D", "G"].map((col) => [col + 4, col + 5])
+  const working = Workbook.log([{ ...sheet, formulas, cells }])
   const add = (raised?: string) => prepare({ working }, { append: [{ question, raised }, { question: "Other" }] })
   const copied = { formulaRow: 4 }
   const second = { A6: copied, D6: copied, B6: "Other", G6: { date: today } }
@@ -254,7 +252,7 @@ test.each([
   ["not in the log", { F2: "" }, [answer], [answer]],
   ["blank, and the answer is there", { C3: "Included." }, [answer], []],
 ])("answers from the chat are dated today (Response Date %s)", (name, cells, edits, changes) => {
-  const formulas = name.includes("formula") ? ["F3"] : []
+  const formulas = name.includes("formula") ? [["F3"]] : []
   const working = Workbook.log([{ ...sheet, formulas, cells: { ...sheet.cells, ...cells } }])
   expect(prepare({ working }, { edits }).changes).toMatchObject(changes)
   const supplied = changes.filter((change) => edits.some((edit) => edit.cell === change.cell))
@@ -411,23 +409,24 @@ test("new questions follow the last one, whatever is between the others, and onl
     return prepare({ working }, { append: [{ question }] })
   }
   expect(row({}).changes[0]).toMatchObject({ cell: "A8", value: 3 })
-  // A formula below is part of the list if it is filled down from a question. The last one can be typed over.
+  // A formula below is part of the list if any question has the same one. The others can be edited or typed over.
   const days = { B4: "Supply it.", G4: 6, G7: 5, G8: 0, G9: null }
-  for (const first of ["G4", "G7"])
-    expect(row({ formulas: [first, "G8", "G9"], filledDown: ["G8", "G9"] }, days).changes[0]).toMatchObject({
-      cell: "A8",
-    })
+  for (const formulas of [[["G4", "G8", "G9"]], [["G7", "G8", "G9"]], [["G4", "G8", "G9"], ["G7"]]])
+    expect(row({ formulas }, days).changes[0]).toMatchObject({ cell: "A8" })
   for (const [change, more, cell] of [
     [{}, { A9: "Total" }, "A9"],
-    [{ formulas: ["G9"] }, { G7: 5, G9: 5 }, "G9"],
+    [{ formulas: [["G9"]] }, { G7: 5, G9: 5 }, "G9"],
     // A count or a total can be below a column of formulas.
-    [{ formulas: ["A4", "A7", "A8"], filledDown: ["A7"] }, { B4: "Supply it.", A8: 2 }, "A8"],
-    [{ formulas: ["G4", "G7", "G8", "G9"], filledDown: ["G7", "G8"] }, { ...days, G9: 11 }, "G9"],
+    [{ formulas: [["A4", "A7"], ["A8"]] }, { B4: "Supply it.", A8: 2 }, "A8"],
+    [{ formulas: [["G4", "G7", "G8"], ["G9"]] }, { ...days, G9: 11 }, "G9"],
+    // The one it repeats is above the headings, or on a row without a question.
+    [{ formulas: [["G1", "G9"]] }, { G1: 5, G9: 5 }, "G9"],
+    [{ formulas: [["G3", "G9"]] }, { G3: 5, G9: 5 }, "G9"],
     [{}, { C8: null }, "C8"],
     // A count or a date in the Question column isn't a question.
-    [{ formulas: ["B9"] }, { B9: 2 }, "B9"],
+    [{ formulas: [["B9"]] }, { B9: 2 }, "B9"],
     [{}, { B9: "2026-12-18" }, "B9"],
-    [{ formulas: ["A8"] }, { A8: 2 }, "A8"],
+    [{ formulas: [["A8"]] }, { A8: 2 }, "A8"],
   ] as const)
     expect(() => row(change, more)).toThrow(
       `Requests!${cell} has content below the last question. Move or delete it in Excel first.`,
@@ -448,9 +447,11 @@ test("new questions follow the last one, whatever is between the others, and onl
   ])
   expect(totals(["H5", "I5"], 1, [[5, 5]])).toEqual(["New question in hidden row 5"])
   // An empty log takes over its prepared formulas.
-  const empty = { A2: "Number", B2: "Question", A3: "", A4: "" }
-  const working = Workbook.log([{ ...sheet, cells: empty, formulas: ["A3", "A4"], filledDown: ["A4"] }])
-  expect(prepare({ working }, { append: [{ question }] }).changes).toMatchObject([{ cell: "B3" }])
+  const empty = { A2: "Number", B2: "Question", A3: "", A4: null }
+  const start = (formulas: Sheet["formulas"]) =>
+    prepare({ working: Workbook.log([{ ...sheet, cells: empty, formulas }]) }, { append: [{ question }] }).changes
+  expect(start([["A3", "A4"]])).toMatchObject([{ cell: "B3" }])
+  expect(() => start([["A1", "A4"], ["A3"]])).toThrow("Requests!A4 has content below the last question.")
 })
 
 test("a new question goes into the next prepared row and keeps its number and status", () => {
@@ -479,11 +480,8 @@ test("a new question goes into the next prepared row and keeps its number and st
   ])
   expect(fill({ A3: "", A4: "", A5: 3 })[0]).toEqual({ A3: 1, A4: 2, ...questions, D5: "Open", A6: 4, D6: "Open" })
   // The number can be a formula that is filled down.
-  const formulas = ["A3", "A4", "A5", "A6"]
-  expect(fill({ A5: 9, D5: "New", A6: 10 }, { formulas, filledDown: formulas.slice(1) })).toEqual([
-    { ...questions, D6: "Open" },
-    [],
-  ])
+  const formulas = [["A3", "A4", "A5", "A6"]]
+  expect(fill({ A5: 9, D5: "New", A6: 10 }, { formulas })).toEqual([{ ...questions, D6: "Open" }, []])
   // In an empty log, the first number shows how it is numbered.
   const empty = { ...{ B3: "", C3: "", D3: "", E3: "" }, ...{ A4: "", B4: "", C4: "", D4: "", E4: "" }, A3: "Q1" }
   expect(fill({ ...empty, A4: "Q2", D4: "New", A5: "Q3" })).toEqual([{ B3: question, D3: "Open", B4: "Other" }, []])

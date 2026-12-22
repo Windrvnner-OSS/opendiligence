@@ -82,7 +82,6 @@ const book = (rows: Record<string, string | number>, change = {}) =>
       totals: [],
       merged: [],
       formulas: [],
-      filledDown: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
       ...change,
     },
@@ -292,10 +291,9 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
     }
     // The filter hides the answered requests. The formula for the days is filled down.
     const hidden = { A6: "Q02", B6: "Provide the board minutes.", C6: "VDR 1.2", A9: "Q09", B9: "Any audits?" }
-    const formulas = ["D5", "D6", "D8", "D9", "D10"]
-    const filledDown = formulas.slice(1)
+    const formulas = [["D5", "D6", "D8", "D9", "D10"]]
     const hiddenRows = [6, 9, 12].map((row) => [row, row])
-    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas, filledDown }))
+    const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas }))
     const append = ["Provide the 2025 tax return.", "Confirm the tax residence.", "Any audits?"]
     const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) }, { evidence: "tax" })
     expect(prompt.slice(2)).toEqual([
@@ -319,7 +317,7 @@ it.live("real log: new questions continue the formulas of the last one, also bes
       ...{ A3: 2, B3: "Provide the ledger.", D3: "Open", E3: "2026-12-14", F3: 8 },
       ...{ A4: 3, B4: "Provide the leases.", C4: "VDR 2.1", D4: "Closed", E4: "2026-12-15", F4: 7 },
     }
-    const formulas = ["A2", "F2", "A3", "F3", "A4", "D4", "F4"]
+    const formulas = [["A2", "A3", "A4"], ["D4"], ["F2", "F3", "F4"]]
     const room = yield* dealWith(source("continued.xlsx", { cells, formulas }))
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
@@ -357,8 +355,10 @@ for (const { name, file, sheet, first, second } of [
         ...{ ...rows, E1: "Days Open", E2: 18, D3: "On hold", E3: 7 },
         ...{ D4: "Open", E4: 0, D5: "Open", E5: 0 },
       },
-      formulas: ["D2", "E2", "D4", "E4", "D5", "E5"],
-      filledDown: ["D4", "E4", "D5", "E5"],
+      formulas: [
+        ["D2", "D4", "D5"],
+        ["E2", "E4", "E5"],
+      ],
     },
     first: ['Requests!A4  "" → 3', 'Requests!B4  "" → "Provide the 2025 tax return."'],
     second: ['Requests!A5  "" → 4', 'Requests!B5  "" → "Confirm the tax residence."'],

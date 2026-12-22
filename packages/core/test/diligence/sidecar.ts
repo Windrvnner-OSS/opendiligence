@@ -509,7 +509,6 @@ it.live(
           totals: [],
           merged: [],
           formulas: [],
-          filledDown: [],
           cells: {
             A1: "Question",
             B1: "Answer",

@@ -36,11 +36,10 @@ export const Sheet = Schema.Struct({
   internal: Schema.Boolean,
   // The cells in the totals rows of tables. They are left out below.
   totals: Schema.Array(Schema.String),
-  // The merged cells that have a value, and every formula cell.
+  // The merged cells that have a value.
   merged: Schema.Array(Schema.String),
-  formulas: Schema.Array(Schema.String),
-  // The formula cells that repeat the nearest formula above them in their column.
-  filledDown: Schema.Array(Schema.String),
+  // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
+  formulas: Schema.Array(Schema.Array(Schema.String)),
   // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers, and the
   // model never sees them.
   hidden: Cells,
@@ -81,7 +80,6 @@ export function blank() {
     totals: [],
     merged: [],
     formulas: [],
-    filledDown: [],
     hidden: {},
     hiddenRows: [],
     hiddenColumns: [],
@@ -162,7 +160,7 @@ function locate(
 }
 
 // Only the cells that are typed and not merged.
-const typed = (sheet: Sheet, formulas = sheet.formulas) => ({
+const typed = (sheet: Sheet, formulas = sheet.formulas.flat()) => ({
   ...sheet,
   cells: { ...sheet.cells, ...Object.fromEntries([...sheet.merged, ...formulas].map((cell) => [cell, null])) },
 })
@@ -385,7 +383,8 @@ function transfer(working: Log, returned: Log, sent: Log | undefined, from: numb
   const keys = ["answer", "date"] as const
   if (sent && keys.some((k) => sent.get(k, previous) && sent.get(k, previous) !== working.get(k, to)))
     return "the log's reply changed since the sent copy"
-  const { cells, formulas } = working.sheet
+  const cells = working.sheet.cells
+  const formulas = working.sheet.formulas.flat()
   const answer = working.at("answer", to)
   const recorded = working.get("answer", to)
   if (recorded && recorded !== reply) return "the log has another answer"
@@ -444,7 +443,7 @@ export function prepare(
 ) {
   const { sheet, header } = working
   const cells = { ...sheet.cells, ...sheet.hidden }
-  const formulas = new Set(sheet.formulas)
+  const formulas = new Set(sheet.formulas.flat())
   const hidden = Object.keys(sheet.hidden)
     .map(split)
     .filter(({ row }) => row >= header)
@@ -556,8 +555,8 @@ export function prepare(
   if (input.append?.length) {
     const last = questions.at(-1) ?? header
     // In an empty log, the row below the headings can hold prepared formulas.
-    const first = sheet.formulas.filter((cell) => !questions.length && split(cell).row === header + 1)
-    const filledDown = new Set([...sheet.filledDown, ...first])
+    const first = new Set(questions.length ? questions : [header + 1])
+    const filledDown = new Set(sheet.formulas.filter((same) => same.some((cell) => first.has(split(cell).row))).flat())
     // A formula filled down from a question isn't content, nor is a status beside a number that is one.
     const content = Object.entries(cells)
       .map(([cell, value]) => ({ cell, value, ...split(cell) }))

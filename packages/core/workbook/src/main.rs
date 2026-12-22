@@ -152,17 +152,14 @@ fn catalog(book: &Workbook) -> Result<Value> {
             .collect::<Vec<_>>();
         let in_totals = |at| totals.iter().any(|range| range.contains(at));
         let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
-        let (mut merged, mut formulas) = (Vec::new(), Vec::new());
-        let (mut filled_down, mut above) = (Vec::new(), BTreeMap::new());
+        let (mut merged, mut formulas) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
         // The app needs hidden cells only to find free rows, columns and numbers, so a date stays a number.
         for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
             if let Some(formula) = &cell.formula {
-                formulas.push(at.to_a1());
-                if let Some((from, last)) = above.insert(at.col, (at, formula))
-                    && translate_formula(last, from, at).is_ok_and(|moved| moved == *formula)
-                {
-                    filled_down.push(at.to_a1());
-                }
+                // Moved to the same row far below, the formulas of a column that was filled down are equal.
+                let moved = translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col))?;
+                let same = formulas.entry((at.col, moved)).or_default();
+                same.push(at.to_a1());
             } else if cell.value == CellValue::Empty {
                 continue;
             }
@@ -225,12 +222,12 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let columns = (model.hidden_col_spans(0..=MAX_COLS - 1))
             .map(|(first, last)| [first, last].map(col_to_letters))
             .collect::<Vec<_>>();
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"totals":totals,"merged":merged,"formulas":formulas,"filledDown":filled_down,"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"totals":totals,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     // The export leaves out hidden sheets. Put them back in workbook order.
     for (i, sheet) in read.sheets.iter().enumerate() {
         if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"filledDown":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"totals":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
         }
     }
     Ok(sheets.into())
