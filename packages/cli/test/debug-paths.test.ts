@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { transpilerCache } from "./fixture/environment"
 import { renderHelp } from "./fixture/help"
 
 describe("debug paths command", () => {
@@ -20,6 +21,7 @@ describe("debug paths command", () => {
 
     try {
       const result = await cli(["debug", "paths"], {
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache,
         XDG_DATA_HOME: path.join(root, "data"),
         XDG_CONFIG_HOME: path.join(root, "config"),
         XDG_CACHE_HOME: path.join(root, "cache"),

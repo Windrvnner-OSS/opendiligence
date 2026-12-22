@@ -28,7 +28,8 @@ const operation = FastCheck.oneof(
   { weight: 2, arbitrary: FastCheck.record({ dialog: FastCheck.stringMatching(/^[[\]mlic+\-,.09? ]{1,6}$/) }) },
 )
 
-test("the viewer follows a model of its keys, clicks and sizes, and keeps the keys from the editor behind it", async () => {
+// Each case renders dozens of frames. All 25 in one test took 9-27s on Windows CI, too close to its 30s limit.
+test.each([1, 2, 3])("the viewer follows a model and keeps the keys from the editor behind it (%i)", async () => {
   const kind = FastCheck.constantFrom<keyof typeof kinds>("image", "image", "video", "video", "webm", "pdf", "broken")
   const items = FastCheck.array(kind, { minLength: 1, maxLength: 8 })
   const input = FastCheck.tuple(
@@ -205,7 +206,7 @@ test("the viewer follows a model of its keys, clicks and sizes, and keeps the ke
       }
     }),
     // A failure ends the run instead of shrinking it: each shrink renders a viewer, and shrinking outlasts the test.
-    { numRuns: 25, endOnFailure: true },
+    { numRuns: 9, endOnFailure: true },
   )
 })
 

@@ -5,11 +5,16 @@ import { Commands } from "../../src/commands/commands"
 import upgrade from "../../src/commands/handlers/upgrade"
 import { Updater } from "../../src/services/updater"
 
-const record = (event: unknown) => console.log(`EVENT ${JSON.stringify(event)}`)
+export type UpgradeOptions = {
+  readonly method?: string
+  readonly latestError?: boolean
+  readonly installError?: boolean
+}
 
-await Effect.runPromise(
-  Command.runWith(Commands.commands.upgrade.spec.pipe(Command.withHandler(upgrade)), { version: "test" })(
-    process.argv.slice(2),
+/** The real upgrade command over an updater that records what it is asked to do and installs nothing. */
+export function runUpgrade(args: ReadonlyArray<string>, options: UpgradeOptions, record: (event: unknown) => void) {
+  return Command.runWith(Commands.commands.upgrade.spec.pipe(Command.withHandler(upgrade)), { version: "test" })(
+    args,
   ).pipe(
     Effect.provideService(Updater.Service, {
       run: () => Effect.die("Manual upgrades must not check for automatic updates"),
@@ -20,21 +25,24 @@ await Effect.runPromise(
       method: () =>
         Effect.sync(() => {
           record("method")
-          return Updater.methods.find((method) => method === (process.env.UPGRADE_TEST_METHOD ?? "npm"))
+          return Updater.methods.find((method) => method === (options.method ?? "npm"))
         }),
       latest: (method) =>
         Effect.suspend(() => {
           record({ latest: method })
-          return process.env.UPGRADE_TEST_LATEST_ERROR
-            ? Effect.fail(new Error("Update check failed"))
-            : Effect.succeed("0.0.0-beta-new")
+          return options.latestError ? Effect.fail(new Error("Update check failed")) : Effect.succeed("0.0.0-beta-new")
         }),
       upgrade: (method, version) =>
         Effect.suspend(() => {
           record({ method, version })
-          return process.env.UPGRADE_TEST_INSTALL_ERROR ? Effect.fail(new Error("Permission denied")) : Effect.void
+          return options.installError ? Effect.fail(new Error("Permission denied")) : Effect.void
         }),
     }),
     Effect.provide(NodeServices.layer),
-  ),
-)
+  )
+}
+
+if (import.meta.main)
+  await Effect.runPromise(
+    runUpgrade(process.argv.slice(2), { installError: true }, (event) => console.log(`EVENT ${JSON.stringify(event)}`)),
+  )

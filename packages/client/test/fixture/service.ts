@@ -11,10 +11,6 @@ if (mode === "record-start") {
   await writeFile(registration + ".started", "")
   process.exit(1)
 }
-if (mode === "environment") {
-  await writeFile(registration + ".environment", process.env.OPENCODE_SERVICE_ENV_TEST ?? "")
-  await writeFile(registration + ".handoff", process.env.OPENCODE_PTY_HANDOFF ?? "null")
-}
 if (mode === "signal") process.kill(process.pid, process.platform === "win32" ? "SIGTERM" : "SIGKILL")
 
 let controlled = ""
@@ -29,7 +25,16 @@ if (mode === "controlled") {
   }
 }
 
-if (mode === "delayed" || mode === "delayed-failed" || mode === "coordinated" || mode === "coordinated-failed-loser") {
+// Like the product, a process takes a lock before it registers: `ensure()` starts a second one when the first is slow.
+if (
+  mode === "environment" ||
+  mode === "compatible" ||
+  mode === "delayed" ||
+  mode === "delayed-compatible" ||
+  mode === "delayed-failed" ||
+  mode === "coordinated" ||
+  mode === "coordinated-failed-loser"
+) {
   await appendFile(registration + ".starts", process.pid + "\n")
   const owner = await writeFile(registration + ".owner", String(process.pid), { flag: "wx" })
     .then(() => true)
@@ -38,8 +43,12 @@ if (mode === "delayed" || mode === "delayed-failed" || mode === "coordinated" ||
   if (mode === "coordinated" || mode === "coordinated-failed-loser") {
     while ((await Bun.file(registration + ".starts").text()).trim().split("\n").length < 2) await Bun.sleep(10)
     if (mode === "coordinated-failed-loser") await Bun.sleep(Number(delay ?? 1_500))
-  } else await Bun.sleep(Number(delay))
+  } else await Bun.sleep(Number(delay ?? 0))
   if (mode === "delayed-failed") process.exit(1)
+}
+if (mode === "environment") {
+  await writeFile(registration + ".environment", process.env.OPENCODE_SERVICE_ENV_TEST ?? "")
+  await writeFile(registration + ".handoff", process.env.OPENCODE_PTY_HANDOFF ?? "null")
 }
 
 let requests = 0
@@ -111,8 +120,11 @@ if (controlled !== "hang") {
   process.on("SIGINT", () => void shutdown("SIGINT"))
 }
 
+// Like the CLI's registration, each process renames its own temporary file, so two that publish at once cannot take it
+// from each other.
+const temporary = `${registration}.${id}.tmp`
 await writeFile(
-  registration + ".tmp",
+  temporary,
   JSON.stringify({
     id,
     version,
@@ -122,7 +134,16 @@ await writeFile(
   }),
   { mode: 0o600 },
 )
-await rename(registration + ".tmp", registration)
+await publish()
+
+// Also like the CLI: Windows refuses the rename while a client reads the registration.
+async function publish(attempt = 0): Promise<void> {
+  return rename(temporary, registration).catch(async (error: unknown) => {
+    if (attempt >= 20) throw error
+    await Bun.sleep(10)
+    return publish(attempt + 1)
+  })
+}
 
 async function shutdown(signal?: NodeJS.Signals) {
   if (signal !== undefined) await writeFile(registration + ".signal", signal)

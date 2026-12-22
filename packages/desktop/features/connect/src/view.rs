@@ -267,26 +267,25 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     let authorizing = open.dialog.provider.as_ref().and_then(|p| p.step.connect()).is_some_and(crate::machine::authorizing);
     let label = title(s);
     let surface = ui_dialog::compact_list_surface(p, "connect-dialog", label.clone());
-    if let crate::machine::State::NorthBrowser(selected, _, phase) = crate::steps::current(s) {
-        let page = selected.north_deployment().and_then(|url| s.north_browser_view(url, p));
-        let checking = !matches!(phase, crate::machine::NorthPhase::SigningIn(_));
-        let (page, ready) = page.unwrap_or_else(|| (
-            col().grow(1.0).center().child(text("North sign-in is unavailable. Try again or paste a token.").font(BODY).color(p.danger).wrap()),
-            false,
-        ));
+    if let crate::machine::State::NorthBrowser(..) = crate::steps::current(s) {
+        let page = s.north_browser_view(p).unwrap_or_else(||
+            col().grow(1.0).center().child(text("North sign-in is unavailable. Try again or paste a token instead.").font(BODY).color(p.danger).wrap()),
+        );
         let cancel = ui::button(opencode_i18n::t!("common.cancel"), ButtonVariant::Ghost)
             .on_press(|s: &mut H, tx: &mut Tx| crate::close(s, tx))
             .build(&kit(p)).key("north-browser-cancel");
         let manual = ui::button("Paste a token instead", ButtonVariant::Neutral)
             .on_press(|s: &mut H, tx: &mut Tx| crate::steps::input(s, crate::machine::Event::NorthBrowserCancel, tx))
             .build(&kit(p)).key("north-browser-manual");
-        let confirm = ui::button(if checking { "Connecting…" } else { "Connect this account" }, ButtonVariant::Submit)
-            .disabled(checking || !ready)
-            .on_press(|s: &mut H, tx: &mut Tx| crate::steps::input(s, crate::machine::Event::NorthBrowserConfirm, tx))
-            .build(&kit(p)).key("north-browser-confirm");
+        let status = ui::button("Waiting for North…", ButtonVariant::Loading)
+            .disabled(true)
+            .build(&kit(p)).key("north-browser-status").role("status").busy(true);
+        let instructions = text("Single sign-on is chosen for you when North offers it. Finish any other steps here. If North opens and nothing happens, paste a token instead.")
+            .font(BODY).color(p.muted).wrap().px(16.0).pb(8.0);
         let surface = surface
+            .child(instructions)
             .child(page)
-            .child(row().w_full().center_y().gap(8.0).padding(12.0).wrap().child(cancel).child(spacer()).child(manual).child(confirm))
+            .child(row().w_full().center_y().gap(8.0).padding(12.0).wrap().child(cancel).child(spacer()).child(manual).child(status))
             .modal_tx(true, |_: &mut H, _| {});
         return ui::sized_modal("connect", p, DialogSize::XLarge, Fit::Fixed, win, surface);
     }
