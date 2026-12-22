@@ -627,17 +627,21 @@ describeDirectory("directory watches", () => {
     ),
   )
 
-  it.live("still reports a folder that changed in a burst too large for the system's buffer", () =>
+  it.live("still reports folders that changed or went in a burst too large for the system's buffer", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
-        const noise = path.join(directory, "node_modules")
-        const skills = path.join(directory, "skills")
-        for (const folder of [noise, skills]) mkdirSync(folder)
+        const [noise, skills, agents] = ["node_modules", "skills", "agents"].map((name) => path.join(directory, name))
+        for (const folder of [noise, skills, agents]) mkdirSync(folder)
         const updates = yield* watched(directory)
         // Synchronous, so nothing reads the buffer until the burst is over.
         for (let index = 0; index < 1_000; index++) writeFileSync(path.join(noise, `${index}`.padStart(150, "0")), "")
         writeFileSync(path.join(skills, "a.md"), "")
+        rmSync(agents, { recursive: true })
         yield* waitUntil(Effect.sync(() => updates.some((update) => FSUtil.contains(skills, update.path))))
+        yield* waitUntil(
+          Effect.sync(() => updates.some((update) => update.path === agents && update.type === "delete")),
+        )
+        expect(updates.filter((update) => update.path.includes("node_modules"))).toEqual([])
       }).pipe(Effect.provide(AppNodeBuilder.build(Watcher.node))),
     ),
   )
