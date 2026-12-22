@@ -79,9 +79,12 @@ jobs:
       fail-fast: false
       matrix:
         arm:
-          - { name: plan, host: windows-2025, at_once: plan }
-          - { name: tiny, host: windows-2025, at_once: tiny }
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+          - { name: bait-old, host: windows-2025, at_once: bait, turbo: 2.10.2, every: 60 }
+          - { name: bait-new, host: windows-2025, at_once: bait, turbo: 2.10.9, every: 60 }
+          - { name: tiny-new-a, host: windows-2025, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-new-b, host: windows-2025, at_once: tiny, turbo: 2.10.9, every: 170 }
+          - { name: tiny-new-c, host: windows-2025, at_once: tiny, turbo: 2.10.9, every: 170 }
+        n: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ matrix.arm.host }}
     timeout-minutes: 30
     defaults:
@@ -96,6 +99,7 @@ jobs:
       - run: |
           git config --global user.email "bot@opencode.ai"; git config --global user.name "opencode"
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: bun add -d --exact turbo@${{ matrix.arm.turbo }} && bun turbo --version
       - name: Run unit tests
         timeout-minutes: 22
         run: |
@@ -106,6 +110,7 @@ jobs:
           wait; grep -a ' RUN ' "$RUNNER_TEMP/tests.log" | tail -3; grep -aE '\(fail\)' "$RUNNER_TEMP/tests.log" | sort | uniq -c | sort -rn | head -20 || true
         env:
           BEAT_TOKEN: ${{ github.token }}
+          BEAT_EVERY: ${{ matrix.arm.every }}
           RUN: ${{ github.run_id }}
 
   stress:

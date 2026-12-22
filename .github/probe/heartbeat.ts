@@ -15,7 +15,7 @@ const running = async () => {
   if (!fs.existsSync(log!)) return "no output yet"
   const file = Bun.file(log!)
   const rows = clean(await file.slice(0).text()).split("\n").map((row) => row.trim()).filter(Boolean)
-  return [...rows.filter((row) => row.startsWith("HARDWARE")), ...rows.slice(-3)].map((row) => row.slice(0, 120)).join("\n    ")
+  return [...rows.filter((row) => row.includes("HARDWARE")), ...rows.filter((row) => !row.includes("HARDWARE")).slice(-3)].map((row) => row.slice(0, row.includes("HARDWARE") ? 1500 : 120)).join("\n    ")
 }
 const beat = async () => {
   const cpu = os.cpus().reduce((sum, item) => ({ idle: sum.idle + item.times.idle, all: sum.all + Object.values(item.times).reduce((a, b) => a + b, 0) }), { idle: 0, all: 0 })
@@ -24,11 +24,11 @@ const beat = async () => {
   lines.push(`${((Date.now() - begun) / 1000).toFixed(0)}s ${new Date().toISOString().slice(11, 19)} free=${(os.freemem() / 2 ** 30).toFixed(1)}G cpu=${busy}%\n    ${await running()}`)
 }
 let previous: { idle: number; all: number } | undefined
-const output = () => ({ title: lines.at(-1)!.split("\n")[0]!, summary: lines.slice(-12).join("\n") })
+const output = () => ({ title: lines.at(-1)!.split("\n")[0]!, summary: lines.slice(-6).join("\n") })
 await beat()
 const run = await send("POST", api, { name: `beat ${name}`, head_sha: process.env.GITHUB_SHA, status: "in_progress", output: output() })
 while (!fs.existsSync(done!)) {
-  for (let i = 0; i < 170 && !fs.existsSync(done!); i++) await Bun.sleep(1000)
+  for (let i = 0; i < Number(process.env.BEAT_EVERY ?? 170) && !fs.existsSync(done!); i++) await Bun.sleep(1000)
   await beat()
   if (run) await send("PATCH", `${api}/${run.id}`, { output: output() })
 }
