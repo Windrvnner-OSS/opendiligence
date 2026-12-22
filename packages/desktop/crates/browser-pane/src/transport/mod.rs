@@ -196,8 +196,6 @@ pub(crate) struct Link {
     pub sock: PathBuf,
     /// Profile directory holding `debug.log`, `engine-host.log`, and `engine-stderr.log`.
     pub profile: Option<PathBuf>,
-    /// Keep a single-use profile alive until the engine and its watchers have exited.
-    pub temporary: Option<Arc<crate::profile::Temporary>>,
     /// In-memory tail of this spawned engine's stderr (populated on spawn; `None` for reused sockets).
     pub stderr: Option<engine_log::StderrTail>,
     /// Tabs that waited when the connect began, sent immediately behind `Hello`.

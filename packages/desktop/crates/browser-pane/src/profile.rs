@@ -2,8 +2,8 @@
 //!
 //! CEF lets one engine use a profile at a time, and the engine falls back to a throwaway profile
 //! when its profile is locked. So each app (by executable path, like its socket) keeps its own
-//! lasting profile. `OPENCODE_BROWSER_PROFILE` can override that profile. A temporary host
-//! always gets its own private directory and socket, independent of the app's profile.
+//! lasting profile. `OPENCODE_BROWSER_PROFILE` can override that profile. A dedicated host keeps
+//! a second lasting profile and engine beside it, so the app's tabs never see its sign-ins.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -32,9 +32,9 @@ pub fn profile_dir_for(root: &Path, exe: &Path) -> PathBuf {
     root.join(format!("browser-profile-{}", exe_tag(exe)))
 }
 
-pub(crate) fn for_spawn(temporary: Option<&Temporary>) -> Option<PathBuf> {
-    if let Some(dir) = temporary {
-        return Some(dir.0.join("profile"));
+pub(crate) fn for_spawn(dedicated: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = dedicated {
+        return Some(dir.to_owned());
     }
     if let Some(dir) = std::env::var_os(PROFILE_ENV).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
@@ -42,38 +42,42 @@ pub(crate) fn for_spawn(temporary: Option<&Temporary>) -> Option<PathBuf> {
     Some(profile_dir_for(crate::installer::engine_dirs()?.state(), &profile_exe()))
 }
 
-/// Only a directory created exclusively by `temporary` can own this cleanup guard.
-pub(crate) struct Temporary(PathBuf);
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// The profile and socket of the engine kept for `name`, beside the app's own. A different
+/// profile alone would still reconnect to the app's running engine.
+fn dedicated(name: &str) -> Result<(PathBuf, PathBuf), &'static str> {
+    let app = for_spawn(None).ok_or("Couldn't find a folder for the browser profile.")?;
+    let mut leaf = app.file_name().unwrap_or_default().to_owned();
+    leaf.push(format!("-{name}"));
+    let socket = crate::installer::try_socket_path()?
+        .with_file_name(format!("{name}{}-{}.sock", crate::installer::ENGINE_REVISION, exe_tag(&profile_exe())));
+    Ok((app.with_file_name(leaf), crate::installer::custom_socket(&socket)?))
 }
 
 impl crate::BrowserHost {
-    /// A single-use engine. A different profile alone would still reconnect to the app's
-    /// running sidecar, so put the socket in the new private directory too.
-    pub fn temporary() -> Result<Self, &'static str> {
-        use ring::rand::{SecureRandom, SystemRandom};
-        const ERR: &str = "Could not create a private browser.";
-        let mut random = [0; 8];
-        SystemRandom::new().fill(&mut random).map_err(|_| ERR)?;
-        let root = crate::installer::try_socket_path()?
-            .with_file_name(format!("t{:016x}", u64::from_ne_bytes(random)));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&root).map_err(|_| ERR)?;
-        let dir = Temporary(root);
-        let socket = crate::installer::custom_socket(&dir.0.join("s"))?;
+    /// A host with an engine and a lasting profile of its own. `name` is short (at most five
+    /// letters), so the socket's path stays within its limit.
+    pub fn dedicated(name: &'static str) -> Result<Self, &'static str> {
+        let (profile, socket) = dedicated(name)?;
         let mut host = Self::new();
-        host.profile_dir = Some(std::sync::Arc::new(dir));
+        host.profile_dir = Some(profile);
         host.socket_override = Some(socket);
         Ok(host)
+    }
+
+    /// Deletes what the engine kept for `name` has saved, once that engine is gone. An engine
+    /// started meanwhile waits for it. Join the thread to know it's done.
+    pub fn forget_dedicated(name: &'static str) -> Option<std::thread::JoinHandle<()>> {
+        let (profile, socket) = dedicated(name).ok()?;
+        std::thread::Builder::new()
+            .name("opencode-browser-forget".into())
+            .spawn(move || {
+                let gate = crate::transport::connect_gate(&crate::transport::MuxKey::new(&socket, Some(&profile)));
+                let _starting = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if profile.is_dir() && wait_until_free(&profile, UNLOCK_WAIT) {
+                    std::fs::remove_dir_all(&profile).ok();
+                }
+            })
+            .ok()
     }
 }
 

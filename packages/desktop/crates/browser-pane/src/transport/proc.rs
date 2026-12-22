@@ -479,7 +479,7 @@ pub(crate) fn spawn_and_attach(
     }
     rune::marks::mark("browser.engine.listening");
     if !link.current() {
-        reap_detached(child, group, link.temporary.clone());
+        reap_detached(child, group);
         return;
     }
     let pid = child.id();
@@ -491,7 +491,7 @@ pub(crate) fn spawn_and_attach(
             // same socket, and on `Failed` a newer generation may attach once `lost` released
             // `shared`. An unused engine exits on its own after `RECONNECT_GRACE`.
             WireResult::Stale | WireResult::Failed => {
-                reap_detached(child, group, link.temporary.clone());
+                reap_detached(child, group);
                 return;
             }
         },
@@ -504,7 +504,7 @@ pub(crate) fn spawn_and_attach(
                 group.terminate_and_reap(child);
                 std::fs::remove_file(&spawn_sock).ok();
             } else {
-                reap_detached(child, group, link.temporary.clone());
+                reap_detached(child, group);
             }
             let stderr = link.stderr.as_ref().and_then(engine_log::StderrTail::brief);
             return link.set(EngineStatus::Failed(Fault::Stopped { ended: None, stderr }.into()));
@@ -555,11 +555,7 @@ fn spawn_fault(err: &std::io::Error) -> Fault {
 
 /// Waits for a superseded child to exit on its own so its Windows Job Object handle stays open
 /// while a newer generation may still use it, invalidating its PID before reaping it.
-fn reap_detached(
-    mut child: Child,
-    mut group: os_proc::ChildGroup,
-    temporary: Option<std::sync::Arc<profile::Temporary>>,
-) {
+fn reap_detached(mut child: Child, mut group: os_proc::ChildGroup) {
     std::thread::Builder::new()
         .name("opencode-browser-reap".into())
         .spawn(move || {
@@ -568,7 +564,6 @@ fn reap_detached(
             child.wait().ok();
             drop(child);
             group.finish();
-            drop(temporary);
         })
         .ok();
 }

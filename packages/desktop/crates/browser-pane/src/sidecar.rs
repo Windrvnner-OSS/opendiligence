@@ -246,7 +246,6 @@ impl BrowserHost {
             mux_slot: Arc::new(Mutex::new(None)),
             sock: sock.clone(),
             profile: profile.clone(),
-            temporary: self.profile_dir.clone(),
             stderr: None,
             opens: self.pending_open_msgs(),
             extension_args,
