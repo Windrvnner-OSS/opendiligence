@@ -10143,6 +10143,11 @@
                             "maximum": 9007199254740991,
                             "exclusiveMinimum": 0
                           },
+                          "second": {
+                            "type": "integer",
+                            "maximum": 9007199254740991,
+                            "exclusiveMinimum": 0
+                          },
                           "rows": {
                             "type": "array",
                             "items": {
@@ -10158,14 +10163,11 @@
                                   "items": {
                                     "type": "object",
                                     "properties": {
-                                      "column": {
-                                        "type": "string"
-                                      },
                                       "text": {
                                         "type": "string"
                                       }
                                     },
-                                    "required": ["column", "text"],
+                                    "required": ["text"],
                                     "additionalProperties": false
                                   }
                                 },

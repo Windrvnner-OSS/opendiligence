@@ -381,6 +381,8 @@ pub struct SheetCandidate {
     pub usable: bool,
     pub reason: Option<String>,
     pub header: Option<u32>,
+    /// Another row that looks like a heading row.
+    pub second: Option<u32>,
     pub rows: Vec<HeadingRow>,
 }
 

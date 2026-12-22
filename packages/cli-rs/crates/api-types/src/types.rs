@@ -8511,7 +8511,6 @@ pub struct ExperimentalProjectWorkbookSheetsInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemCellsItem {
-    pub column: String,
     pub text: String,
 }
 
@@ -8554,6 +8553,8 @@ pub struct ExperimentalProjectWorkbookSheetsOutputSheetsItem {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<i64>,
     pub rows: Vec<ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItem>,
 }
 
@@ -10182,11 +10183,6 @@ pub struct SessionIdle {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct TuiPromptAppendData {
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct TuiPromptAppend {
     pub id: EventID,
     #[serde(serialize_with = "crate::ser::number")]
@@ -10196,7 +10192,7 @@ pub struct TuiPromptAppend {
     pub r#type: tag::TuiPromptAppend,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: TuiPromptAppendData,
+    pub data: ExperimentalProjectWorkbookSheetsOutputSheetsItemRowsItemCellsItem,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

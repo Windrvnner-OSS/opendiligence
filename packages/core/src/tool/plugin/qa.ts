@@ -6,7 +6,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
-import { DateTime, Effect, Exit, Schema } from "effect"
+import { DateTime, Effect, Exit, Record, Schema } from "effect"
 import { and, desc, eq, inArray } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -408,8 +408,8 @@ export const Plugin = {
               const advice = "Use the exact text from qa_inspect with candidate."
               const log = yield* validate(() => Workbook.checkLog(sheets, input.sheet, input.columns, advice))
               // The headings as the sheet spells them.
-              const headings = Workbook.fields.map((key) => [key, log.get(key, log.header) || null] as const)
-              const chosen = { ...input, columns: { ...input.columns, ...Object.fromEntries(headings) } }
+              const columns = Record.map(input.columns, (_, key) => log.get(key, log.header) || null)
+              const chosen = { ...input, columns }
               yield* active(call, scope, banker)
               yield* permission.assert({
                 ...Permission.invocation(call),
@@ -419,8 +419,8 @@ export const Plugin = {
                 resources: [
                   pin.file,
                   `${path.basename(scope.root)} · ${input.sheet} · Use as the Q&A log`,
-                  ...headings.map(
-                    ([key, text]) => `${Template.columns[key]} → ${text?.replace(/\s+/g, " ") ?? "Not in this sheet"}`,
+                  ...Workbook.fields.map(
+                    (key) => `${Template.columns[key]} → ${columns[key]?.replace(/\s+/g, " ") ?? "Not in this sheet"}`,
                   ),
                 ],
               })

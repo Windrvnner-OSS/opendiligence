@@ -252,13 +252,14 @@ export function describe(sheet: Sheet) {
     usable: sheet.editable && rows.length > 0,
     reason,
     header: header?.row,
+    second: second?.row,
     rows: rows
       .filter((row, i) => i < 20 || row === header || row === second)
       .map(({ row, texts, pairs }) => {
         // A field that two columns match is left to the banker.
         const single = pairs.filter(({ key }) => pairs.filter((pair) => pair.key === key).length === 1)
         const columns: Partial<Project.Columns> = Object.fromEntries(single.map(({ key, text }) => [key, text]))
-        return { row, cells: texts, columns }
+        return { row, cells: texts.map(({ text }) => ({ text })), columns }
       }),
   }
 }

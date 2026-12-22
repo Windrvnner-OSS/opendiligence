@@ -5210,9 +5210,10 @@ export type ExperimentalProjectWorkbookSheetsOutput = {
     usable: boolean
     reason?: string
     header?: number
+    second?: number
     rows: Array<{
       row: number
-      cells: Array<{ column: string; text: string }>
+      cells: Array<{ text: string }>
       columns: {
         number?: string | null
         raised?: string | null

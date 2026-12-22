@@ -55,10 +55,11 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
             usable: Schema.Boolean,
             reason: optional(Schema.String),
             header: optional(PositiveInt),
+            second: optional(PositiveInt),
             rows: Schema.Array(
               Schema.Struct({
                 row: PositiveInt,
-                cells: Schema.Array(Schema.Struct({ column: Schema.String, text: Schema.String })),
+                cells: Schema.Array(Schema.Struct({ text: Schema.String })),
                 columns: Project.Columns.mapFields(Struct.map(Schema.optionalKey)),
               }),
             ),

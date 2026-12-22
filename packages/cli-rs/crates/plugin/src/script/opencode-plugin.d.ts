@@ -5435,10 +5435,10 @@ declare module "opencode:plugin" {
             usable: boolean
             reason?: string
             header?: number
+            second?: number
             rows: Array<{
               row: number
               cells: Array<{
-                column: string
                 text: string
               }>
               columns: {

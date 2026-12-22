@@ -2132,9 +2132,10 @@ export type ExperimentalProjectWorkbookSheetsOutput = {
     readonly usable: boolean
     readonly reason?: string | undefined
     readonly header?: number | undefined
+    readonly second?: number | undefined
     readonly rows: ReadonlyArray<{
       readonly row: number
-      readonly cells: ReadonlyArray<{ readonly column: string; readonly text: string }>
+      readonly cells: ReadonlyArray<{ readonly text: string }>
       readonly columns: {
         readonly number?: string | null
         readonly raised?: string | null

@@ -134,9 +134,7 @@ impl Choice {
             Pick::Sheet(index) => self.current = index,
             Pick::Row(row) => {
                 sheet.header = Some(row);
-                if two_rows(sheet) {
-                    sheet.reason = None;
-                }
+                settle(sheet);
             }
             Pick::Column(field, heading) => {
                 if let Some(row) = sheet.rows.iter_mut().find(|row| Some(row.row) == sheet.header) {
@@ -165,15 +163,17 @@ fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
         let held = columns.values().any(Option::is_some);
         sheet.header = Some(row.row);
         row.columns = columns;
-        if held && two_rows(sheet) {
-            sheet.reason = None;
+        if held {
+            settle(sheet);
         }
     }
 }
 
 /// Two rows look like heading rows. A chosen column doesn't settle that, a chosen row does.
-fn two_rows(sheet: &SheetCandidate) -> bool {
-    sheet.reason.as_deref().is_some_and(|reason| reason.starts_with("Rows "))
+fn settle(sheet: &mut SheetCandidate) {
+    if sheet.second.take().is_some() {
+        sheet.reason = None;
+    }
 }
 
 fn one_line(text: &str) -> String {
@@ -327,7 +327,7 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
         (Pick::Sheet(i), title)
     });
     let mut out = vec![select(s, p, "Worksheet", sheets.collect(), Some(Pick::Sheet(choice.current)), on)];
-    let open = !sheet.usable || two_rows(sheet) || !has_question(sheet);
+    let open = !sheet.usable || sheet.second.is_some() || !has_question(sheet);
     out.extend(sheet.reason.as_deref().filter(|_| open).map(note));
     if !sheet.usable {
         return out;

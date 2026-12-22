@@ -276,9 +276,9 @@ test("recognizes known headings and leaves the rest to the banker", () => {
     [4, {}],
   ])
   expect(found.rows[2]?.cells).toEqual([
-    { column: "B", text: "Please provide the schedule." },
-    { column: "C", text: "Uploaded." },
-    { column: "E", text: "Closed" },
+    { text: "Please provide the schedule." },
+    { text: "Uploaded." },
+    { text: "Closed" },
   ])
   // Neither of two matching columns is picked.
   const twice = Workbook.describe({ ...sheet, cells: { ...sheet.cells, G3: "Response Date" } })
@@ -292,12 +292,13 @@ test("recognizes known headings and leaves the rest to the banker", () => {
   })
   expect(low).toMatchObject({ reason: undefined, header: 30 })
   expect(low.rows).toHaveLength(21)
-  expect(low.rows.at(-1)?.cells.map((cell) => cell.column)).toEqual(["A", "B", "AA"])
+  expect(low.rows.at(-1)?.cells.map((cell) => cell.text)).toEqual(["Question", "Status", "Owner"])
   const lower = Workbook.describe({ ...sheet, cells: { ...sheet.cells, A8: "ID", B8: "Question" } })
   expect(lower.header).toBe(8)
   expect(lower.rows.at(-1)?.columns).toEqual({ number: "ID", question: "Question" })
   // Both rows that the reason names can be chosen.
   const two = Workbook.describe({ ...sheet, cells: { ...long, A3: "ID", B3: "Question", A50: "ID", B50: "Question" } })
   expect(two.reason).toStartWith("Rows 3 and 50 both")
+  expect(two.second).toBe(50)
   expect(two.rows.slice(19).map(({ row }) => row)).toEqual([20, 50])
 })
