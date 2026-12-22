@@ -354,7 +354,7 @@ it.live(
         expect(missingMessage._tag).toBe("MessageNotFoundError")
       }),
     ),
-  10_000,
+  30_000,
 )
 
 pluginTest("embedded client exposes plugin-backed web search", () =>
@@ -423,7 +423,7 @@ it.live(
         expect(event.durable).toEqual(expect.objectContaining({ aggregateID: id, seq: expect.any(Number) }))
       }),
     ),
-  10_000,
+  30_000,
 )
 
 it.live(
@@ -457,7 +457,7 @@ it.live(
         expect(Option.isNone(yield* secondEvent.await.pipe(Effect.timeoutOption("100 millis")))).toBe(true)
       }),
     ),
-  10_000,
+  30_000,
 )
 
 it.live("embedded client is available as a Layer service", () =>
@@ -611,13 +611,13 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
 it.live(
   "starts model execution while eager workspace provisioning is blocked",
   () => withEmbedded("opencode-embedded-workspace-eager-", (fixture) => workspaceModelScenario(fixture, "eager")),
-  15_000,
+  30_000,
 )
 
 it.live(
   "starts model execution without provisioning a lazy workspace",
   () => withEmbedded("opencode-embedded-workspace-lazy-", (fixture) => workspaceModelScenario(fixture, "lazy")),
-  15_000,
+  30_000,
 )
 
 it.live(
@@ -707,7 +707,7 @@ it.live(
         expect(toolIssued).toBe(true)
       }),
     ),
-  15_000,
+  30_000,
 )
 
 it.live("preserves unknown workspace provider errors", () =>

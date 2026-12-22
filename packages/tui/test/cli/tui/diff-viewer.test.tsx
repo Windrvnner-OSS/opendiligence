@@ -39,6 +39,7 @@ import { createDialogApi } from "../../../src/plugin/api"
 import { ToastProvider } from "../../../src/ui/toast"
 import { createSignal, Show } from "solid-js"
 import { diffImageFixture } from "../../fixture/diff-image"
+import { untilFrame } from "../../fixture/frame"
 
 const temporary = await tmpdir()
 afterAll(() => temporary[Symbol.asyncDispose]())
@@ -2164,7 +2165,7 @@ async function renderDiffViewer(
   if (options.open !== false && current().type !== "plugin") commands.get("diff.open")!.run()
   if (options.open !== false) await app.waitFor(() => commands.has("diff.close"))
   await app.flush()
-  if (!options.pending) await app.waitForFrame((frame) => !frame.includes("Loading diff"))
+  if (!options.pending) await untilFrame(app, (frame) => !frame.includes("Loading diff"))
   return {
     app,
     commands,
