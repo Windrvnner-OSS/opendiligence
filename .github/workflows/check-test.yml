@@ -79,14 +79,11 @@ jobs:
       fail-fast: false
       matrix:
         arm:
-          - { name: bait-old, host: windows-2025, at_once: bait, turbo: 2.10.2, every: 60 }
-          - { name: bait-new, host: windows-2025, at_once: bait, turbo: 2.10.9, every: 60 }
-          - { name: tiny-new-a, host: windows-2025, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-new-b, host: windows-2025, at_once: tiny, turbo: 2.10.9, every: 170 }
-          - { name: tiny-new-c, host: windows-2025, at_once: tiny, turbo: 2.10.9, every: 170 }
-        n: [1, 2, 3, 4, 5, 6]
+          - { name: end-winlogon, host: windows-2025, at_once: end-winlogon, turbo: 2.10.9, every: 20 }
+          - { name: end-explorer, host: windows-2025, at_once: end-explorer, turbo: 2.10.9, every: 20 }
+        n: [1, 2]
     runs-on: ${{ matrix.arm.host }}
-    timeout-minutes: 30
+    timeout-minutes: 12
     defaults:
       run:
         shell: bash
