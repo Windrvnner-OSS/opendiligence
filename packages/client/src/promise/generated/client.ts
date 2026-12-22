@@ -201,6 +201,8 @@ import type {
   ProjectUpdateOutput,
   ExperimentalProjectWorkbookSheetsInput,
   ExperimentalProjectWorkbookSheetsOutput,
+  ExperimentalProjectOpenInput,
+  ExperimentalProjectOpenOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1630,6 +1632,18 @@ export function make(options: ClientOptions) {
               query: { file: input["file"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        open: (input: ExperimentalProjectOpenInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectOpenOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/project/open`,
+              body: { directory: input["directory"], answer: input["answer"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
               empty: false,
             },
             requestOptions,

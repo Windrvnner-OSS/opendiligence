@@ -31,7 +31,7 @@ test("backend keeps the OS session and isolates application state from inherited
   expect(env).toEqual({
     HOME: home,
     OPENCODE_CLIENT: "desktop",
-    OPENCODE_FLAGS: "deal_changes,document_readers,live_access_expansion,workbook_editing,financial_modeling,network_drives",
+    OPENCODE_FLAGS: "deal_changes,document_readers,live_access_expansion,workbook_editing,financial_modeling,network_drives,same_deal",
     XDG_CONFIG_HOME: path.join(profile, "config"),
     XDG_DATA_HOME: path.join(profile, "data"),
     XDG_CACHE_HOME: path.join(profile, "cache"),

@@ -1,5 +1,6 @@
 export * as DealChanges from "./changes.js"
 
+import type { BigIntStats } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Project } from "@opencode/schema/project"
@@ -35,7 +36,7 @@ const Inventory = Schema.Struct({
   entries: Schema.Array(Entry),
 })
 const decode = Schema.decodeUnknownSync(Inventory)
-const key = (project: Project.Current) => JSON.stringify(["deal_changes", project.id, project.directory])
+export const key = (project: Project.Current) => JSON.stringify(["deal_changes", project.id, project.directory])
 export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.Interface, project: Project.Current) {
   const saved = yield* kv.get(key(project))
   if (saved !== undefined) return decode(saved)
@@ -43,6 +44,9 @@ export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.In
 
 // Folder contents from the last scan, keyed by selected path, with the folder's own times.
 type Listings = Map<string, { stamp: string; names: readonly string[] }>
+
+// SameDeal recognises a file by this stamp, and relies on a copy never having the same one.
+export const stampOf = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
 
 // Only metadata goes into the deal's local inventory. Directory traversal never follows links.
 // With `reuse`, a folder whose own times are unchanged since the last scan is not listed again,
@@ -59,7 +63,7 @@ async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listi
         const absolute = item.absolute ?? (await Diligence.resolveRead(scope, item.file).catch(() => undefined))
         if (!absolute) return
         const stat = await fs.lstat(absolute, { bigint: true }).catch(() => undefined)
-        if (stat?.isFile()) seen.set(item.file, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`)
+        if (stat?.isFile()) seen.set(item.file, stampOf(stat))
         if (!stat?.isDirectory()) return
         visited.add(item.file)
         const stamp = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`

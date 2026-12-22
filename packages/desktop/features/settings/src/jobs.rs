@@ -5,6 +5,7 @@ use opencode_i18n::t;
 use opencode_kit::client::{PluginEndpoint, Server};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
+use opencode_kit::project::SheetCandidate;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use crate::host::SettingsHost;
 use crate::pages::extensions;
 use crate::pages::plugin_update;
-use crate::pages::project::access;
+use crate::pages::project::{access, qa_dialog};
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
@@ -327,31 +328,24 @@ fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
     srv.list_skills(dir).ok().map(|ep| ep.into_option().unwrap_or_default())
 }
 
-#[derive(Clone, Debug)]
-pub struct SheetCandidate {
-    pub name: String,
-    pub eligible: bool,
+/// Why the workbook request failed, in the server's words when it gave a reason.
+fn workbook_error(error: &WireError, fallback: &str) -> String {
+    if matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError") {
+        return "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.".to_owned();
+    }
+    error.message().unwrap_or(fallback).to_owned()
 }
-
-fn workbook_service_unavailable(error: &WireError) -> bool {
-    matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError")
-}
-
-const WORKBOOK_UNAVAILABLE: &str = "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.";
 
 fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
     let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
-    let invalid = || "Could not read the workbook’s sheets. Check file access and try again.".to_owned();
-    let value = srv.get(&path).map_err(|error| {
-        if workbook_service_unavailable(&error) { return WORKBOOK_UNAVAILABLE.to_owned(); }
-        error.message().map_or_else(invalid, str::to_owned)
-    })?;
-    let rows = value.get("sheets").and_then(Value::as_array).ok_or_else(invalid)?;
-    rows.iter().map(|row| {
-        let name = row.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).ok_or_else(invalid)?;
-        let eligible = row.get("eligible").and_then(Value::as_bool).ok_or_else(invalid)?;
-        Ok(SheetCandidate { name: name.to_owned(), eligible })
-    }).collect()
+    let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
+    let mut value = srv.get(&path).map_err(|error| workbook_error(&error, invalid))?;
+    let sheets = value.get_mut("sheets").map(Value::take).unwrap_or_default();
+    let sheets: Vec<SheetCandidate> = serde_json::from_value(sheets).map_err(|_| invalid.to_owned())?;
+    if sheets.is_empty() {
+        return Err("No worksheets were found in this workbook.".to_owned());
+    }
+    Ok(sheets)
 }
 
 fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>, WireError> {
@@ -644,26 +638,33 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
         }
         SettingsReply::WorkbookSheetsLoaded { id, attempt, result } => {
-            crate::pages::project::sheets_loaded(host, &id, attempt, result, tx);
+            qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
         }
         SettingsReply::ProjectPatched { field, result, id } => {
-            if matches!(field, ProjectField::Access | ProjectField::Workbook) {
+            if matches!(field, ProjectField::Access | ProjectField::Workbook(_)) {
                 let st = &host.settings_pages().project;
-                if st.server.as_ref() != Some(&host.active_server_key()) || host.project_at(&st.dir).is_none_or(|p| p.id != id) { return; }
-                host.settings_pages_mut().project.access.step(access::Event::Saved);
+                if st.server.as_ref() == Some(&host.active_server_key()) && host.project_at(&st.dir).is_some_and(|p| p.id == id) {
+                    host.settings_pages_mut().project.access.step(access::Event::Saved);
+                } else if field == ProjectField::Access {
+                    return;
+                }
             }
             tx.instant();
-            match result {
-                Ok(Some(project)) => host.apply_project(project),
-                Err(error) if field == ProjectField::Workbook => {
-                    let message = if workbook_service_unavailable(&error) {
-                        WORKBOOK_UNAVAILABLE
-                    } else {
-                        error.message().unwrap_or("Check the workbook and choose the sheet again.")
+            match (field, result) {
+                (ProjectField::Workbook(attempt), result) => {
+                    let fallback = "Check the workbook and choose the sheet again.";
+                    let error = match result {
+                        Ok(Some(project)) => {
+                            host.apply_project(project);
+                            None
+                        }
+                        Ok(None) => Some(fallback.to_owned()),
+                        Err(error) => Some(workbook_error(&error, fallback)),
                     };
-                    host.toast_say("Could not save the Q&A log selection".into(), message.into());
+                    qa_dialog::save_settled(host, attempt, error);
                 }
-                Ok(None) | Err(_) => {
+                (_, Ok(Some(project))) => host.apply_project(project),
+                (_, Ok(None) | Err(_)) => {
                     host.settings_pages_mut().project.failed.push(field);
                     host.toast_say(t!("common.requestFailed").into(), t!("rune.settings.project.saveFailed").into());
                 }
