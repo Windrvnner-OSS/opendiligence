@@ -406,7 +406,7 @@ const layer = Layer.effect(
         const project = (yield* list()).find((project) => project.id === input.projectID)
         if (!project) return yield* new NotFoundError({ projectID: input.projectID })
         const old = project.selection?.experimental?.qa
-        if (isDeepStrictEqual({ ...old, ...qa }, old)) return { project }
+        if (!qa.columns && isDeepStrictEqual({ ...old, ...qa }, old)) return { project }
         if (qa.create && qa.columns)
           return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable

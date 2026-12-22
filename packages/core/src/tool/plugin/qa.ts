@@ -305,7 +305,7 @@ export const Plugin = {
           input: Inspect,
           description:
             descriptions +
-            " Read only. Use candidate for discovery, or omit to inspect the bound log. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date and status. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
+            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date and status. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
@@ -346,6 +346,7 @@ export const Plugin = {
                     )
                     return {
                       sheet: s.name,
+                      visibility: s.visibility,
                       internal: s.internal,
                       editable: s.editable,
                       firstCells: entries.slice(0, 100),

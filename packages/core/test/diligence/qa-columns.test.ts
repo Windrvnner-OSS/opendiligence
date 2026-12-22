@@ -85,6 +85,13 @@ test.each([
   ],
   [{ visibility: "hidden" as const, editable: false, cells: {} }, columns, "This sheet is hidden. Unhide it in Excel."],
   [{}, { ...columns, question: null }, "Confirm a unique Q&A sheet and headings in Project Settings."],
+  [{ name: "Log" }, columns, 'The workbook has no sheet named "Requests". Choose the workbook again.'],
+  [
+    // Status is in a hidden column, which ends in the heading row.
+    { cells: { ...sheet.cells, E3: "" }, lastHidden: 3 },
+    columns,
+    'The "Status" heading is missing. If its column is hidden, unhide it in Excel. Add or restore it in Excel, or check',
+  ],
 ])("names the heading or rows that stop a log from being read (%#)", (change, columns, message) => {
   expect(() => Workbook.log([{ ...sheet, ...change }], sheet.name, columns)).toThrow(message)
 })
@@ -151,6 +158,27 @@ test.each([
 test("a log without an Answer column can't take replies, whichever copy is read", () => {
   const read = () => Workbook.copy("Return.xlsx", [sheet], undefined, { ...columns, answer: null })
   expect(read).toThrow(/^This log has no Answer column, so it can't take replies\.$/)
+})
+
+test("a sheet that was renamed, hidden or protected after setup says so, with or without a map", () => {
+  const cells = { A1: "Number", B1: "Question", C1: "Answer" }
+  const log = { ...sheet, cells }
+  const chosen = { ...columns, number: "Number", question: "Question", answer: "Answer" }
+  const map = { ...chosen, status: null, date: null, reference: null }
+  for (const columns of [undefined, map]) {
+    const read = (change: object) => Workbook.log([{ ...log, ...change }], sheet.name, columns)
+    expect(() => read({ name: "Log" })).toThrow(
+      'The workbook has no sheet named "Requests". Choose the workbook again.',
+    )
+    expect(() => read({ visibility: "hidden", cells: {} })).toThrow("This sheet is hidden. Unhide it in Excel.")
+    const edits = [{ cell: "C2", value: "Yes." }]
+    expect(() => Workbook.prepare({ working: read({ editable: false }) }, { edits }, "2026-12-22")).toThrow(
+      "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.",
+    )
+    expect(() => Workbook.copy("Return.xlsx", [log], "Replies", columns)).toThrow(
+      'Return.xlsx: The workbook has no sheet named "Replies". Choose the workbook again.',
+    )
+  }
 })
 
 // Merged group headings above the real ones, in B2:C2 and D2:E2, and a merged title in A1:E1.

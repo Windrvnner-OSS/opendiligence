@@ -2,7 +2,7 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import type { PathLike } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Cause, Effect, Layer, Scope, Stream } from "effect"
+import { Cause, Clock, Effect, Layer, Scope, Stream } from "effect"
 import { sql } from "drizzle-orm"
 import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
@@ -138,6 +138,8 @@ const checked = "a log checked against the workbook"
 if (Diligence.desktop) {
   process.execPath = path.join(path.dirname(process.env.OPENDILIGENCE_INSTALLATION!), "bun")
   let during: Effect.Effect<unknown, unknown> = Effect.void
+  // The first line of what the workbook component got.
+  let batch = ""
   const helper = AppProcess.node.replace(
     Layer.effect(
       AppProcess.Service,
@@ -148,7 +150,12 @@ if (Diligence.desktop) {
           // Stands in for the workbook component. The test's workbook holds its sheets as JSON, and edits do nothing.
           run: (command, options) =>
             options?.stdin instanceof Buffer
-              ? during.pipe(
+              ? Effect.suspend(() => {
+                  const change = during
+                  during = Effect.void
+                  return change
+                }).pipe(
+                  Effect.andThen(Effect.sync(() => (batch = options.stdin!.toString().split("\n")[0]!))),
                   Effect.orDie,
                   Effect.as({
                     command: "opencode-workbook",
@@ -165,7 +172,7 @@ if (Diligence.desktop) {
     ).pipe(Layer.provide(LayerNode.compile(AppProcess.node))),
   )
   const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, KV.node]), [helper]))
-  const headings = { A1: "Q #", B1: "Questions", C1: "Response", D1: "Status" }
+  const headings = { A1: "Q #", B1: "Questions", C1: "Response", D1: "Status", A2: 1, B2: "Provide the lease." }
   const sheet = {
     name: "Requests",
     visibility: "visible" as const,
@@ -182,6 +189,7 @@ if (Diligence.desktop) {
     { ...sheet, name: "Locked", editable: false },
     { ...sheet, name: "Twice", cells: known },
     { ...sheet, name: "Requests\nStatus" },
+    { ...sheet, name: "Lists", visibility: "hidden" as const, editable: false, cells: {} },
   ]
   const unnamed = "The name of this sheet isn't allowed in Excel. Rename the sheet."
   const log = { file: "Room/Ledger.xlsx", sheet: "Requests", create: false }
@@ -218,7 +226,7 @@ if (Diligence.desktop) {
 
   it.live(`${checked} is refused with the reason`, () =>
     Effect.gen(function* () {
-      const { projects, project, save } = yield* setup
+      const { projects, project, save, file } = yield* setup
       expect(yield* projects.workbookSheets(project.id, log.file)).toEqual({ sheets: sheets.map(Workbook.describe) })
       const missing =
         'The "Reply" heading is missing. Add or restore it in Excel, or check the Q&A log columns in Project Settings.'
@@ -241,12 +249,18 @@ if (Diligence.desktop) {
       for (const [qa, message] of refused) expect(yield* save(qa).pipe(Effect.flip)).toMatchObject({ message })
       const saved = yield* save({ ...log, columns })
       expect(saved).toMatchObject({ ...log, columns })
-      expect(yield* save(log)).toEqual(saved)
+      for (const same of [log, { ...log, columns }]) expect(yield* save(same)).toEqual(saved)
       // A new map for the saved log is checked too.
       expect(yield* save({ ...log, columns: { ...columns, answer: "Reply" } }).pipe(Effect.flip)).toMatchObject({
         message: missing,
       })
       expect(yield* save()).toEqual(saved)
+      // The same choice is refused once the log can't be read. A change to the folders isn't.
+      yield* Effect.promise(() => fs.writeFile(file, JSON.stringify([{ ...sheet, editable: false }])))
+      expect(yield* save({ ...log, columns }).pipe(Effect.flip)).toMatchObject({
+        message: "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel.",
+      })
+      expect(yield* save(undefined, ["Room", "Notes"])).toEqual(saved)
     }),
   )
 
@@ -268,17 +282,13 @@ if (Diligence.desktop) {
         expect(error).toMatchObject({
           message: "The selected files or the Q&A log changed. Choose the workbook again.",
         })
-        during = Effect.void
         const current = (yield* projects.list()).find((entry) => entry.id === project.id)?.selection
         expect(current?.folders).toEqual(folders)
         expect(current?.experimental?.qa).toEqual(qa ? { ...qa, revision: expect.any(String) } : undefined)
       }
       // The same choice sent twice is saved, in any folder order.
       yield* save(first, both)
-      during = Effect.suspend(() => {
-        during = Effect.void
-        return save(next, both.toReversed())
-      })
+      during = save(next, both.toReversed())
       expect(yield* save(next, both)).toMatchObject(next)
     }),
   )
@@ -487,6 +497,11 @@ if (Diligence.desktop) {
         ["qa_select", { ...ledger, sheet: "Requests\nStatus" }, unnamed],
         ["qa_select", { ...ledger, file: "Room/Gone.xlsx" }, "Room/Gone.xlsx" + choice],
         ["qa_select", { ...ledger, file: "Fees/Log.xlsx" }, "Fees/Log.xlsx" + choice],
+        [
+          "qa_select",
+          { ...ledger, file: "Room/Archive/Ledger.xlsx" },
+          "Ask the banker to name or attach the exact historical file to review.",
+        ],
         ["qa_inspect", { create: "Room/New" }, naming],
         ["qa_inspect", { create: "Room/Q:A.xlsx" }, naming],
         ["qa_inspect", { create: "Room/Q\\A.xlsx" }, naming],
@@ -494,6 +509,8 @@ if (Diligence.desktop) {
       ] as const)
         expect(yield* blocked(name, input).pipe(Effect.flip)).toMatchObject({ message })
       expect(prompts).toEqual([])
+      const candidates = yield* blocked("qa_inspect", { candidate: log.file })
+      expect(candidates.sheets).toMatchObject(sheets.map(({ name, visibility }) => ({ sheet: name, visibility })))
 
       // The model can't replace a log that is set, so the advice is for the banker.
       const later = { ...log, file: "Room/Later/New.xlsx", create: true }
@@ -554,6 +571,22 @@ if (Diligence.desktop) {
       yield* restart
       expect((yield* selection)?.experimental?.qa?.columns).toEqual(added)
       waiting = Effect.void
+
+      // The date and TODAY() follow the banker's computer, here half an hour before midnight.
+      yield* save(choose.saved, both)
+      const answering = yield* open
+      const { inspection } = yield* answering("qa_inspect", {})
+      const now = new Date(2026, 11, 21, 23, 30).getTime()
+      const clock: Clock.Clock = Object.assign(Object.create(Clock.Clock.defaultValue()), {
+        currentTimeMillisUnsafe: () => now,
+        currentTimeMillis: Effect.succeed(now),
+      })
+      const edits = [{ cell: "C2", value: "Uploaded." }]
+      const proposed = yield* answering("qa_propose", { inspection, headings: ["date"], edits }).pipe(
+        Effect.provideService(Clock.Clock, clock),
+      )
+      expect(proposed.changes).toMatchObject([{ value: "Response Date" }, edits[0], { value: { date: "2026-12-21" } }])
+      expect(JSON.parse(batch).now).toBeCloseTo(Date.UTC(2026, 11, 21, 23, 30) / 86400000, 6)
 
       // The chosen file is read again after the approval, without holding the database, and checked once more in the end.
       const ledgerFile = path.join(room.path, log.file)

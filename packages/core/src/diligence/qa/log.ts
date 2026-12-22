@@ -111,7 +111,7 @@ const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pa
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
 // The row with the most chosen headings. A second one is refused even if a heading was edited in either.
-function locate(rows: Row[], chosen: Project.Columns, advice: string) {
+function locate(rows: Row[], chosen: Project.Columns, advice: string, lastHidden: number) {
   const needed = fields.filter((key) => chosen[key])
   const count = (row: Row) => needed.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
@@ -127,7 +127,10 @@ function locate(rows: Row[], chosen: Project.Columns, advice: string) {
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
-    if (!cell) throw new Error(`${heading} is missing. ${advice}`)
+    if (!cell) {
+      const unhide = lastHidden >= (best?.row ?? 1) ? "If its column is hidden, unhide it in Excel. " : ""
+      throw new Error(`${heading} is missing. ${unhide}${advice}`)
+    }
     if (other) throw new Error(`${heading} appears twice. Rename one in Excel.`)
     if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
       throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
@@ -145,6 +148,7 @@ const hidden = {
   veryHidden:
     "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.",
 }
+const locked = "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
 const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
   // Only spaces look blank in Excel.
@@ -157,15 +161,21 @@ export function log(
   chosen?: Project.Columns,
   advice = "Add or restore it in Excel, or check the Q&A log columns in Project Settings.",
 ) {
+  if (name && !book.some((sheet) => sheet.name === name))
+    throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
   // A title that is merged or a formula often holds a date, so it can't tell deals apart.
   const evidence = book.map((sheet) => without(sheet, [...sheet.merged, ...sheet.formulas]))
   const found = book.flatMap((original) => {
     if (name && original.name !== name) return []
-    if (chosen && original.visibility !== "visible") throw new Error(hidden[original.visibility])
+    if (name && original.visibility !== "visible") throw new Error(hidden[original.visibility])
     // A log saved without columns can have merged group headings above its own.
     const sheet = chosen ? original : without(original, original.merged)
     const rows = read(sheet, chosen)
-    const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen, advice)] : []
+    const matches = !chosen
+      ? rows.filter(recognized)
+      : chosen.question
+        ? [locate(rows, chosen, advice, sheet.lastHidden)]
+        : []
     return matches.map(({ row: header, pairs }) => {
       const { columns, at, get } = access(sheet, Object.fromEntries(pairs.map((pair) => [pair.key, pair.column])))
       if (Object.keys(columns).length !== pairs.length) throw new Error("Clarify duplicate column headings.")
@@ -228,7 +238,7 @@ export function describe(sheet: Sheet) {
   const reason =
     hidden[sheet.visibility] ??
     (!sheet.editable
-      ? "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
+      ? locked
       : !rows.length
         ? "This sheet has no headings. Choose another sheet."
         : second
@@ -259,10 +269,11 @@ export const allowedName = (sheet: string) => sheet.length <= 31 && !/[\\/?*:\[\
 // Reads the sheet and columns chosen for the log, or throws the reason why they can't be used.
 export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.Columns, advice?: string) {
   const sheet = book.find((sheet) => sheet.name === name)
-  if (!sheet) throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
-  if (!allowedName(name)) throw new Error("The name of this sheet isn't allowed in Excel. Rename the sheet.")
-  const { usable, reason } = describe(chosen ? sheet : without(sheet, sheet.merged))
-  if (reason && (!usable || !chosen)) throw new Error(reason)
+  if (sheet) {
+    if (!allowedName(name)) throw new Error("The name of this sheet isn't allowed in Excel. Rename the sheet.")
+    const { usable, reason } = describe(chosen ? sheet : without(sheet, sheet.merged))
+    if (reason && (!usable || !chosen)) throw new Error(reason)
+  }
   if (chosen && !chosen.question) throw new Error("Choose the Question column.")
   return log(book, name, chosen, advice)
 }
@@ -376,7 +387,7 @@ export function prepare(
   }
   // The rest of the batch can use the new columns.
   const w = { ...working, ...access(working.sheet, columns) }
-  if (!w.sheet.editable) throw new Error("Protected or unavailable worksheet.")
+  if (!w.sheet.editable) throw new Error(locked)
   if (
     (returned && (create || input.edits || input.append || input.headings)) ||
     (!returned && (input.transfers || sent))
