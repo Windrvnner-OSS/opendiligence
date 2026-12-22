@@ -5,10 +5,12 @@ import { createWrapper } from "@parcel/watcher/wrapper.js"
 import type ParcelWatcher from "@parcel/watcher"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Glob } from "@opencode/util/glob"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, FiberSet, Layer, PubSub, RcMap, Stream } from "effect"
 import { lazy } from "../util/lazy.js"
 import { watch } from "node:fs"
+import { readdir, stat } from "node:fs/promises"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
@@ -23,7 +25,6 @@ const watcher = lazy((): typeof ParcelWatcher | undefined => {
 })
 
 function getBackend() {
-  if (process.platform === "win32") return "windows"
   if (process.platform === "darwin") return "fs-events"
   if (process.platform === "linux") return "inotify"
 }
@@ -56,7 +57,7 @@ export interface NativeInterface {
   ) => Effect.Effect<Subscription | undefined>
 }
 
-/** Uses fs.watch for immediate entries and Parcel for recursive directories. */
+/** Uses fs.watch for immediate entries, and Parcel for recursive directories except on Windows. */
 export class Native extends Context.Service<Native, NativeInterface>()("@opencode/Watcher/Native") {}
 
 export interface Interface {
@@ -233,6 +234,7 @@ export const nativeLayer = Layer.effect(
             ),
           )
         }
+        if (process.platform === "win32") return watchTree(input.target, input.ignore, input.publish, runFork)
         return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish, runFork)
       },
     })
@@ -246,6 +248,66 @@ export function configured(options?: Options) {
 }
 
 export const node = configured()
+
+/**
+ * Windows only. Parcel's Windows backend frees a watch while the system can still complete its pending read, which
+ * crashes the process (its 2.6.0 still does). fs.watch waits for that read.
+ */
+function watchTree(
+  directory: string,
+  ignore: readonly string[],
+  publish: (update: Update) => void,
+  runFork: (effect: Effect.Effect<void>) => unknown,
+): Effect.Effect<Subscription | undefined> {
+  // Like Parcel, an entry covers the path it names and everything below it, and a glob covers the folder itself.
+  const ignored = ignore.map((entry) => {
+    const matches = Glob.matcher(entry.replaceAll("\\", "/"))
+    const literal = path.resolve(directory, entry)
+    return (target: string) => {
+      const relative = path.relative(directory, target).replaceAll("\\", "/")
+      return FSUtil.contains(literal, target) || matches(relative) || matches(`${relative}/`)
+    }
+  })
+  return Effect.try({
+    try: () => {
+      const subscription = watch(directory, { recursive: true }, (event, file) => {
+        // The system drops a burst that outgrows its buffer and reports no name: anything may have changed.
+        if (!file) {
+          publish({ path: directory, type: "update" })
+          void readdir(directory).then(
+            (names) => names.forEach((name) => publish({ path: path.join(directory, name), type: "update" })),
+            () => {},
+          )
+          return
+        }
+        // Only the watched folder's own removal is reported as a full path, over and over until the watch closes.
+        if (path.isAbsolute(file)) {
+          subscription.close()
+          return publish({ path: directory, type: "delete" })
+        }
+        const target = path.join(directory, file)
+        if (ignored.some((matches) => matches(target))) return
+        void stat(target).then(
+          (info) => {
+            if (event === "rename") return publish({ path: target, type: "create" })
+            // A folder changes whenever its entries do, and those are reported themselves.
+            if (!info.isDirectory()) publish({ path: target, type: "update" })
+          },
+          () => publish({ path: target, type: "delete" }),
+        )
+      })
+      subscription.on("error", (error: unknown) =>
+        runFork(Effect.logError("watcher callback failed", { path: directory, error })),
+      )
+      return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
+    },
+    catch: (error) => error,
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logError("failed to subscribe", { directory, cause: error }).pipe(Effect.as(undefined)),
+    ),
+  )
+}
 
 function subscribeDirectory(
   native: typeof ParcelWatcher | undefined,

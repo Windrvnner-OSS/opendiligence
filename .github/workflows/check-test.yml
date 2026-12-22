@@ -163,6 +163,65 @@ jobs:
           done
           wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE 'LOOP|panic|bun.report'
 
+  product:
+    name: product ${{ matrix.n }}
+    if: ${{ inputs.packages == 'watcher' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Watcher tests, 20 times
+        if: always()
+        working-directory: packages/core
+        run: |
+          fails=0; for i in $(seq 20); do CI=true bun test --timeout=30000 test/filesystem/watcher.test.ts > "$RUNNER_TEMP/t.txt" 2>&1 || { fails=$((fails+1)); grep -avE 'INFO|^  |^}' "$RUNNER_TEMP/t.txt" | tail -60; }; done
+          grep -aE 'pass|fail|skip|^Ran' "$RUNNER_TEMP/t.txt" | tail -5; echo "TESTS failed $fails of 20 runs"; [ $fails = 0 ]
+      - name: Loops
+        if: always()
+        run: |
+          cp .github/probe/watch-product.ts packages/core/watch-product.ts
+          for i in 1 2 3 4; do
+            (cd packages/core && bun watch-product.ts 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") &
+          done
+          wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|ERROR' | head -40
+
+  parcel26:
+    name: parcel 2.6.0
+    if: ${{ inputs.packages == 'watcher' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - uses: ./.github/actions/setup-bun
+      - name: Loop
+        run: |
+          mkdir -p /d/p26 && cd /d/p26 && echo '{"name":"x"}' > package.json && npm install --no-audit --no-fund @parcel/watcher@2.6.0 2>&1 | tail -2
+          node -e 'console.log("VERSION", require("@parcel/watcher/package.json").version, require("@parcel/watcher-win32-x64/package.json").version)'
+          sed 's#path.join(process.cwd(), "packages/core/package.json")#"D:/p26/package.json"#' "$GITHUB_WORKSPACE/.github/probe/watch-loop.ts" > loop.ts
+          for i in 1 2 3 4; do (bun loop.ts parcel 300 > "$RUNNER_TEMP/loop$i.txt" 2>&1; echo "LOOP process $i exit $?" >> "$RUNNER_TEMP/loop$i.txt") & done
+          wait; cat "$RUNNER_TEMP"/loop*.txt | grep -aE '^LOOP|panic|bun.report|error' | head -40
+
   powershell:
     name: powershell
     if: ${{ inputs.packages == 'causes' }}
