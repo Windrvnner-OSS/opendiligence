@@ -274,10 +274,8 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
       throw new Error("This copy has more than one sheet. Name the one with the replies.")
     const ignored = { raised: null, party: null, category: null, status: null, priority: null }
     const columns = chosen && { ...chosen, ...ignored }
-    return log(name ? book : visible, name, columns, undefined, "Name the sheet with the replies.", [
-      "question",
-      "answer",
-    ])
+    const advice = "Rename that column in this copy to match the log."
+    return log(name ? book : visible, name, columns, advice, "Name the sheet with the replies.", ["question", "answer"])
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
@@ -367,34 +365,61 @@ function nextNumber(used: readonly (string | number)[]) {
   return typeof last === "string" ? next : Number(next)
 }
 
-// The lead identifies the two rows. Never select a row by its position or displayed number.
-// Returns the cells to write, or a short reason to leave the reply out.
-function transfer(working: Log, returned: Log, sent: Log | undefined, from: number, to: number, prior?: number) {
-  const reply = returned.get("answer", from)
-  if (!reply) return []
+// Why row `from` of the copy doesn't answer row `to` of the log, if so. The lead identifies the rows. Never select a
+// row by its position or displayed number.
+function mismatch(working: Log, returned: Log, sent: Log | undefined, from: number, to: number, prior?: number) {
   const only = (log: Log, test: (n: number) => boolean) => {
     const found = log.questions.filter(test)
     return found.length === 1 ? found[0] : undefined
   }
-  // The one row of b with the same request as row r of a.
+  const question = normalize(returned.get("question", from))
+  const once = (log: Log, row?: number) =>
+    only(log, (n) => normalize(log.get("question", n)) === question) === row &&
+    !Object.entries(log.sheet.hidden).some(
+      ([cell, value]) => split(cell).col === log.columns.question && normalize(`${value}`) === question,
+    )
+  // The other side often fills in, completes or clears the reference. If every file has the question once, hidden rows
+  // included, the number is enough, or a missing reference if a file has no numbers. The same words with another number
+  // can ask for another document.
+  const identified = (log: Log, row: number) => {
+    const both = (key: Field) => log.get(key, row) && working.get(key, to)
+    const same = (key: Field) => normalize(log.get(key, row)) === normalize(working.get(key, to))
+    if (!log.columns.reference || !working.columns.reference || same("reference")) return true
+    return both("number") ? same("number") : !both("reference")
+  }
+  if (question && once(returned, from) && once(working, to) && (!sent || (prior && once(sent, prior))))
+    return identified(returned, from) && (!sent || identified(sent, prior!))
+      ? undefined
+      : "the log has another reference or number"
+  // The one row of b with the same request as row r of a. Without a reference, the number must be the same too.
   const match = (a: Log, r: number, b: Log) => {
     const same = (key: Field, n: number) => normalize(a.get(key, r)) === normalize(b.get(key, n))
     const referenced = a.columns.reference && b.columns.reference
-    return only(b, (n) => same("question", n) && (!referenced || same("reference", n)))
+    const found = only(b, (n) => same("question", n) && (!referenced || same("reference", n)))
+    const numbered = found && a.get("number", r) && same("number", found)
+    return !referenced || a.get("reference", r) || numbered ? found : undefined
   }
   const original = sent ?? working
   const previous = sent ? prior : to
   if (!previous || match(returned, from, original) !== previous || match(original, previous, returned) !== from)
     return "no single matching question"
-  if (sent && match(sent, previous, working) !== to) {
-    const ref = working.get("reference", to)
-    const cited = (log: Log) => only(log, (n) => log.get("reference", n) === ref)
-    const renumbered = working.get("number", to) !== sent.get("number", previous)
-    if (!ref || renumbered || cited(working) !== to || cited(sent) !== previous)
-      return "the question changed since the sent copy"
-  }
+  if (!sent || match(sent, previous, working) === to) return undefined
+  const ref = working.get("reference", to)
+  const cited = (log: Log) => only(log, (n) => log.get("reference", n) === ref)
+  const renumbered = working.get("number", to) !== sent.get("number", previous)
+  if (!ref || renumbered || cited(working) !== to || cited(sent) !== previous)
+    return "the question changed since the sent copy"
+  return undefined
+}
+
+// Returns the cells to write, or a short reason to leave the reply out.
+function transfer(working: Log, returned: Log, sent: Log | undefined, from: number, to: number, prior?: number) {
+  const reply = returned.get("answer", from)
+  if (!reply) return []
+  const reason = mismatch(working, returned, sent, from, to, prior)
+  if (reason) return reason
   const keys = ["answer", "date"] as const
-  if (sent && keys.some((k) => sent.get(k, previous) && sent.get(k, previous) !== working.get(k, to)))
+  if (sent && keys.some((k) => sent.get(k, prior!) && sent.get(k, prior!) !== working.get(k, to)))
     return "the log's reply changed since the sent copy"
   const cells = working.sheet.cells
   const formulas = working.sheet.formulas.flat()
@@ -409,7 +434,12 @@ function transfer(working: Log, returned: Log, sent: Log | undefined, from: numb
   if (usable && recordedDate && recordedDate !== date) return "the log has another date"
   const source = (key: Field, note?: string | false) => {
     const numbers = [returned.get("number", from), working.get("number", to)].filter(Boolean).join(" → ")
-    const asked = [numbers && `No. ${numbers}`, working.get("question", to), working.get("reference", to), note]
+    const [reference, theirs] = [working.get("reference", to), returned.get("reference", from)]
+    const changed =
+      returned.columns.reference &&
+      normalize(theirs) !== normalize(reference) &&
+      `their reference: ${theirs ? `"${theirs}"` : "none"}`
+    const asked = [numbers && `No. ${numbers}`, working.get("question", to), reference, changed, note]
     return [`${returned.sheet.name}!${returned.at(key, from)}`, ...asked].filter(Boolean).join(" · ")
   }
   const left = date && !usable && !recordedDate && `date "${date}" left out`
