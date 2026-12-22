@@ -705,6 +705,8 @@ fn refuses_results_that_hang_on_a_text_date() {
     for (formula, raised) in [
         ("IF(F2=\"\",\"\",DAYS(F2,B2))", "04/12/2026"),
         ("IF(F2=\"\",\"\",NETWORKDAYS(B2,F2))", "21.12.26"),
+        ("IF(F2=\"\",\"\",DAYS(F2,B2))", "4.12.26"),
+        ("IF(F2=\"\",\"\",DAYS(F2,B2))", "4.12.2026"),
         (
             "IF(F2=\"\",\"\",DAYS(F2,RIGHT(B2,10)))",
             "Received 04/12/2026",
