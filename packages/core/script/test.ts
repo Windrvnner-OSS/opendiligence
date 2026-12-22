@@ -3,6 +3,9 @@ import path from "path"
 import { leaksCredentials } from "../test/fixture/credentials"
 import { tmpdir } from "../test/fixture/tmpdir"
 
+// The concurrent tests here start processes, mostly Git. Bun runs 20 at once by default, far more than a CI runner has
+// cores, and each test's timeout also counts the time it queues behind the others.
+const concurrency = "--max-concurrency=4"
 const args = process.argv.slice(2)
 const hasPositional = args.some((arg) => !arg.startsWith("-"))
 const singleProcess =
@@ -46,7 +49,7 @@ if (singleProcess) {
   await using _cleanup = directory
   const child = Bun.spawn({
     // The 30s default timeout matches cli and tui; npm.test's Git package installs ran past Bun's 5s default on Windows.
-    cmd: [process.execPath, "test", "--only-failures", "--timeout=30000", ...args],
+    cmd: [process.execPath, "test", "--only-failures", "--timeout=30000", concurrency, ...args],
     env: environment,
     stdin: "inherit",
     stdout: "inherit",
@@ -85,7 +88,7 @@ if (singleProcess) {
       const { directory, environment } = await createIsolatedEnv(`oc-s${index}-`)
       await using _cleanup = directory
       const child = Bun.spawn({
-        cmd: [process.execPath, "test", "--only-failures", "--timeout=30000", ...args, ...shardFiles],
+        cmd: [process.execPath, "test", "--only-failures", "--timeout=30000", concurrency, ...args, ...shardFiles],
         env: environment,
         stdin: "ignore",
         stdout: shardCount === 1 ? "inherit" : "pipe",

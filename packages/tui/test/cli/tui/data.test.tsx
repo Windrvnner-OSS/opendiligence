@@ -741,12 +741,15 @@ test("restores running manual compaction before applying live deltas", async () 
 test("reconnects the event stream and resyncs active data", async () => {
   const events = createEventStream()
   const requests = { active: 0, event: 0, message: 0, model: 0 }
+  const reconnect = Promise.withResolvers<void>()
   let resolveActive!: (response: Response) => void
   let resolveMessages!: (response: Response) => void
   const calls = createFetch((url) => {
     if (url.pathname === "/api/event") {
       requests.event++
-      return events.v2()
+      if (requests.event === 1) return events.v2()
+      // Hold "reconnecting" until the test has seen it. It otherwise lasts only the 10ms delay, which a poll can miss.
+      return reconnect.promise.then(() => events.v2())
     }
     if (url.pathname === "/api/session/active") {
       requests.active++
@@ -820,6 +823,7 @@ test("reconnects the event stream and resyncs active data", async () => {
     await wait(() => client.connection.status() === "reconnecting")
     expect(client.connection.attempt()).toBe(1)
     expect(client.connection.error()).toBe("Event stream disconnected")
+    reconnect.resolve()
 
     await wait(() => requests.active === 2 && client.connection.status() === "connected")
     resolveActive(json({ data: { "session-new": { type: "running" } } }))
