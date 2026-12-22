@@ -134,6 +134,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
             bail!("Unknown sheet")
         };
         let mut cells = serde_json::Map::new();
+        let (mut merged, mut formulas) = (Vec::new(), Vec::new());
         for cell in sheet.cells {
             let XlsxAnchor::Cell { a1, .. } = cell.anchor else {
                 bail!("Unknown cell")
@@ -156,6 +157,12 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 }
                 _ => Value::Null,
             };
+            if !value.is_null() && cell.merge.is_some() {
+                merged.push(a1.clone());
+            }
+            if !value.is_null() && cell.formula.is_some() {
+                formulas.push(a1.clone());
+            }
             cells.insert(a1, value);
         }
         let internal = !sheet.hidden_columns.is_empty()
@@ -175,12 +182,12 @@ fn catalog(book: &Workbook) -> Result<Value> {
             .map(|(at, _)| at.row + 1)
             .max()
             .unwrap_or(0);
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"lastHidden":last_hidden,"cells":cells}));
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"lastHidden":last_hidden,"merged":merged,"formulas":formulas,"cells":cells}));
     }
     // The export leaves out hidden sheets. Put them back in workbook order.
     for (i, sheet) in read.sheets.iter().enumerate() {
         if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"lastHidden":0,"cells":{}}));
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"lastHidden":0,"merged":[],"formulas":[],"cells":{}}));
         }
     }
     Ok(sheets.into())

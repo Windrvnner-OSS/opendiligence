@@ -164,7 +164,7 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"lastHidden":0,"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"lastHidden":0,"merged":[],"formulas":[],"cells":{}})
         );
     }
 }
@@ -190,6 +190,14 @@ fn marks_the_last_hidden_row_with_content() {
 #[test]
 fn reads_formula_values_and_merged_headings() {
     let cells = |book: &Workbook, sheet: usize| catalog(book).unwrap()[sheet]["cells"].clone();
+    let marks = |book: &Workbook, sheet: usize| {
+        let sheets = catalog(book).unwrap();
+        ["merged", "formulas"].map(|key| sheets[sheet][key].clone())
+    };
+    // Only cells with a value are marked. The formula in E7 has none.
+    let log = Workbook::open(LOG).unwrap();
+    assert_eq!(marks(&log, 1), [json!(["N5"]), json!([])]);
+    assert_eq!(marks(&source(), 0), [json!([]), json!(["B1"])]);
     let mut model = source().model().clone();
     assert_eq!(cells(&source(), 0), json!({"A1": 1.0, "B1": 2.0}));
     // A covered cell can still hold a value that Excel never shows.
@@ -431,7 +439,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"lastHidden":0,"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"lastHidden":0,"merged":[],"formulas":[],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"

@@ -172,6 +172,8 @@ if (Diligence.desktop) {
     editable: true,
     internal: false,
     lastHidden: 0,
+    merged: [],
+    formulas: [],
     cells: headings,
   }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }

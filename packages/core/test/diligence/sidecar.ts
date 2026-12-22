@@ -504,6 +504,8 @@ it.live(
           editable: true,
           internal: false,
           lastHidden: 0,
+          merged: [],
+          formulas: [],
           cells: {
             A1: "Question",
             B1: "Answer",

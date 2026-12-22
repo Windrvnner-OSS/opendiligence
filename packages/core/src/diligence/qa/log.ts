@@ -36,6 +36,9 @@ export const Sheet = Schema.Struct({
   internal: Schema.Boolean,
   // The last row with content in a hidden row or column, or 0. The app never sees that content.
   lastHidden: Schema.Number,
+  // The merged cells and the formula cells that have a value.
+  merged: Schema.Array(Schema.String),
+  formulas: Schema.Array(Schema.String),
   cells: Schema.Record(Schema.String, Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
 })
 type Sheet = typeof Sheet.Type
@@ -62,7 +65,15 @@ for (const key of fields) aliases.set(normalize(Template.columns[key]), key)
 export function blank() {
   const headings = Object.values(Template.columns).map((v, i) => [String.fromCharCode(69 + i) + "5", v])
   const cells = { E3: "Project []", ...Object.fromEntries(headings) }
-  return log([{ name: Template.sheet, visibility: "visible", editable: true, internal: false, lastHidden: 0, cells }])
+  const sheet = {
+    visibility: "visible",
+    editable: true,
+    internal: false,
+    lastHidden: 0,
+    merged: [],
+    formulas: [],
+  } as const
+  return log([{ ...sheet, name: Template.sheet, cells }])
 }
 
 const split = (cell: string) => {
@@ -124,6 +135,10 @@ function locate(rows: Row[], chosen: Project.Columns, advice: string) {
   return best!
 }
 
+const without = (sheet: Sheet, cells: readonly string[]) => ({
+  ...sheet,
+  cells: { ...sheet.cells, ...Object.fromEntries(cells.map((cell) => [cell, null])) },
+})
 const hidden = {
   visible: undefined,
   hidden: "This sheet is hidden. Unhide it in Excel.",
@@ -142,9 +157,13 @@ export function log(
   chosen?: Project.Columns,
   advice = "Add or restore it in Excel, or check the Q&A log columns in Project Settings.",
 ) {
-  const found = book.flatMap((sheet) => {
-    if (name && sheet.name !== name) return []
-    if (chosen && sheet.visibility !== "visible") throw new Error(hidden[sheet.visibility])
+  // A title that is merged or a formula often holds a date, so it can't tell deals apart.
+  const evidence = book.map((sheet) => without(sheet, [...sheet.merged, ...sheet.formulas]))
+  const found = book.flatMap((original) => {
+    if (name && original.name !== name) return []
+    if (chosen && original.visibility !== "visible") throw new Error(hidden[original.visibility])
+    // A log saved without columns can have merged group headings above its own.
+    const sheet = chosen ? original : without(original, original.merged)
     const rows = read(sheet, chosen)
     const matches = !chosen ? rows.filter(recognized) : chosen.question ? [locate(rows, chosen, advice)] : []
     return matches.map(({ row: header, pairs }) => {
@@ -153,7 +172,7 @@ export function log(
       // Every column with content from the heading row down. Without a heading, its value is null.
       const used = new Set(rows.flatMap(({ row, items }) => (row < header ? [] : items.map((cell) => cell.col))))
       const headings = [...used].sort(byColumn).map((col) => {
-        const value = sheet.cells[col + header] ?? ""
+        const value = original.cells[col + header] ?? ""
         return { col, value: String(value).trim() ? value : null }
       })
       const data = rows
@@ -163,10 +182,10 @@ export function log(
       const questions = data.filter((n) => get("question", n).trim())
       const cover = [
         ...new Set(
-          book.flatMap((source) =>
+          evidence.flatMap((source) =>
             Object.entries(source.cells).flatMap(([address, value]) => {
               const location = split(address)
-              if ((source === sheet && location.row >= header) || typeof value !== "string") return []
+              if ((source.name === sheet.name && location.row >= header) || typeof value !== "string") return []
               const label =
                 /^(project(?: name)?|target(?: company)?)\s*[:–—-]\s*(.+)$/i.exec(value.trim()) ??
                 /^(project)\s+(?!name\s*$)(.+)$/i.exec(value.trim())
@@ -242,7 +261,7 @@ export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.
   const sheet = book.find((sheet) => sheet.name === name)
   if (!sheet) throw new Error(`The workbook has no sheet named "${name}". Choose the workbook again.`)
   if (!allowedName(name)) throw new Error("The name of this sheet isn't allowed in Excel. Rename the sheet.")
-  const { usable, reason } = describe(sheet)
+  const { usable, reason } = describe(chosen ? sheet : without(sheet, sheet.merged))
   if (reason && (!usable || !chosen)) throw new Error(reason)
   if (chosen && !chosen.question) throw new Error("Choose the Question column.")
   return log(book, name, chosen, advice)

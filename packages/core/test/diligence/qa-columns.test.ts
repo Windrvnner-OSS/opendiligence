@@ -7,6 +7,8 @@ const sheet = {
   editable: true,
   internal: false,
   lastHidden: 0,
+  merged: [],
+  formulas: [],
   cells: {
     A1: "Project Alder",
     A3: "Q #",
@@ -109,7 +111,7 @@ test("a question whose Type repeats a heading is not a heading row", () => {
 })
 
 const lists = { ...sheet, name: "Lists", visibility: "hidden" as const, editable: false, cells: {} }
-// The banker removed Status before sending. The seller added a column with a name the app knows.
+// The banker removed Status before sending. The other side added a column with a name the app knows.
 const returned = {
   A1: "Project Alder",
   A2: "Seller Response",
@@ -149,6 +151,71 @@ test.each([
 test("a log without an Answer column can't take replies, whichever copy is read", () => {
   const read = () => Workbook.copy("Return.xlsx", [sheet], undefined, { ...columns, answer: null })
   expect(read).toThrow(/^This log has no Answer column, so it can't take replies\.$/)
+})
+
+// Merged group headings above the real ones, in B2:C2 and D2:E2, and a merged title in A1:E1.
+const grouped = {
+  ...sheet,
+  merged: ["A1", "B2", "D2"],
+  cells: {
+    A1: "Project Alder Q&A list - 10 December",
+    B1: null,
+    B2: "Question",
+    C2: null,
+    D2: "Answer",
+    E2: null,
+    A3: "Number",
+    B3: "Question",
+    C3: "Reference",
+    D3: "Answer",
+    E3: "Response Date",
+    A4: 1,
+    B4: "Provide the lease.",
+    C4: "Lease.pdf",
+  },
+}
+const map = {
+  ...columns,
+  number: "Number",
+  status: null,
+  question: "Question",
+  date: "Response Date",
+  answer: "Answer",
+}
+test("merged group headings are read only with a map", () => {
+  const found = { number: "A", question: "B", reference: "C", answer: "D", date: "E" }
+  const log = Workbook.checkLog([grouped], sheet.name)
+  expect(log).toMatchObject({ header: 3, columns: found, questions: [4], cover: [] })
+  expect(Workbook.describe(grouped).reason).toBe(
+    "Rows 2 and 3 both look like heading rows. Remove one, or choose the row.",
+  )
+  // The sheet's own heading can be merged too.
+  const own = { ...grouped, merged: [...grouped.merged, "B3"] }
+  expect(() => Workbook.log([own], sheet.name)).toThrow("Confirm a unique Q&A sheet")
+  expect(Workbook.log([own], sheet.name, { ...map, reference: "Reference" }).columns).toEqual(found)
+})
+
+test("a merged heading isn't added again to a log without a map", () => {
+  const cells = { A1: "Number", B1: "Question", C1: "Status", D1: null }
+  const working = Workbook.log([{ ...sheet, merged: ["C1"], cells }], sheet.name)
+  expect(working.columns).toEqual({ number: "A", question: "B" })
+  expect(() => Workbook.prepare({ working }, { headings: ["status"] }, "2026-12-22")).toThrow(
+    "Requests!C1 is already the Status heading.",
+  )
+})
+
+test.each([
+  ["merged", { merged: grouped.merged }],
+  ["a formula", { merged: ["B2", "D2"], formulas: ["A1"] }],
+])("a title that is %s doesn't hold a return with another date", (_, marks) => {
+  const answered = { A1: "Project Alder Q&A list - 18 December", D4: "Uploaded." }
+  for (const columns of [undefined, { ...map, reference: "Reference" }]) {
+    const working = Workbook.log([{ ...grouped, ...marks }], sheet.name, columns)
+    const copy = [{ ...grouped, ...marks, cells: { ...grouped.cells, ...answered } }]
+    const returned = Workbook.copy("Return.xlsx", copy, sheet.name, columns)
+    const { changes } = Workbook.prepare({ working, returned }, { transfers: [{ from: 4, to: 4 }] }, "2026-12-22")
+    expect(changes).toMatchObject([{ cell: "D4", value: "Uploaded." }])
+  }
 })
 
 const headings = { A2: "Number", B2: "Question", A14: "ID", B14: "Request" }

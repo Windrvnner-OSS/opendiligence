@@ -76,6 +76,8 @@ const book = (rows: Record<string, string | number>) =>
       editable: true,
       internal: false,
       lastHidden: 0,
+      merged: [],
+      formulas: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
     },
   ])

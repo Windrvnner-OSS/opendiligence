@@ -15,6 +15,8 @@ const sheet = {
   editable: true,
   internal: false,
   lastHidden: 0,
+  merged: [],
+  formulas: [],
   cells: {
     A1: "Project Alder",
     A2: "Number",
