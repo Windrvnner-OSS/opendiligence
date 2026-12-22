@@ -34,13 +34,16 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Macro-enabled packages and templates keep their base format's parts. No macro ever runs:
+    /// BetterOffice has no macro runtime.
     pub fn of(path: &str) -> Option<Kind> {
         let ext = path.rsplit('.').next()?;
-        if ext.eq_ignore_ascii_case("docx") {
+        let any = |names: &[&str]| names.iter().any(|name| ext.eq_ignore_ascii_case(name));
+        if any(&["docx", "docm"]) {
             Some(Kind::Document)
-        } else if ext.eq_ignore_ascii_case("xlsx") {
+        } else if any(&["xlsx", "xlsm", "xltx", "xltm"]) {
             Some(Kind::Spreadsheet)
-        } else if ext.eq_ignore_ascii_case("pptx") {
+        } else if any(&["pptx", "pptm"]) {
             Some(Kind::Presentation)
         } else {
             None
