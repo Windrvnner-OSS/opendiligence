@@ -268,16 +268,25 @@ function watchTree(
       return FSUtil.contains(literal, target) || matches(relative) || matches(`${relative}/`)
     }
   })
+  const report = (update: Update) => {
+    if (!ignored.some((matches) => matches(update.path))) publish(update)
+  }
+  // The folder's own entries, to tell which ones a dropped burst removed.
+  const entries = new Set<string>()
+  const list = (found: (names: readonly string[]) => void) => readdir(directory).then(found, () => {})
   return Effect.try({
     try: () => {
       const subscription = watch(directory, { recursive: true }, (event, file) => {
         // The system drops a burst that outgrows its buffer and reports no name: anything may have changed.
         if (!file) {
           publish({ path: directory, type: "update" })
-          void readdir(directory).then(
-            (names) => names.forEach((name) => publish({ path: path.join(directory, name), type: "update" })),
-            () => {},
-          )
+          void list((names) => {
+            const removed = entries.difference(new Set(names))
+            removed.forEach((name) => entries.delete(name))
+            names.forEach((name) => entries.add(name))
+            removed.forEach((name) => report({ path: path.join(directory, name), type: "delete" }))
+            names.forEach((name) => report({ path: path.join(directory, name), type: "update" }))
+          })
           return
         }
         // Only the watched folder's own removal is reported as a full path, over and over until the watch closes.
@@ -289,11 +298,15 @@ function watchTree(
         if (ignored.some((matches) => matches(target))) return
         void stat(target).then(
           (info) => {
+            if (path.dirname(file) === ".") entries.add(file)
             if (event === "rename") return publish({ path: target, type: "create" })
             // A folder changes whenever its entries do, and those are reported themselves.
             if (!info.isDirectory()) publish({ path: target, type: "update" })
           },
-          () => publish({ path: target, type: "delete" }),
+          () => {
+            entries.delete(file)
+            publish({ path: target, type: "delete" })
+          },
         )
       })
       subscription.on("error", (error: unknown) =>
@@ -303,6 +316,11 @@ function watchTree(
     },
     catch: (error) => error,
   }).pipe(
+    Effect.tap((subscription) =>
+      Effect.promise(() => list((names) => names.forEach((name) => entries.add(name)))).pipe(
+        Effect.onInterrupt(() => Effect.promise(() => subscription.unsubscribe())),
+      ),
+    ),
     Effect.catch((error) =>
       Effect.logError("failed to subscribe", { directory, cause: error }).pipe(Effect.as(undefined)),
     ),
