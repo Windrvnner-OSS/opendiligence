@@ -391,7 +391,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [scan]
+        kind: [as is, storage off]
         n: [1, 2, 3, 4]
     if: ${{ inputs.packages == 'shells' }}
     runs-on: windows-2025
@@ -421,18 +421,23 @@ jobs:
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           dotnet tool install -g dotnet-stack 2>&1 | tail -1
           echo "$USERPROFILE\\.dotnet\\tools" >> "$GITHUB_PATH"
-      - name: Compare
-        timeout-minutes: 20
+      - name: Turn the storage service off
+        if: matrix.kind == 'storage off'
+        shell: pwsh
         run: |
-          cd packages/core; git show 692d9bb7:packages/core/test/shell-scan/powershell-runtime.test.ts > test/shell-scan/before.test.ts
-          end=$((SECONDS + 540))
-          one() { s=$(date +%s%N); code=0; bun run script/test.ts $1 > "$RUNNER_TEMP/$2-$3.txt" 2>&1 || code=$?; ms=$((($(date +%s%N)-s)/1000000)); echo "$ms" >> "$RUNNER_TEMP/$2.ms"; if [ $code != 0 ] || [ $ms -gt 10000 ]; then echo "LOOP $2 exit $code took ${ms}ms, ended at ${SECONDS}s"; fi; }
-          loop() { while [ $SECONDS -lt $end ]; do one test/shell-scan/before.test.ts before $1; one test/shell-scan/powershell-runtime.test.ts after $1; done; }
-          restore() { while [ $SECONDS -lt $end ]; do bun run script/test.ts test/diligence/qa-restore.test.ts > /dev/null 2>&1 || echo "LOOP restore failed at ${SECONDS}s"; done; }
-          loop 1 & loop 2 & restore &
-          while [ $SECONDS -lt $end ]; do sleep 5; done; sleep 45
-          for n in before after; do sort -n "$RUNNER_TEMP/$n.ms" | awk -v n=$n '{a[NR]=$1} END {print "LOOP " n ": " NR " runs, median " a[int((NR+1)/2)] " ms, p95 " a[int(NR*0.95)] ", worst " a[NR] " ms"}'; done
-          cat "$RUNNER_TEMP/qat.txt" | grep ' ps ' | head -400
+          Set-Service StorSvc -StartupType Disabled; Stop-Service StorSvc -Force; Get-Service StorSvc | Select-Object Status, StartType | Out-String
+      - name: Run unit tests
+        timeout-minutes: 25
+        env:
+          OPENCODE_VERIFY: "1"
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+          "$PROGRAMFILES/Windows Defender/MpCmdRun.exe" -SignatureUpdate > /dev/null 2>&1 || true
+          bun .github/probe/cold.ts "$RUNNER_TEMP/tests.done" > "$RUNNER_TEMP/cold.txt" 2>&1 &
+          code=0; GITHUB_ACTIONS=false AGENT=0 bun turbo test --concurrency=3 --continue || code=$?
+          touch "$RUNNER_TEMP/tests.done"; sleep 15; cat "$RUNNER_TEMP/cold.txt"
+          bun .github/probe/rmrace.ts 60
+          exit $code
 
   proc:
     name: proc ${{ matrix.n }}
