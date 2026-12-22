@@ -1,5 +1,5 @@
 import { Project } from "@opencode/schema/project"
-import { optional, PositiveInt } from "@opencode/schema/schema"
+import { AbsolutePath, optional, PositiveInt } from "@opencode/schema/schema"
 import { Schema, SchemaGetter, Struct } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { InvalidRequestError, ProjectNotFoundError, ServiceUnavailableError } from "../errors.js"
@@ -73,6 +73,24 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
         summary: "List workbook sheets",
         description:
           "List sheets in a selected project workbook, the headings recognized in each row and what stops a sheet from being used as the Q&A log. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("project.open", "/api/experimental/project/open", {
+      payload: Schema.Struct({
+        directory: AbsolutePath,
+        answer: Schema.Struct({ previousID: Project.ID, same: Schema.Boolean }).pipe(Schema.optional).annotateKey({
+          description: "The user's answer to an earlier ask for this directory. A no is remembered.",
+        }),
+      }),
+      success: Project.Opened,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.project.open",
+        summary: "Open a deal by any of its folder's addresses",
+        description:
+          "Find the deal kept in a folder and return the address to open. The same folder reached by another address opens the deal where it is kept. When that address is gone, or both have chats, the deal's chats, file selection, tracked changes and Q&A setup are joined here first. Call it before resolving the directory as a location. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )
