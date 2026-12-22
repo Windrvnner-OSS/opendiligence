@@ -183,7 +183,9 @@ test("settling waits for a starting service, and tells one that cannot answer fr
   await writeFile(fixture.registration, JSON.stringify({ url: server.url.origin, pid: process.pid }))
   expect((await settled())?.url).toBe(server.url.origin)
   expect(answers).toEqual([])
-  await expect(settled()).rejects.toThrow("Background service is not responding")
+  await expect(
+    run(accelerate(Service.settled)({ file: fixture.registration }, { requestTimeout: 100 })),
+  ).rejects.toThrow("Background service is not responding")
 
   await server.stop(true)
   expect(await settled()).toBeUndefined()
