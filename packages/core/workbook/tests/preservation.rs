@@ -75,25 +75,33 @@ fn only_requested_text_and_dependent_text_cache_change() {
 #[test]
 fn protected_unsupported_and_stale_targets_produce_no_workbook() {
     let formula = r#"<c r="C1" t="str"><f>A1</f><v>Original</v></c>"#;
+    let mut signed = unzip_parts(&fixture("", "", "")).unwrap();
+    signed.push(("_xmlsignatures/sig1.xml".into(), b"<Signature/>".to_vec()));
     for (source, cell, before, refusal) in [
         (fixture("", "", ""), "A1", "Wrong", "Changed target"),
+        (
+            rezip_parts(&signed).unwrap(),
+            "A1",
+            "Original",
+            "Refused: This workbook has a digital signature or macros, which the app can't keep. ",
+        ),
         (
             fixture(formula, "", ""),
             "C1",
             "Original",
-            "Example!C1 is a formula",
+            "Refused: Example!C1 is a formula",
         ),
         (
             fixture("", r#" hidden="1""#, ""),
             "A1",
             "Original",
-            "Example!A1 is hidden, merged or linked",
+            "Refused: Example!A1 is hidden, merged or linked",
         ),
         (
             fixture("", "", r#"<sheetProtection sheet="1"/>"#),
             "A1",
             "Original",
-            "Protected or hidden sheet",
+            "Refused: The sheet Example is protected or hidden. Unprotect or unhide it in Excel",
         ),
         (
             fixture(
@@ -103,7 +111,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             ),
             "A1",
             "Original",
-            "Example!A1 is hidden, merged or linked",
+            "Refused: Example!A1 is hidden, merged or linked",
         ),
         (
             fixture(
@@ -113,7 +121,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             ),
             "A1",
             "Original",
-            "Example!A1 is hidden, merged or linked",
+            "Refused: Example!A1 is hidden, merged or linked",
         ),
         (
             fixture(
@@ -123,7 +131,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             ),
             "A1",
             "Original",
-            "Incomplete calculation",
+            "Refused: Example!C1 has a formula the app can't calculate. ",
         ),
     ] {
         let output = edit(&source, cell, before, "Revised");
@@ -207,7 +215,11 @@ fn array_formulas_are_never_changed() {
                 let sheet = std::str::from_utf8(&parts[SHEET]).unwrap();
                 assert!(sheet.contains(&cell(result)), "{sheet}");
             }
-            Err(refusal) => assert_eq!(error.trim(), format!("Error: {refusal}"), "{formula}"),
+            Err(refusal) => assert_eq!(
+                error.trim(),
+                format!("Error: Refused: {refusal}"),
+                "{formula}"
+            ),
         }
     }
 }

@@ -455,24 +455,8 @@ test("binding without chosen columns needs an editable sheet with one supported 
   expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow("duplicate")
 })
 
-test.each([
-  ["Q&A!L6 is hidden, merged or linked", "Q&A!L6 is hidden, merged or linked"],
-  [
-    "Q&A!F8 is outside the log's table or filter. Extend it in Excel first",
-    "Q&A!F8 is outside the log's table or filter. Extend it in Excel first",
-  ],
-  [
-    "Q&A!F5 is outside the log's table or filter. Add this heading in Excel, inside the table or filter, then check the columns in Project Settings",
-    "Q&A!F5 is outside the log's table or filter. Add this heading in Excel, inside the table or filter, then check the columns in Project Settings",
-  ],
-  ["Q&A!E7 is a formula", "Q&A!E7 is a formula"],
-  [
-    "Q&A!J3 holds an array formula that this save would change",
-    "Q&A!J3 holds an array formula that this save would change",
-  ],
-  ["Q&A!J3 would become #REF!", "Q&A!J3 would become #REF!"],
-  ["Unexpected change in Q&A!B1", "Unexpected change in Q&A!B1"],
-  ["Changed target", undefined],
-])("passes on why the helper refused (%s)", (error, reason) => {
-  expect(WorkbookEngine.reason(`Error: ${error}\n`)).toBe(reason)
+test("passes on only the helper's refusals that are meant for the banker", () => {
+  const refusal = "Q&A!F8 is outside the log's table or filter. Extend it in Excel first"
+  expect(WorkbookEngine.reason(`Error: Refused: ${refusal}\n`)).toBe(refusal)
+  expect(WorkbookEngine.reason("Error: Changed target\n")).toBeUndefined()
 })

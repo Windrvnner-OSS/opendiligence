@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
     CalculationRequest, CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest,
-    EditStep, ErrorValue, RangeAddress, RangeTarget, ReadRequest, Workbook, WorkbookModel,
+    EditStep, ErrorValue, RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook, WorkbookModel,
     XlsxAnchor, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxSheetVisibility,
 };
 use serde::Deserialize;
@@ -19,6 +19,11 @@ use xlsx_model::{
     FormatCode,
     numfmt::{builtin_format_code, format_value},
 };
+
+// A refusal meant for the banker, which the app passes on.
+macro_rules! refuse {
+    ($($text:tt)*) => { anyhow::bail!("Refused: {}", format!($($text)*)) };
+}
 mod package;
 #[cfg(test)]
 mod tests;
@@ -117,10 +122,11 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .ok()
         .context("Cannot read workbook")?
         .content;
-    ensure!(
-        !view.truncated,
-        "Incomplete inspection. Narrow the workbook."
-    );
+    if view.truncated {
+        refuse!(
+            "This workbook has too many cells to read. Move the log to a separate workbook in Excel"
+        );
+    }
     let mut sheets = Vec::new();
     for sheet in view.sheets {
         let XlsxAnchor::Sheet { sheet: id } = sheet.anchor else {
@@ -229,19 +235,21 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         let at = CellRef::parse_a1(&change.cell)
             .ok()
             .context("Invalid address")?;
-        ensure!(
-            !sheet.row_hidden(at.row)
-                && !sheet.col_hidden(at.col)
-                && !sheet.merges.iter().any(|r| r.contains(at))
-                && !sheet.hyperlinks.iter().any(|l| l.range.contains(at)),
-            "{}!{} is hidden, merged or linked",
-            batch.sheet,
-            change.cell
-        );
+        if sheet.row_hidden(at.row)
+            || sheet.col_hidden(at.col)
+            || sheet.merges.iter().any(|r| r.contains(at))
+            || sheet.hyperlinks.iter().any(|l| l.range.contains(at))
+        {
+            refuse!(
+                "{}!{} is hidden, merged or linked",
+                batch.sheet,
+                change.cell
+            );
+        }
         if at.row + 1 == batch.header && change.before == "" {
             let column = CellRange::new(at, CellRef::new(u32::MAX, at.col));
             if let Some(merge) = sheet.merges.iter().find(|r| r.overlaps(&column)) {
-                bail!(
+                refuse!(
                     "{}!{} is hidden, merged or linked",
                     batch.sheet,
                     merge.to_a1()
@@ -252,10 +260,9 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
                 .filter(|t| t.sheet == id)
                 .map(|t| t.range)
                 .chain(sheet.auto_filter.iter().map(|f| f.range));
-            ensure!(
-                !tables.any(|r| own.iter().any(|&cell| r.contains(cell)) && !r.contains(at)),
-                package::outside(batch, at)
-            );
+            if tables.any(|r| own.iter().any(|&cell| r.contains(cell)) && !r.contains(at)) {
+                return Err(package::outside(batch, at));
+            }
         }
         let target = RangeTarget {
             sheet_id: format!("sheet:{}", id.0),
@@ -274,25 +281,18 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         .ok()
         .context("Cannot read targets")?;
     let entry = &read.sheets[id.0 as usize];
-    ensure!(
-        entry.editable && entry.visibility == XlsxSheetVisibility::Visible,
-        "Protected or hidden sheet"
-    );
-    ensure!(
-        read.calculation.unevaluated_cells.is_empty()
-            && read.calculation.cycle_cells.is_empty()
-            && read.calculation.limited_cells.is_empty()
-            && !read.calculation.truncated,
-        "Incomplete calculation"
-    );
+    if !entry.editable || entry.visibility != XlsxSheetVisibility::Visible {
+        refuse!(
+            "The sheet {} is protected or hidden. Unprotect or unhide it in Excel",
+            batch.sheet
+        );
+    }
+    check_calculated(&book, &HashSet::new())?;
     for (range, change) in read.ranges.iter().zip(&batch.changes) {
         let cell = &range.cells[0][0];
-        ensure!(
-            cell.formula.is_none(),
-            "{}!{} is a formula",
-            batch.sheet,
-            change.cell
-        );
+        if cell.formula.is_some() {
+            refuse!("{}!{} is a formula", batch.sheet, change.cell);
+        }
         ensure!(cell.value == literal(&change.before)?, "Changed target");
     }
     // The library takes a 1900 serial, even for a 1904 workbook.
@@ -310,21 +310,15 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // apply_edits already validates the entire plan before changing the model.
     let applied = book.apply_edits(&edits)?.ok().context("Edit refused")?;
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    let calculation = book.last_calculation();
     // A cell the library skips keeps its saved result. That is fine for a volatile formula, such as TODAY() minus a date
     // typed as text, because Excel recalculates it when it opens the file.
     let volatile = HashSet::<_>::from_iter(DepGraph::build(book.model()).volatile_cells());
+    check_calculated(&book, &volatile)?;
     ensure!(
-        calculation
-            .unevaluated_cells
-            .iter()
-            .all(|c| volatile.contains(&(c.address.sheet, c.address.cell)))
-            && calculation.cycle_cells.is_empty()
-            && calculation.limited_cells.is_empty()
-            && !calculation.budget_exhausted
-            && !applied.calculation.truncated,
+        !applied.calculation.truncated,
         "Incomplete calculation after edit"
     );
+    let calculation = book.last_calculation();
     // The library can't follow every range or keep every array formula in one cell, and Excel may not correct that.
     for changed in &calculation.changed {
         let sheet = book.sheet(changed.sheet)?;
@@ -333,7 +327,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         }) = sheet.cell(changed.cell).map(|c| &c.value)
         {
             let at = changed.cell.to_a1();
-            bail!("{}!{at} would become {}", sheet.name, value.as_str());
+            refuse!("{}!{at} would become {}", sheet.name, value.as_str());
         }
     }
     let staged = if text_only
@@ -395,16 +389,37 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         let part = part(&book, id)?;
         let after = package::array_formulas(&staged, &part)?;
         for formula in package::array_formulas(bytes, &part)? {
-            ensure!(
-                after.contains(&formula),
-                "{}!{} holds an array formula that this save would change",
-                sheet.name,
-                formula[0]
-            );
+            if !after.contains(&formula) {
+                refuse!(
+                    "{}!{} holds an array formula that this save would change",
+                    sheet.name,
+                    formula[0]
+                );
+            }
         }
     }
     verify(original, batch, &book, &staged, now, seed)?;
     Ok(staged)
+}
+
+fn check_calculated(book: &Workbook, kept: &HashSet<(SheetId, CellRef)>) -> Result<()> {
+    let calculation = book.last_calculation();
+    let skipped = (calculation.unevaluated_cells.iter().map(|c| &c.address))
+        .filter(|a| !kept.contains(&(a.sheet, a.cell)));
+    if let Some(at) = skipped
+        .chain(&calculation.cycle_cells)
+        .chain(&calculation.limited_cells)
+        .next()
+    {
+        refuse!(
+            "{}!{} has a formula the app can't calculate. Replace it with its value in Excel, \
+             or move the log to a separate workbook",
+            book.sheet(at.sheet)?.name,
+            at.cell.to_a1()
+        );
+    }
+    ensure!(!calculation.budget_exhausted, "Incomplete calculation");
+    Ok(())
 }
 
 fn part(book: &Workbook, sheet: u32) -> Result<String> {
@@ -475,15 +490,15 @@ fn verify(
             }
             for (at, _) in before.iter_cells().chain(after.iter_cells()) {
                 if before.cell(at) != after.cell(at) {
-                    bail!("Unexpected change in {}!{}", before.name, at.to_a1());
+                    refuse!("Unexpected change in {}!{}", before.name, at.to_a1());
                 }
             }
-            bail!(
+            refuse!(
                 "Unexpected change in the formatting or structure of {}",
                 before.name
             );
         }
-        bail!("Unexpected change in the workbook structure");
+        refuse!("Unexpected change in the workbook structure");
     }
     Ok(())
 }

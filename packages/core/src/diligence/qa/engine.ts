@@ -67,11 +67,8 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   }
   return result.stdout
 })
-// The refusals that name what is wrong in the workbook.
-export const reason = (stderr: string) =>
-  /^Error: (Unexpected change in .+|.+ is (?:hidden, merged or linked|outside the log's table or filter\. .+|a formula)|.+ holds an array formula that this save would change|.+ would become #.+)$/u.exec(
-    stderr.trim(),
-  )?.[1]
+// The helper marks the refusals that are meant for the banker.
+export const reason = (stderr: string) => /^Error: Refused: (.+)$/su.exec(stderr.trim())?.[1]
 // The helper takes and gives dates as days since 1970-01-01. It needs the banker's local time for TODAY().
 export const encode = (now: DateTime.Zoned, batch?: Batch) =>
   JSON.stringify(batch ? { ...batch, now: DateTime.toDate(now).getTime() / 86400000 } : null, (_key, v) =>

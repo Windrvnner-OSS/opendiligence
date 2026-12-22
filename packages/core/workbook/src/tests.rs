@@ -81,7 +81,7 @@ fn rejects_extra_edits_even_when_the_writer_and_reopened_output_agree() {
     // change report. The reopened file still agrees with that stale writer.
     assert_eq!(
         check(intended.clone()).unwrap_err().to_string(),
-        "Unexpected change in Log!B1"
+        "Refused: Unexpected change in Log!B1"
     );
     intended.sheets[0].set_calculated_value(CellRef::new(0, 1), literal(&json!(3)).unwrap());
     check(intended.clone()).unwrap();
@@ -90,7 +90,10 @@ fn rejects_extra_edits_even_when_the_writer_and_reopened_output_agree() {
         let mut extra = intended.clone();
         extra.sheets[i].set_calculated_value(CellRef::new(1, 0), literal(&json!("extra")).unwrap());
         let error = check(extra).unwrap_err().to_string();
-        assert_eq!(error, format!("Unexpected change in {}!A2", sheet.name));
+        assert_eq!(
+            error,
+            format!("Refused: Unexpected change in {}!A2", sheet.name)
+        );
     }
     let mut altered = intended.clone();
     altered.sheets[0]
@@ -149,7 +152,7 @@ fn volatile_results_change_only_to_the_recalculated_ones() {
             let book = Workbook::open(&bytes).unwrap();
             let now = Some(46_377.75);
             let error = verify(original.clone(), &batch(), &book, &bytes, now, None).unwrap_err();
-            assert_eq!(error.to_string(), "Unexpected change in Log!B1");
+            assert_eq!(error.to_string(), "Refused: Unexpected change in Log!B1");
         }
     }
 }
@@ -262,10 +265,96 @@ fn names_the_cell_it_cannot_write() {
         ("E5:R7", "Q5", 0, "Q7:R7 is hidden, merged or linked"),
     ] {
         let error = write(filter, cell, append).unwrap_err();
-        assert_eq!(error.to_string(), format!("Q&A!{reason}"));
+        assert_eq!(error.to_string(), format!("Refused: Q&A!{reason}"));
     }
     // This filter is beside the log.
     write("S5:T7", "P5", 0).unwrap();
+}
+
+#[test]
+fn names_what_stops_new_questions() {
+    let add = |cells: &str, filter: &str, table: &str| {
+        let mut parts = unzip_parts(LOG).unwrap();
+        for (name, xml) in &mut parts {
+            let text = std::str::from_utf8(xml).unwrap();
+            *xml = match &**name {
+                "xl/worksheets/sheet2.xml" => text
+                    .replace("</sheetData>", &format!("{cells}</sheetData>{filter}"))
+                    .replace(
+                        "</worksheet>",
+                        r#"<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></tableParts></worksheet>"#,
+                    ),
+                "[Content_Types].xml" => text.replace(
+                    "</Types>",
+                    r#"<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>"#,
+                ),
+                _ => continue,
+            }
+            .into_bytes();
+        }
+        let columns = "EFGHIJKLM".chars().zip(1..);
+        let columns = columns.map(|(name, id)| {
+            let formula = table
+                .contains("calculated")
+                .then_some("<calculatedColumnFormula>1</calculatedColumnFormula>");
+            format!(
+                r#"<tableColumn id="{id}" name="{name}">{}</tableColumn>"#,
+                formula.unwrap_or_default()
+            )
+        });
+        let (range, attributes) = table.split_once(' ').unwrap_or((table, ""));
+        let xml = format!(
+            r#"<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Requests" displayName="Requests" ref="{range}" {attributes}><tableColumns count="9">{}</tableColumns></table>"#,
+            columns.collect::<String>()
+        );
+        parts.push(("xl/tables/table1.xml".into(), xml.into_bytes()));
+        parts.push((
+            "xl/worksheets/_rels/sheet2.xml.rels".into(),
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#.to_vec(),
+        ));
+        let mut batch = batch();
+        (batch.sheet, batch.header, batch.append) = ("Q&A".into(), 5, 1);
+        (batch.changes[0].cell, batch.changes[0].before) = ("E8".into(), json!(""));
+        edit(&rezip_parts(&parts).unwrap(), &mut batch, false)
+    };
+    let boundary = |range: &str| {
+        format!(
+            "The table or filter in Q&A!{range} must run from the headings in row 5 to the last question in row 7. \
+             Change its range or remove it in Excel, or move it to another sheet if it isn't part of the log"
+        )
+    };
+    let sorted = "The filter in Q&A!E5:M7 is sorted, or another app saved it. \
+        Turn the filter off and on again in Excel";
+    let header = "The table in Q&A!E5:M7 has a totals row or no header row. Change that in Excel, under Table Design";
+    let calculated = "The table in Q&A!E5:M7 has a column that Excel fills with a formula, which the app can't extend. \
+        Convert the table to a range in Excel, under Table Design";
+    let below = "Q&A!K9 has content below the last question. \
+        Unhide it if it is hidden, then move or delete it in Excel";
+    let total = r#"<row r="9" hidden="1"><c r="K9"><v>2</v></c></row>"#;
+    let sort = r#"<autoFilter ref="E5:M7"><sortState ref="E6:M7"/></autoFilter>"#;
+    for (cells, filter, table, refusal) in [
+        (total, "", "E5:M7", below.to_owned()),
+        ("", "", "E5:M9", boundary("E5:M9")),
+        ("", "", "E4:M7", boundary("E4:M7")),
+        (
+            "",
+            r#"<autoFilter ref="E5:M8"/>"#,
+            "E5:M7",
+            boundary("E5:M8"),
+        ),
+        ("", sort, "E5:M7", sorted.to_owned()),
+        ("", "", "E5:M7 totalsRowCount=\"1\"", header.to_owned()),
+        ("", "", "E5:M7 headerRowCount=\"0\"", header.to_owned()),
+        (
+            "",
+            "",
+            "E5:M7 comment=\"calculated\"",
+            calculated.to_owned(),
+        ),
+    ] {
+        let error = add(cells, filter, table).unwrap_err();
+        assert_eq!(error.to_string(), format!("Refused: {refusal}"));
+    }
 }
 
 #[test]
@@ -416,10 +505,12 @@ fn a_batch_without_the_time_is_refused() {
 
 #[test]
 fn refuses_formulas_it_cannot_calculate() {
-    let incomplete = "Incomplete calculation";
+    let incomplete = "Log!B1 has a formula the app can't calculate. Replace it with its value in Excel, \
+        or move the log to a separate workbook";
     for (formula, refusal) in [
         ("UNKNOWN(A1)", incomplete),
         ("TODAY()-UNKNOWN(A1)", incomplete),
+        ("A1+B1", incomplete),
         ("\"21/12/2026\"+A1", incomplete),
         ("\"21 Dec\"+A1", incomplete),
         ("SUM(A1:CHOOSE(1,A1))", "Log!B1 would become #REF!"),
@@ -428,7 +519,11 @@ fn refuses_formulas_it_cannot_calculate() {
         let cell = model.sheets[0].cell_mut(CellRef::new(0, 1)).unwrap();
         cell.formula = Some(formula.into());
         let error = edit(&package(model), &mut batch(), false).unwrap_err();
-        assert!(error.to_string().starts_with(refusal), "{formula}: {error}");
+        assert_eq!(
+            error.to_string(),
+            format!("Refused: {refusal}"),
+            "{formula}"
+        );
     }
 }
 

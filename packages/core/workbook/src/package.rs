@@ -1,8 +1,8 @@
 //! Grow the exact containing table/filter before calculation. BetterOffice writes
 //! new cells outside the original range but leaves both references unchanged.
 use crate::Batch;
-use anyhow::{Context, Result, anyhow, ensure};
-use betteroffice_xlsx::{CellRange, CellRef, Workbook, WorkbookModel};
+use anyhow::{Context, Error, Result, anyhow, ensure};
+use betteroffice_xlsx::{CellRange, CellRef, CellValue, Workbook, WorkbookModel};
 use ooxml_opc::{rezip_parts_preserving, unzip_parts_with_limits};
 use quick_xml::{
     Reader,
@@ -11,19 +11,22 @@ use quick_xml::{
 };
 use std::collections::BTreeMap;
 
+const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
+    Save a copy without them in Excel";
+
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))
 }
 
 // Excel names a table's new column itself, so extending the table alone doesn't make room for a heading.
-pub fn outside(batch: &Batch, at: CellRef) -> String {
+pub fn outside(batch: &Batch, at: CellRef) -> Error {
     let fix = if at.row + 1 == batch.header {
         "Add this heading in Excel, inside the table or filter, then check the columns in Project Settings"
     } else {
         "Extend it in Excel first"
     };
-    format!(
-        "{}!{} is outside the log's table or filter. {fix}",
+    anyhow!(
+        "Refused: {}!{} is outside the log's table or filter. {fix}",
         batch.sheet,
         at.to_a1()
     )
@@ -53,24 +56,35 @@ pub fn grow(
     let prior = last
         .checked_sub(batch.append)
         .context("Missing prior row")?;
-    ensure!(
-        sheet
-            .iter_cells()
-            .all(|(at, c)| at.row <= prior || c.value == Default::default()),
-        "Clarify possible footer or hidden rows"
-    );
-    let extend = |range: CellRange| -> Result<CellRange> {
-        ensure!(
-            range.start.row + 1 == batch.header && range.end.row == prior,
-            "Clarify filter or table boundary"
+    if let Some((at, _)) =
+        (sheet.iter_cells()).find(|(at, cell)| at.row > prior && cell.value != CellValue::Empty)
+    {
+        refuse!(
+            "{}!{} has content below the last question. Unhide it if it is hidden, then move or delete it in Excel",
+            batch.sheet,
+            at.to_a1()
         );
+    }
+    let extend = |range: CellRange| -> Result<CellRange> {
+        if range.start.row + 1 != batch.header || range.end.row != prior {
+            refuse!(
+                "The table or filter in {}!{} must run from the headings in row {} to the last question in row {}. \
+                 Change its range or remove it in Excel, or move it to another sheet if it isn't part of the log",
+                batch.sheet,
+                range.to_a1(),
+                batch.header,
+                prior + 1
+            );
+        }
         let mut next = range;
         next.end.row = last;
         for change in &batch.changes {
             let at = CellRef::parse_a1(&change.cell)
                 .ok()
                 .context("Invalid address")?;
-            ensure!(next.contains(at), outside(batch, at));
+            if !next.contains(at) {
+                return Err(outside(batch, at));
+            }
         }
         Ok(next)
     };
@@ -79,10 +93,12 @@ pub fn grow(
     }
     let mut parts = unpack(bytes)?;
     for table in expected.tables.iter_mut().filter(|t| t.sheet == id) {
-        ensure!(
-            table.totals_rows == 0 && table.header_rows == 1,
-            "Clarify table footer"
-        );
+        let place = format!("{}!{}", batch.sheet, table.range.to_a1());
+        if table.totals_rows > 0 || table.header_rows != 1 {
+            refuse!(
+                "The table in {place} has a totals row or no header row. Change that in Excel, under Table Design"
+            );
+        }
         let next = extend(table.range)?;
         let mut found = false;
         for (key, data) in &mut parts {
@@ -93,10 +109,13 @@ pub fn grow(
             if !text.contains(&format!("displayName=\"{}\"", table.name)) {
                 continue;
             }
-            ensure!(
-                !found && !text.contains("calculatedColumnFormula"),
-                "Unsupported table"
-            );
+            ensure!(!found, "Unsupported table");
+            if text.contains("calculatedColumnFormula") {
+                refuse!(
+                    "The table in {place} has a column that Excel fills with a formula, which the app can't extend. \
+                     Convert the table to a range in Excel, under Table Design"
+                );
+            }
             update_ref(data, table.range, next, true)?;
             found = true;
         }
@@ -104,10 +123,12 @@ pub fn grow(
         table.range = next;
     }
     if let Some(filter) = &mut expected.sheets[id.0 as usize].auto_filter {
-        ensure!(
-            !filter.has_sort_state && filter.source_count == 1,
-            "Unsupported filter"
+        let unclear = format!(
+            "Refused: The filter in {}!{} is sorted, or another app saved it. Turn the filter off and on again in Excel",
+            batch.sheet,
+            filter.range.to_a1()
         );
+        ensure!(!filter.has_sort_state && filter.source_count == 1, unclear);
         let next = extend(filter.range)?;
         let view = book
             .export_structured(&Default::default())?
@@ -142,7 +163,7 @@ pub fn grow(
                 r.to_a1()
             };
             let before = absolute(filter.range);
-            ensure!(name.formula.ends_with(&before), "Unclear filter name");
+            ensure!(name.formula.ends_with(&before), unclear.clone());
             let xml = parts
                 .iter_mut()
                 .find(|(key, _)| key == "xl/workbook.xml")
@@ -152,7 +173,7 @@ pub fn grow(
                 ">{}<",
                 quick_xml::escape::escape(&name.formula).replace("&apos;", "'")
             );
-            ensure!(text.matches(&old).count() == 1, "Unclear filter definition");
+            ensure!(text.matches(&old).count() == 1, unclear.clone());
             xml.1 = text
                 .replace(&old, &old.replace(&before, &absolute(next)))
                 .into_bytes();
@@ -209,7 +230,7 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     for (key, data) in &mut original {
         ensure!(
             !key.starts_with("_xmlsignatures/") && !key.ends_with("vbaProject.bin"),
-            "Signed or macro-enabled file"
+            SIGNED
         );
         if !key.starts_with("xl/worksheets/") || !key.ends_with(".xml") {
             continue;
@@ -271,10 +292,6 @@ pub fn array_formulas(file: &[u8], part: &str) -> Result<Vec<[String; 4]>> {
 // The cell, `cm` mark, range and text of each array formula in a worksheet. Without the mark, Excel no longer resizes a
 // formula that spills by itself.
 fn worksheet_arrays(data: &[u8]) -> Result<Vec<[String; 4]>> {
-    let attribute = |node: &BytesStart, name: &str| -> Result<String> {
-        let found = node.try_get_attribute(name)?;
-        Ok(found.map_or(String::new(), |a| String::from_utf8_lossy(&a.value).into()))
-    };
     let mut reader = Reader::from_reader(data);
     let mut formulas = Vec::new();
     let mut cell = Default::default();
@@ -296,6 +313,11 @@ fn worksheet_arrays(data: &[u8]) -> Result<Vec<[String; 4]>> {
     }
 }
 
+fn attribute(node: &BytesStart, name: &str) -> Result<String> {
+    let found = node.try_get_attribute(name)?;
+    Ok(found.map_or(String::new(), |a| String::from_utf8_lossy(&a.value).into()))
+}
+
 pub struct TextPatch {
     pub address: CellRef,
     pub text: String,
@@ -307,7 +329,7 @@ pub struct TextPatch {
 pub fn replace_text(source: &[u8], sheets: BTreeMap<String, Vec<TextPatch>>) -> Result<Vec<u8>> {
     let mut parts = unpack(source)?;
     ensure!(parts.iter().all(|(key, _)| !key.starts_with("_xmlsignatures/")
-        && !key.ends_with("vbaProject.bin")), "Signed or macro-enabled file");
+        && !key.ends_with("vbaProject.bin")), SIGNED);
     for (part, changes) in sheets {
         let (_, data) = parts
             .iter_mut()
