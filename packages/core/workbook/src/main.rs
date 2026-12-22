@@ -235,9 +235,9 @@ fn main() -> Result<()> {
     std::io::stdin().take(24 << 20).read_to_end(&mut input)?;
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let batch: Option<Batch> = serde_json::from_slice(parts.next().context("Missing batch")?)?;
-    let raw = parts.next().context("Missing workbook")?;
+    let file = package::add_addresses(parts.next().context("Missing workbook")?.to_vec())?;
     let Some(mut batch) = batch else {
-        return inspect(&Workbook::open(raw)?);
+        return inspect(&Workbook::open(&file)?);
     };
     let text_only = batch.append == 0
         && !batch.changes.is_empty()
@@ -245,7 +245,7 @@ fn main() -> Result<()> {
             change.before.as_str().is_some_and(|s| !s.is_empty())
                 && change.value.as_str().is_some_and(|s| !s.is_empty())
         });
-    let staged = edit(raw, &mut batch, text_only)?;
+    let staged = edit(&file, &mut batch, text_only)?;
     std::io::stdout().lock().write_all(&staged)?;
     Ok(())
 }
@@ -335,7 +335,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     for at in added {
         values.insert((at.col, at.row), vec![CellValue::Number { value: 0. }]);
     }
-    // The library takes a limited number of steps, so write neighbouring cells of a column in one.
+    // The library takes 128 steps at a time, so write neighbouring cells of a column in one.
     let mut runs = Vec::<(CellRange, Vec<_>)>::new();
     for ((col, row), value) in values {
         let at = CellRef::new(row, col);
@@ -347,13 +347,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             _ => runs.push((CellRange::new(at, at), vec![value])),
         }
     }
-    if runs.len() > 128 {
-        refuse!(
-            "This save changes too many separate cells. Save fewer questions or answers at a time, \
-             or number the questions in Excel first"
-        );
-    }
-    let steps = (runs.into_iter())
+    let steps: Vec<_> = (runs.into_iter())
         .map(|(range, values)| {
             let target = target(&range.to_a1());
             EditStep::new(EditOperation::SetCellValues { target, values })
@@ -371,20 +365,27 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         );
     }
     for (range, change) in read.ranges.iter().zip(&batch.changes) {
-        ensure!(
-            range.cells[0][0].value == literal(&change.before)?,
-            "Changed target"
-        );
+        // The inspection shows an empty text as a blank cell.
+        let value = match &range.cells[0][0].value {
+            CellValue::Text { value } if value.is_empty() => &CellValue::Empty,
+            value => value,
+        };
+        ensure!(*value == literal(&change.before)?, "Changed target");
     }
-    let edits = EditRequest {
-        expect_version: read.version,
-        steps,
-        source: Default::default(),
-        history: Default::default(),
-        calculation: Default::default(),
-    };
-    // apply_edits already validates the entire plan before changing the model.
-    book.apply_edits(&edits)?.ok().context("Edit refused")?;
+    let mut version = read.version;
+    for steps in steps.chunks(128) {
+        let edits = EditRequest {
+            expect_version: version,
+            steps: steps.to_vec(),
+            source: Default::default(),
+            history: Default::default(),
+            calculation: Default::default(),
+        };
+        // apply_edits already validates the entire plan before changing the model.
+        version = (book.apply_edits(&edits)?.ok())
+            .context("Edit refused")?
+            .version;
+    }
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
     let staged = if text_only {
         package::replace_text(&bytes, &part(&book, id.0)?, texts)?
@@ -434,10 +435,6 @@ fn verify(mut expected: WorkbookModel, batch: &Batch, staged: &[u8]) -> Result<(
         }
         let at = change.at()?;
         let mut cell = sheet.cell(at).cloned().unwrap_or_default();
-        ensure!(
-            cell.formula.is_none() && cell.value == literal(&change.before)?,
-            "Changed or formula target"
-        );
         cell.style = sheet.effective_style(at);
         cell.value = literal(&change.value)?;
         sheet.set_cell(at, cell);

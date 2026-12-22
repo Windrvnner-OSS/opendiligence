@@ -65,7 +65,7 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
 export const reason = (stderr: string) => /^Error: Refused: (.+)$/su.exec(stderr.trim())?.[1]
 // The helper takes and gives dates as days since 1970-01-01.
 export const encode = (batch?: Batch) =>
-  JSON.stringify(batch ?? null, (_key, v) =>
+  JSON.stringify(batch ? { ...batch, notes: undefined } : null, (_key, v) =>
     typeof v?.date === "string" ? { days: Date.parse(v.date) / 86400000 } : v,
   )
 const decode = Schema.decodeUnknownSync(Schema.Array(Workbook.Sheet))

@@ -1,7 +1,8 @@
 use super::*;
 use betteroffice_xlsx::{Cell, CellRange};
 use ooxml_opc::{rezip_parts, unzip_parts};
-use std::collections::BTreeMap;
+use quick_xml::{NsReader, events::Event, name::ResolveResult};
+use std::collections::{BTreeMap, BTreeSet};
 use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
@@ -59,6 +60,127 @@ fn package(model: WorkbookModel) -> Vec<u8> {
         )
         .into_bytes();
     rezip_parts(&parts).unwrap()
+}
+
+fn edit(file: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
+    let saved = super::edit(file, batch, text_only)?;
+    opens_in_excel(&saved);
+    Ok(saved)
+}
+
+// Excel offers to repair a file where one of these is wrong.
+fn opens_in_excel(file: &[u8]) {
+    let files = unzip_parts(file).unwrap();
+    let count = files.len();
+    let mut parts = BTreeMap::new();
+    for (name, xml) in files {
+        let mut reader = NsReader::from_reader(xml.as_slice());
+        let mut nodes = Vec::new();
+        loop {
+            let (space, event) = reader.read_resolved_event().unwrap();
+            let node = match event {
+                Event::Eof => break,
+                Event::Start(node) | Event::Empty(node) => node,
+                _ => continue,
+            };
+            assert!(matches!(space, ResolveResult::Bound(_)), "{name}: {node:?}");
+            // Fails if an attribute is there twice.
+            let attributes = node.attributes().map(|attribute| {
+                let attribute = attribute.unwrap();
+                let key = String::from_utf8(attribute.key.as_ref().to_vec()).unwrap();
+                (key, String::from_utf8(attribute.value.to_vec()).unwrap())
+            });
+            let attributes: BTreeMap<_, _> = attributes.collect();
+            let tag = String::from_utf8(node.local_name().as_ref().to_vec()).unwrap();
+            nodes.push((tag, attributes));
+        }
+        parts.insert(name, nodes);
+    }
+    assert_eq!(parts.len(), count);
+    let nodes = |part: &str, tag: &str| {
+        let nodes = parts[part].iter().filter(|(own, _)| own == tag);
+        nodes.map(|(_, node)| node).collect::<Vec<_>>()
+    };
+
+    let types = "[Content_Types].xml";
+    let own: BTreeSet<_> = (nodes(types, "Override").iter())
+        .map(|node| node["PartName"].trim_start_matches('/'))
+        .collect();
+    let extensions = nodes(types, "Default");
+    for part in &own {
+        assert!(parts.contains_key(*part), "{part} is missing");
+    }
+    for part in parts.keys().filter(|part| *part != types) {
+        let known = (extensions.iter()).any(|node| part.ends_with(&node["Extension"]));
+        assert!(known || own.contains(part.as_str()), "{part} has no type");
+        let Some((folder, _)) = part.split_once("_rels/") else {
+            continue;
+        };
+        for link in nodes(part, "Relationship") {
+            let mut path: Vec<_> = folder.split_terminator('/').collect();
+            if link["Target"].starts_with('/') {
+                path.clear();
+            }
+            for step in link["Target"].trim_start_matches('/').split('/') {
+                if step == ".." {
+                    path.pop();
+                } else {
+                    path.push(step);
+                }
+            }
+            assert!(parts.contains_key(&path.join("/")), "{part}: {path:?}");
+        }
+    }
+
+    let mut formulas = BTreeSet::new();
+    for (part, nodes) in &parts {
+        let Some(sheet) = part.strip_prefix("xl/worksheets/sheet") else {
+            continue;
+        };
+        let (mut row, mut col) = (0, 0);
+        for (tag, node) in nodes.iter().take_while(|(tag, _)| tag != "controls") {
+            match tag.as_str() {
+                "row" => {
+                    let next = node["r"].parse().unwrap();
+                    assert!(next > row, "{part}: row {next} after {row}");
+                    (row, col) = (next, 0);
+                }
+                "c" => {
+                    let at = CellRef::parse_a1(&node["r"]).unwrap();
+                    assert!(at.row + 1 == row && at.col + 1 > col, "{part}: {at:?}");
+                    col = at.col + 1;
+                }
+                "f" => {
+                    let at = CellRef::new(row - 1, col - 1).to_a1();
+                    formulas.insert((sheet.trim_end_matches(".xml").to_owned(), at));
+                }
+                _ => {}
+            }
+        }
+    }
+    for part in parts.keys().filter(|part| part.starts_with("xl/tables/")) {
+        let table = nodes(part, "table")[0];
+        let mut range = CellRange::parse_a1(&table["ref"]).unwrap();
+        let columns = nodes(part, "tableColumn").len();
+        assert_eq!((range.end.col - range.start.col + 1) as usize, columns);
+        assert_eq!(nodes(part, "tableColumns")[0]["count"], columns.to_string());
+        let totals = table
+            .get("totalsRowCount")
+            .map(|count| count.parse::<u32>().unwrap());
+        range.end.row -= totals.unwrap_or_default();
+        for filter in nodes(part, "autoFilter") {
+            assert_eq!(filter["ref"], range.to_a1());
+        }
+    }
+    if parts.contains_key("xl/calcChain.xml") {
+        let mut sheet = String::new();
+        let mut chain = BTreeSet::new();
+        for node in nodes("xl/calcChain.xml", "c") {
+            sheet = node.get("i").cloned().unwrap_or(sheet);
+            chain.insert((sheet.clone(), node["r"].clone()));
+        }
+        assert_eq!(chain, formulas);
+    }
 }
 
 #[test]
@@ -354,6 +476,22 @@ fn new_questions_extend_tables_and_filters() {
         }
     }
     assert_eq!(formulas(&file), expected);
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(
+        sheet.contains("<row r=\"7\"><c ")
+            && sheet.contains("<row r=\"10\" ht=\"30\" customHeight=\"1\"><c ")
+    );
+    let names = part(TABLES, "xl/workbook.xml").replace("$J$7", "$J$10");
+    assert_eq!(part(&file, "xl/workbook.xml"), names);
+    // A print area that ends elsewhere stays as it is.
+    let mut parts = unzip_parts(TABLES).unwrap();
+    let (_, xml) = (parts.iter_mut())
+        .find(|(part, _)| part == "xl/workbook.xml")
+        .unwrap();
+    let names = String::from_utf8_lossy(xml).replace("$J$7", "$J$60");
+    *xml = names.clone().into_bytes();
+    let longer = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 7..=7).unwrap();
+    assert_eq!(part(&longer, "xl/workbook.xml"), names);
     let table = part(&file, "xl/tables/table1.xml");
     assert_eq!(
         table.replace("J10", "J7").replace("J9", "J6"),
@@ -372,6 +510,8 @@ fn new_questions_extend_tables_and_filters() {
     assert_eq!(formulas(&file), formulas(TABLES));
     let sheet = part(&file, "xl/worksheets/sheet2.xml");
     assert!(sheet.contains(r#"<autoFilter ref="A1:G8"><sortState ref="A1:G4">"#));
+    // A custom view's own filter.
+    assert!(sheet.contains(r#"<autoFilter ref="A1:G4"/>"#));
     let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$G$8");
     assert_eq!(part(&file, "xl/workbook.xml"), names);
 
@@ -386,6 +526,14 @@ fn new_questions_extend_tables_and_filters() {
     assert_eq!(formulas(&file), expected);
     let table = part(TABLES, "xl/tables/table2.xml").replace("H6", "H7");
     assert_eq!(part(&file, "xl/tables/table2.xml"), table);
+
+    // An empty table that is prepared with one formula.
+    let file = ask(TABLES, "Empty", 1, 2..=4).unwrap();
+    let mut expected = formulas(TABLES);
+    let cells = expected.get_mut("xl/worksheets/sheet5.xml").unwrap();
+    // G4 has a text.
+    fill(cells, "G2", "3");
+    assert_eq!(formulas(&file), expected);
 
     // An empty log with formulas already in place.
     let mut sheet = Sheet::new("Log");
@@ -496,6 +644,77 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
     assert!(sheet.contains("<c r=\"E3\" t=\"inlineStr\">"));
 }
 
+// Other apps can put a prefix before every tag, leave out the addresses, and save blank cells with an empty text.
+#[test]
+fn saves_the_files_of_other_apps() {
+    let with = |change: &dyn Fn(String) -> String| {
+        let mut parts = unzip_parts(CONTINUED).unwrap();
+        for (part, xml) in &mut parts {
+            if part == "xl/worksheets/sheet1.xml" {
+                // The place of a button has rows too.
+                let button = "<controls><d:row xmlns:d=\"drawing\">4</d:row></controls><tableParts";
+                let text = String::from_utf8(xml.clone()).unwrap();
+                *xml = change(text.replace("<tableParts", button)).into_bytes();
+            }
+        }
+        rezip_parts(&parts).unwrap()
+    };
+    let answer = |file: &[u8], cell: &str, before: &str, value: &str| {
+        let mut batch = batch();
+        batch.sheet = "Requests".into();
+        batch.changes = vec![Change {
+            cell: cell.into(),
+            before: json!(before),
+            value: json!(value),
+        }];
+        edit(file, &mut batch, !before.is_empty()).unwrap()
+    };
+    let expected = unzip_parts(&answer(&with(&|xml| xml), "C2", "", "VDR 1")).unwrap();
+
+    let empty = "<c r=\"C2\" t=\"inlineStr\"><is><t/></is></c><c r=\"D2\"";
+    let file = with(&|xml| xml.replace("<c r=\"D2\"", empty));
+    assert_eq!(
+        unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
+        expected
+    );
+
+    let file = with(&|mut xml| {
+        for row in ["1", "4"] {
+            for col in ["A", "B", "C", "D", "E", "F"] {
+                xml = xml.replace(&format!(" r=\"{col}{row}\""), "");
+            }
+        }
+        ["1", "2", "3", "4"].iter().fold(xml, |xml, row| {
+            xml.replace(&format!("<row r=\"{row}\""), "<row")
+        })
+    });
+    let file = package::add_addresses(file).unwrap();
+    assert_eq!(
+        unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
+        expected
+    );
+
+    let mut file = with(&|xml| {
+        (xml.replace("</", "\n")
+            .replace('<', "<x:")
+            .replace('\n', "</x:"))
+        .replacen("xmlns=", "xmlns:x=", 1)
+    });
+    for (cell, before, value) in [
+        ("C4", "VDR 2.1", "VDR 3"),
+        ("C2", "", "VDR 0"),
+        ("C3", "", "VDR 2"),
+        ("C2", "VDR 0", "VDR 1"),
+    ] {
+        file = answer(&file, cell, before, value);
+    }
+    let cells = &catalog(&Workbook::open(&file).unwrap()).unwrap()[0]["cells"];
+    assert_eq!(
+        [&cells["C2"], &cells["C3"], &cells["C4"]],
+        ["VDR 1", "VDR 2", "VDR 3"]
+    );
+}
+
 #[test]
 fn names_what_stops_new_questions() {
     let below = "has content below the last question. Unhide it if it is hidden, then move or delete it in Excel";
@@ -513,8 +732,8 @@ fn names_what_stops_new_questions() {
         (
             sheet,
             end,
-            r#"<c r="K7"><v>2</v></c></row></sheetData>"#,
-            format!("Q&A!K7 {below}"),
+            r#"<c r="L7"><v>2</v></c></row></sheetData>"#,
+            format!("Q&A!L7 {below}"),
         ),
         (
             sheet,
@@ -710,11 +929,6 @@ fn numbers_many_questions_in_one_save() {
         let cell = book.model().sheets[0].cell(CellRef::new(row, 0)).unwrap();
         assert_eq!(cell.value, literal(&json!(row)).unwrap());
     }
-    let every_other = |count: u32| number((1..=count).map(|i| i * 2).collect());
-    every_other(128).unwrap();
-    assert_eq!(
-        every_other(129).unwrap_err().to_string(),
-        "Refused: This save changes too many separate cells. Save fewer questions or answers at a time, \
-         or number the questions in Excel first"
-    );
+    // Separate cells.
+    number((1..=1000).map(|i| i * 2).collect()).unwrap();
 }

@@ -272,9 +272,9 @@ test.each([
   ["9999-12-31", 2932896],
 ])("the helper gets %s as days and it reads back the same", (date, days) => {
   const change = (value: string | { date: string }) => ({ cell: "F6", before: "", value })
-  const batch = { sheet: "Q&A", header: 5, own: [], append: 1, notes: [], changes: [change({ date }), change(date)] }
+  const batch = { sheet: "Q&A", header: 5, own: [], append: 1, changes: [change({ date }), change(date)] }
   expect(WorkbookEngine.encode()).toBe("null")
-  const sent = JSON.parse(WorkbookEngine.encode(batch))
+  const sent = JSON.parse(WorkbookEngine.encode({ ...batch, notes: ["For the banker"] }))
   expect(sent).toEqual({ ...batch, changes: [{ ...change(date), value: { days } }, change(date)] })
   const [read] = WorkbookEngine.sheets(
     Buffer.from(JSON.stringify([{ ...sheet, cells: { F6: sent.changes[0].value } }])),
