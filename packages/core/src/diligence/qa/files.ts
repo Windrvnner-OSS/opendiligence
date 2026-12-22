@@ -597,9 +597,10 @@ function sameSavedFile(current: string, saved: string) {
   const actual = current.split("/")
   if (!birth) return [dev, ino, mtime, ctime, size, hash].join("/") === actual.slice(0, 6).join("/")
   if (dev !== actual[0] || ino !== actual[1] || size !== actual[4] || hash !== actual[5]) return false
-  // macOS may move the creation date back when mtime is set earlier.
-  // Keep the additional inode reuse check where birth time is stable.
-  return process.platform === "darwin" || birth === actual[6]
+  // Linux can give a new file the inode of one just removed, and only the creation time tells them apart.
+  // macOS may move that time back when mtime is set earlier, and Windows can give a replaced workbook the
+  // creation time of the file that had its name before.
+  return process.platform !== "linux" || birth === actual[6]
 }
 
 const failure = (error: unknown) => {
