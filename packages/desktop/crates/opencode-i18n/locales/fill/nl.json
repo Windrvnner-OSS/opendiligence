@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Logboeken exporteren…",
   "rune.exportLogs.failed": "Logboeken exporteren mislukt",
   "rune.exportLogs.noDownloads": "De map Downloads kon niet worden gevonden.",
-  "rune.files.root.refused": "Deze map is bereikbaar via een koppeling die bij het opstarten niet kon worden gecontroleerd. Daarom zijn de bestandskoppelingen en ‘Tonen in’ uitgeschakeld. Start OpenCode opnieuw om het nogmaals te proberen.",
+  "rune.files.root.refused": "Deze map is bereikbaar via een koppeling die bij het opstarten niet kon worden gecontroleerd. Daarom zijn de bestandskoppelingen en ‘Tonen in’ uitgeschakeld.",
   "rune.files.video.unsupported": "Deze video kan hier niet worden afgespeeld",
   "rune.files.video.unsupportedHint": "Deze indeling of codec wordt niet ondersteund door de ingebouwde speler.",
   "rune.home.noServers.description": "De lokale server is uitgeschakeld. Voeg een externe server toe of schakel de lokale server in om aan de slag te gaan.",

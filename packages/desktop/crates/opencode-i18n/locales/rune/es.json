@@ -221,7 +221,7 @@
   "rune.files.link.nowhere": "Este enlace no apunta a ningún sitio",
   "rune.files.link.outside": "No se pueden abrir archivos fuera de la carpeta de esta sesión",
   "rune.files.noMatches": "No hay archivos coincidentes",
-  "rune.files.root.refused": "Se accede a esta carpeta mediante un enlace que no se pudo comprobar al iniciar, así que sus enlaces de archivo y Mostrar están desactivados. Reinicia OpenCode para volver a intentarlo.",
+  "rune.files.root.refused": "Se accede a esta carpeta mediante un enlace que no se pudo comprobar al iniciar, así que sus enlaces de archivo y Mostrar están desactivados.",
   "rune.files.tree": "Archivos del espacio de trabajo",
   "rune.files.workspace": "Espacio de trabajo",
   "rune.find.close": "Cerrar búsqueda",
