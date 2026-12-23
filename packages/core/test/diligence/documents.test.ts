@@ -1,13 +1,18 @@
 import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
+import path from "node:path"
 import { Documents } from "@opencode/core/diligence/documents"
+import { SavedText } from "@opencode/core/diligence/saved-text"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppProcess } from "@opencode/util/process"
+import { Global } from "@opencode/util/global"
 import { Deferred, Effect, Fiber } from "effect"
 import { withEnv } from "../fixture/env"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 
@@ -219,12 +224,12 @@ it.live("reads the text of a PDF over the attachment limit without attaching it"
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make("/long.pdf")
     yield* files.write(file, longPdf())
-    expect((yield* Documents.extract(proc, files, file, "long.pdf")).media).toBeDefined()
+    expect((yield* Documents.extract(proc, files, file, "long.pdf")).visual).toBe(true)
     yield* files.write(file, longPdf(ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES))
     const doc = yield* Documents.extract(proc, files, file, "long.pdf")
     expect(doc.lines[0]?.[1]).toContain("FINAL MARKER")
     expect(doc.notice).toContain("Vector drawings on")
-    expect(doc.media).toBeUndefined()
+    expect(doc.visual).toBe(false)
     expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "available" })
     const stat: Environment.Files["stat"] = (path) =>
       files.stat(path).pipe(Effect.map((info) => ({ ...info, size: 100 * 1024 * 1024 + 1 })))
@@ -298,12 +303,20 @@ it.live("keeps recent extractions within the memory budget and always the latest
   }),
 )
 
-// Whether everything a caller held is garbage. The collector may need a few turns of the event loop.
+// Whether everything a caller held is garbage. It collects from a timer, where the stack is almost empty: the collector
+// takes a value left on the stack for a reference, and in the test's own calls one could stay there for the whole loop.
 const collected = Effect.fnUntraced(function* (refs: ReadonlyArray<WeakRef<object>>) {
   const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
-    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
-    Bun.gc(true)
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            Bun.gc(true)
+            resolve()
+          }),
+        ),
+    )
     if (refs.every((ref) => ref.deref() === undefined)) return true
   }
   return false
@@ -322,16 +335,18 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
         const { output } = yield* Documents.read(proc, files, file, name, {}).pipe(
           Effect.provideService(Documents.WholeText, true),
         )
-        const { media } = yield* Documents.extract(proc, files, file, name)
-        return { output: new WeakRef(output), media: new WeakRef(media!) }
+        const { values } = yield* Documents.text(proc, files, file, name)
+        return { output: new WeakRef(output), values: new WeakRef(values) }
       }).pipe(Effect.provideService(Documents.MemoryBudget, 0)),
     )
-    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.media), ...refs.map((ref) => ref.output)])).toBe(true)
+    expect(yield* collected([...refs.slice(0, 2).map((ref) => ref.values), ...refs.map((ref) => ref.output)])).toBe(
+      true,
+    )
   }),
 )
 
 // Stands in for an Office engine that takes long: each run waits for `release`.
-const slowEngine = Effect.gen(function* () {
+const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42") {
   const proc = yield* AppProcess.Service
   const release = yield* Deferred.make<void>()
   const state = { runs: 0 }
@@ -342,7 +357,7 @@ const slowEngine = Effect.gen(function* () {
       return {
         command: "engine",
         exitCode: 0,
-        stdout: Buffer.from(JSON.stringify([[["Model!A1", "42"]], []])),
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", value]], [], dated])),
         stderr: Buffer.alloc(0),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -354,7 +369,7 @@ const slowEngine = Effect.gen(function* () {
 it.live("finishes and keeps a slow workbook after the search that started it gives up", () =>
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
     Effect.gen(function* () {
-      const engine = yield* slowEngine
+      const engine = yield* slowEngine()
       const files = Environment.makeFiles(Environment.makeMemoryDriver())
       const file = AbsolutePath.make("/slow.xlsx")
       yield* files.write(file, new TextEncoder().encode("slow"))
@@ -372,10 +387,25 @@ it.live("finishes and keeps a slow workbook after the search that started it giv
   ),
 )
 
+// A search looks at many documents as one text, where ripgrep only skips a byte order mark at the very start.
+it.live("leaves out a byte order mark at the start of a document", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const engine = yield* slowEngine(false, "\uFEFFneedle")
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/marked.docx")
+      yield* files.write(file, new TextEncoder().encode("PK"))
+      yield* engine.release
+      const { values } = yield* Documents.text(engine.proc, files, file, "marked.docx")
+      expect(values.toString()).toBe("needle\n")
+    }),
+  ),
+)
+
 it.live("runs at most four Office extractions at once", () =>
   withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
     Effect.gen(function* () {
-      const engine = yield* slowEngine
+      const engine = yield* slowEngine()
       const { files, state } = countedFiles()
       const names = [1, 2, 3, 4, 5, 6].map((number) => `${number}.xlsx`)
       yield* Effect.forEach(names, (name) => files.write(AbsolutePath.make(`/${name}`), new Uint8Array([1])))
@@ -413,6 +443,253 @@ it.effect("a share that stops answering gives its place to the next file", () =>
     expect((yield* Fiber.joinAll(reads)).map((error) => error.message)).toEqual(
       names.map((name) => `Unreviewed ${name}: ${Environment.unavailableMessage}`),
     )
+  }),
+)
+
+// Each run of the app opens the saved text again, and its file system starts without any extraction in memory.
+const launch = <A, E, R>(
+  data: string,
+  use: (app: ReturnType<typeof countedFiles> & { readonly store: SavedText.Interface }) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const store = yield* SavedText.Service
+    const { files, state } = countedFiles()
+    // The file's time only changes when a test changes it.
+    const stat: Environment.Files["stat"] = (file) =>
+      files.stat(file).pipe(Effect.map((info) => ({ ...info, mtimeMs: 1_000 })))
+    return yield* use({ store, state, files: { ...files, stat } })
+  }).pipe(
+    Effect.provide(AppNodeBuilder.build(SavedText.node, [Global.node.replace(Global.layerWith({ data }))])),
+    Effect.scoped,
+  )
+
+const openPdf = (data: string, name: string, deal: string, bytes = longPdf()) =>
+  launch(data, ({ files, state, store }) =>
+    Effect.gen(function* () {
+      const proc = yield* AppProcess.Service
+      const file = AbsolutePath.make(`/${name}`)
+      yield* files.write(file, bytes)
+      const doc = yield* Documents.extract(proc, files, file, name, { store, deal })
+      expect(doc.lines.at(-1)?.[1].endsWith("FINAL MARKER")).toBe(true)
+      return state.reads
+    }),
+  )
+
+it.live("reads a saved document again after a restart only if it changed", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
+    expect(yield* openPdf(data, "long.pdf", "atlas", new Uint8Array([...longPdf(), 10]))).toBe(1)
+  }),
+)
+
+it.live("deletes the saved text of a removed deal and keeps the others", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* openPdf(data, "atlas.pdf", "atlas")
+    yield* openPdf(data, "beacon.pdf", "beacon")
+    yield* launch(data, ({ store }) => store.remove("atlas"))
+    expect(yield* openPdf(data, "beacon.pdf", "beacon")).toBe(0)
+    expect(yield* openPdf(data, "atlas.pdf", "atlas")).toBe(1)
+  }),
+)
+
+it.live("does not save text for a deal that was removed while it was read", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const data = (yield* tmpdirScoped()).path
+      const file = AbsolutePath.make("/slow.xlsx")
+      const open = (meanwhile: (store: SavedText.Interface) => Effect.Effect<void>) =>
+        launch(data, ({ files, store }) =>
+          Effect.gen(function* () {
+            const engine = yield* slowEngine()
+            yield* files.write(file, new Uint8Array([1]))
+            const read = yield* Documents.save(engine.proc, files, file, "slow.xlsx", { store, deal: "atlas" }).pipe(
+              Effect.andThen(Effect.sync(() => engine.state.runs)),
+              Effect.forkChild({ startImmediately: true }),
+            )
+            while (!engine.state.runs && !read.pollUnsafe()) yield* Effect.sleep("1 millis")
+            yield* meanwhile(store)
+            yield* engine.release
+            return yield* Fiber.join(read)
+          }),
+        )
+      expect(yield* open((store) => store.remove("atlas"))).toBe(1)
+      expect(yield* open(() => Effect.void)).toBe(1)
+      expect(yield* open(() => Effect.void)).toBe(0)
+    }),
+  ),
+)
+
+it.live("does not save text for a deal that was removed before its turn to be read", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ files, store }) =>
+      Effect.gen(function* () {
+        const proc = yield* AppProcess.Service
+        const file = AbsolutePath.make("/long.pdf")
+        yield* files.write(file, longPdf())
+        const saved = { store, deal: "atlas", removals: store.removals("atlas") }
+        yield* store.remove("atlas")
+        yield* Documents.save(proc, files, file, "long.pdf", saved)
+      }),
+    )
+    // The document has to be read again: 2 reads, as for one that was never saved.
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
+  }),
+)
+
+it.live("gives the space of a removed deal's text back to the disk", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ store }) =>
+      Effect.gen(function* () {
+        const used = () =>
+          [...new Bun.Glob("**/*.db*").scanSync(data)].reduce(
+            (sum, name) => sum + Bun.file(path.join(data, name)).size,
+            0,
+          )
+        // Random bytes, because text this size would be compressed to almost nothing.
+        const values = Buffer.from(crypto.getRandomValues(new Uint8Array(60_000)))
+        yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (file) =>
+          store.set({
+            deal: "atlas",
+            file: `/${file}.pdf`,
+            stamp: "1",
+            text: { labels: Buffer.from(""), values, warnings: [], visual: false, dated: false },
+            removals: 0,
+          }),
+        )
+        expect(used()).toBeGreaterThan(8 * 60_000)
+        yield* store.remove("atlas")
+        expect(used()).toBeLessThan(2 * 60_000)
+      }),
+    )
+  }),
+)
+
+it.live("starts over when the saved text is damaged", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* openPdf(data, "long.pdf", "atlas")
+    const saved = [...new Bun.Glob("**/*.db").scanSync(data)]
+    expect(saved).toHaveLength(1)
+    yield* Effect.promise(() => Bun.write(path.join(data, saved[0]!), "damaged ".repeat(1_000)))
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
+    expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
+  }),
+)
+
+it.live("attaches the original of a saved PDF that has more than text", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const data = (yield* tmpdirScoped()).path
+    yield* openPdf(data, "long.pdf", "atlas")
+    const doc = yield* launch(data, ({ files, store }) =>
+      Effect.gen(function* () {
+        const file = AbsolutePath.make("/long.pdf")
+        yield* files.write(file, longPdf())
+        return yield* Documents.read(proc, files, file, "long.pdf", {}, { store, deal: "atlas" })
+      }),
+    )
+    expect(doc.notice).toContain("Vector drawings on page 1 are outside extracted text")
+    expect(Buffer.from(doc.attachment!.bytes).equals(Buffer.from(longPdf()))).toBe(true)
+  }),
+)
+
+it.effect("reads a saved workbook again on another day only if it uses the date", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const data = (yield* tmpdirScoped()).path
+      const open = (dated: boolean) =>
+        launch(data, ({ files, store }) =>
+          Effect.gen(function* () {
+            const engine = yield* slowEngine(dated)
+            yield* engine.release
+            const file = AbsolutePath.make(`/${dated}.xlsx`)
+            yield* files.write(file, new Uint8Array([1]))
+            yield* Documents.extract(engine.proc, files, file, "Model.xlsx", { store, deal: "atlas" })
+            return engine.state.runs
+          }),
+        )
+      expect([yield* open(false), yield* open(true)]).toEqual([1, 1])
+      expect([yield* open(false), yield* open(true)]).toEqual([0, 0])
+      yield* TestClock.adjust("1 day")
+      expect([yield* open(false), yield* open(true)]).toEqual([0, 1])
+    }),
+  ),
+)
+
+const officeAt = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.effect : it.effect.skip
+officeAt("reads a saved workbook again on another day if only a name uses the date", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    const proc = yield* AppProcess.Service
+    const open = (names: string) =>
+      launch(data, ({ files, state, store }) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make(`/${names.length}.xlsx`)
+          const row = '<row r="1"><c r="A1"><f>ReportDate-30</f></c></row>'
+          yield* files.write(file, workbook([["Model", row]], names))
+          const doc = yield* Documents.extract(proc, files, file, "Model.xlsx", { store, deal: "atlas" })
+          return { value: Number.parseInt(shown(doc, "Model!A1")!), reads: state.reads }
+        }),
+      )
+    const dated = '<definedName name="ReportDate">TODAY()</definedName>'
+    const fixed = '<definedName name="ReportDate">46000</definedName>'
+    const [first] = [yield* open(dated), yield* open(fixed)]
+    yield* TestClock.adjust("1 day")
+    expect(yield* open(dated)).toEqual({ value: first.value + 1, reads: 1 })
+    expect(yield* open(fixed)).toEqual({ value: 45_970, reads: 0 })
+  }),
+)
+
+officeAt("reads a saved workbook again on another day if part of it could not be checked for the date", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    const proc = yield* AppProcess.Service
+    const model = (formula: string) => ["Model", `<row r="1"><c r="A1"><f>${formula}</f></c></row>`] as const
+    const today = '<row r="1"><c r="A1"><f>TODAY()</f></c></row>'
+    const text = `<is><t>${"x".repeat(32_000)}</t></is>`
+    const rows = (length: number, row: (number: number) => string) =>
+      Array.from({ length }, (_, i) => row(i + 2)).join("")
+    const workbooks = {
+      // More text than Core reads from the engine, so the export stops before the sheet with the date.
+      full: workbook([
+        model("Dates!A1-30"),
+        ["Notes", rows(600, (row) => `<row r="${row}"><c r="A${row}" t="inlineStr">${text}</c></row>`)],
+        ["Dates", today],
+      ]),
+      // More hidden rows and defined names than one export lists.
+      sheet: workbook([
+        model("Dates!A300000-30"),
+        [
+          "Dates",
+          '<row r="1"><c r="A1"><v>1</v></c></row>' +
+            rows(100_001, (row) => `<row r="${2 * row}" hidden="1"/>`) +
+            '<row r="300000"><c r="A300000"><f>TODAY()</f></c></row>',
+        ],
+      ]),
+      names: workbook(
+        [model("ReportDate-30")],
+        '<definedName name="ReportDate">TODAY()</definedName>' +
+          rows(100_001, (row) => `<definedName name="old_${row}">#REF!</definedName>`),
+      ),
+    }
+    const open = Effect.forEach(Object.entries(workbooks), ([name, bytes]) =>
+      launch(data, ({ files, store }) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make(`/${name}.xlsx`)
+          yield* files.write(file, bytes)
+          const doc = yield* Documents.extract(proc, files, file, `${name}.xlsx`, { store, deal: "atlas" })
+          return Number.parseInt(shown(doc, "Model!A1")!)
+        }),
+      ),
+    )
+    const first = yield* open
+    yield* TestClock.adjust("1 day")
+    expect(yield* open).toEqual(first.map((value) => value + 1))
   }),
 )
 

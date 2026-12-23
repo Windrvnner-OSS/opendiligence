@@ -1,3 +1,4 @@
+import { SavedText } from "@opencode/core/diligence/saved-text"
 import { SameDeal } from "@opencode/core/diligence/same-deal"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Flag } from "@opencode/core/flag"
@@ -24,6 +25,7 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
     const locations = yield* LocationServiceMap.Service
     const global = yield* Global.Service
     const deals = yield* SameDeal.make
+    const texts = yield* SavedText.Service
     // Read from the server's base configuration: loading the folder itself would already make a project of it.
     const sameDeal = Flag.enabled("same_deal").pipe(
       Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
@@ -56,9 +58,15 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
       )
       .handle("project.open", ({ payload }) =>
         Effect.gen(function* () {
-          if (Diligence.desktop && (yield* sameDeal)) return yield* deals.open(payload.directory, payload.answer)
-          return { directory: payload.directory, status: "unchanged" as const, previous: [] }
+          if (!Diligence.desktop || !(yield* sameDeal))
+            return { directory: payload.directory, status: "unchanged" as const, previous: [] }
+          const opened = yield* deals.open(payload.directory, payload.answer)
+          // Text is kept by address, so the text of a deal that moved here is of no more use.
+          if (opened.status === "moved" || opened.status === "combined")
+            yield* Effect.forEach(opened.previous, (deal) => texts.remove(deal.projectID), { discard: true })
+          return opened
         }),
       )
+      .handle("project.removeText", ({ params }) => (Diligence.desktop ? texts.remove(params.projectID) : Effect.void))
   }),
 )

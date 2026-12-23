@@ -31,6 +31,7 @@ import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Shell } from "@opencode/core/shell"
 import { Job } from "@opencode/core/job"
+import { SavedText } from "@opencode/core/diligence/saved-text"
 import { KV } from "@opencode/core/kv"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Global } from "@opencode/util/global"
@@ -88,6 +89,7 @@ const applicationServiceNodes = [
   FSUtil.node,
   Database.node,
   KV.node,
+  SavedText.node,
   Bus.node,
   // Before the jobs and sessions, so they are released after them: a shutdown's interrupted shell calls and jobs
   // still reach the daemon to stop their commands, and a command being created never falls back to spawning.

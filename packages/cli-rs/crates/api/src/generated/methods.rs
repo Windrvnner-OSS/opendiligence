@@ -131,6 +131,7 @@ impl Client {
     endpoint!(" `PATCH /api/project/:projectID` (`update`)", project_update, project_update_call, json, ProjectUpdateOutput, input: ProjectUpdateInput);
     endpoint!(" `GET /api/experimental/project/:projectID/workbook/sheets` (`workbookSheets`)", experimental_project_workbook_sheets, experimental_project_workbook_sheets_call, json, ExperimentalProjectWorkbookSheetsOutput, input: ExperimentalProjectWorkbookSheetsInput);
     endpoint!(" `POST /api/experimental/project/open` (`open`)", experimental_project_open, experimental_project_open_call, json, ExperimentalProjectOpenOutput, input: ExperimentalProjectOpenInput);
+    endpoint!(" `DELETE /api/experimental/project/:projectID/text` (`removeText`)", experimental_project_remove_text, experimental_project_remove_text_call, empty, (), input: ExperimentalProjectRemoveTextInput);
     endpoint!(" `GET /api/form` (`list`)", form_list, form_list_call, json, FormListOutput, input: FormListInput);
     endpoint!(" `GET /api/permission/request` (`request.list`)", permission_request_list, permission_request_list_call, json, PermissionRequestListOutput, input: PermissionRequestListInput);
     endpoint!(" `GET /api/permission/saved` (`saved.list`)", permission_saved_list, permission_saved_list_call, data, PermissionSavedListOutput, input: PermissionSavedListInput);

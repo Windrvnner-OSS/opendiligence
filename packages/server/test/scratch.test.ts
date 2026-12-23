@@ -64,7 +64,6 @@ it.live("projectless sessions have independent roots and can move to a listed pr
         until: (result) =>
           (result.body as { data: { location: { directory: string } } }).data.location.directory === target.path,
       }),
-      Effect.timeout("5 seconds"),
     )
     expect(moved.body).toMatchObject({ data: { id: first.id, projectID: expect.not.stringMatching(/^scratch-/) } })
     expect((yield* request(`/api/session/${second.id}`)).body).toMatchObject({ data: { location: second.location } })

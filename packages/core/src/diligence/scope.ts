@@ -230,22 +230,31 @@ export async function attachment(scope: Scope, uri: string) {
   return resolveRead(scope, fileURLToPath(uri), "file")
 }
 
-export async function targets(scope: Scope, input: string) {
+// Adds what can't be reached to `missing`, such as a folder on a network drive that is offline.
+export async function targets(scope: Scope, input: string, missing: string[] = []) {
   const root = path.resolve(scope.root, input)
   const candidates =
     root === scope.root ? [...allowedRoots(scope), ...scope.files.map((name) => path.join(root, name))] : [root]
   const checked = await Promise.all(
     candidates.map(async (candidate) => {
       const file = await resolveRead(scope, candidate).catch(() => undefined)
-      if (file) return { absolute: file, directory: (await fs.stat(file)).isDirectory() }
+      const info = file && (await fs.stat(file).catch(() => undefined))
+      if (info) return { absolute: file, directory: info.isDirectory() }
+      missing.push(path.relative(scope.root, candidate))
     }),
   )
   return checked.filter((item) => item !== undefined)
 }
 
 // rg always includes explicit file arguments, even if they do not match its --glob.
-export async function searchTargets(scope: Scope, input: string, pattern?: string, hidden = true) {
-  const checked = await targets(scope, input)
+export async function searchTargets(
+  scope: Scope,
+  input: string,
+  pattern?: string,
+  hidden = true,
+  missing: string[] = [],
+) {
+  const checked = await targets(scope, input, missing)
   return checked.flatMap(({ absolute, directory }) => {
     const relative = path.relative(scope.root, absolute)
     if (!hidden && relative.split(path.sep).some((part) => part.startsWith("."))) return []
