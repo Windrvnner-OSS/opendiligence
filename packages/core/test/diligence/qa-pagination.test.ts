@@ -15,6 +15,7 @@ test("workbook pages keep different physical row offsets and stop independently"
         hiddenColumns: [],
         tables: [],
         merged: [],
+        totals: [],
         formulas: [],
         cells: Object.fromEntries([
           [`A${header}`, "Question"],

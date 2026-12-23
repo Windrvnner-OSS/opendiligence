@@ -79,6 +79,7 @@ const deal = Effect.gen(function* () {
           hiddenColumns: [],
           tables: [],
           merged: [],
+          totals: [],
           formulas: [],
           cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", A2: 1, B2: "Provide the schedule." },
         },

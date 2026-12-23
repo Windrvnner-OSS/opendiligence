@@ -17,8 +17,18 @@ use xlsx_calc::{parse_formula, references};
 const SIGNED: &str = "Refused: This workbook has a digital signature or macros, which the app can't keep. \
     Save a copy without them in Excel";
 
-fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))
+pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut parts = unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))?;
+    for (key, data) in &mut parts {
+        let text = [".xml", ".vml", ".rels"]
+            .iter()
+            .any(|end| key.ends_with(end));
+        // The reader doesn't count this mark in its positions.
+        if text && data.starts_with("\u{feff}".as_bytes()) {
+            data.drain(..3);
+        }
+    }
+    Ok(parts)
 }
 
 // Some apps leave out the addresses of rows and cells that follow one another. The library misreads such a file.
@@ -83,8 +93,8 @@ pub fn add_addresses(file: Vec<u8>) -> Result<Vec<u8>> {
     rezip_parts_preserving(&parts, &file).map_err(|e| anyhow!(e))
 }
 
-// Makes room for new questions and formats new dates. Also returns where the formulas of the new rows and the totals
-// row go. put_back writes them.
+// Makes room for new questions and formats new dates. Also returns where the formulas of the new rows go. put_back writes
+// them.
 pub fn prepare(
     file: &[u8],
     batch: &Batch,
@@ -145,12 +155,12 @@ pub fn prepare(
         if !(changes.iter()).any(|&(at, _)| at.row > prior && rows.contains(at)) {
             continue;
         }
-        let below = CellRef::new(end + 1, table.range.start.col);
-        let totals = CellRange::new(below, table.range.end);
-        let path = CellRange::new(
-            below,
-            CellRef::new(last + table.totals_rows, table.range.end.col),
+        ensure!(
+            by == 0 || table.totals_rows == 0,
+            "Missing room above the totals row"
         );
+        let below = CellRef::new(end + 1, table.range.start.col);
+        let path = CellRange::new(below, CellRef::new(last, table.range.end.col));
         let links = sheet.hyperlinks.iter().map(|link| &link.range);
         if by > 0
             && let Some(range) = sheet.merges.iter().chain(links).find(|r| r.overlaps(&path))
@@ -160,84 +170,6 @@ pub fn prepare(
                 batch.sheet,
                 range.to_a1()
             );
-        }
-        if by > 0 && table.totals_rows > 0 {
-            // A formula that is filled down beside the table belongs to the new questions.
-            let stays = |&(at, cell): &(CellRef, &Cell)| {
-                at.row > end
-                    && !totals.contains(at)
-                    && !blank(cell)
-                    && (at.row > last || cell.formula.is_none())
-            };
-            if let Some((at, _)) = sheet.iter_cells().find(stays) {
-                refuse!(
-                    "{}!{} has content below the last question. Unhide it if it is hidden, then move or delete it in Excel",
-                    batch.sheet,
-                    at.to_a1()
-                );
-            }
-            // Excel follows the names of the table's columns, but an address would still mean the old cell.
-            let formulas = book.model().sheets.iter().flat_map(|owner| {
-                (owner.iter_cells())
-                    .filter_map(|(at, cell)| Some((&owner.name, Some(at), cell.formula.as_ref()?)))
-            });
-            let names = (book.model().defined_names.iter())
-                .filter(|name| !name.name.starts_with("_xlnm."))
-                .map(|name| (&name.name, None, &name.formula));
-            for (owner, at, formula) in formulas.chain(names) {
-                let own = *owner == batch.sheet && at.is_some_and(|at| totals.contains(at));
-                let stale = |(name, range): &(Option<String>, CellRange)| {
-                    (name.as_ref().unwrap_or(owner)).eq_ignore_ascii_case(&batch.sheet)
-                        && if own {
-                            range.overlaps(&table.range)
-                        } else {
-                            range.overlaps(&totals) && range.end.row < path.end.row
-                        }
-                };
-                if parse_formula(formula).is_ok_and(|f| references(&f).iter().any(stale)) {
-                    refuse!(
-                        "{owner}{} uses an address in {}!{}, a table whose totals row has to move down. \
-                         Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design",
-                        at.map(|at| format!("!{}", at.to_a1())).unwrap_or_default(),
-                        batch.sheet,
-                        table.range.to_a1()
-                    );
-                }
-            }
-            replace_cells(&mut parts, |key, a1, cell| {
-                let at = CellRef::parse_a1(a1).ok()?;
-                if key != part || !totals.contains(at) {
-                    return None;
-                }
-                let to = CellRef::new(at.row + by, at.col);
-                let cell = taken.remove(a1).unwrap_or(cell.into());
-                let quoted = [at, to].map(|at| format!("\"{}\"", at.to_a1()));
-                taken.insert(to.to_a1(), cell.replace(&quoted[0], &quoted[1]));
-                cells.set_cell(to, cells.cell(at).cloned().unwrap_or_default());
-                cells.set_cell(at, Cell::default());
-                if cells.array_formula(at).is_some() {
-                    cells.clear_array_formula(at);
-                    cells.set_array_formula(to, CellRange::new(to, to));
-                }
-                added.push(to);
-                Some(String::new())
-            })?;
-            let to = end + by + 1;
-            let (_, xml) = (parts.iter_mut())
-                .find(|(key, _)| *key == part)
-                .context("Missing worksheet")?;
-            if let Some(moved) = move_row(std::str::from_utf8(xml)?, end + 1, to)? {
-                *xml = moved.into_bytes();
-                for heights in [&mut cells.row_heights, &mut cells.hidden_row_heights] {
-                    move_entry(heights, end + 1, to);
-                }
-                move_entry(&mut cells.row_styles, end + 1, to);
-            }
-            let (_, xml) = (parts.iter_mut())
-                .find(|(key, _)| key == "xl/workbook.xml")
-                .context("Missing workbook")?;
-            let names = &mut expected.defined_names;
-            lengthen_name(xml, names, id, "_xlnm.Print_Area", end + 1, by)?;
         }
         let (_, xml) = (parts.iter_mut())
             .find(|(key, data)| {
@@ -373,23 +305,28 @@ pub fn prepare(
             .find(|(key, _)| key == "xl/workbook.xml")
             .context("Missing workbook")?;
         let names = &mut expected.defined_names;
-        lengthen_name(xml, names, id, "_xlnm._FilterDatabase", end, by)?;
+        lengthen_name(xml, names, id, end, by)?;
     }
     if !added.is_empty() {
-        // Excel lists the formula cells in here and repairs a file where the list is wrong. It makes a new one.
-        parts.retain(|(key, _)| key != "xl/calcChain.xml");
-        for (key, xml) in &mut parts {
-            if key == "[Content_Types].xml" || key == "xl/_rels/workbook.xml.rels" {
-                let tags = std::str::from_utf8(xml)?.split_inclusive('>');
-                let others = tags.filter(|tag| !tag.contains("calcChain.xml"));
-                *xml = others.collect::<String>().into_bytes();
-            }
-        }
+        drop_calc_chain(&mut parts)?;
     }
     Ok((
         rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))?,
         added,
     ))
+}
+
+// Excel lists the formula cells in here and repairs a file where the list is wrong. It makes a new one.
+pub fn drop_calc_chain(parts: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    parts.retain(|(key, _)| key != "xl/calcChain.xml");
+    for (key, xml) in parts {
+        if key == "[Content_Types].xml" || key == "xl/_rels/workbook.xml.rels" {
+            let tags = std::str::from_utf8(xml)?.split_inclusive('>');
+            let others = tags.filter(|tag| !tag.contains("calcChain.xml"));
+            *xml = others.collect::<String>().into_bytes();
+        }
+    }
+    Ok(())
 }
 
 // Adds a copy of a cell format with another number format.
@@ -437,86 +374,15 @@ fn add_format(xml: &str, own: u32, number: u16) -> Result<String> {
     }
 }
 
-fn move_entry<T>(rows: &mut BTreeMap<u32, T>, from: u32, to: u32) {
-    rows.remove(&to);
-    if let Some(entry) = rows.remove(&from) {
-        rows.insert(to, entry);
-    }
-}
-
-// Moves the attributes of a row, such as its height. Returns nothing if it has none.
-fn move_row(xml: &str, from: u32, to: u32) -> Result<Option<String>> {
-    let mut reader = Reader::from_str(xml);
-    let mut rows = BTreeMap::new();
-    let next = loop {
-        let start = reader.buffer_position() as usize;
-        match reader.read_event()? {
-            Event::Start(node) | Event::Empty(node) if node.local_name().as_ref() == b"row" => {
-                let row = node.try_get_attribute("r")?.context("Missing address")?;
-                let row = std::str::from_utf8(&row.value)?.parse::<u32>()? - 1;
-                rows.insert(row, (start..reader.buffer_position() as usize, node));
-                if row >= to {
-                    break start;
-                }
-            }
-            Event::End(node) if node.local_name().as_ref() == b"sheetData" => break start,
-            Event::Eof => bail!("Missing rows"),
-            _ => {}
-        }
-    };
-    let Some((old, node)) = rows.get(&from) else {
-        return Ok(None);
-    };
-    // The address and the columns in use stay.
-    let attributes = |node: &BytesStart, stay: bool| -> Result<String> {
-        (node.attributes())
-            .map(|attribute| {
-                let attribute = attribute?;
-                let key = std::str::from_utf8(attribute.key.into_inner())?;
-                let value = std::str::from_utf8(&attribute.value)?;
-                let text = format!(" {key}=\"{value}\"");
-                Ok(if matches!(key, "r" | "spans") == stay {
-                    text
-                } else {
-                    String::new()
-                })
-            })
-            .collect()
-    };
-    let moved = attributes(node, false)?;
-    if moved.is_empty() {
-        return Ok(None);
-    }
-    let close = |tag: &str| if tag.ends_with("/>") { "/>" } else { ">" };
-    let name = std::str::from_utf8(node.name().into_inner())?;
-    let (new, own, end) = match rows.get(&to) {
-        Some((new, node)) => (
-            new.clone(),
-            attributes(node, true)?,
-            close(&xml[new.clone()]),
-        ),
-        None => (next..next, format!(" r=\"{}\"", to + 1), "/>"),
-    };
-    Ok(Some(format!(
-        "{}<{name}{}{}{}<{name}{own}{moved}{end}{}",
-        &xml[..old.start],
-        attributes(node, true)?,
-        close(&xml[old.clone()]),
-        &xml[old.end..new.start],
-        &xml[new.end..]
-    )))
-}
-
-// Lengthens a range that Excel keeps for the sheet under this name, if it ends in this row.
+// Lengthens the range that Excel keeps for the sheet's filter, if it ends in this row.
 fn lengthen_name(
     xml: &mut Vec<u8>,
     names: &mut [DefinedName],
     sheet: SheetId,
-    kind: &str,
     end: u32,
     by: u32,
 ) -> Result<()> {
-    let text = std::str::from_utf8(xml)?;
+    let (text, kind) = (std::str::from_utf8(xml)?, "_xlnm._FilterDatabase");
     let Some(name) =
         (names.iter_mut()).find(|name| name.local_sheet == Some(sheet) && name.name == kind)
     else {

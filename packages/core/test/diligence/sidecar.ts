@@ -529,6 +529,7 @@ it.live(
           hiddenColumns: [],
           tables: [],
           merged: [],
+          totals: [],
           formulas: [],
           cells: {
             A1: "Question",
