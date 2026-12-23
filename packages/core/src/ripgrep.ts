@@ -124,6 +124,12 @@ export interface GrepInput {
   readonly include?: string
   readonly literal?: boolean
   readonly caseSensitive?: boolean
+  /** Lets `$` match before a Windows line end. */
+  readonly crlf?: boolean
+  /** The most matching lines of each file. */
+  readonly perFile?: number
+  /** Whether to return a match, by the offset of its line. Those left out don't count towards the limit. */
+  readonly keep?: (offset: number) => boolean
   readonly limit: number
   readonly signal?: AbortSignal
   /** Runs when some files or folders could not be read. The others are still returned. */
@@ -144,6 +150,8 @@ const normalizePath = (value: string, environment: Environment.Interface) => {
   const path = environment.path.sep === "\\" ? value.replaceAll("\\", "/") : value
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
 }
+
+const isMultiline = (stderr: string) => stderr.includes("is not allowed in a regex")
 
 const isInvalidPattern = (stderr: string) =>
   stderr.includes("regex parse error") || stderr.includes("error parsing regex")
@@ -209,6 +217,12 @@ const layer = Layer.effect(
             // rg 13 omits the program name. Ignore-file diagnostics start with a path and line number.
             const prefix = /^(?:rg: )?error parsing glob /.exec(stderr)
             if (prefix) return yield* new InvalidGlobError({ message: stderr.slice(prefix[0].length).trimEnd() })
+          }
+          if (input.pattern && code === 2 && isMultiline(stderr)) {
+            return yield* new InvalidPatternError({
+              pattern: input.pattern,
+              message: "A search looks at one line at a time. Leave line breaks out of the pattern.",
+            })
           }
           if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
             return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
@@ -303,14 +317,19 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
+            ...(input.crlf ? ["--crlf"] : []),
+            ...(input.perFile ? [`--max-count=${input.perFile}`] : []),
             ...(input.include ? [`--glob=${input.include}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,
             ...(input.stdin ? ["-"] : (input.targets ?? [input.file ?? "."])),
           ],
-          parse: (line) =>
-            decodeJsonRecord(line).pipe(
+          parse: (line) => {
+            // Decoding every match of a common word would take much longer than the search itself.
+            const offset = input.keep && /"absolute_offset":(\d+)/.exec(line)?.[1]
+            if (offset && !input.keep?.(Number(offset))) return Effect.undefined
+            return decodeJsonRecord(line).pipe(
               Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause)),
               Effect.flatMap((json) => {
                 if (!json || typeof json !== "object" || !("type" in json) || json.type !== "match")
@@ -330,7 +349,8 @@ const layer = Layer.effect(
                   Effect.mapError((cause) => failure("Invalid ripgrep match output", cause)),
                 )
               }),
-            ),
+            )
+          },
         }).pipe(
           Effect.map((result) =>
             result.map((match) =>

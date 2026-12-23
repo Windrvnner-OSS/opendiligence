@@ -63,18 +63,6 @@ impl BrowserHost {
         self.send_cookie_request(|request_id| HostMsg::ProfileCookieDelete { request_id, partition: None, url, name })
     }
 
-    /// Drops a queued profile-cookie result, or discards the engine's late reply if it has not arrived yet.
-    pub fn cancel_profile_cookie_request(&mut self, request_id: u64) {
-        let found = !self
-            .take_profile_events_matching(|event| {
-                matches!(event, ProfileEvent::CookiesListed { request_id: id, .. } if *id == request_id)
-            })
-            .is_empty();
-        if !found {
-            self.cancelled_profile_cookie_requests.insert(request_id);
-        }
-    }
-
     /// Writes `cookies` into the default profile (or `Some(partition)`) and flushes the store.
     pub fn import_profile_cookies(
         &mut self,
