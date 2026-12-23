@@ -663,6 +663,9 @@ pub(super) fn apply_pending_kind(
     is_form: bool,
     items: Vec<Pending>,
 ) -> bool {
+    // Answered since this list was asked for: the request doesn't come back.
+    let items: Vec<Pending> =
+        items.into_iter().filter(|p| !s.request_reads.answered_after(p.id(), epoch)).collect();
     let matches_kind = |p: &Pending| matches!(p, Pending::Form { .. }) == is_form;
     let matches_dir = |p: &Pending| {
         session != "global"
@@ -722,7 +725,7 @@ pub(super) fn apply_pending_kind(
         changed = true;
     }
     for id in &dropped {
-        s.request_reads.forget_sse(id);
+        s.request_reads.forget_heard(id);
         s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
         s.kernel.slots.get_mut(&crate::permission::PERMISSION_SENT).0.remove(id);
         crate::notifications::answered(s, id);

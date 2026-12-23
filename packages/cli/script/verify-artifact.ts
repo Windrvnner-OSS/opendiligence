@@ -3,7 +3,8 @@ import path from "node:path"
 import { collectFiles } from "./files"
 
 const forbidden = [
-  "@napi-rs/canvas",
+  // The platform packages. pdfjs-serverless names "@napi-rs/canvas" itself in an error message.
+  "@napi-rs/canvas-",
   "@fontsource/commit-mono",
   "@fontsource/noto-sans",
   "SimulationPng",

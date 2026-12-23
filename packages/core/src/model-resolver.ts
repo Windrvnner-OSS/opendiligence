@@ -1,6 +1,7 @@
 export * as ModelResolver from "./model-resolver.js"
 
 import { Installation } from "./diligence/installation.js"
+import { DiligenceAccount } from "./diligence/account.js"
 import { DiligenceSend } from "./diligence/send.js"
 import { FetchHttpClient } from "effect/http"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
@@ -574,6 +575,35 @@ const causeMessage = (cause: unknown): string | undefined => {
   return causeMessage(cause.cause)
 }
 
+/** Each chat model an account's sign-in can use, with the address OpenCode's provider code gives it. */
+export const accountModels = Effect.fn("ModelResolver.accountModels")(function* (
+  item: DiligenceAccount.CatalogItem,
+  credential: Credential.Value | undefined,
+) {
+  const kinds = Map.groupBy(
+    item.models.filter((model) => model.enabled && Model.isChat(model)),
+    (model) => JSON.stringify([model.package ?? item.info.package, model.settings?.baseURL]),
+  )
+  const found = yield* Effect.forEach(kinds.values(), (models) =>
+    fromCatalogModel(
+      {
+        ...models[0],
+        package: models[0].package ?? item.info.package,
+        settings: Provider.mergeOverlay(item.info.settings, Provider.modelSettings(models[0].settings)),
+      },
+      credential,
+    ).pipe(
+      Effect.map((language) => {
+        const root = language.api.baseURL
+        return root === undefined ? [] : models.map((model) => [model.id, root] as const)
+      }),
+      // Some of a provider's packages reject a kind of sign-in, such as Claude on Vertex with an API key.
+      Effect.orElseSucceed(() => []),
+    ),
+  )
+  return new Map(found.flat())
+})
+
 export const resolveModel = (
   model: Info,
   variant: VariantID | undefined,
@@ -650,6 +680,15 @@ export const layer = Layer.effect(
         runtimeInfo,
       }
     })
+    // Built from the bundled catalog, so settings read after setup can't add an address.
+    const roots = Effect.fnUntraced(function* (
+      credential: Credential.Value | undefined,
+      item?: DiligenceAccount.CatalogItem,
+    ) {
+      const saved = Installation.current()?.connection
+      if (!saved?.account || !item) return
+      return new Set((yield* accountModels(DiligenceAccount.fill(item, saved), credential)).values())
+    })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       if (
         Installation.desktop &&
@@ -686,12 +725,16 @@ export const layer = Layer.effect(
             integrations,
             models,
             catalog?.get(selected.providerID),
+            yield* roots(credential, catalog?.get(selected.providerID)),
             send,
           )
         : undefined
       if (Installation.desktop && !guard) return yield* unavailable()
       // The ChatGPT endpoint rejects uncompressed requests over approximately 1 MiB.
-      const encoding = credential?.type === "oauth" ? ("zstd" as const) : ("none" as const)
+      const encoding =
+        credential?.type === "oauth" && selected.providerID === Provider.ID.openai
+          ? ("zstd" as const)
+          : ("none" as const)
       return {
         model: guard ? { ...model, options: { ...model.options, http: { ...model.options?.http, encoding } } } : model,
         ref: Ref.make({
