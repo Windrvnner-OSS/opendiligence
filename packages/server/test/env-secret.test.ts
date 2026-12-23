@@ -5,6 +5,7 @@ import { OpenCode } from "@opencode/client"
 import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { failure } from "../../core/test/lib/failure"
 import { ServerFetch } from "../src/fetch"
 
 const client = (handler: (request: Request) => Promise<Response>) =>
@@ -41,10 +42,10 @@ it.live("gates env secrets behind experimental.env_secrets and supports write-on
 
     yield* Effect.promise(async () => {
       // Disabled by default on release channel.
-      await expect(api.experimental.secret.list({ projectID })).rejects.toMatchObject({ _tag: "ForbiddenError" })
-      await expect(
-        api.experimental.secret.set({ name: "ELEVENLABS_API_KEY", value: globalValue, scope: "global" }),
-      ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      expect(await failure(api.experimental.secret.list({ projectID }))).toMatchObject({ _tag: "ForbiddenError" })
+      expect(
+        await failure(api.experimental.secret.set({ name: "ELEVENLABS_API_KEY", value: globalValue, scope: "global" })),
+      ).toMatchObject({ _tag: "ForbiddenError" })
 
       // Opt in with experimental.env_secrets in the global config (PATCH /api/experimental/config).
       await api.experimental.config.update({ experimental: { env_secrets: true } })
@@ -93,17 +94,19 @@ it.live("gates env secrets behind experimental.env_secrets and supports write-on
       expect(afterDelete).toHaveLength(1)
       expect(afterDelete[0]?.scope).toBe("global")
 
-      await expect(
-        api.experimental.secret.set({
-          name: "MISSING_PROJECT_KEY",
-          value: "some_value",
-          scope: "project",
-        }),
-      ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
+      expect(
+        await failure(
+          api.experimental.secret.set({
+            name: "MISSING_PROJECT_KEY",
+            value: "some_value",
+            scope: "project",
+          }),
+        ),
+      ).toMatchObject({ _tag: "InvalidRequestError" })
 
       // Turning the experiment back off immediately re-locks the endpoints.
       await api.experimental.config.update({ experimental: { env_secrets: false } })
-      await expect(api.experimental.secret.list({ projectID })).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      expect(await failure(api.experimental.secret.list({ projectID }))).toMatchObject({ _tag: "ForbiddenError" })
     })
   }),
 )
