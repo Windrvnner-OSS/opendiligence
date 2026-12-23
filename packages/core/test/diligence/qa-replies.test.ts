@@ -408,6 +408,21 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
   const cut = numbered(lists).map((row) => answer(nameless(row), `Reply ${row["No."]}.`))
   const firms = compare(numbered(lists).toSpliced(7, 1), cut.toSpliced(8, 1).toSpliced(2, 1))
   expect(firms.asked.map(([key]) => key)).toEqual(["row 4", "row 5", "row 8"])
+  // A formula gave the two equal ones each other's number after they were sorted. The one below kept its own.
+  const formulas = [["A3", "A4", "A5"]]
+  const two = numbered([first, second, others[0]!])
+  const returned = [answer(two[0]!, "First."), answer(two[1]!, "Second."), two[2]!]
+  for (const [ours, theirs] of [
+    [{ formulas }, {}],
+    [{}, { formulas }],
+  ])
+    expect(summary(Replies.prepare({ working: log(two, ours), returned: copy(returned, theirs) }))).toMatchObject({
+      written: [],
+      asked: [
+        ["row 3", "3", "4", "none"],
+        ["row 4", "3", "4", "none"],
+      ],
+    })
   // Each firm's list starts at 1, so the questions beside the same one decide.
   const own = [
     ...numbered([others[0]!, first, others[1]!]).map((row) => ({ ...row, Firm: "KKR" })),
@@ -574,6 +589,11 @@ test("a reply is written with its date, and its line shows what the copy says di
   const other = copy([{ ...theirs, Raised: "2026-12-05" }])
   const { changes: shown } = Replies.prepare({ working: log([ours]), returned: other, sent: copy([ours]) })
   expect(shown[0]!.source).toEndWith('Raised: 2026-12-04 · theirs: "2026-12-05"')
+  // The cells aren't empty, but look blank.
+  expect(prepare({}, {}, { ...row, Answer: " ", Replied: "  " }).changes.map(({ before }) => before)).toEqual([
+    " ",
+    "  ",
+  ])
   // A merged date cell, or one with a formula.
   for (const options of [{ merged: [["I2", "J3"]] as [string, string][] }, { formulas: [["I3"]] }])
     expect(prepare({}, options).changes.map(({ cell }) => cell)).toEqual(["H3"])

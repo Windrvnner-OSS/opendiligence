@@ -64,6 +64,7 @@ function identifying(working: Log, file: Log) {
 function read(working: Log, file: Log, firm: (name: string) => string): Entry[] {
   const columns = identifying(working, file)
   const rows = file.all.asked(file.header)
+  const formulas = new Set(file.sheet.formulas.flat())
   // A merged area only has a value in its first cell.
   const merged = new Map(
     file.sheet.merged.flatMap(([first, last]) => {
@@ -84,7 +85,9 @@ function read(working: Log, file: Log, firm: (name: string) => string): Entry[] 
       each: new Set(asked[i]!.split(" ")),
       values: Object.fromEntries(
         columns.map(({ key, col }) => {
-          const text = content(file, place(col + row))
+          const cell = place(col + row)
+          // A formula numbers the rows by their place, so it doesn't tell them apart.
+          const text = key === "number" && formulas.has(cell) ? "" : content(file, cell)
           return [key, key === "party" ? firm(squeeze(text)) : known(text)]
         }),
       ),
@@ -449,9 +452,13 @@ export function prepare(
         .join(" · ")
     const shown = date ? `"${date}"` : content(returned, side!.at.date) && "in a hidden column"
     const omitted = shown && !usable && `date ${shown} left out`
+    // A cell that looks blank can have spaces, and the Excel helper checks what was there.
+    const before = (cell: string) => sheet.cells[cell] ?? ""
     return [
-      ...(recorded ? [] : [{ cell: answer, value: reply, before: "", source: source("answer", omitted) }]),
-      ...(usable && !recordedDate ? [{ cell: dated, value: { date }, before: "", source: source("date") }] : []),
+      ...(recorded ? [] : [{ cell: answer, value: reply, before: before(answer), source: source("answer", omitted) }]),
+      ...(usable && !recordedDate
+        ? [{ cell: dated, value: { date }, before: before(dated), source: source("date") }]
+        : []),
     ]
   }
 

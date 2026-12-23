@@ -431,7 +431,17 @@ it.live("real log: copies the good replies from a return with few headings and n
 it.live("asks the banker about the replies that the files leave open, before one approval", () =>
   Effect.gen(function* () {
     const lease = "Provide the lease."
-    const firms = { A2: 1, B2: lease, E2: "Stone Peak", A3: 2, B3: lease, E3: "Apollo", A4: 3, B4: "Any audits?" }
+    const firms = {
+      A2: 1,
+      B2: lease,
+      E2: "Stone Peak",
+      A3: 2,
+      B3: lease,
+      E3: "Apollo",
+      A4: 3,
+      B4: "Any audits?",
+      C4: " ",
+    }
     const room = yield* dealWith(book({ E1: "Asking Party / Firm", ...firms }))
     const save = (rows: Record<string, string>) =>
       fs.writeFileSync(path.join(room.folder, "Return.xlsx"), book({ A1: "", ...rows }))
@@ -458,7 +468,7 @@ it.live("asks the banker about the replies that the files leave open, before one
       "Deal not checked: the log or the returned copy doesn't name it",
       "The returned copy has no clear column with the firms, so they weren't compared",
       `Requests!C3  "" → "Uploaded."  ·  Requests!C2 · No. 2 · Apollo · ${lease}`,
-      'Requests!C4  "" → "None."  ·  Requests!C3 · No. 3 · Any audits?',
+      'Requests!C4  " " → "None."  ·  Requests!C3 · No. 3 · Any audits?',
     ])
     // Dismissing the question ends the step, as it does for the model's own questions.
     yield* Effect.sync(() => save({ B2: lease, C2: "Signed." }))
