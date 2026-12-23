@@ -441,17 +441,20 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
             return request(opener, origin, authorization, path, payload, method)
 
         if cli != newer:
+            print("old service connected", flush=True)
             result = subprocess.run([newer, "--installation"], env=env, capture_output=True, timeout=30)
             require(result.returncode == 0 and json.loads(result.stdout)["id"] == identity,
                     f"New version did not open the old installation {result.stderr!r}")
             refused = subprocess.run([newer, "serve", "--service"], env=service_env, capture_output=True, timeout=30)
+            print("new beside old:", refused.returncode, refused.stderr[-300:], "old:", process.poll(), flush=True)
             require(refused.returncode != 0 and process.poll() is None, "New service ran beside the old one")
             process.terminate()
             process.wait(timeout=15)
             registration.unlink(missing_ok=True)
             seen = len(requests)
+            print("old service stopped; starting the new one", flush=True)
             process = subprocess.Popen([newer, "serve", "--service"], env=service_env,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                       stdout=output.open("ab"), stderr=subprocess.STDOUT)
             details = json.loads(wait_for(lambda: registration.read_bytes() if registration.is_file() else None,
                                           "New service did not register", process))
             require(details["pid"] == process.pid, "Unexpected new service process")
@@ -471,8 +474,8 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         check_chat(api, project, requests, notes, original, office, process)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         logs = [output, *([profile / "data" / "opencode" / "log" / "opencode.log"] if receipt else [])]
-        text = "".join(log.read_text(encoding="utf-8", errors="replace")[-2000:] for log in logs if log.is_file())
-        raise ValueError(f"{error}\nService log:\n{text}") from None
+        text = "".join(log.read_text(encoding="utf-8", errors="replace")[-6000:] for log in logs if log.is_file())
+        raise ValueError(f"{error} exit={process and process.poll()}\nService log:\n{text}") from None
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
