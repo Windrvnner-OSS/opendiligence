@@ -1,8 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import { RGBA } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { PromptInterruptStatus } from "../../../src/component/prompt"
+import { testRender } from "../../fixture/render"
 
 test("armed interrupt status renders visible warning text", async () => {
   const text = RGBA.fromHex("#ffffff")

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import { EmbeddedTerminalRenderable, InputRenderable, TextareaRenderable, TextRenderable } from "@opentui/core"
-import { createTestRenderer, ManualClock } from "@opentui/core/testing"
+import { ManualClock } from "@opentui/core/testing"
 import type { ClipboardService } from "../../src/context/clipboard"
 import { Selection } from "../../src/util/selection"
+import { createTestRenderer } from "../fixture/render"
 
 async function setup(copyOnSelect = false) {
   const clock = new ManualClock()

@@ -4,7 +4,6 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json } from "./fixture/tui-client"
-import { waitForHighlightedFrame } from "./fixture/frame"
 
 // Message navigation mounts the whole transcript. A resize must not keep re-laying it all out (#54112):
 // the reader's rows stay where they are and the rest unmount, then mount again on the way back.
@@ -69,7 +68,7 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
       })[0]
 
   await app.ready
-  await waitForHighlightedFrame(app, (frame) => frame.includes("Answer 119"))
+  await app.waitForFrame((frame) => frame.includes("Answer 119"))
   await app.waitForVisualIdle({ quietFrames: 3 })
   const transcript = find(app.renderer.root)
   if (!transcript) throw new Error("Missing transcript")
@@ -84,7 +83,7 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
     app.mockInput.pressKey("p", { ctrl: true, shift: true })
     await app.renderOnce()
   }
-  await waitForHighlightedFrame(app, (frame) => !frame.includes("Prompt 119"))
+  await app.waitForFrame((frame) => !frame.includes("Prompt 119"))
   // Page halfway up the fully mounted transcript; every row stays mounted on the way.
   for (let page = 0; page < 40; page++) {
     app.mockInput.pressKey("k", { ctrl: true, shift: true })
@@ -112,7 +111,7 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
     app.mockInput.pressKey("k", { ctrl: true, shift: true })
     await app.renderOnce()
   }
-  await waitForHighlightedFrame(app, (frame) => /Prompt 0\s/.test(frame))
+  await app.waitForFrame((frame) => /Prompt 0\s/.test(frame))
   app.mockInput.pressKey("END")
-  await waitForHighlightedFrame(app, (frame) => frame.includes("Answer 119") && !frame.includes("Jump to latest"))
+  await app.waitForFrame((frame) => frame.includes("Answer 119") && !frame.includes("Jump to latest"))
 })

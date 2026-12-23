@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { TextareaRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -11,6 +10,7 @@ import type { Config } from "../../../src/config"
 import type { TuiKeybind } from "../../../src/config/keybind"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { until } from "../../fixture/turn"
+import { testRender } from "../../fixture/render"
 
 const wait = until
 

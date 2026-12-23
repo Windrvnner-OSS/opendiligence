@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { ScrollBoxRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import type { ShellInfo } from "@opencode/client"
 import { expect, test } from "bun:test"
 import { createSignal, onMount } from "solid-js"
@@ -20,6 +19,7 @@ import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../fixture/tui-client"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 async function setup(width: number, output = "", newDesigns = false) {
   const temporary = await tmpdir()
@@ -131,12 +131,10 @@ test.each([40, 100])("shell output opens, follows, scrolls, and survives exit at
   await app.waitForFrame((frame) => frame.includes("Frame 1\n") || /Frame 1\s/.test(frame))
   expect(scroll.scrollTop).toBe(0)
   app.state.output += "Frame 51\n"
-  await app.waitFor(
-    () =>
-      app.requests.some(
-        (request) => request.url.searchParams.get("cursor") === String(Buffer.byteLength(app.state.output)),
-      ),
-    { maxPasses: 150 },
+  await app.waitFor(() =>
+    app.requests.some(
+      (request) => request.url.searchParams.get("cursor") === String(Buffer.byteLength(app.state.output)),
+    ),
   )
   expect(scroll.scrollTop).toBe(0)
   app.mockInput.pressKey("END")
@@ -150,11 +148,11 @@ test.each([40, 100])("shell output opens, follows, scrolls, and survives exit at
     location: app.location,
     data: { id: app.shell.id, exit: 0, status: "exited" },
   })
-  await app.waitForFrame((frame) => frame.includes("code 0"), { maxPasses: 100 })
+  await app.waitForFrame((frame) => frame.includes("code 0"))
   const metadataReads = app.requests.filter((request) => request.url.pathname === `/api/shell/${app.shell.id}`).length
   // Terminal metadata can arrive before the capture's final flush.
   app.state.output += "\u001b[32mRender complete\u001b[0m\r\n"
-  await app.waitForFrame((frame) => frame.includes("Render complete") && frame.includes("code 0"), { maxPasses: 100 })
+  await app.waitForFrame((frame) => frame.includes("Render complete") && frame.includes("code 0"))
   expect(app.requests.filter((request) => request.url.pathname === `/api/shell/${app.shell.id}`)).toHaveLength(
     metadataReads,
   )
@@ -178,14 +176,12 @@ test("empty output explains redirection, retries errors, and preserves output af
   app.mockInput.pressEnter()
   await app.waitForFrame((frame) => frame.includes("No captured output") && frame.includes("redirected"))
   app.state.failure = true
-  await app.waitForFrame((frame) => frame.includes("Retrying"), { maxPasses: 100 })
+  await app.waitForFrame((frame) => frame.includes("Retrying"))
   app.state.failure = false
   app.state.output = "Recovered output\n"
-  await app.waitForFrame((frame) => frame.includes("Recovered output") && !frame.includes("Retrying"), {
-    maxPasses: 100,
-  })
+  await app.waitForFrame((frame) => frame.includes("Recovered output") && !frame.includes("Retrying"))
   app.state.missing = true
-  await app.waitForFrame((frame) => frame.includes("no longer available"), { maxPasses: 100 })
+  await app.waitForFrame((frame) => frame.includes("no longer available"))
   expect(app.captureCharFrame()).toContain("Recovered output")
   const count = app.requests.length
   await Bun.sleep(60)
@@ -205,7 +201,7 @@ test.each([40, 100])("mouse-wheel scrolling pauses and resumes output following 
   const height = scroll.scrollHeight
 
   app.state.output += "Frame 51\n"
-  await app.waitFor(() => scroll.scrollHeight > height, { maxPasses: 100 })
+  await app.waitFor(() => scroll.scrollHeight > height)
   expect(scroll.scrollTop).toBe(paused)
   expect(app.captureCharFrame()).toContain("Shell output")
 
@@ -214,7 +210,7 @@ test.each([40, 100])("mouse-wheel scrolling pauses and resumes output following 
   await app.waitFor(() => scroll.scrollTop === scroll.scrollHeight - scroll.viewport.height)
   const followed = scroll.scrollTop
   app.state.output += "Frame 52\n"
-  await app.waitForFrame((frame) => frame.includes("Frame 52"), { maxPasses: 100 })
+  await app.waitForFrame((frame) => frame.includes("Frame 52"))
   expect(scroll.scrollTop).toBeGreaterThan(followed)
   expect(scroll.scrollTop).toBe(scroll.scrollHeight - scroll.viewport.height)
 })
@@ -251,7 +247,7 @@ test("the retained 64 KiB tail starts on a whole character", async () => {
   // The second page brings the text to 64 KiB + 1 code units, so the tail would start on the emoji's second half.
   const rest = ("x".repeat(1023) + "\n").repeat(63) + "x".repeat(1023)
   app.state.output += rest
-  await app.waitForFrame((frame) => frame.includes("Earlier output omitted"), { maxPasses: 100 })
+  await app.waitForFrame((frame) => frame.includes("Earlier output omitted"))
   app.mockInput.pressKey("o")
   await app.waitFor(() => app.copied.length > 0)
   expect(app.copied).toEqual([rest])

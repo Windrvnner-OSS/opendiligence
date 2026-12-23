@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import { addDefaultParsers } from "@opentui/core"
 import parsers from "../../../src/parsers-config"
 import { ConfigProvider } from "../../../src/config"
@@ -8,9 +7,9 @@ import { ReasoningBody } from "../../../src/routes/session/message-parts"
 import { createTimelineAnchors } from "../../../src/routes/session/anchors"
 import { context } from "../../../src/routes/session/render-context"
 import { emptyThemeSource } from "../../fixture/fixture"
-import { waitForHighlightedFrame } from "../../fixture/frame"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 test("markdown table grid lines use the theme border color", async () => {
   addDefaultParsers(parsers.parsers)
@@ -60,7 +59,7 @@ test("markdown table grid lines use the theme border color", async () => {
   )
   try {
     app.renderer.start()
-    await waitForHighlightedFrame(app, (frame) => frame.includes("┌") && frame.includes("alpha"))
+    await app.waitForFrame((frame) => frame.includes("┌") && frame.includes("alpha"))
     const corner = app
       .captureSpans()
       .lines.flatMap((line) => line.spans)

@@ -2,10 +2,11 @@
 import { expect, test } from "bun:test"
 import { RGBA } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
-import { testRender, type JSX } from "@opentui/solid"
+import { type JSX } from "@opentui/solid"
 import { createSignal, Show } from "solid-js"
 import type { ColorGenerator, SpinnerRenderable } from "../../src/component/spinner-renderable"
 import "../../src/component/spinner-renderable"
+import { testRender } from "../fixture/render"
 
 const RED = RGBA.fromInts(255, 0, 0)
 const GREEN = RGBA.fromInts(0, 255, 0)

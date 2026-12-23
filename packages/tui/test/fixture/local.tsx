@@ -1,5 +1,4 @@
 import type { Clock } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import type { AgentInfo, ModelInfo, SessionInfo } from "@opencode/client"
 import path from "node:path"
 import { ConfigProvider } from "../../src/config"
@@ -20,6 +19,7 @@ import { createApi, createEventStream, createFetch, directory, json, type FetchH
 import { TestTuiContexts } from "./tui-environment"
 import { createTuiResolvedConfig } from "./tui-runtime"
 import { until } from "./turn"
+import { testRender } from "./render"
 
 export async function renderLocal(
   input: {

@@ -1,7 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { usePromptMove } from "../../../src/component/prompt/move"
 import { ConfigProvider } from "../../../src/config"
 import { ClientProvider } from "../../../src/context/client"
@@ -17,6 +16,7 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 const main = "/tmp/opencode/main"
 const clone = "/tmp/opencode/other-clone"
@@ -34,6 +34,8 @@ test.each([
   try {
     await fixture.data.project.sync()
     expect(fixture.data.project.get("proj_test")?.canonical).toBe(main)
+    // Until the app has connected and read its own location, opening the picker reads it again.
+    if (input.home) await fixture.app.waitFor(() => fixture.data.location.info() !== undefined)
     if (input.warm) {
       await fixture.data.session.sync("ses_clone")
       await fixture.data.location.syncInfo({ directory: input.directory })
@@ -50,9 +52,7 @@ test.each([
       { payload: { projectID: "proj_test", name: "fresh" }, directory: null },
     ])
     expect(fixture.data.location.info({ directory: created })?.project.canonical).toBe(clone)
-    expect(fixture.reads.locations.filter((directory) => directory === input.directory)).toHaveLength(
-      input.home ? 3 : 1,
-    )
+    expect(fixture.reads.locations.filter((directory) => directory === input.directory)).toHaveLength(1)
     expect(fixture.reads.session).toBe(input.home ? 0 : 1)
     expect(fixture.moves).toEqual([])
     if (!input.home) expect(fixture.route.data).toEqual({ type: "home", location: { directory: created } })

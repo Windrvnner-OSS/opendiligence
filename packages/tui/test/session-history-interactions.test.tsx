@@ -6,7 +6,6 @@ import { mkdir } from "node:fs/promises"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { directory, json } from "./fixture/tui-client"
-import { waitForHighlightedFrame } from "./fixture/frame"
 
 const modes = [
   "waiting",
@@ -159,7 +158,7 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
       })
     try {
       await app.ready
-      await waitForHighlightedFrame(app, (frame) => frame.includes("History answer 59"))
+      await app.waitForFrame((frame) => frame.includes("History answer 59"))
       await app.waitForVisualIdle({ quietFrames: 3 })
       const scroll = find(app.renderer.root)
       if (!scroll) throw new Error("Missing transcript")
@@ -173,7 +172,7 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
           await app.mockMouse.scroll(scroll.viewport.x + 2, scroll.viewport.y + 2, "up")
           await app.renderOnce()
         }
-        await waitForHighlightedFrame(app, (frame) => frame.includes("Thought:"))
+        await app.waitForFrame((frame) => frame.includes("Thought:"))
       }
       await app.waitForVisualIdle({ quietFrames: 3 })
       const before = anchor()
@@ -198,7 +197,7 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
       }
       if (mode === "disclosure") {
         await app.mockMouse.click(8, thought)
-        await waitForHighlightedFrame(app, (frame) => frame.includes("Thought body 40"))
+        await app.waitForFrame((frame) => frame.includes("Thought body 40"))
         expect(thoughtLine()).toBe(thought)
       }
       if (mode === "streaming") {
@@ -213,10 +212,10 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
       }
       if (mode === "end" || mode === "streaming-bottom") {
         app.mockInput.pressKey("END")
-        await waitForHighlightedFrame(app, (frame) => frame.includes("History answer 59"))
+        await app.waitForFrame((frame) => frame.includes("History answer 59"))
         if (mode === "streaming-bottom") {
           stream()
-          await waitForHighlightedFrame(app, (frame) => frame.includes("STREAM FOUR"))
+          await app.waitForFrame((frame) => frame.includes("STREAM FOUR"))
         }
       }
       if (mode === "home") app.mockInput.pressKey("HOME")
@@ -239,14 +238,17 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
       }
       release.resolve()
       if (mode === "stream-race") stream()
+      if (mode.endsWith("-publish")) await app.waitFor(() => navigatedOnPublish)
       if (mode === "failure") {
         await rejected.promise
         await app.waitForVisualIdle({ quietFrames: 3 })
         expect(anchor()).toEqual(held)
-        for (let tick = 0; tick < 100 && pages.length < 2; tick++) {
+        await app.waitFor(async () => {
+          if (pages.length === 2) return true
           await app.mockMouse.scroll(scroll.viewport.x + 2, scroll.viewport.y + 2, "up")
           await app.renderOnce()
-        }
+          return false
+        })
       }
       if (mode === "tab" || mode === "tab-publish") {
         await app.waitForFrame((frame) => frame.includes("OTHER SESSION MARKER"))
@@ -288,7 +290,6 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
         expect(current.scrollTop).toBe(Math.max(0, current.scrollHeight - current.viewport.height))
         expect(app.captureCharFrame()).not.toContain("Jump to latest")
       }
-      if (mode.endsWith("-publish")) expect(navigatedOnPublish).toBe(true)
       if (mode === "group-boundary" || mode === "disclosure") expect(pages).toEqual([81, 61])
       if (mode === "merged-boundary") expect(pages).toEqual([70])
       if (mode === "failure") expect(pages).toEqual([80, 80])
@@ -296,7 +297,7 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
         expect(initial).toBeGreaterThanOrEqual(2)
         expect(app.captureCharFrame()).not.toContain("Unable to connect")
         app.mockInput.pressKey("END")
-        await waitForHighlightedFrame(app, (frame) => frame.includes("History answer 59"))
+        await app.waitForFrame((frame) => frame.includes("History answer 59"))
       }
     } finally {
       release.resolve()

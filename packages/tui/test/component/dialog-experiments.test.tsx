@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { onCleanup } from "solid-js"
 import { expect, test } from "bun:test"
 import { DialogExperiments } from "../../src/component/dialog-experiments"
@@ -14,6 +13,7 @@ import { Toast, ToastProvider } from "../../src/ui/toast"
 import { emptyThemeSource } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 // Each row is a rule: on in local and dev builds, then all_flags, the config, OPENCODE_FLAGS, a later entry winning.
 // Toggling writes the opposite of the shown value, unless OPENCODE_FLAGS decides it, which no setting overrides.

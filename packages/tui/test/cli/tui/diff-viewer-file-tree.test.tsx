@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { describe, expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import type { JSX } from "solid-js"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { emptyThemeSource } from "../../fixture/fixture"
@@ -12,6 +11,7 @@ import {
   allExpandedFileTreeDirectories,
   buildFileTree,
 } from "../../../src/feature-plugins/system/diff-viewer-file-tree-utils"
+import { testRender } from "../../fixture/render"
 
 describe("DiffViewerFileTree", () => {
   test("defaults to text-line file icons and triangle folders with straight rails", async () => {

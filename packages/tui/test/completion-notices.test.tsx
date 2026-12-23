@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 import { type Renderable, ScrollBoxRenderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { createTestRenderer } from "./fixture/render"
 
 test.each([40])("shell completion notices do not navigate at width %s", async (width) => {
   await using state = await tmpdir()

@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test"
 import { type Renderable, ScrollBoxRenderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
-import { untilFrame, waitForHighlightedFrame } from "./fixture/frame"
+import { createTestRenderer } from "./fixture/render"
 
 test.each([
   "bottom",
@@ -127,7 +126,7 @@ test.each([
   )
   try {
     await Promise.race([ready.promise, task])
-    await untilFrame(setup, (frame) => frame.includes("History message 0399"))
+    await setup.waitForFrame((frame) => frame.includes("History message 0399"))
     const findScrollBox = (root: Renderable): ScrollBoxRenderable | undefined =>
       root instanceof ScrollBoxRenderable && root.getRenderable("message-399")
         ? root
@@ -253,7 +252,7 @@ test.each([
       )
       await setup.waitForVisualIdle()
       expect(frames).toEqual([before, visible()])
-      await waitForHighlightedFrame(setup, (frame) => frame.includes("History message 0001"))
+      await setup.waitForFrame((frame) => frame.includes("History message 0001"))
       expect(mounted().map((child) => child.id)).toEqual(messages.slice(0, 40).map((message) => message.id))
       expect(scroll.scrollTop).toBe(0)
       expect(Math.max(...mountCounts)).toBeLessThanOrEqual(60)

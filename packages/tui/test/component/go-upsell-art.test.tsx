@@ -2,11 +2,11 @@ import { expect, spyOn, test } from "bun:test"
 /** @jsxImportSource @opentui/solid */
 import { OptimizedBuffer, RGBA } from "@opentui/core"
 import { ManualClock, setRendererCapabilities } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
 import { createSignal, Show } from "solid-js"
 import "../../src/component/go-upsell-art"
 import type { GoUpsellArtRenderable } from "../../src/component/go-upsell-art"
 import { countTickers } from "../fixture/animation-ticks"
+import { testRender } from "../fixture/render"
 
 const colors = {
   background: RGBA.fromHex("#0a0a0a"),

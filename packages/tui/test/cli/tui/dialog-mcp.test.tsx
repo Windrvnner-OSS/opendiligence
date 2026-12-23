@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
 import { DialogMcp } from "../../../src/component/dialog-mcp"
@@ -16,6 +15,7 @@ import { createApi, createEventStream, createFetch, json } from "../../fixture/t
 import { emptyThemeSource } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 test.each(["enter", "space"])("starts OAuth with %s for an MCP server requiring authentication", async (key) => {
   const fixture = await renderMcp()

@@ -3,7 +3,6 @@ import { expect, test } from "bun:test"
 import { once } from "node:events"
 import { CliRenderEvents, TextAttributes } from "@opentui/core"
 import path from "path"
-import { testRender } from "@opentui/solid"
 import { createSignal, onMount } from "solid-js"
 import type { SessionInfo } from "@opencode/client"
 import { DialogOpen, DialogOpenKey } from "../../../src/component/dialog-open"
@@ -24,6 +23,7 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { tmpdir } from "../../fixture/fixture"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 test("selecting an unhydrated session preserves its location", async () => {
   const remote = { directory: "/tmp/opencode/remote", workspaceID: "ws_remote" }
@@ -440,9 +440,10 @@ test.each(["", "search-ui"])("creates a worktree named '%s' by project and opens
     expect(worktrees).not.toContain("Actions")
     expect(worktrees).not.toContain("+ New worktree")
     await fixture.app.mockInput.typeText("unmatched-search")
-    const filtered = await fixture.app.waitForFrame((frame) => frame.includes("unmatched-search"))
+    const filtered = await fixture.app.waitForFrame(
+      (frame) => frame.includes("unmatched-search") && frame.includes("No matching worktrees"),
+    )
     expect(filtered).toContain("ctrl+n")
-    expect(filtered).toContain("No matching worktrees")
     fixture.app.mockInput.pressKey("n", { ctrl: true })
     await fixture.app.waitForFrame((frame) => frame.includes("Worktree name (optional)"))
     const prompt = fixture.app.captureCharFrame().split("\n")
@@ -464,7 +465,8 @@ test.each(["", "search-ui"])("creates a worktree named '%s' by project and opens
     await fixture.app.waitForFrame((frame) => frame.includes("Worktree name (optional)"))
     if (name) await fixture.app.mockInput.typeText(name)
     fixture.app.mockInput.pressEnter()
-    await fixture.app.waitFor(() => fixture.route.data.type === "home")
+    // The route is already "home" before the worktree exists; only its location changes.
+    await fixture.app.waitFor(() => fixture.location.ref?.directory === created)
 
     expect(payload).toEqual({ projectID, ...(name ? { name } : {}) })
     expect(fixture.route.data).toEqual({ type: "home", location: { directory: created } })
