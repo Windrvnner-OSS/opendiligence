@@ -5246,6 +5246,10 @@ export type ExperimentalProjectOpenInput = {
 
 export type ExperimentalProjectOpenOutput = ProjectOpened
 
+export type ExperimentalProjectRemoveTextInput = { readonly projectID: string }
+
+export type ExperimentalProjectRemoveTextOutput = void
+
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type FormListOutput = { location: LocationPublicRef; data: Array<FormInfo> }

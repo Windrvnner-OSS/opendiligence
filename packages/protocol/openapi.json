@@ -10426,6 +10426,50 @@
         }
       }
     },
+    "/api/experimental/project/{projectID}/text": {
+      "delete": {
+        "tags": ["project"],
+        "operationId": "experimental.project.removeText",
+        "parameters": [
+          {
+            "name": "projectID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Project.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete the text that was read from a deal's documents and kept on this computer for searches. The documents, chats and settings stay, and a later search reads the documents again. Experimental: may change without compatibility guarantees.",
+        "summary": "Delete a deal's saved text"
+      }
+    },
     "/api/form": {
       "get": {
         "tags": ["form"],

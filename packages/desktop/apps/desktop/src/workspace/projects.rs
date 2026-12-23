@@ -472,6 +472,12 @@ impl App {
                 tx.blur();
             }
             s.forget_history(App::session_id_in_removed_project);
+            // Only frees disk space, so a failure is not worth a message.
+            let removed = id.to_owned();
+            s.job(move |server| {
+                server.remove_project_text(&removed).ok();
+                Box::new(|_: &mut App, _: &mut Tx| {}) as crate::jobs::Apply
+            });
         });
         if installed {
             crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.");

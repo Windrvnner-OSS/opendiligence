@@ -1,12 +1,14 @@
 import { AppProcess } from "@opencode/util/process"
 import { Flag } from "../../flag.js"
 import { Documents } from "../../diligence/documents.js"
+import { SavedText } from "../../diligence/saved-text.js"
 import { ignored } from "../../diligence/archive.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Tool } from "@opencode/schema/tool"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Clock, Effect, Option, Schema } from "effect"
 import path from "path"
@@ -86,6 +88,14 @@ const render = (matches: EncodedOutput, truncated: boolean, maxBytes = ToolOutpu
 /** Format raw search matches into concise model content. */
 export const toModelContent = (matches: EncodedOutput, truncated = false) => render(matches, truncated).content
 
+const unavailable = (file: string) => `Unreviewed ${file}: It changed or became unavailable.`
+
+interface Extracted {
+  readonly file: RelativePath
+  readonly labels: Buffer
+  readonly values: Buffer
+}
+
 /** Grep leaf that defaults its filesystem root to the active Location. */
 export const Plugin = {
   id: "opencode.tool.grep",
@@ -95,23 +105,23 @@ export const Plugin = {
     const scoped = yield* Diligence.access
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
     const flags = scoped && Option.getOrThrow(yield* Effect.serviceOption(Flag.Service))
+    const saved = scoped && Option.getOrThrow(yield* Effect.serviceOption(SavedText.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const config = yield* Config.Service
 
     const selected = Effect.fn("GrepTool.selected")(function* (
       scope: Diligence.Scope,
-      context: FileAccess.Invocation,
+      context: Tool.Context,
       options: Ripgrep.GrepInput,
       notices: string[],
-      limits: string[],
     ) {
-      if (!options.targets?.length) return []
-      if (!proc || !scoped) return []
+      if (!proc || !scoped || !saved) return []
       const extract = flags?.current().document_readers.enabled
+      const onUnreadable = Effect.sync(
+        () => void notices.push("Partial search: one or more files or folders could not be read."),
+      )
       // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
-      const start = yield* Clock.currentTimeMillis
-      const cap = 2000
       const entries = yield* ripgrep.glob({
         environment: options.environment,
         cwd: options.cwd,
@@ -119,19 +129,30 @@ export const Plugin = {
         exclude: ignored,
         hidden: true,
         pattern: options.include ?? "**/*",
-        limit: cap + 1,
+        limit: Number.POSITIVE_INFINITY,
+        onUnreadable,
       })
-      if (entries.length > cap) limits.push("Partial search: first 2000 files only. Narrow path or include.")
-      // Explicit rg targets can be replaced by symlinks while another document is being parsed.
-      // Recheck at dispatch and discard results if a path was redirected during the search.
-      const validate = (paths: string[]) =>
-        Effect.tryPromise({
-          try: () => Promise.all(paths.map((file) => Diligence.resolveRead(scope, file, "file"))),
-          catch: () => new ToolFailure({ message: "Selected files changed during search. Search again." }),
-        })
+      // ripgrep lists files in a different order each time, and the first matches are the ones that are shown.
+      const files = entries.map((entry) => entry.path).toSorted()
+      const hits: FileSystem.Match[] = []
+      const progress = { searched: 0, reportedAt: yield* Clock.currentTimeMillis }
+      // Only a search that takes a while says how far it is.
+      const advance = Effect.fnUntraced(function* (count: number) {
+        progress.searched += count
+        const now = yield* Clock.currentTimeMillis
+        if (now - progress.reportedAt < 1_000) return
+        progress.reportedAt = now
+        yield* context.progress({ searched: progress.searched, total: files.length })
+      })
+      const resolve = (file: string) =>
+        Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
+      const changed = (file: string) => notices.push(unavailable(file))
       const check = Effect.fnUntraced(function* (file: string) {
-        const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
-        if (!absolute) return
+        const absolute = yield* resolve(file)
+        if (!absolute) {
+          changed(file)
+          return
+        }
         const source = yield* access.resolve({ path: absolute })
         if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
         const allowed = yield* permission.allows({
@@ -143,85 +164,109 @@ export const Plugin = {
           notices.push("Partial search: read permission unavailable for one or more files.")
           return
         }
-        return { file, source }
+        return source
       })
-      const files = entries.slice(0, cap)
-      const hits: FileSystem.Match[] = []
-      const documents: { file: string; source: FileAccess.Target }[] = []
-      let searched = 0
-      // Leave time for cleanup and the final scope check before ToolSearch's hard deadline. Whatever
-      // was found by then is returned, so a slow share gives partial results instead of none.
-      const remaining = FileSystem.DEFAULT_SEARCH_TIMEOUT_MS - 5000 - ((yield* Clock.currentTimeMillis) - start)
-      const done = yield* Effect.gen(function* () {
-        // Check a batch of files at once, since on a share each check waits on the server, and
-        // search its text files before checking the next. Text hits come before slow documents.
-        for (let i = 0; i < files.length && hits.length < options.limit; i += 64) {
-          yield* scoped(context.sessionID)
-          const batch = yield* Effect.forEach(files.slice(i, i + 64), (entry) => check(entry.path), {
-            concurrency: 16,
+      // A path can be replaced by a link while it is read or searched. Leave out what came from such a file.
+      const unchanged = Effect.fnUntraced(function* (file: string) {
+        if (yield* resolve(file)) return true
+        changed(file)
+        return false
+      })
+
+      const texts = Effect.fnUntraced(function* (batch: string[]) {
+        const readable = yield* Effect.filter(batch, (file) => check(file).pipe(Effect.map((source) => !!source)), {
+          concurrency: 16,
+        })
+        // When a file changed, search the others again: their matches may have been cut off at the limit.
+        for (let checked = readable; checked.length; ) {
+          const found = yield* ripgrep.grep({
+            ...options,
+            include: undefined,
+            targets: checked.map((file) => "./" + file),
+            limit: options.limit - hits.length,
+            onUnreadable,
           })
-          const allowed = batch.filter((entry) => entry !== undefined)
-          const targets = allowed
-            .filter((entry) => !extract || !Documents.supports(entry.file))
-            .map((e) => "./" + e.file)
-          documents.push(...allowed.filter((entry) => extract && Documents.supports(entry.file)))
-          if (targets.length) {
-            yield* validate(targets)
-            const found = yield* ripgrep.grep({
-              ...options,
-              include: undefined,
-              targets,
-              limit: options.limit - hits.length,
-            })
-            yield* validate(targets)
-            hits.push(...found)
-          }
-          searched += targets.length
+          const kept = yield* Effect.filter(checked, unchanged, { concurrency: 16 })
+          if (kept.length === checked.length) return void hits.push(...found)
+          checked = kept
         }
+      })
+
+      // Extracted documents are searched together, because starting ripgrep for each takes longer than its search.
+      const extracted = Effect.fnUntraced(function* (documents: Extracted[]) {
         if (!documents.length || hits.length >= options.limit) return
-        // Read several documents at once and keep their matches in selection order.
-        const found: FileSystem.Match[][] = []
+        const matches = yield* ripgrep.grep({
+          ...options,
+          targets: undefined,
+          include: undefined,
+          stdin: Buffer.concat(documents.map((document) => document.values)),
+          limit: options.limit - hits.length,
+        })
+        if (!matches.length) return
+        // ripgrep counts lines and bytes over all documents together.
+        const end = { line: 0, offset: 0 }
+        const parts = documents.map((document) => {
+          const labels = Documents.lines(document.labels)
+          const start = { ...end }
+          end.line += labels.length
+          end.offset += document.values.length
+          return { file: document.file, labels, start }
+        })
+        hits.push(
+          ...matches.map((match) => {
+            const part = parts.findLast((part) => part.start.line < match.line)!
+            const line = match.line - part.start.line
+            return {
+              ...match,
+              entry: FileSystem.Entry.make({ path: part.file, type: "file" }),
+              line,
+              offset: match.offset - part.start.offset,
+              text: part.labels[line - 1]! + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+            }
+          }),
+        )
+      })
+
+      // Search a batch's text files before its documents, which can be slow to read.
+      for (let i = 0; i < files.length && hits.length < options.limit; i += 64) {
+        yield* scoped(context.sessionID)
+        const batch = files.slice(i, i + 64)
+        const documents = extract ? batch.filter(Documents.supports) : []
+        const plain = batch.filter((file) => !documents.includes(file))
+        yield* texts(plain)
+        yield* advance(plain.length)
+        const pending: Extracted[] = []
+        // Reading a file that was read before is quick. Documents limits how many are extracted at once.
         yield* Effect.forEach(
           documents,
-          ({ file, source }, index) =>
-            Effect.gen(function* () {
-              if (hits.length + found.flat().length >= options.limit) return
-              yield* scoped(context.sessionID)
-              yield* validate([file])
-              const doc = yield* Documents.extract(proc, source.environment.files, source.absolute, file).pipe(
-                Effect.result,
-              )
-              yield* validate([file])
-              searched++
-              if (doc._tag === "Failure") {
-                notices.push(doc.failure.message)
-                return
-              }
-              if (doc.success.notice) notices.push(doc.success.notice)
-              const lines = doc.success.lines
-              if (!lines.length) return
-              const stdin = new TextEncoder().encode(lines.map((line) => line[1]).join("\n") + "\n")
-              const matches = yield* ripgrep.grep({
-                ...options,
-                targets: undefined,
-                include: undefined,
-                file,
-                stdin,
-                limit: options.limit - hits.length,
-              })
-              found[index] = matches.map((match) => ({
-                ...match,
-                text:
-                  lines[match.line - 1]![0] + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
-              }))
-            }),
-          { concurrency: 4, discard: true },
-        ).pipe(Effect.ensuring(Effect.sync(() => hits.push(...found.flat()))))
-      }).pipe(Effect.timeoutOption(Math.max(0, remaining)))
-      if (Option.isNone(done))
-        limits.push(
-          `Partial search: time limit reached after searching ${searched} of ${files.length} files. Narrow path or include.`,
+          Effect.fnUntraced(function* (file) {
+            if (hits.length >= options.limit) return
+            yield* scoped(context.sessionID)
+            const source = yield* check(file)
+            if (!source) return yield* advance(1)
+            const doc = yield* Documents.text(proc, source.environment.files, source.absolute, file, {
+              store: saved,
+              deal: scope.projectId,
+            }).pipe(Effect.result)
+            const current = yield* unchanged(file)
+            yield* advance(1)
+            if (!current) return
+            if (doc._tag === "Failure") {
+              notices.push(doc.failure.message)
+              return
+            }
+            if (doc.success.notice) notices.push(doc.success.notice)
+            const { labels, values } = doc.success
+            if (!values.length) return
+            pending.push({ file, labels, values })
+            // Large workbooks are searched as they come instead of being held together.
+            if (pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024)
+              yield* extracted(pending.splice(0))
+          }),
+          { concurrency: 16, discard: true },
         )
+        yield* extracted(pending.toSorted((a, b) => documents.indexOf(a.file) - documents.indexOf(b.file)))
+      }
       return hits
     })
 
@@ -260,35 +305,37 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               if (scoped) yield* scoped(context.sessionID)
+              const missing: string[] = []
               const targets = scope
-                ? yield* Effect.promise(() => Diligence.searchTargets(scope, input.path ?? ".", input.include))
+                ? yield* Effect.promise(() =>
+                    Diligence.searchTargets(scope, input.path ?? ".", input.include, true, missing),
+                  )
                 : undefined
               const root = target.absolute
               const type = scope
                 ? "directory"
                 : yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
-              const notices: string[] = []
-              // Search limits skip whole files. Keep them distinct from individual unreadable documents.
-              const limits: string[] = []
-              const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) => {
-                const options = {
-                  environment: target.environment,
-                  cwd,
-                  targets,
-                  file: type === "file" ? path.basename(root) : undefined,
-                  include: input.include,
-                  pattern: input.pattern,
-                  literal: input.literal,
-                  caseSensitive: input.caseSensitive,
-                  limit,
-                }
-                return scope ? selected(scope, context, options, notices, limits) : ripgrep.grep(options)
+              const notices = missing.map(unavailable)
+              const maximum = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
+              const options = (limit: number) => ({
+                environment: target.environment,
+                cwd,
+                targets,
+                file: type === "file" ? path.basename(root) : undefined,
+                include: input.include,
+                pattern: input.pattern,
+                literal: input.literal,
+                caseSensitive: input.caseSensitive,
+                limit,
               })
+              // A deal is searched to the end, however long that takes. The user sees its progress and can stop it.
+              const result = scope
+                ? yield* ToolSearch.page(maximum, (limit) => selected(scope, context, options(limit), notices))
+                : yield* ToolSearch.bounded(maximum, (limit) => ripgrep.grep(options(limit)))
               if (scoped) yield* scoped(context.sessionID)
               return {
                 notices,
-                limits,
                 matches: result.items.map((match) =>
                   FileSystem.Match.make({
                     ...match,
@@ -318,14 +365,13 @@ export const Plugin = {
                 return {
                   output: result.matches,
                   content: [
-                    ...result.limits,
                     ...new Set(result.notices.slice(0, 10)),
                     ...(result.notices.length > 10 ? ["Additional files unreviewed."] : []),
                     rendered.content,
                   ].join("\n"),
                   metadata: {
                     matches: result.matches.length,
-                    truncated: rendered.truncated || result.limits.length > 0,
+                    truncated: rendered.truncated,
                   },
                 }
               }),

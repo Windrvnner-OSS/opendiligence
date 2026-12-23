@@ -19,8 +19,11 @@ export const pathType = (files: Environment.Files, absolute: string, display: st
   )
 
 // Fetches one result past the limit so truncation can be reported without a second search.
+export const page = <A, E, R>(limit: number, search: (limit: number) => Effect.Effect<readonly A[], E, R>) =>
+  search(limit + 1).pipe(Effect.map((items) => ({ items: items.slice(0, limit), truncated: items.length > limit })))
+
 export const bounded = <A, E, R>(limit: number, search: (limit: number) => Effect.Effect<readonly A[], E, R>) =>
-  search(limit + 1).pipe(
+  page(limit, search).pipe(
     Effect.timeoutOrElse({
       duration: FileSystem.DEFAULT_SEARCH_TIMEOUT_MS,
       orElse: () =>
@@ -30,5 +33,4 @@ export const bounded = <A, E, R>(limit: number, search: (limit: number) => Effec
           }),
         ),
     }),
-    Effect.map((items) => ({ items: items.slice(0, limit), truncated: items.length > limit })),
   )

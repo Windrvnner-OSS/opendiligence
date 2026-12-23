@@ -2164,9 +2164,16 @@ export type ExperimentalProjectOpenOperation<E = never> = (
   input: ExperimentalProjectOpenInput,
 ) => Effect.Effect<ExperimentalProjectOpenOutput, E>
 
+export type ExperimentalProjectRemoveTextInput = { readonly projectID: Project.ID }
+export type ExperimentalProjectRemoveTextOutput = void
+export type ExperimentalProjectRemoveTextOperation<E = never> = (
+  input: ExperimentalProjectRemoveTextInput,
+) => Effect.Effect<ExperimentalProjectRemoveTextOutput, E>
+
 export interface ExperimentalProjectApi<E = never> {
   readonly workbookSheets: ExperimentalProjectWorkbookSheetsOperation<E>
   readonly open: ExperimentalProjectOpenOperation<E>
+  readonly removeText: ExperimentalProjectRemoveTextOperation<E>
 }
 
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

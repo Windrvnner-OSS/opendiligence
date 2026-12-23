@@ -340,6 +340,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
     let mut failed_reads = 0;
+    let mut progress = None;
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
         let sum = t.summary();
@@ -363,6 +364,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
+        progress = crate::tools::progress(t.status, true, sum).or(progress);
         if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
             failed_reads += 1;
             counts.set_flag(Counts::FLAG_EXPLORE);
@@ -423,6 +425,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         .into_iter()
         .filter(|&(_, n, _)| n > 0)
         .map(|(id, n, text)| clause(id, Some(n), text))
+        .chain(progress.clone().map(|text| clause("search-progress", None, text)))
         .collect()
     };
     // Commands are counted, never quoted: a command can be any length.

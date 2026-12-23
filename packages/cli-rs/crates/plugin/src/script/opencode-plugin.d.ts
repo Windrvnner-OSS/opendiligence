@@ -5449,6 +5449,9 @@ declare module "opencode:plugin" {
             same: boolean
           } | null
         }) => Promise<ProjectOpened>
+        removeText: (input: {
+          projectID: string
+        }) => Promise<void>
         workbookSheets: (input: {
           projectID: string
           file: string

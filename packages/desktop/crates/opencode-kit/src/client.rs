@@ -639,6 +639,12 @@ impl Server {
         Ok((location, projects, opened))
     }
 
+    /// Deletes the text the server keeps of a deal's documents for searches. Its files, chats and
+    /// settings stay.
+    pub fn remove_project_text(&self, project: &str) -> Result<(), WireError> {
+        self.write("DELETE", &format!("/api/experimental/project/{}/text", encode_component(project)), None).map(|_| ())
+    }
+
     pub fn delete_session(&self, session: &str) -> Result<(), WireError> {
         self.write("DELETE", &format!("/api/session/{session}"), None).map(|_| ())
     }
