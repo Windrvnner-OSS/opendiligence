@@ -48,6 +48,33 @@ function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, s
   })
 }
 
+// A minimal .docx with this body and the formats of its clause numbers by level.
+function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
+  const main = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"`
+  const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
+  const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  const type = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+  return zip([
+    [
+      "[Content_Types].xml",
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType="${type}.numbering+xml"/></Types>`,
+    ],
+    [
+      "_rels/.rels",
+      `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`,
+    ],
+    ["word/document.xml", `<w:document ${main}><w:body>${body}</w:body></w:document>`],
+    [
+      "word/_rels/document.xml.rels",
+      `<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${office}/numbering" Target="numbering.xml"/></Relationships>`,
+    ],
+    [
+      "word/numbering.xml",
+      `<w:numbering ${main}><w:abstractNum w:abstractNumId="0">${levels.map(([level, format]) => `<w:lvl w:ilvl="${level}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="${format}"/></w:lvl>`).join("")}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+    ],
+  ])
+}
+
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
 function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "") {
@@ -828,6 +855,63 @@ office("reads macro-enabled packages and templates like their base formats", () 
     expect(yield* Documents.locate(proc, files, AbsolutePath.make("/circular.xlsm"), "Debt!A1")).toEqual({
       status: "available",
     })
+  }),
+)
+
+office("reads clause numbers, fields, table rows and text boxes of a Word document", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/contract.docx")
+    const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`
+    const paragraph = (content: string) => `<w:p>${content}</w:p>`
+    const clause = (level: number, content: string) =>
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="1"/></w:numPr></w:pPr>${content}</w:p>`
+    const field = (code: string, saved?: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>${code}</w:instrText></w:r>${saved === undefined ? "" : `<w:r><w:fldChar w:fldCharType="separate"/></w:r>${run(saved)}`}<w:r><w:fldChar w:fldCharType="end"/></w:r>`
+    const row = (header: boolean, ...cells: string[]) =>
+      `<w:tr>${header ? "<w:trPr><w:tblHeader/></w:trPr>" : ""}${cells.map((cell) => `<w:tc>${cell}</w:tc>`).join("")}</w:tr>`
+    const cell = (text: string) => paragraph(text && run(text))
+    const table = (...rows: string[]) =>
+      `<w:tbl><w:tblGrid>${"<w:gridCol/>".repeat(3)}</w:tblGrid>${rows.join("")}</w:tbl>`
+    const box = (text: string) =>
+      `<w:r><w:pict><v:shape style="width:72pt;height:36pt"><v:textbox><w:txbxContent>${cell(text)}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+    const long = "The Seller shall indemnify the Buyer. ".repeat(30).trim()
+    yield* files.write(
+      file,
+      word(
+        [
+          clause(0, run("Termination")),
+          clause(1, run("Either party may terminate on notice.")),
+          clause(1, `${run("Clause ")}${field("REF a", "1.1")}${run(" survives. See ")}${field("REF b")}${run(".")}`),
+          table(
+            row(true, cell("Tranche"), cell("Amount"), cell("Margin")),
+            row(false, cell("Term A"), cell(""), cell("4.5%") + cell("5% from 2027")),
+          ),
+          paragraph(`${run("Signed")}${box("Subject to board approval")}`),
+          table(row(false, clause(0, run("Indemnity")), cell(long), cell(""))),
+        ].join(""),
+        [
+          [0, "%1."],
+          [1, "%1.%2"],
+        ],
+      ),
+    )
+    const doc = yield* Documents.extract(proc, files, file, "contract.docx")
+    expect(doc.lines.map(([label, value]) => [label, value.replace(/ +/g, " ").trim()])).toEqual([
+      ["Paragraph 1", "1. Termination"],
+      ["Paragraph 2", "1.1 Either party may terminate on notice."],
+      ["Paragraph 3", "1.2 Clause 1.1 survives. See [field without saved text] ."],
+      ["Paragraph 4 (table 1, row 1, header)", "Tranche | Amount | Margin"],
+      ["Paragraph 7 (table 1, row 2)", "Term A | | 4.5% / 5% from 2027"],
+      ["Paragraph 11", "Signed [text box: Subject to board approval]"],
+      // Whole clauses in a table keep a line each.
+      ["Paragraph 12 (table 2, row 1, column 1)", "2. Indemnity"],
+      ["Paragraph 13 (table 2, row 1, column 2)", long],
+    ])
+    expect(doc.notice).toBe(
+      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 3",
+    )
   }),
 )
 
