@@ -140,8 +140,13 @@ pub fn focus_on_morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     tx.focus_when_shown(format!("secret-dock-input-{}", req.form_id), tx.focus_visible());
 }
 
+/// Whether the dock takes no answer to `form_id` now: a reply is on its way, or it has only just arrived.
+fn holds<S: DockHost>(s: &S, form_id: &str) -> bool {
+    s.dock_busy(form_id) || !s.dock().allow_answer(form_id, s.clock())
+}
+
 fn dismiss_dock<S: DockHost>(s: &mut S, form_id: &str, tx: &mut Tx) {
-    if !s.dock().secret.get(form_id).is_some_and(|d| d.busy) && !s.dock_busy(form_id) {
+    if !s.dock().secret.get(form_id).is_some_and(|d| d.busy) && !holds(s, form_id) {
         s.dock_mut().secret.forget(form_id);
         s.dock_dismiss_form(form_id);
         morph(s, tx);
@@ -376,7 +381,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 save: opencode_i18n::t!("common.save"),
                 empty_err: opencode_i18n::t!("settings.secrets.error.emptyValue"),
             },
-            is_busy: S::dock_busy,
+            is_busy: holds::<S>,
             mut_draft: dock_draft_mut::<S>,
             on_dismiss: dismiss_dock::<S>,
             on_save: S::dock_save_secret,
