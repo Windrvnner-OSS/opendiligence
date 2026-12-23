@@ -26,6 +26,7 @@ test("reads macOS proxy settings", () => {
   })
   // Turning a proxy off keeps its address.
   expect(SystemProxy.mac(on.replace("HTTPSEnable : 1", "HTTPSEnable : 0")).https).toBeUndefined()
+  expect(SystemProxy.mac(on.replace("secure.corp.test", "fd00::1")).https).toBe("http://[fd00::1]:8443")
   expect(
     SystemProxy.mac(`<dictionary> {
   ProxyAutoConfigEnable : 1
@@ -85,6 +86,12 @@ org.gnome.system.proxy.socks port 0
   expect(SystemProxy.choose(new URL("https://corp.test/"), settings)).toBeUndefined()
   expect(SystemProxy.choose(new URL("https://north.corp.test/"), settings)).toBeUndefined()
   expect(SystemProxy.choose(new URL("https://api.example.test/"), settings)).toBe("http://secure.corp.test:8443")
+  // Without its own proxy, HTTPS uses the HTTP one. A proxy needs a host and a port other than 0.
+  expect(SystemProxy.gnome(manual.replace("secure.corp.test", "")).https).toBe("http://web.corp.test:8080")
+  expect(SystemProxy.gnome(manual.replace("8443", "0")).https).toBe("http://web.corp.test:8080")
+  expect(SystemProxy.gnome(manual.replace("8080", "0")).http).toBeUndefined()
+  expect(SystemProxy.gnome(manual.replace("secure.corp.test", "fd00::1")).https).toBe("http://[fd00::1]:8443")
+  expect(SystemProxy.gnome(manual.replace("secure.corp.test", "[fd00::1]")).https).toBe("http://[fd00::1]:8443")
   // Turning the proxy off keeps its address.
   expect(SystemProxy.gnome(manual.replace("'manual'", "'none'")).https).toBeUndefined()
   expect(SystemProxy.gnome(manual.replace("'manual'", "'auto'"))).toMatchObject({ https: undefined, unsupported: true })

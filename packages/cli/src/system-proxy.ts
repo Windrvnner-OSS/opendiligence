@@ -99,7 +99,9 @@ async function output(command: string[]) {
 }
 
 const address = (host: string | undefined, port?: string) =>
-  host ? (/^https?:\/\//i.test(host) ? "" : "http://") + host + (port ? ":" + port : "") : undefined
+  host
+    ? (/^https?:\/\//i.test(host) ? "" : "http://") + (isIP(host) === 6 ? `[${host}]` : host) + (port ? ":" + port : "")
+    : undefined
 
 /** `scutil --proxy` */
 export function mac(text: string): Settings {
@@ -120,10 +122,14 @@ export function mac(text: string): Settings {
 export function gnome(text: string): Settings {
   const value = (name: string) => text.match(new RegExp(`^org\\.gnome\\.system\\.proxy${name} '?(.*?)'?$`, "m"))?.[1]
   const manual = value(" mode") === "manual"
-  const server = (name: string) => (manual ? address(value(`.${name} host`), value(`.${name} port`)) : undefined)
+  // GNOME counts a proxy as set only with both a host and a port, and uses the HTTP one for HTTPS without its own.
+  const server = (name: string) => {
+    const port = value(`.${name} port`)
+    return manual && port !== "0" ? address(value(`.${name} host`), port) : undefined
+  }
   return {
     http: server("http"),
-    https: server("https"),
+    https: server("https") ?? server("http"),
     // A name here also covers its subdomains.
     bypass: Array.from(value(" ignore-hosts")?.matchAll(/'([^']+)'/g) ?? [], (match) => match[1]).flatMap((entry) =>
       /[*/:]|^[\d.]+$/.test(entry) ? [entry] : [entry, "*." + entry.replace(/^\./, "")],
