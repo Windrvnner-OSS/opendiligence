@@ -75,10 +75,12 @@ def authorized_source(run_id, dispatch_sha, tag):
             and comparisons["merge_base_commit"]["sha"] == tagged_sha,
             "The release tag must identify the dispatched dev commit or one of its ancestors")
     run = api(f"actions/runs/{run_id}")
+    # A manual run tests everything. A push tests only what changed.
+    event = "push" if tag == HISTORICAL_TAG else "workflow_dispatch"
     require(run["status"] == "completed" and run["conclusion"] == "success"
-            and run["event"] == "push" and run["path"] == ".github/workflows/owner-test.yml"
+            and run["event"] == event and run["path"] == ".github/workflows/owner-test.yml"
             and (run["head_repository"] or {}).get("full_name") == REPO,
-            "Run must be a successful push using this repository's owner-test workflow")
+            f"Run must be a successful {event} of this repository's owner-test workflow")
     source = run["head_sha"]
     require(re.fullmatch(r"[0-9a-f]{40}", source), "Invalid owner test commit")
     if tag == HISTORICAL_TAG:
@@ -89,8 +91,7 @@ def authorized_source(run_id, dispatch_sha, tag):
                 and api(f"git/commits/{source}")["tree"]["sha"] == tagged["tree"]["sha"],
                 "Run does not match the historical beta source")
     else:
-        require(run["head_branch"] == "dev" and source == tagged_sha,
-                "Run must be a dev push at the exact tagged commit")
+        require(source == tagged_sha, "Run must be at the exact tagged commit")
     print(f"Matched run {run_id} at {source} to {tag} at {tagged_sha}", flush=True)
     return source, tagged_sha
 
