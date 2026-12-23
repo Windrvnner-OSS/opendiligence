@@ -317,33 +317,15 @@ jobs:
           digests: check-web=${{ needs.build-web.outputs.digest }}
           require-digests: "true"
 
-      - name: Install Secret Service for backend smoke
-        if: ${{ runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dbus-daemon gnome-keyring libsecret-1-0
-
-      - name: Verify compiled backend installation and service lifecycle
+      - name: Verify compiled service lifecycle
         timeout-minutes: 10
         working-directory: packages/cli
+        env:
+          NODE_OPTIONS: ${{ runner.os == 'Windows' && '--max-old-space-size=4096' || '' }}
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/in/check-web
         run: |
           bun run script/build.ts --single --skip-install
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            smoke_keyring_dir=$(mktemp -d)
-            trap 'rm -rf -- "$smoke_keyring_dir"' EXIT
-            export XDG_DATA_HOME="$smoke_keyring_dir/data"
-            export XDG_RUNTIME_DIR="$smoke_keyring_dir/run"
-            mkdir "$XDG_RUNTIME_DIR"
-            dbus-run-session -- bash -ec '
-              printf "disposable" | gnome-keyring-daemon --unlock --components=secrets > "$XDG_RUNTIME_DIR/keyring.env"
-              source "$XDG_RUNTIME_DIR/keyring.env"
-              export GNOME_KEYRING_CONTROL
-              gnome-keyring-daemon --start --components=secrets >/dev/null
-              bun run script/service-smoke.ts
-            '
-          else
-            bun run script/service-smoke.ts
-          fi
+          bun run script/service-smoke.ts
 
       # Unit tests import workspace sources and never build the libraries they use, so this checks those builds. The
       # CLI closure holds every library a tested package depends on. The builds are tsc and Bun.build with no

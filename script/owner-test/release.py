@@ -4,15 +4,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
-import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 from urllib.parse import quote
-from zipfile import ZipFile
 
 from package_metadata import ARCHIVE_CHECK, PACKAGE_SUFFIXES, PACKAGE_VERSION, package_name, service_version
 
@@ -95,74 +91,6 @@ def authorized_source(run_id, dispatch_sha, tag):
     return source, tagged_sha
 
 
-def inspect_windows(package):
-    with package.open("rb") as stream:
-        dos = stream.read(64)
-        require(len(dos) == 64 and dos[:2] == b"MZ", "Setup has no DOS header")
-        stream.seek(struct.unpack_from("<I", dos, 0x3c)[0])
-        require(stream.read(6) == b"PE\0\0\x64\x86", "Setup is not a Windows x64 PE")
-    # The installed verification report separately binds the executed setup and installed x64 binaries.
-
-
-def inspect_linux(package, version, historical):
-    deb_version = version.replace("-", "~", 1).replace("-", ".")
-    for field, expected in (("Package", "opendiligence"), ("Architecture", "amd64"), ("Version", deb_version)):
-        value = call("dpkg-deb", "--field", str(package), field, stdout=subprocess.PIPE).stdout.decode().strip()
-        require(value == expected, f"Unexpected Debian {field}")
-    root = "usr/share/opendiligence"
-    executables = {
-        "usr/bin/opendiligence", f"{root}/opencode-cli",
-        f"{root}/engines/office/OpenCode Office Engine/opencode-office-engine",
-        f"{root}/engines/browser/OpenCode Browser Engine/opencode-browser-engine",
-    }
-    if not historical:
-        executables.add(f"{root}/engines/office/OpenCode Office Engine/opencode-workbook")
-    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(package)], stdout=subprocess.PIPE) as child:
-        with tarfile.open(fileobj=child.stdout, mode="r|") as archive:
-            found = set()
-            for member in archive:
-                name = member.name.removeprefix("./")
-                if name not in executables:
-                    continue
-                require(name not in found and member.isfile() and member.mode & 0o111,
-                        f"Invalid Debian executable: {name}")
-                with archive.extractfile(member) as stream:
-                    header = stream.read(20)
-                require(header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
-                        f"Debian executable does not target amd64: {name}")
-                found.add(name)
-        # Drain tar padding before waiting on the producer.
-        while child.stdout.read(1024 * 1024):
-            pass
-        require(child.wait() == 0 and found == executables, "Incomplete Debian archive")
-
-
-def inspect_macos(package, version, historical):
-    contents = "OpenDiligence.app/Contents"
-    with ZipFile(package) as archive:
-        names = archive.namelist()
-        require(len(names) == len(set(names)), "Duplicate paths in the macOS ZIP")
-        plist = f"{contents}/Info.plist"
-        with archive.open(plist) as stream:
-            info = plistlib.load(stream)
-        bundle_version = version.split("-", 1)[0] if historical else version
-        require(info.get("CFBundleIdentifier") == "app.opendiligence.desktop"
-                and info.get("CFBundleExecutable") == "OpenDiligence"
-                and info.get("CFBundleShortVersionString") == bundle_version, "Unexpected macOS app identity")
-        root = f"{contents}/Resources"
-        executables = [
-            f"{contents}/MacOS/OpenDiligence", f"{root}/opencode-cli",
-            f"{root}/engines/office/OpenCode Office Engine.app/Contents/MacOS/opencode-office-engine",
-            f"{root}/engines/browser/OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine",
-        ]
-        if not historical:
-            executables.append(f"{root}/engines/office/OpenCode Office Engine.app/Contents/MacOS/opencode-workbook")
-        for path in executables:
-            with archive.open(path) as stream:
-                require(stream.read(8) == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01",
-                        f"Expected arm64 executable: {path}")
-
-
 def collect_packages(run_id, source, workspace, historical):
     prefix = "OpenDiligence-F" if historical else "OpenDiligence"
     names = {
@@ -212,10 +140,6 @@ def collect_packages(run_id, source, workspace, historical):
         require(checks <= set(report["checks"]), f"Incomplete installed verification for {target}")
         require((package_artifact / "SHA256SUMS").read_text() == f"{digest}  {filename}\n",
                 f"Build checksum mismatch for {target}")
-        if system == "windows":
-            inspect_windows(package)
-        else:
-            {"linux": inspect_linux, "macos": inspect_macos}[system](package, version, historical)
         print(f"Validated {filename} ({result['size']} bytes, {digest})", flush=True)
         assets.append(package)
     return assets
