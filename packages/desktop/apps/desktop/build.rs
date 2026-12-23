@@ -220,7 +220,7 @@ fn uncached_psbc_path(psbc_root: &std::path::Path, id: &str, rel: &str) -> std::
 
 fn catalog_cache_key(id: &str, locales: &[(String, Vec<u8>)]) -> u128 {
     let mut h = FNV1A_128_OFFSET;
-    fnv1a_128_field(&mut h, b"catalog-v1");
+    fnv1a_128_field(&mut h, b"catalog-v2");
     fnv1a_128_field(&mut h, id.as_bytes());
     for (name, bytes) in locales {
         fnv1a_128_field(&mut h, name.as_bytes());
@@ -643,7 +643,9 @@ fn catalog_table(locales: &[(String, Vec<u8>)]) -> Vec<u8> {
     let parse = |bytes: &[u8]| -> Option<std::collections::BTreeMap<String, String>> {
         let text = std::str::from_utf8(bytes).ok()?;
         let json: serde_json::Value = serde_json::from_str(text).ok()?;
-        Some(json.as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
+        // The app's own name. A prompt names OpenCode's config for the agent.
+        let named = |k: &str, v: &str| if k.ends_with(".prompt") { v.to_owned() } else { v.replace("OpenCode", "OpenDiligence") };
+        Some(json.as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), named(k, v.as_str()?)))).collect())
     };
     // `fill/<lang>` holds machine translations of the keys the plugin's own `<lang>` lacks; the
     // plugin's own file is laid over it, so a translation the catalog gains wins.

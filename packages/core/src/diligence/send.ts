@@ -5,6 +5,7 @@ import { Effect, Option, Schema } from "effect"
 import { Integration } from "../integration.js"
 import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
+import type { Provider } from "../provider.js"
 import { Installation } from "./installation.js"
 import { toolNames } from "./scope.js"
 
@@ -68,49 +69,37 @@ const gemini = Schema.decodeUnknownOption(
   { onExcessProperty: "error" },
 )
 
+type Catalog = { readonly info: Provider.Info; readonly models: readonly Model.Info[] } | undefined
+
 export function validBody(model: LanguageModel, body: string) {
   if (model.api.name === "generate-content") return Option.isSome(gemini(body))
   return Option.getOrUndefined(decode(body))?.model === model.id
 }
 
-// These gateways have two API roots on the same deployment. A custom base stays literal.
-const gateways = new Map([
-  ["zenmux", "https://zenmux.ai/api"],
-  ["dothoosh", "https://gateway.dothoosh.com"],
-  ["ofox", "https://api.ofox.ai"],
-])
-
-export function gatewayMessages(provider: string, base: string) {
-  const root = gateways.get(provider)
-  if (root && base === root + "/v1") return root + "/anthropic/v1"
+/**
+ * Where a model is served. OpenCode's catalog gives a model its own address when it differs from its provider's, so the
+ * default connection uses the catalog as it is. A custom address replaces the provider's API root.
+ */
+export function modelBase(connection: { providerID: string; baseURL: string }, provider: unknown, model?: unknown) {
+  const root = Installation.defaultBase(connection.providerID, provider)
+  const address = Installation.base(connection.providerID, model ?? provider)
+  if (!root || !address) return connection.baseURL
+  if (connection.baseURL === root) return address
+  return address.startsWith(root + "/") ? connection.baseURL + address.slice(root.length) : connection.baseURL
 }
 
-export function destinations(connection: { providerID: string; baseURL: string }, model: LanguageModel) {
-  const base = connection.baseURL
-  const url = model.api.baseURL
+/** The exact requests a model may send, given its address from `modelBase`. */
+export function destinations(providerID: string, base: string, model: LanguageModel) {
+  if (model.api.baseURL !== base) return []
   const api = model.api.name
-  if (connection.providerID === "cohere-north") return url === base && api === "cohere-north" ? [base + "/v1/chat"] : []
-  if (api === "cohere-chat") return connection.providerID === "cohere" && url === base ? [base + "/chat"] : []
-  if (
-    api === "generate-content" &&
-    connection.providerID === "google" &&
-    url === base &&
-    /^[\w-][\w.-]*$/.test(model.id)
-  )
-    return [url + "/models/" + model.id + ":streamGenerateContent?alt=sse"]
-  const zen = connection.providerID === "opencode"
-  if (url === (zen ? base + "/openai/v1" : base)) {
-    if (api === "responses") return [url + "/responses", url + "/responses/compact"]
-    if (api === "chat-completions" || api === "mistral-chat") return [url + "/chat/completions"]
-  }
-  if (api === "messages" && zen && url === base + "/anthropic/v1") return [url + "/messages"]
-  if (api === "messages" && connection.providerID === "github-copilot")
-    return url === base + "/v1" ? [url + "/messages"] : []
-  if (api === "messages" && connection.providerID === "anthropic" && url === base) return [url + "/messages?beta=true"]
-  if (api === "messages" && !zen && url === (gatewayMessages(connection.providerID, base) ?? base))
-    return [url + "/messages"]
-  if (api === "interactions" && !zen && url === base) return [url + "/interactions"]
-  if (api === "interactions" && zen && url === base + "/google/v1beta") return [url + "/interactions"]
+  if (providerID === "cohere-north") return api === "cohere-north" ? [base + "/v1/chat"] : []
+  if (api === "cohere-chat") return [base + "/chat"]
+  if (api === "generate-content" && /^[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(model.id))
+    return [base + "/models/" + model.id + ":streamGenerateContent?alt=sse"]
+  if (api === "responses") return [base + "/responses", base + "/responses/compact"]
+  if (api === "chat-completions" || api === "mistral-chat") return [base + "/chat/completions"]
+  if (api === "messages") return [base + "/messages" + (providerID === "anthropic" ? "?beta=true" : "")]
+  if (api === "interactions") return [base + "/interactions"]
   return []
 }
 
@@ -123,6 +112,7 @@ export function guarded(
   credential: Credential.Value | undefined,
   integrations: Integration.Interface,
   models: Model.Interface,
+  item: Catalog,
   send: typeof globalThis.fetch,
 ) {
   const saved = Installation.current()?.connection
@@ -138,7 +128,12 @@ export function guarded(
   // A North token from the desktop's browser can expire at any time and be replaced for the same account.
   const renewable = Installation.renewable(credential)
   const issued = new Set(credential?.type === "key" ? ["Bearer " + credential.key] : [])
-  const urls = destinations(saved, model)
+  // Checked against the bundled catalog, not the address the model was prepared with.
+  const known =
+    item?.models.find((entry) => entry.id === selected.id) ??
+    item?.models.find((entry) => (entry.modelID ?? entry.id) === String(model.id))
+  const base = modelBase(saved, item?.info.settings?.baseURL, known?.settings?.baseURL)
+  const urls = destinations(saved.providerID, base, model)
   if (!urls.length) return
   const current = Effect.gen(function* () {
     const latest = yield* models.get(selected.providerID, selected.id)
