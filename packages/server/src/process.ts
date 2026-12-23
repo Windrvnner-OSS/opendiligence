@@ -272,9 +272,9 @@ export function localRoute(method: string, path: string, locked: boolean) {
   const get = method === "GET"
   if (get && /^\/api\/(info|event|integration|model|provider|agent|experimental\/flag)$/.test(path)) return true
   // Integration.get and the installation policy decide which catalog entry is available.
-  // Match only the native key and browser sign-in operations, never command or external auth.
+  // Match only the native key, browser and cloud account sign-ins, never one that runs a command.
   const integration =
-    /^\/api\/integration\/([\w-][\w.-]*)(?:\/connect\/(key|oauth)(?:\/([\w-]+)(\/complete)?)?)?$/.exec(path)
+    /^\/api\/integration\/([\w-][\w.-]*)(?:\/connect\/(key|oauth|external)(?:\/([\w-]+)(\/complete)?)?)?$/.exec(path)
   if (integration) {
     const [, , kind, attempt, complete] = integration
     if (!kind) return get

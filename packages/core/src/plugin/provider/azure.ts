@@ -7,6 +7,7 @@ import { AppProcess } from "@opencode/util/process"
 import { App } from "../../app.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
+import { Installation } from "../../diligence/installation.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
@@ -56,6 +57,43 @@ const Resources = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.
 
 type Deployment = { readonly name: string; readonly model: string }
 
+/** Mints Entra ID tokens through the Azure CLI's own sign-in, one per scope until it is close to expiring. */
+function cliToken(processes: AppProcess.Interface) {
+  const tokens = new Map<string, { access: string; expires: number }>()
+  const command = (args: string[]) =>
+    processes.run(ChildProcess.make("az", args, { extendEnv: true, stdin: "ignore" }), { timeout: "10 seconds" }).pipe(
+      Effect.flatMap(AppProcess.requireSuccess),
+      Effect.flatMap((result) => decodeJSON(result.stdout.toString("utf8"))),
+    )
+
+  return Effect.fn("AzurePlugin.token")(function* (scope: string) {
+    const now = yield* Clock.currentTimeMillis
+    const cached = tokens.get(scope)
+    if (cached && cached.expires - now > 5 * 60_000) return cached
+    const result = yield* command(["account", "get-access-token", "--scope", scope, "--output", "json"]).pipe(
+      Effect.flatMap(decodeToken),
+    )
+    const expires = result.expires_on !== undefined ? result.expires_on * 1000 : Date.parse(result.expiresOn ?? "")
+    if (!Number.isFinite(expires))
+      return yield* Effect.fail(new Error("Azure CLI returned an invalid token expiration"))
+    const refreshed = { access: result.accessToken, expires }
+    tokens.set(scope, refreshed)
+    return refreshed
+  })
+}
+
+/** The Azure CLI sign-in's `authorization` header for a request to `url`, whose host decides the token's scope. */
+export const azureBearer =
+  (processes: AppProcess.Interface, token = cliToken(processes)) =>
+  (url: string) => {
+    const target = new URL(url)
+    const scope =
+      target.hostname.endsWith(".services.ai.azure.com") && !target.pathname.startsWith("/models")
+        ? foundryScope
+        : cognitiveScope
+    return token(scope).pipe(Effect.map((current) => `Bearer ${current.access}`))
+  }
+
 export function make(
   endpoints = {
     resource: (name: string) => `https://${name}.openai.azure.com/openai`,
@@ -72,7 +110,6 @@ export function make(
       const providers = yield* Provider.Service
       const cache = yield* SharedCache.Service
       const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-      const tokens = new Map<string, { access: string; expires: number }>()
       // A resource keeps its Azure Resource Manager ID until it is deleted, so discovery looks it up once.
       const resourceIDs = new Map<string, string>()
       const loading = Semaphore.makeUnsafe(1)
@@ -84,28 +121,8 @@ export function make(
         connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
       } = {}
 
-      const command = (args: string[]) =>
-        processes
-          .run(ChildProcess.make("az", args, { extendEnv: true, stdin: "ignore" }), { timeout: "10 seconds" })
-          .pipe(
-            Effect.flatMap(AppProcess.requireSuccess),
-            Effect.flatMap((result) => decodeJSON(result.stdout.toString("utf8"))),
-          )
-
-      const token = Effect.fn("AzurePlugin.token")(function* (scope: string) {
-        const now = yield* Clock.currentTimeMillis
-        const cached = tokens.get(scope)
-        if (cached && cached.expires - now > 5 * 60_000) return cached
-        const result = yield* command(["account", "get-access-token", "--scope", scope, "--output", "json"]).pipe(
-          Effect.flatMap(decodeToken),
-        )
-        const expires = result.expires_on !== undefined ? result.expires_on * 1000 : Date.parse(result.expiresOn ?? "")
-        if (!Number.isFinite(expires))
-          return yield* Effect.fail(new Error("Azure CLI returned an invalid token expiration"))
-        const refreshed = { access: result.accessToken, expires }
-        tokens.set(scope, refreshed)
-        return refreshed
-      })
+      const token = cliToken(processes)
+      const sign = azureBearer(processes, token)
 
       const management = (request: HttpClientRequest.HttpClientRequest) =>
         token(managementScope).pipe(
@@ -121,7 +138,9 @@ export function make(
         )
 
       const available = Boolean(which("az"))
-      const configuredResource = Boolean(resolveResourceName(configured) || typeof configured?.baseURL === "string")
+      // The installed app always asks, because it keeps the resource with the sign-in.
+      const configuredResource =
+        !Installation.desktop && Boolean(resolveResourceName(configured) || typeof configured?.baseURL === "string")
 
       yield* ctx.integration.transform((editor) => {
         // The retired azure-cognitive-services provider's env var still connects Azure.
@@ -411,7 +430,8 @@ export function make(
         const catalog = models.list(Provider.ID.azure)
         const deployed = deployedModels(loaded.deployments, catalog)
         for (const model of catalog) {
-          if (!deployed.has(model.id)) models.remove(Provider.ID.azure, model.id)
+          // A deployment entered by hand was checked with a message, whatever the inventory says.
+          if (!deployed.has(model.id) && !model.experimental?.manual) models.remove(Provider.ID.azure, model.id)
         }
         for (const [id, model] of deployed) {
           models.update(Provider.ID.azure, id, (draft) => Object.assign(draft, model))
@@ -468,13 +488,7 @@ export function make(
         if ((yield* providers.get(Provider.ID.azure))?.experimental?.identity !== undefined) return
         const { credential } = yield* activeCredential(ctx, Provider.ID.azure)
         if (credential?.type !== "external" || credential.methodID !== methodID) return
-        const target = new URL(url)
-        const scope =
-          target.hostname.endsWith(".services.ai.azure.com") && !target.pathname.startsWith("/models")
-            ? foundryScope
-            : cognitiveScope
-        const current = yield* token(scope).pipe(Effect.orDie)
-        return `Bearer ${current.access}`
+        return yield* sign(url).pipe(Effect.orDie)
       })
       yield* ctx.session.hook(
         "http.request",
