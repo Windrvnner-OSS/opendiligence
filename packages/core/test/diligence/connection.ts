@@ -1427,6 +1427,8 @@ it.live("sidecar connection: " + scenario, () =>
             .flatMap((item) =>
               item.methods.flatMap((m) => (m.type === "key" ? [] : [item.id + " " + ("id" in m ? m.id : m.type)])),
             )
+            // Offered only where the Azure CLI is installed, as it is on GitHub's runners.
+            .filter((method) => method !== "azure azure-cli")
             .toSorted(),
         ).toEqual([
           "amazon-bedrock aws-profile",
