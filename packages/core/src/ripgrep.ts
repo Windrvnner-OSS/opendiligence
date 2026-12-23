@@ -119,6 +119,8 @@ export interface GrepInput {
   readonly file?: string
   /** Search extracted text without creating a file or reopening the source. */
   readonly stdin?: Uint8Array
+  /** How much of a long line is shown. */
+  readonly width?: number
   readonly include?: string
   readonly literal?: boolean
   readonly caseSensitive?: boolean
@@ -317,11 +319,7 @@ const layer = Layer.effect(
                   Effect.map((match) => ({
                     ...match.data,
                     lines: {
-                      text: preview(
-                        match.data.lines,
-                        match.data.submatches[0]?.start,
-                        input.stdin ? DOCUMENT_PREVIEW_CHARS : MAX_LINE_CHARS,
-                      ),
+                      text: preview(match.data.lines, match.data.submatches[0]?.start, input.width ?? MAX_LINE_CHARS),
                     },
                     path: { text: normalizePath(rawText(match.data.path), input.environment) },
                     submatches: match.data.submatches.slice(0, MAX_SUBMATCHES).map((submatch) => ({
