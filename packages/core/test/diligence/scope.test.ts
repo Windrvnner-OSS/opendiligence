@@ -230,6 +230,8 @@ it.live("adding access keeps running chats valid, and removing it does not", () 
 )
 
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
+// The child loads all of Core and runs a dozen tests of its own: 7s alone, over a minute on a busy runner. Its own 25s
+// limit per test reports a hang, so it has to run out before the limit here.
 test("Rune sidecar enforces project access", async () => {
   await using dir = await tmpdir()
   const file = path.join(dir.path, "installation.json")
@@ -255,4 +257,4 @@ test("Rune sidecar enforces project access", async () => {
   )
   const output = await new Response(child.stderr).text()
   expect(await child.exited, output).toBe(0)
-}, 60_000) // 25s limit per test reports a hang, so it has to run out first. // The child loads all of Core and runs a suite of its own: 5s alone, several times that on a busy runner. Its own
+}, 300_000)
