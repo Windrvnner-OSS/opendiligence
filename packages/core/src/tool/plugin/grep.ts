@@ -88,6 +88,8 @@ const render = (matches: EncodedOutput, truncated: boolean, maxBytes = ToolOutpu
 /** Format raw search matches into concise model content. */
 export const toModelContent = (matches: EncodedOutput, truncated = false) => render(matches, truncated).content
 
+const unavailable = (file: string) => `Unreviewed ${file}: It changed or became unavailable.`
+
 interface Extracted {
   readonly file: RelativePath
   readonly labels: Buffer
@@ -116,6 +118,9 @@ export const Plugin = {
     ) {
       if (!proc || !scoped || !saved) return []
       const extract = flags?.current().document_readers.enabled
+      const onUnreadable = Effect.sync(
+        () => void notices.push("Partial search: one or more files or folders could not be read."),
+      )
       // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
       const entries = yield* ripgrep.glob({
         environment: options.environment,
@@ -125,6 +130,7 @@ export const Plugin = {
         hidden: true,
         pattern: options.include ?? "**/*",
         limit: Number.POSITIVE_INFINITY,
+        onUnreadable,
       })
       // ripgrep lists files in a different order each time, and the first matches are the ones that are shown.
       const files = entries.map((entry) => entry.path).toSorted()
@@ -140,7 +146,7 @@ export const Plugin = {
       })
       const resolve = (file: string) =>
         Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
-      const changed = (file: string) => notices.push(`Unreviewed ${file}: It changed or became unavailable.`)
+      const changed = (file: string) => notices.push(unavailable(file))
       const check = Effect.fnUntraced(function* (file: string) {
         const absolute = yield* resolve(file)
         if (!absolute) {
@@ -178,6 +184,7 @@ export const Plugin = {
             include: undefined,
             targets: checked.map((file) => "./" + file),
             limit: options.limit - hits.length,
+            onUnreadable,
           })
           const kept = yield* Effect.filter(checked, unchanged, { concurrency: 16 })
           if (kept.length === checked.length) return void hits.push(...found)
@@ -298,15 +305,18 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               if (scoped) yield* scoped(context.sessionID)
+              const missing: string[] = []
               const targets = scope
-                ? yield* Effect.promise(() => Diligence.searchTargets(scope, input.path ?? ".", input.include))
+                ? yield* Effect.promise(() =>
+                    Diligence.searchTargets(scope, input.path ?? ".", input.include, true, missing),
+                  )
                 : undefined
               const root = target.absolute
               const type = scope
                 ? "directory"
                 : yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
-              const notices: string[] = []
+              const notices = missing.map(unavailable)
               const maximum = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
               const options = (limit: number) => ({
                 environment: target.environment,

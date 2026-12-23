@@ -958,6 +958,56 @@ it.live("selected documents carry source locations through read and grep for lea
   }),
 )
 
+it.live("a search says which selected files it could not reach", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const at = (file: string) => path.join(location.directory, file)
+    yield* Effect.promise(() =>
+      Promise.all(
+        ["Reach/Open/a.txt", "Reach/Closed/b.txt", "Drive/c.txt"].map((file) => Bun.write(at(file), "clause")),
+      ),
+    )
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Drive", "Reach"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const search = (input: { path?: string } = {}) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", name: "grep", id: "grep", input: { pattern: "clause", ...input } },
+        })
+        .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const complete = yield* search()
+    expect(complete).toContain("Found 3 matches")
+    expect(complete).not.toMatch(/Unreviewed|Partial/)
+
+    // As when a network drive goes offline.
+    yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
+    const offline = yield* search()
+    expect(offline).toContain("Found 2 matches")
+    expect(offline).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect(yield* search({ path: "Drive" })).toContain("Unreviewed Drive: It changed or became unavailable.")
+    yield* Effect.promise(() => fs.rename(at("Offline"), at("Drive")))
+
+    yield* Effect.acquireRelease(
+      Effect.promise(() => fs.chmod(at("Reach/Closed"), 0)),
+      () => Effect.promise(() => fs.chmod(at("Reach/Closed"), 0o700)),
+    )
+    const opened = yield* Effect.tryPromise(() => fs.readdir(at("Reach/Closed"))).pipe(Effect.option)
+    // Windows and root can open the folder anyway.
+    if (opened._tag === "Some") return
+    const partial = yield* search()
+    expect(partial).toContain("Found 2 matches")
+    expect(partial).toContain("Partial search: one or more files or folders could not be read.")
+  }),
+)
+
 it.live("a search covers every file of a large deal, whose documents were read when it was opened", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
