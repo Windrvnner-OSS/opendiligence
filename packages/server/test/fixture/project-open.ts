@@ -3,7 +3,6 @@ import { expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Installation } from "@opencode/core/diligence/installation"
-import { Flag } from "@opencode/core/flag"
 import { Global } from "@opencode/util/global"
 import { Effect, Schedule } from "effect"
 import { tmpdirScoped } from "../../../core/test/fixture/tmpdir"
@@ -44,7 +43,7 @@ it.live("opening a deal at its new address brings its chat along", () =>
       config: { directory: config, claude: false },
       fs: { filewatcher: false },
       models: { fetch: false },
-    }).pipe(Effect.provideService(Flag.Overrides, process.env.OPENCODE_FLAGS))
+    })
     const request = (method: string, route: string, body?: object) =>
       Effect.promise(async () => {
         const headers = { "content-type": "application/json" }
@@ -64,10 +63,6 @@ it.live("opening a deal at its new address brings its chat along", () =>
     const chat = `/api/session/${created.data.id}`
     yield* noted("Notice.txt")
     yield* Effect.promise(() => fs.rename(old, next))
-    if (!process.env.OPENCODE_FLAGS?.includes("same_deal")) {
-      expect(yield* open(next)).toEqual({ directory: next, status: "unchanged", previous: [] })
-      return
-    }
     expect(yield* open(next)).toEqual({
       directory: next,
       status: "moved",
@@ -93,7 +88,7 @@ it.live("a deal's saved text goes when the deal moves or is removed", () =>
       config: { directory: config, claude: false },
       fs: { filewatcher: false },
       models: { fetch: false },
-    }).pipe(Effect.provideService(Flag.Overrides, "deal_changes,same_deal,document_readers"))
+    })
     const request = (method: string, route: string, body?: object) =>
       Effect.promise(() =>
         handler(
