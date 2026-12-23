@@ -30,6 +30,7 @@ test("backend keeps the OS session and isolates application state from inherited
   configureEnvironment(env, profile)
   expect(env).toEqual({
     HOME: home,
+    ...(process.platform === "darwin" && { PATH: "/opt/homebrew/bin:/usr/local/bin" }),
     OPENCODE_CLIENT: "desktop",
     OPENCODE_FLAGS: "network_drives",
     XDG_CONFIG_HOME: path.join(profile, "config"),
