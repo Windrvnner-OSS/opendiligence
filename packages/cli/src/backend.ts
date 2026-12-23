@@ -1,8 +1,8 @@
 // The native package has one entry, distinct from the upstream OpenCode CLI.
 // Do not import the application graph before verifying the installation.
-import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { realpath, stat } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
@@ -61,10 +61,8 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
   })
 }
 
-// Resolve relative to the actual service executable on every launch, including
-// independent starts. A relocated service must not trust a substitute renderer.
-export async function officeEngine(executable: string, pin: string) {
-  if (!/^[0-9a-f]{64}$/.test(pin)) return
+// Packaged beside the service. A development build has none.
+export async function officeEngine(executable: string) {
   const file = path.join(
     path.dirname(await realpath(executable)),
     "engines",
@@ -72,10 +70,7 @@ export async function officeEngine(executable: string, pin: string) {
     process.platform === "darwin" ? "OpenCode Office Engine.app/Contents/MacOS" : "OpenCode Office Engine",
     process.platform === "win32" ? "opencode-office-engine.exe" : "opencode-office-engine",
   )
-  if ((await realpath(file)) !== file || !(await stat(file)).isFile()) return
-  const hash = createHash("sha256")
-  for await (const chunk of Bun.file(file).stream()) hash.update(chunk)
-  if (hash.digest("hex") === pin) return file
+  if (await Bun.file(file).exists()) return file
 }
 
 async function main(args: string[]) {
@@ -150,7 +145,7 @@ async function main(args: string[]) {
   configureEnvironment(process.env, profile)
   // Every request to a provider goes through this, and none can take its proxy from the environment.
   globalThis.fetch = SystemProxy.wrap(globalThis.fetch, SystemProxy.read)
-  const engine = await officeEngine(process.execPath, officePin).catch(() => undefined)
+  const engine = await officeEngine(process.execPath)
   if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
   const { start } = await import("@opencode/server/process")
   const { ServiceRegistration } = await import("./services/service-registration")
