@@ -915,6 +915,87 @@ office("reads clause numbers, fields, table rows and text boxes of a Word docume
   }),
 )
 
+office("reads every paragraph and table row of a Word document with tracked changes", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/redline.docx")
+    let id = 1
+    const by = () => `w:id="${id++}" w:author="Counsel" w:date="2026-01-01T00:00:00Z"`
+    const run = (text: string, format = "") => `<w:r>${format}<w:t xml:space="preserve">${text}</w:t></w:r>`
+    const changed = (kind: string, text: string) =>
+      `<w:${kind} ${by()}><w:r><w:${kind === "del" ? "delText" : "t"} xml:space="preserve">${text}</w:${kind === "del" ? "delText" : "t"}></w:r></w:${kind}>`
+    const paragraph = (content: string, properties = "") =>
+      `<w:p>${properties && `<w:pPr>${properties}</w:pPr>`}${content}</w:p>`
+    const marked = (kind: string, text: string) => paragraph(changed(kind, text), `<w:rPr><w:${kind} ${by()}/></w:rPr>`)
+    const clause = (content: string, change = "") =>
+      paragraph(content, `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${change}`)
+    const box = (text: string) =>
+      `<w:r><w:pict><v:shape style="width:72pt;height:36pt"><v:textbox><w:txbxContent>${paragraph(text)}${paragraph(run("Initials"))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+    const field = (code: string, saved: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>${code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>${saved}<w:r><w:fldChar w:fldCharType="end"/></w:r>`
+    const row = (change: string, ...cells: string[]) =>
+      `<w:tr>${change && `<w:trPr><w:${change} ${by()}/></w:trPr>`}${cells.map((cell) => `<w:tc>${cell}</w:tc>`).join("")}</w:tr>`
+    yield* files.write(
+      file,
+      word(
+        [
+          paragraph(run("The cap is ") + changed("del", "10%") + changed("ins", "20%") + run(".")),
+          marked("ins", "The Seller indemnifies the Buyer."),
+          paragraph(run("After the new paragraph.")),
+          // LibreOffice writes these marks with an end tag.
+          marked("del", "The Buyer waives all claims.").replace(/(<w:rPr><w:del [^>]*)\/>/, "$1></w:del>"),
+          paragraph(run("After the deleted paragraph.")),
+          marked("moveFrom", "Notices go to the CFO."),
+          marked("moveTo", "Notices go to the CFO."),
+          paragraph(
+            run("Time is ") + run("of the essence", `<w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr>`),
+          ),
+          clause(run("Newly numbered"), `<w:pPrChange ${by()}><w:pPr/></w:pPrChange>`),
+          `<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>${[
+            row("", paragraph(run("Term A")), paragraph(run("100"))),
+            row("ins", paragraph(changed("ins", "Term B")), paragraph(changed("ins", "200"))),
+            row("del", paragraph(changed("del", "Term C")), paragraph(changed("del", "300"))),
+          ].join("")}</w:tbl>`,
+          paragraph(
+            run("Signed") + `<w:ins ${by()}>${box(run("Subject to ") + changed("ins", "board approval"))}</w:ins>`,
+          ),
+          paragraph(run("Fees") + `<w:ins ${by()}>${run(" and VAT")}${changed("del", " and costs")}</w:ins>`),
+          paragraph(
+            run("Subject to ") + `<w:ins ${by()}>${run("Clause ")}${field("REF a", run("5.2"))}</w:ins>` + run("."),
+          ),
+          paragraph(`${run("See ")}${field("REF b", changed("del", "6") + changed("ins", "7"))}`),
+          paragraph(`<w:hyperlink w:anchor="a">${run("Annex ")}${changed("ins", "B")}</w:hyperlink>`),
+          paragraph(run("End")),
+        ].join(""),
+        [[0, "%1."]],
+      ),
+    )
+    const doc = yield* Documents.extract(proc, files, file, "redline.docx")
+    expect(doc.lines).toEqual([
+      ["Paragraph 1", "The cap is [Deletion: 10%][Insertion: 20%]."],
+      ["Paragraph 2", "[Insertion: The Seller indemnifies the Buyer.]"],
+      ["Paragraph 3", "After the new paragraph."],
+      ["Paragraph 4", "[Deletion: The Buyer waives all claims.]"],
+      ["Paragraph 5", "After the deleted paragraph."],
+      ["Paragraph 6", "[MoveFrom: Notices go to the CFO.]"],
+      ["Paragraph 7", "[MoveTo: Notices go to the CFO.]"],
+      ["Paragraph 8", "Time is of the essence"],
+      ["Paragraph 9", "1. Newly numbered"],
+      ["Paragraph 10 (table 1, row 1)", "Term A | 100"],
+      ["Paragraph 12 (table 1, row 2)", "[Insertion: Term B] | [Insertion: 200]"],
+      ["Paragraph 14 (table 1, row 3)", "[Deletion: Term C] | [Deletion: 300]"],
+      ["Paragraph 16", "Signed[Insertion:  [text box: Subject to [Insertion: board approval] / Initials] ]"],
+      ["Paragraph 17", "Fees[Insertion:  and VAT[Deletion:  and costs]]"],
+      ["Paragraph 18", "Subject to [Insertion: Clause 5.2]."],
+      ["Paragraph 19", "See [Deletion: 6][Insertion: 7]"],
+      ["Paragraph 20", "Annex [Insertion: B]"],
+      ["Paragraph 21", "End"],
+    ])
+    expect(doc.notice).toBe("Partial review of redline.docx: Tracked changes unresolved")
+  }),
+)
+
 office("reads Excel's saved values and formulas from binary workbooks", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
