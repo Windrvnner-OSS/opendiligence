@@ -71,35 +71,11 @@ const largePdfs = Semaphore.makeUnsafe(1)
 const unavailable =
   "Office engine unavailable. Open the file in Rune to check its preview, then retry or update the app."
 
-const engine = Effect.fn("Documents.engine")(function* (proc: AppProcess.Interface) {
+const engine = Effect.suspend(() => {
   const installed = process.env.OPENDILIGENCE_OFFICE_ENGINE
-  if (installed && path.isAbsolute(installed)) return installed
-  const rune = process.env.OPENDILIGENCE_OFFICE_RESOLVER
-  if (!rune || !path.isAbsolute(rune)) return yield* new ToolFailure({ message: unavailable })
-  // The trusted desktop resolves its own installation without any document input or provider settings.
-  const dirs = [
-    "HOME",
-    "XDG_STATE_HOME",
-    "XDG_DATA_HOME",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "SystemRoot",
-    "RUNE_DIRS_ROOT",
-    "OPENDILIGENCE_INSTALLATION",
-  ]
-  const env = Object.fromEntries(dirs.map((key) => [key, process.env[key]]))
-  const result = yield* proc
-    .run(ChildProcess.make(rune, ["--office-engine-path"], { cwd: path.dirname(rune), env, extendEnv: false }), {
-      timeout: "20 seconds",
-      maxOutputBytes: 32 * 1024,
-      maxErrorBytes: 0,
-    })
-    .pipe(Effect.mapError(() => new ToolFailure({ message: unavailable })))
-  const bin = result.stdout.toString("utf8").trimEnd()
-  if (result.exitCode || result.stdoutTruncated || !path.isAbsolute(bin))
-    return yield* new ToolFailure({ message: unavailable })
-  return bin
+  return installed && path.isAbsolute(installed)
+    ? Effect.succeed(installed)
+    : Effect.fail(new ToolFailure({ message: unavailable }))
 })
 
 // Same local 1900-system serial as Rune's office registry.
@@ -117,7 +93,7 @@ const office = Effect.fn("Documents.office")(function* (
   bytes: Uint8Array,
   numbers: Numbers,
 ) {
-  const bin = yield* engine(proc)
+  const bin = yield* engine
   const serial = yield* localSerial
   // An older engine rejects the new command instead of silently supplying rounded figures. No filenames or shell commands.
   const mode = numbers === "full" ? "--extract-values" : "--extract"
