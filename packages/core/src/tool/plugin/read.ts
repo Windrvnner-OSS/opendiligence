@@ -18,6 +18,7 @@ import { SessionInstructions } from "../../session/instructions.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
+import { ToolSearch } from "../search.js"
 import { Environment } from "../../environment/index.js"
 
 export const name = "read"
@@ -88,7 +89,12 @@ export const Plugin = {
                   ? Effect.void
                   : Effect.tryPromise({
                       try: () => Diligence.resolveRead(scope, absolute),
-                      catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
+                      catch: () =>
+                        new ToolFailure({
+                          message: [...scope.folders, ...scope.files].includes(resource.split("/")[0]!)
+                            ? ToolSearch.unavailable(resource)
+                            : "Choose a file or folder enabled in Project Settings.",
+                        }),
                     })
                 yield* validate
                 const target = yield* access.authorizeRead(absolute, context)
@@ -117,9 +123,10 @@ export const Plugin = {
                   yield* validate
                   return { ...doc, path: resource, metadata }
                 }
+                const missing: string[] = []
                 const output = root
                   ? ReadToolFileSystem.list(
-                      (yield* Effect.promise(() => Diligence.targets(scope, "."))).map((item) => ({
+                      (yield* Effect.promise(() => Diligence.targets(scope, ".", missing))).map((item) => ({
                         name: path.basename(item.absolute),
                         type: item.directory ? "directory" : "file",
                       })),
@@ -128,7 +135,12 @@ export const Plugin = {
                   : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
                 yield* scoped(context.sessionID)
                 yield* validate
-                return { output, path: resource, metadata }
+                return {
+                  output,
+                  path: resource,
+                  metadata,
+                  notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
+                }
               }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)

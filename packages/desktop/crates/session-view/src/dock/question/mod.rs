@@ -23,23 +23,26 @@ pub use composer_fold::{
 
 const MAC: bool = cfg!(target_os = "macos");
 
-/// Newly arrived questions ignore submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and single-choice `1–9`
-/// auto-submit in composer mode) for 800 ms unless the user first navigates or clicks inside the
-/// dock (`TYPING_PAUSE_MS`, `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
-pub const ARRIVAL_ENTER_GUARD_SECS: f64 = 0.8;
+/// Whatever newly stands in the composer's place ignores submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and
+/// single-choice `1–9` auto-submit in composer mode) for 800 ms unless the user first navigates inside
+/// the dock (`TYPING_PAUSE_MS`, `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
+/// Intentional divergence from official, which guards a question's keys only: permissions and secrets
+/// are guarded too, and so are the clicks that answer (`super::press_answers`), because Allow once
+/// opens where Send was.
+pub const ARRIVAL_GUARD_SECS: f64 = 0.8;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum ArrivalGuard {
     #[default]
     Idle,
-    Guarding { form: String, until: f64 },
-    Ready { form: String },
+    Guarding { id: String, until: f64 },
+    Ready { id: String },
 }
 
 enum ArrivalEvent<'a> {
-    Shown { form: &'a str, now: f64 },
+    Shown { id: &'a str, now: f64 },
     Interacted(&'a str),
-    SubmitKey { form: &'a str, now: f64 },
+    Answer { id: &'a str, now: f64 },
     Hidden,
     Forget(&'a str),
 }
@@ -47,22 +50,22 @@ enum ArrivalEvent<'a> {
 impl ArrivalGuard {
     fn step(&mut self, event: ArrivalEvent<'_>) -> bool {
         match event {
-            ArrivalEvent::Shown { form, now } => {
+            ArrivalEvent::Shown { id, now } => {
                 match self {
-                    Self::Guarding { form: cur, until } if cur == form && now >= *until => *self = Self::Ready { form: form.to_owned() },
-                    Self::Guarding { form: cur, .. } | Self::Ready { form: cur } if cur == form => {}
-                    _ => *self = Self::Guarding { form: form.to_owned(), until: now + ARRIVAL_ENTER_GUARD_SECS },
+                    Self::Guarding { id: cur, until } if cur == id && now >= *until => *self = Self::Ready { id: id.to_owned() },
+                    Self::Guarding { id: cur, .. } | Self::Ready { id: cur } if cur == id => {}
+                    _ => *self = Self::Guarding { id: id.to_owned(), until: now + ARRIVAL_GUARD_SECS },
                 }
                 false
             }
-            ArrivalEvent::Interacted(form) => {
-                *self = Self::Ready { form: form.to_owned() };
+            ArrivalEvent::Interacted(id) => {
+                *self = Self::Ready { id: id.to_owned() };
                 false
             }
-            ArrivalEvent::SubmitKey { form, now } => match self {
-                Self::Guarding { form: cur, until } if cur == form && now < *until => false,
+            ArrivalEvent::Answer { id, now } => match self {
+                Self::Guarding { id: cur, until } if cur == id && now < *until => false,
                 _ => {
-                    *self = Self::Ready { form: form.to_owned() };
+                    *self = Self::Ready { id: id.to_owned() };
                     true
                 }
             },
@@ -70,8 +73,8 @@ impl ArrivalGuard {
                 *self = Self::Idle;
                 false
             }
-            ArrivalEvent::Forget(form) => {
-                if matches!(self, Self::Guarding { form: cur, .. } | Self::Ready { form: cur } if cur == form) {
+            ArrivalEvent::Forget(id) => {
+                if matches!(self, Self::Guarding { id: cur, .. } | Self::Ready { id: cur } if cur == id) {
                     *self = Self::Idle;
                 }
                 false
@@ -87,15 +90,7 @@ pub fn classic<S: DockHost>(s: &S) -> bool {
 
 /// The question's face, Classic or composer-integrated (`opencode#66825`).
 pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>> {
-    match asking(s) {
-        Some(f) => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Shown { form: &f.id, now: s.clock() });
-        }
-        None => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Hidden);
-            return None;
-        }
-    }
+    asking(s)?;
     if classic(s) { classic::face(s, p) } else { composer::face(s, p) }
 }
 
@@ -127,12 +122,21 @@ impl Dock {
         self.state.for_form(form).is_some_and(|a| a.modality == InputModality::Keyboard)
     }
 
+    /// What stands in the composer's place, by id: the guard starts as it changes.
+    pub(super) fn arrived(&self, shown: Option<&str>, now: f64) {
+        self.arrival_guard.borrow_mut().step(match shown {
+            Some(id) => ArrivalEvent::Shown { id, now },
+            None => ArrivalEvent::Hidden,
+        });
+    }
+
     pub(super) fn note_interacted(&self, form: &str) {
         self.arrival_guard.borrow_mut().step(ArrivalEvent::Interacted(form));
     }
 
-    pub(super) fn allow_submit_key(&self, form: &str, now: f64) -> bool {
-        self.arrival_guard.borrow_mut().step(ArrivalEvent::SubmitKey { form, now })
+    /// Whether `id` takes an answer now: not while it has only just arrived.
+    pub(super) fn allow_answer(&self, id: &str, now: f64) -> bool {
+        self.arrival_guard.borrow_mut().step(ArrivalEvent::Answer { id, now })
     }
 
     pub fn forget(&mut self, form: &str) {
@@ -348,6 +352,11 @@ pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
     })
 }
 
+/// The form a press answers, if it may (`super::press_answers`).
+pub(super) fn pressed<S: DockHost>(s: &S, tx: &Tx) -> Option<Form> {
+    asking(s).filter(|f| super::press_answers(s, &f.id, tx))
+}
+
 pub fn id<S: DockHost>(s: &S) -> Option<String> {
     asking(s).map(|f| f.id)
 }
@@ -515,7 +524,7 @@ pub(super) fn step_back_or_advance<S: DockHost>(
         return true;
     }
     if advance(ev) {
-        if s.dock().allow_submit_key(&f.id, s.clock()) {
+        if s.dock().allow_answer(&f.id, s.clock()) {
             step(&mut dock(s, f).state, Event::Modality(InputModality::Keyboard));
             on_advance(s, f, tab, tx);
         }
@@ -525,7 +534,7 @@ pub(super) fn step_back_or_advance<S: DockHost>(
 }
 
 pub(super) fn try_submit_key<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx, run: impl FnOnce(&mut S, &Form, &mut Tx)) {
-    if s.dock().allow_submit_key(&f.id, s.clock()) && !tx.key_repeat() {
+    if s.dock().allow_answer(&f.id, s.clock()) && !tx.key_repeat() {
         step(&mut dock(s, f).state, Event::Modality(InputModality::Keyboard));
         run(s, f, tx);
     }
@@ -698,6 +707,10 @@ pub(super) fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     let d = dock(s, f);
     (d.tab, d.focus) = (tab, focus);
     step(&mut d.state, Event::ActiveOption(Some(focus)));
+    // Clicked on to the next question: it arrives under the pointer, as a new form does.
+    if tab > from && tx.press_point().is_some() {
+        s.dock().arrived(None, s.clock());
+    }
     tx.animated();
     tx.motion_curve(knobs::morph(s.knobs()));
     tx.follow_edge();

@@ -607,7 +607,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         let id = id.clone();
         let b = button(p, key, label, variant, None, live);
         if live {
-            b.on_press(move |s: &mut S, tx: &mut Tx| decide(s, &id, decision, tx))
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if super::press_answers(s, &id, tx) {
+                    decide(s, &id, decision, tx);
+                }
+            })
         } else {
             b
         }
