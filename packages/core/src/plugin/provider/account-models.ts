@@ -4,6 +4,7 @@ import { ConfigIntegration } from "../../config/integration.js"
 import { ConfigProviderPlugin } from "../../config/plugin/provider.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { AI, AIError, ai } from "@opencode/ai/effect"
+import { AppProcess } from "@opencode/util/process"
 import { Effect, Result } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { Config } from "../../config.js"
@@ -12,6 +13,7 @@ import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
 import { DiligenceSend } from "../../diligence/send.js"
 import { ManualModels } from "../../diligence/manual-models.js"
+import { DiligenceAccount } from "../../diligence/account.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { ModelResolver } from "../../model-resolver.js"
@@ -21,6 +23,8 @@ import { setupModels } from "../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
 import { accountModels, accountModelsKey } from "./account-model-discovery.js"
+import { azureBearer } from "./azure.js"
+import { copilotBaseURL } from "./github-copilot.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const compatible = "@opencode/ai/providers/openai-compatible"
@@ -29,7 +33,7 @@ const customName = "Custom provider (OpenAI-compatible)"
 
 function selected() {
   const saved = Installation.current()?.connection
-  if (saved?.method === "key" && saved.providerID !== "cohere-north") return saved.providerID
+  if (saved && saved.method !== "oauth" && saved.providerID !== "cohere-north") return saved.providerID
 }
 
 // A bundled model definition describes the protocol. Only the provider can say which models this key may use.
@@ -41,12 +45,19 @@ export const AccountModelsPlugin = define({
     const send = yield* FetchHttpClient.Fetch
     const kv = yield* KV.Service
     const catalog = Installation.desktop ? yield* setupModels : undefined
+    const azure = azureBearer(yield* AppProcess.Service)
     // One deliberate `Reply OK` on the model's own route: no history, files, tools, retry or fallback.
-    const test = (provider: string, key: string, model: string, candidate?: Installation.Connection) =>
+    const test = (
+      provider: string,
+      credential: Credential.Key | Credential.External,
+      model: string,
+      candidate?: Installation.Connection,
+    ) =>
       Effect.gen(function* () {
-        const item = catalog?.get(provider)
         const baseURL = candidate?.baseURL
         if (!baseURL) return yield* Effect.fail(new Error(Installation.restore))
+        const bundled = catalog?.get(provider)
+        const item = candidate.account && bundled ? DiligenceAccount.fill(bundled, candidate) : bundled
         const info: Model.Info =
           item?.models.find((entry) => (entry.modelID ?? entry.id) === model) ??
           Model.Info.default(Provider.ID.make(provider), Model.ID.make(model))
@@ -61,12 +72,16 @@ export const AccountModelsPlugin = define({
             package: info.package ?? item?.info.package ?? compatible,
             settings: Provider.mergeOverlay(
               Provider.mergeOverlay(item?.info.settings, Provider.modelSettings(info.settings)),
-              { baseURL: address },
+              candidate.account ? {} : { baseURL: address },
             ),
           },
-          Credential.Key.make({ type: "key", key }),
+          credential,
         )
-        const urls = DiligenceSend.destinations(provider, address, language)
+        const urls = DiligenceSend.destinations(
+          provider,
+          candidate.account ? (language.api.baseURL ?? address) : address,
+          language,
+        )
         let sent = false
         const fetch: typeof globalThis.fetch = Object.assign(
           async (input: Request | URL | string, init?: RequestInit) => {
@@ -80,9 +95,23 @@ export const AccountModelsPlugin = define({
             )
               throw new Error(Installation.restore)
             sent = true
-            await Effect.runPromise(Installation.authorize(provider, "key", baseURL, key, candidate), {
-              signal: request.signal,
-            })
+            await Effect.runPromise(
+              Installation.authorize(
+                provider,
+                credential.type,
+                baseURL,
+                credential.type === "key" ? credential.key : undefined,
+                candidate,
+              ),
+              { signal: request.signal },
+            )
+            // In a chat, OpenCode's Azure plugin adds this token once the connection is active.
+            if (credential.type === "external" && provider === Provider.ID.azure) {
+              const authorization = await Effect.runPromise(azure(request.url), { signal: request.signal })
+              request.headers.delete("api-key")
+              request.headers.delete("x-api-key")
+              request.headers.set("authorization", authorization)
+            }
             return send(request, { redirect: "error" })
           },
           { preconnect: send.preconnect },
@@ -95,11 +124,22 @@ export const AccountModelsPlugin = define({
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.timeout("20 seconds"),
         // A provider's error can echo the key; say only what the user can act on.
-        Effect.mapError((error) =>
-          error instanceof AIError && error.reason.http?.status === 401
-            ? new Error("Authentication failed. Check your API key and reconnect.")
-            : new Error(`${model} did not return a complete reply. Check the model ID and try again.`),
-        ),
+        Effect.mapError((error) => {
+          const reason = error instanceof AIError ? error.reason : undefined
+          const status = reason?.http?.status
+          if (credential.type === "external" && (reason?._tag === "Authentication" || status === 401))
+            return new Error(Installation.credentialRecovery({ method: "external" }))
+          if (status === 401) return new Error("Authentication failed. Check your API key and reconnect.")
+          if (status === 403 && candidate?.account)
+            return new Error(
+              `This account can't use ${model}. Turn it on in your cloud account, or enter another model.`,
+            )
+          if (reason?._tag === "Network" && candidate?.account)
+            return new Error(
+              `Couldn't reach ${new URL(candidate.baseURL).host}. Check the account details you entered and your network.`,
+            )
+          return new Error(`${model} did not return a complete reply. Check the model ID and try again.`)
+        }),
       )
     if (catalog) {
       yield* ctx.integration.transform((editor) => {
@@ -108,6 +148,35 @@ export const AccountModelsPlugin = define({
         })
         editor.method.update({ integrationID: custom, method: Installation.keyMethod(custom) })
       })
+      yield* (yield* Integration.Service).transform((editor) =>
+        editor.account(
+          Effect.fnUntraced(function* (provider, value) {
+            const names = yield* Effect.try({
+              try: () => Installation.accountNames(value),
+              catch: (error) => (error instanceof Error ? error : new Error(Installation.restore)),
+            })
+            if (value.type === "oauth") {
+              if (provider !== Provider.ID.githubCopilot) return
+              const { apiEndpoint: _, ...account } = names
+              return { baseURL: copilotBaseURL(value.metadata), account }
+            }
+            const saved = Installation.current()?.connection
+            const bundled = catalog.get(provider)
+            // A typed or published address already says where requests go.
+            if (!bundled || value.metadata?.baseURL !== undefined || (saved && !saved.account)) return
+            if (Installation.defaultBase(provider, bundled.info.settings?.baseURL)) return
+            const account = { ...saved?.account, ...names }
+            const item = DiligenceAccount.fill(bundled, { providerID: provider, baseURL: "", account })
+            const found = yield* ModelResolver.accountModels(item, value)
+            const baseURL = saved?.baseURL ?? found.values().next().value
+            if (!baseURL)
+              return yield* Effect.fail(
+                new Error("This sign-in is missing account details. Check the form and try again."),
+              )
+            return { baseURL, account }
+          }),
+        ),
+      )
       const { usable } = catalog
       const config = yield* Config.Service
       const integrations = yield* Integration.Service
@@ -135,8 +204,8 @@ export const AccountModelsPlugin = define({
                   return yield* Effect.fail(new Error("Free models need “Allow OpenCode free models”."))
               }
               // A listed ID is confirmed. North and ChatGPT confirm their own.
-              if (ids?.has(model) || value.type !== "key" || provider === "cohere-north") return
-              return yield* test(provider, value.key, model, candidate)
+              if (ids?.has(model) || value.type === "oauth" || provider === "cohere-north") return
+              return yield* test(provider, value, model, candidate)
             }
             // North and ChatGPT validate their own native model lists.
             if (!ids) return
@@ -173,11 +242,20 @@ export const AccountModelsPlugin = define({
         load: Effect.fnUntraced(function* (_, options) {
           const integrationID = provider()
           const connection = yield* active
-          if (!integrationID || connection?.type !== "credential" || connection.method !== "key")
+          if (!integrationID || connection?.type !== "credential" || connection.method === "oauth")
             return { connection, value: undefined, poll: false }
           const credential = yield* ctx.integration.connection
             .resolve(connection)
             .pipe(Effect.orElseSucceed(() => undefined))
+          const saved = Installation.current()?.connection
+          const item = saved?.account && catalog?.get(integrationID)
+          if (saved && item) {
+            const found = yield* ModelResolver.accountModels(DiligenceAccount.fill(item, saved), credential)
+            const ids = new Set(
+              item.models.flatMap((model) => (found.has(model.id) ? [model.modelID ?? model.id] : [])),
+            )
+            return { connection, value: { connection, ids, manual: yield* ManualModels.list(kv) }, poll: false }
+          }
           if (credential?.type !== "key") return { connection, value: undefined }
           const ids = yield* cache
             .get({
@@ -233,7 +311,19 @@ export const AccountModelsPlugin = define({
           return
         }
         const item = providers.get(integrationID)
-        // ChatGPT sign-in already supplies an account-bound model list.
+        // ChatGPT sign-in already supplies an account-bound model list. A cloud account keeps the models its sign-in can
+        // use; OpenCode's Azure plugin then narrows them to the resource's deployments.
+        const account = saved?.account && catalog?.get(integrationID)
+        if (item && saved && account) {
+          const filled = DiligenceAccount.fill(account, saved)
+          providers.add({
+            info: { ...item.provider, settings: { ...item.provider.settings, ...filled.info.settings } },
+            models: filled.models.filter((model) => ids.has(model.modelID ?? model.id)),
+            sourceConnection: current?.connection,
+          })
+          ManualModels.include(providers, item.provider.id, manual)
+          return
+        }
         if (!item || item.sourceConnection) return
         const catalogBase = item.provider.settings?.baseURL
         providers.add({

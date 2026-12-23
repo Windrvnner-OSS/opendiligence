@@ -1421,7 +1421,19 @@ it.live("sidecar connection: " + scenario, () =>
       if (!scenario.endsWith("-restart")) {
         const choices = yield* integrations.list()
         expect(choices.map((item) => item.id)).toContain(Integration.ID.make("custom"))
-        expect(choices.flatMap((item) => item.methods).every((m) => m.type === "key" || m.type === "oauth")).toBeTrue()
+        // Every sign-in that isn't a key is one Connect can pin to an account.
+        expect(
+          choices
+            .flatMap((item) =>
+              item.methods.flatMap((m) => (m.type === "key" ? [] : [item.id + " " + ("id" in m ? m.id : m.type)])),
+            )
+            .toSorted(),
+        ).toEqual([
+          "amazon-bedrock aws-profile",
+          "github-copilot device",
+          "google-vertex google-adc",
+          "openai chatgpt-token-sharing",
+        ])
         expect((yield* Installation.authorize("openai", "oauth", gateway).pipe(Effect.result))._tag).toBe("Failure")
         for (const id of ["google", "groq", "deepseek", "openrouter", "opencode", "cohere-north"]) {
           expect(choices.find((item) => item.id === id)?.methods).toContainEqual(

@@ -51,6 +51,9 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     )
       delete env[name]
   }
+  // A Mac app opened from the Dock doesn't get the folders Homebrew installs to, where the Azure CLI is.
+  if (process.platform === "darwin")
+    env.PATH = [env.PATH, "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(":")
   Object.assign(env, {
     XDG_DATA_HOME: path.join(profile, "data"),
     XDG_CACHE_HOME: path.join(profile, "cache"),
