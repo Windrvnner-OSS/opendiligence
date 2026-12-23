@@ -635,14 +635,10 @@ const layer = Layer.effect(
           }
           // Append terminal reports directly to history. A steer would wake the lead on Stop.
           for (const [childSessionID, { agent, description }] of cancelled) {
-            yield* SubagentCompletion.deliver(
+            yield* SubagentCompletion.stopped(
               { synthetic: (notice) => bus.publish(SessionEvent.Synthetic, notice) },
               jobs,
-              {
-                recovery: { kind: "subagent", parentSessionID: sessionID, childSessionID, agent, description },
-                status: "cancelled",
-                output: `Stopped by the banker. ${agent} will not report.`,
-              },
+              { kind: "subagent", parentSessionID: sessionID, childSessionID, agent, description },
             )
           }
         })
