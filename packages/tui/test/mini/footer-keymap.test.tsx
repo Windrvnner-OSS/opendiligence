@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { Keymap } from "../../src/context/keymap"
 import { resolve } from "../../src/config"
 import { expect, test } from "bun:test"
@@ -7,6 +6,7 @@ import { createSignal } from "solid-js"
 import { RunFooterView } from "../../src/mini/footer.view"
 import { RUN_THEME_FALLBACK } from "../../src/mini/theme"
 import type { FooterState, FooterSubagentState, FooterView } from "../../src/mini/types"
+import { testRender } from "../fixture/render"
 
 async function renderSubagent(interrupt: "ctrl+i" | "none") {
   const [state] = createSignal<FooterState>({

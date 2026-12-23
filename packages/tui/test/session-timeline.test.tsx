@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { InputRenderable, ScrollBoxRenderable, TextareaRenderable, type Renderable } from "@opentui/core"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createAppFixture } from "./fixture/app"
-import { untilFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
 
 function awaitSignal(promise: Promise<void>, label: string, ms = 5000) {
@@ -73,7 +72,7 @@ async function setupTimeline(options: { failPaged?: boolean } = {}) {
     await app[Symbol.asyncDispose]()
   }
   await app.ready
-    .then(() => untilFrame(app, (frame) => frame.includes("History prompt 259")))
+    .then(() => app.waitForFrame((frame) => frame.includes("History prompt 259")))
     .then(() => app.waitFor(() => app.renderer.currentFocusedEditor instanceof TextareaRenderable))
     .catch(async (error) => {
       await dispose()

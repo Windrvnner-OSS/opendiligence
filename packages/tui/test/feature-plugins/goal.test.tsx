@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal, onMount } from "solid-js"
 import { ConfigProvider } from "../../src/config"
@@ -11,6 +10,7 @@ import { ToastProvider } from "../../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 const objective = [
   ...Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: refactor module ${i + 1} and keep tests green.`),

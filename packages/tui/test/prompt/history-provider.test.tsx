@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import FastCheck from "fast-check"
 import { mkdir, readdir, utimes } from "node:fs/promises"
@@ -13,6 +12,8 @@ import { PromptStashProvider, usePromptStash } from "../../src/prompt/stash"
 import { tmpdir } from "../fixture/fixture"
 import { createApi, createFetch } from "../fixture/tui-client"
 import { TestTuiContexts } from "../fixture/tui-environment"
+import { testRender } from "../fixture/render"
+import { until } from "../fixture/turn"
 
 async function renderStash(state: string) {
   const ready = Promise.withResolvers<ReturnType<typeof usePromptStash>>()
@@ -109,7 +110,9 @@ test("keeps legacy unscoped history on the home composer", async () => {
   const legacy = JSON.stringify({ text: "legacy", files: [], agents: [], pasted: [] }) + "\n"
   const setup = await renderHistory(tmp.path, legacy)
   try {
-    expect((await waitForHistory(setup.history))?.text).toBe("legacy")
+    const loaded: { text?: string } = {}
+    await until(() => (loaded.text = setup.history.move(-1, "")?.text) !== undefined)
+    expect(loaded.text).toBe("legacy")
 
     expect(setup.history.move(1, "legacy")?.text).toBe("")
   } finally {
@@ -164,14 +167,6 @@ async function renderHistory(root: string, persisted?: string) {
   ))
   await app.renderOnce()
   return { app, history: history! }
-}
-
-async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
-  for (const _ of Array.from({ length: 100 })) {
-    const item = history.move(-1, "")
-    if (item) return item
-    await Bun.sleep(1)
-  }
 }
 
 test("history and the stash save each entry for the client's server, and prune old videos when they load and drop one", async () => {

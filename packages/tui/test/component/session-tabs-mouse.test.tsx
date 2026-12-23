@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { MouseButton } from "@opentui/core"
 import { expect, test } from "bun:test"
 import { createSignal } from "solid-js"
@@ -9,6 +8,7 @@ import { ThemeProvider } from "../../src/context/theme"
 import { emptyThemeSource } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 test("releasing a transcript selection over tab controls does not activate them", async () => {
   const [active, setActive] = createSignal("first")

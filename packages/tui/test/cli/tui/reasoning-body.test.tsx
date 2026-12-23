@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import { addDefaultParsers, CodeRenderable, MarkdownRenderable, type Renderable } from "@opentui/core"
 import parsers from "../../../src/parsers-config"
@@ -9,9 +8,9 @@ import { ReasoningBody } from "../../../src/routes/session/message-parts"
 import { createTimelineAnchors } from "../../../src/routes/session/anchors"
 import { context } from "../../../src/routes/session/render-context"
 import { emptyThemeSource } from "../../fixture/fixture"
-import { waitForHighlightedFrame } from "../../fixture/frame"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 const thought = "## Plan\n\n| step | risk |\n| --- | --- |\n| check | low |\n\n```ts\nconst probe = 1\n```"
 
@@ -69,7 +68,7 @@ test("reasoning follows the markdown setting, also when it changes", async () =>
       ["rendered", ["markdown"], ["┌", "check"], ["## Plan", "```"]],
     ] as const) {
       setMode(setting)
-      const frame = await waitForHighlightedFrame(app, (frame) => shown.every((text) => frame.includes(text)))
+      const frame = await app.waitForFrame((frame) => shown.every((text) => frame.includes(text)))
       expect(kinds(app.renderer.root).filter((kind) => kind === "markdown" || kind === "code:markdown")).toEqual([
         ...view,
       ])

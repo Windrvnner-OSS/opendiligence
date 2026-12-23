@@ -9,8 +9,7 @@ import {
   type Clock,
   type RootRenderable,
 } from "@opentui/core"
-import { createTestRenderer, ManualClock } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
+import { ManualClock } from "@opentui/core/testing"
 import { createSignal } from "solid-js"
 import type { FormInfo } from "@opencode/client/promise"
 import { Keymap } from "../../src/context/keymap"
@@ -55,6 +54,7 @@ import { RejectField } from "../../src/mini/footer.permission"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 import { tmpdir } from "../fixture/fixture"
 import { diffImageFixture } from "../fixture/diff-image"
+import { createTestRenderer, testRender } from "../fixture/render"
 
 const tuiConfig = createTuiResolvedConfig()
 const themeRenderer = await createTestRenderer({})

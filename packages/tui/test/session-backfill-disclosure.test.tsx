@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
-import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { createTestRenderer } from "./fixture/render"
 
 // Regression: a thought group mounted by tail-first backfill (older rows revealed
 // after scrolling to the top) must still toggle when its disclosure is clicked.

@@ -1,5 +1,4 @@
 import { InputRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -14,6 +13,7 @@ import { ToastProvider } from "../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "./fixture/fixture"
 import { TestTuiContexts } from "./fixture/tui-environment"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
+import { testRender } from "./fixture/render"
 
 async function mount(root: string) {
   const state = path.join(root, "state")

@@ -2,10 +2,10 @@
 import { expect, test } from "bun:test"
 import { RGBA } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import { ShimmerText } from "../../src/component/shimmer-text"
 import "../../src/component/title-shimmer"
+import { testRender } from "../fixture/render"
 
 test("shimmer text paints its masked content", async () => {
   await using app = await testRender(

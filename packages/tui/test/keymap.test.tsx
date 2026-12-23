@@ -2,12 +2,12 @@
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
 import type { TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal } from "solid-js"
 import { ConfigProvider, useConfig, type Info, type Interface } from "../src/config"
 import { Keymap } from "../src/context/keymap"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
+import { testRender } from "./fixture/render"
 
 test("applies input binding edits to the focused textarea", async () => {
   const info: Info = {}

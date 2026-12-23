@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
 import { EmbeddedTerminalRenderable, type Renderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import * as Open from "@opencode/util/open"
@@ -12,8 +11,8 @@ import { Writable } from "node:stream"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { createAppFixture } from "./fixture/app"
-import { waitForHighlightedFrame } from "./fixture/frame"
 import type { PluginInfo } from "@opencode/client"
+import { createTestRenderer } from "./fixture/render"
 
 test.each([100])("Ctrl-O is immediate, dismissible, and prunes cached deletions at width %s", async (width) => {
   await using state = await tmpdir()
@@ -595,7 +594,7 @@ test("automatic rename refreshes the displayed title before settling, even witho
 
     session.title = "Simplify compiler parsing"
     response.resolve(new Response(null, { status: 204 }))
-    await setup.waitForFrame((frame) => frame.includes(session.title), { maxPasses: 60 })
+    await setup.waitForFrame((frame) => frame.includes(session.title))
     expect(setup.captureCharFrame()).not.toContain("Compiler cleanup")
   } finally {
     response.resolve(new Response(null, { status: 204 }))
@@ -656,9 +655,7 @@ test.each([80, 120])("completes custom Markdown and ordinary fences in a session
       return undefined
     },
   })
-  const streaming = await waitForHighlightedFrame(
-    setup,
-    (frame) =>
+  const streaming = await setup.waitForFrame((frame) =>
       frame.includes("initial") &&
       frame.includes("DiagramStart") &&
       frame.includes("DiagramEnd") &&
@@ -695,9 +692,7 @@ test.each([80, 120])("completes custom Markdown and ordinary fences in a session
       tokens: session.tokens,
     },
   })
-  const frame = await waitForHighlightedFrame(
-    setup,
-    (frame) => frame.includes("MARKDOWN_END") && frame.includes("initial final") && frame.includes("2ms"),
+  const frame = await setup.waitForFrame((frame) => frame.includes("MARKDOWN_END") && frame.includes("initial final") && frame.includes("2ms"),
   )
   expect(frame).toContain("DiagramStart")
   expect(frame).toContain("DiagramEnd")
@@ -904,9 +899,7 @@ test("keeps assistant footer metrics current after prepend, refresh, and revert"
     },
   })
 
-  const initial = await waitForHighlightedFrame(
-    setup,
-    (frame) => frame.includes("Original answer") && frame.includes("40.0 tok/s"),
+  const initial = await setup.waitForFrame((frame) => frame.includes("Original answer") && frame.includes("40.0 tok/s"),
   )
   expect(initial).toContain("Current input")
   expect(initial).toContain("4.0s \u00b7 40.0 tok/s")
@@ -914,9 +907,7 @@ test("keeps assistant footer metrics current after prepend, refresh, and revert"
   expect(initial).not.toContain("Prepended input")
 
   setup.mockInput.pressKey("g", { ctrl: true })
-  const prepended = await waitForHighlightedFrame(
-    setup,
-    (frame) =>
+  const prepended = await setup.waitForFrame((frame) =>
       frame.includes("Prepended input") &&
       frame.includes("Prepended instructions") &&
       frame.includes("Original answer") &&
@@ -930,10 +921,7 @@ test("keeps assistant footer metrics current after prepend, refresh, and revert"
   // Refresh the latest page: it brings a later turn and keeps the prepended history.
   refresh = true
   setup.events.disconnect()
-  const refreshed = await waitForHighlightedFrame(
-    setup,
-    (frame) => frame.includes("Later input") && frame.includes("Later answer"),
-    { maxPasses: 120 },
+  const refreshed = await setup.waitForFrame((frame) => frame.includes("Later input") && frame.includes("Later answer")
   )
   expect(refreshed).toContain("Prepended input")
   expect(refreshed).toContain("Prepended instructions")
@@ -949,9 +937,7 @@ test("keeps assistant footer metrics current after prepend, refresh, and revert"
     durable: { aggregateID: session.id, seq: 1, version: 1 },
     data: { sessionID: session.id, to: "msg_0004" },
   })
-  const reverted = await waitForHighlightedFrame(
-    setup,
-    (frame) => frame.includes("Original answer") && !frame.includes("Later input") && !frame.includes("Later answer"),
+  const reverted = await setup.waitForFrame((frame) => frame.includes("Original answer") && !frame.includes("Later input") && !frame.includes("Later answer"),
   )
   expect(reverted).toContain("Current input")
   expect(reverted).toContain("4.0s \u00b7 40.0 tok/s")
@@ -3168,7 +3154,7 @@ test.each([100])(
     expect(setup.captureCharFrame()).toContain("attempt 2")
     expect(setup.captureCharFrame()).toContain("Provider unavailable")
     expect(setup.captureCharFrame()).not.toContain("Error:")
-    await setup.waitForFrame((frame) => frame.includes("Retry due"), { maxPasses: 200 })
+    await setup.waitForFrame((frame) => frame.includes("Retry due"))
     expect(setup.captureCharFrame()).not.toContain("in 0s")
 
     setup.events.emit({

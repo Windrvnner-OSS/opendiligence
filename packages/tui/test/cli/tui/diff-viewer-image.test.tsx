@@ -1,7 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { ImageRenderable, type Renderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { createSignal, Show, type JSX } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
 import { ThemeProvider } from "../../../src/context/theme"
@@ -13,6 +12,7 @@ import { diffImageFixture } from "../../fixture/diff-image"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 test("recognizes only supported image file extensions", () => {
   for (const extension of ["png", "jpg", "jpeg", "webp", "gif", "PNG", "JPEG"]) {

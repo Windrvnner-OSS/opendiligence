@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import type { PermissionRequest } from "@opencode/client"
 import type { TextareaRenderable } from "@opentui/core"
-import { testRender, type JSX } from "@opentui/solid"
+import { type JSX } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal, onMount } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
@@ -19,6 +19,7 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 async function mountPanes(root: string, render: () => JSX.Element, parentID?: string) {
   const [active, setActive] = createSignal(false)

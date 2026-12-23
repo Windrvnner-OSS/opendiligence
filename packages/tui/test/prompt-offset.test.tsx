@@ -45,7 +45,7 @@ test("history navigation moves the cursor to the end of wide text", async () => 
   await setup.ready
   await setup.waitForFrame((frame) => frame.includes("commands"))
   // The history provider rewrites the file without the corrupt line after it loads the entries.
-  await setup.waitFor(async () => !(await Bun.file(file).text()).includes("corrupt"), { maxPasses: 200 })
+  await setup.waitFor(async () => !(await Bun.file(file).text()).includes("corrupt"))
   const text = () => setup.renderer.currentFocusedEditor?.plainText
   setup.mockInput.pressArrow("up")
   expect(text()).toBe("末")
