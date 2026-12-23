@@ -2,16 +2,19 @@
 import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import { eq } from "drizzle-orm"
 import { Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { KV } from "@opencode/core/kv"
+import { KVTable } from "@opencode/core/kv/sql"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Permission } from "@opencode/core/permission"
@@ -88,40 +91,47 @@ const book = (rows: Record<string, string | number>, change = {}) =>
   ])
 
 // A deal with one open request for each save a test makes, in a chat where the banker just asked for a save.
-const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array) {
+const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal") {
   const projects = yield* Project.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
   const location = yield* Location.Service
   const kv = yield* KV.Service
+  const { db } = yield* Database.Service
   const bus = yield* Bus.Service
   const permission = yield* Permission.Service
   const global = yield* Global.Service
   yield* Plugin.awaitActivation
   const project = yield* projects.resolve(location.directory)
-  const folder = path.join(project.canonical, "Deal")
+  const folder = path.join(project.canonical, room)
+  const files = room ? ["Notes.txt"] : ["Log.xlsx", "Notes.txt"]
+  const folders = room ? [room] : []
   const backups = path.join(global.data, "qa-backups")
   const workbook = path.join(folder, "Log.xlsx")
   yield* Effect.sync(() => {
-    for (const dir of [folder, backups]) fs.rmSync(dir, { recursive: true, force: true })
-    fs.mkdirSync(folder)
+    for (const dir of [path.join(project.canonical, "Deal"), path.join(project.canonical, "Archive"), backups])
+      fs.rmSync(dir, { recursive: true, force: true })
+    fs.mkdirSync(folder, { recursive: true })
     fs.writeFileSync(workbook, log)
     fs.writeFileSync(path.join(project.canonical, "Notes.txt"), "notes")
   })
-  const qa = { file: "Deal/Log.xlsx", sheet: "Requests", create: false }
+  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet: "Requests", create: false }
   // Changing the selection pauses this chat instead of ending it, so Restore can be tried afterwards.
   const select = (files: string[], folders: string[]) =>
     projects.update({ projectID: project.id, selection: { files, folders } }, { liveAccessExpansion: true })
   yield* select([], [])
-  yield* select(["Notes.txt"], ["Deal"])
+  yield* select(files, folders)
   // The log is confirmed from a folder that is already selected. Later selections keep it.
   yield* projects.update({
     projectID: project.id,
-    selection: { files: ["Notes.txt"], folders: ["Deal"], experimental: { qa } },
+    selection: { files, folders, experimental: { qa } },
   })
   const { id: sessionID } = yield* sessions.create({ location })
   const messageID = SessionMessage.ID.create()
   const selected = yield* context.select(sessionID)
+  // Another chat that is open while this one saves.
+  const { id: otherID } = yield* sessions.create({ location })
+  const other = yield* context.select(otherID)
   const inboxID = SessionMessage.ID.create()
   yield* sessions.prompt({ id: inboxID, sessionID, text: "Save it.", resume: false })
   yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
@@ -167,6 +177,21 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array) {
         projectID: project.id,
         selection: { files: ["Notes.txt"], folders: ["Deal"], experimental: { qa: { ...qa, columns } } },
       }),
+    read: (path: string) =>
+      other.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: otherID,
+          call: { type: "tool-call", name: "read", id: "read", input: { path } },
+        })
+        .pipe(Effect.map((result) => ({ ...result, text: JSON.stringify(result.content) }))),
+    inspect: (roles: object) => Effect.map(call("qa_inspect", roles), (result) => result.data),
+    selected: db
+      .select({ at: KVTable.time_updated })
+      .from(KVTable)
+      .where(eq(KVTable.key, Diligence.selectionKey(project.id, project.canonical)))
+      .get(),
+    selection: Effect.map(projects.list(), (list) => list.find((item) => item.id === project.id)!.selection!),
     save: (cell: string, value: string) => propose({ edits: [{ cell, value }] }),
     message: sessions.prompt({ sessionID, text: "Thanks.", resume: false }),
     restore: (id: string) => Effect.flatMap(WorkbookRestore.make, (restore) => restore(sessionID, id)),
@@ -187,14 +212,62 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array) {
     backups,
   }
 })
-const deal = dealWith(
-  book({
-    A2: 1,
-    B2: "Provide the schedule.",
-    D2: "Open",
-    A3: 2,
-    B3: "Provide the ledger.",
-    D3: "Open",
+const requests = book({ A2: 1, B2: "Provide the schedule.", D2: "Open", A3: 2, B3: "Provide the ledger.", D3: "Open" })
+const deal = dealWith(requests)
+
+const old = "older versions"
+
+it.live("an open chat can list and read the Archive that a save creates beside a log at the top level", () =>
+  Effect.gen(function* () {
+    const room = yield* dealWith(requests, "")
+    const before = yield* room.selection
+    const selected = yield* room.selected
+    yield* room.save("C2", "First")
+    expect(yield* room.selection).toEqual({ ...before, folders: ["Archive"] })
+    expect(yield* room.selected).toEqual(selected)
+    expect((yield* room.read(".")).output).toMatchObject({ entries: ["Archive" + path.sep, "Log.xlsx", "Notes.txt"] })
+    const listing = yield* room.read("Archive")
+    expect(listing.text).toContain(old)
+    const [name] = fs.readdirSync(path.join(room.folder, "Archive"))
+    expect(listing.output).toMatchObject({ entries: [name] })
+    const copy = yield* room.read("Archive/" + name)
+    expect(copy.text).toContain(old)
+    expect(copy.text).toContain("Provide the schedule.")
+    expect(copy.text).not.toContain("First")
+    expect((yield* room.read("Log.xlsx")).text).not.toContain(old)
+    // The chat that saved can compare the log with the copy, but not use the copy as evidence.
+    const compared = yield* room.inspect({ returned: "Archive/" + name })
+    expect(compared.working.rows[0][4]).toBe("First")
+    expect(compared.returned.rows[0][4]).toBeFalsy()
+    expect([compared.working.old, compared.returned.old]).toEqual([undefined, true])
+    expect(yield* room.inspect({ candidate: "Archive/" + name })).toMatchObject({ old: true })
+    const evidence = yield* Effect.exit(room.inspect({ returned: "Archive/" + name, evidence: "schedule" }))
+    expect(Exit.isFailure(evidence)).toBe(true)
+  }),
+)
+
+it.live("a save doesn't select an Archive that was already there", () =>
+  Effect.gen(function* () {
+    const room = yield* dealWith(requests, "")
+    const before = yield* room.selection
+    fs.mkdirSync(path.join(room.folder, "Archive"))
+    yield* room.save("C2", "First")
+    expect(fs.readdirSync(path.join(room.folder, "Archive"))).toHaveLength(1)
+    expect(yield* room.selection).toEqual(before)
+    expect(Exit.isFailure(yield* Effect.exit(room.read("Archive")))).toBe(true)
+  }),
+)
+
+it.live("an open chat can list and read the Archive beside a log in a selected folder", () =>
+  Effect.gen(function* () {
+    const room = yield* dealWith(requests)
+    const before = yield* room.selection
+    yield* room.save("C2", "First")
+    expect(yield* room.selection).toEqual(before)
+    const [name] = fs.readdirSync(path.join(room.folder, "Archive"))
+    expect((yield* room.read("Deal")).output).toMatchObject({ entries: ["Archive" + path.sep, "Log.xlsx"] })
+    expect((yield* room.read("Deal/Archive")).output).toMatchObject({ entries: [name] })
+    expect((yield* room.read("Deal/Archive/" + name)).text).toContain("Provide the schedule.")
   }),
 )
 

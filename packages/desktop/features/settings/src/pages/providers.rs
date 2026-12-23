@@ -244,7 +244,8 @@ fn collect_provider_lists<'a>(
         .filter(|i| POPULAR.contains(&i.id.as_str()))
         // OpenCode Go connects through OpenCode, so it is listed only for someone who has saved a Go
         // key (`providers.tsx` `popular`, opencode#65740).
-        .filter(|i| i.id != "opencode-go" || i.connections.iter().any(|c| c.credential))
+        // The installed app has one connection, so there Go is a choice of its own.
+        .filter(|i| i.id != "opencode-go" || i.installation.is_some() || i.connections.iter().any(|c| c.credential))
         .filter(|i| if i.id == "opencode" { i.connections.iter().find(|c| c.credential).is_none_or(|c| c.method != "oauth") } else { !ids.contains(&i.id.as_str()) })
         .enumerate().map(|(seq, i)| (seq, i.id.clone(), i.name.clone())).collect();
     popular.sort_unstable_by_key(|(seq, id, _)| (POPULAR.iter().position(|p| p == id), *seq));

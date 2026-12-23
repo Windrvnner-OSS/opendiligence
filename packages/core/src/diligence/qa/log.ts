@@ -538,13 +538,14 @@ export function prepare(
     )
   for (const [name, copy] of Object.entries({ returned, sent })) {
     if (!copy) continue
-    const same = ["project", "target"].map((kind) => {
-      const [ours, theirs] = [w, copy].map((log) => log.cover.filter((deal) => deal.startsWith(kind)))
-      return ours!.length && theirs!.length ? ours!.some((deal) => theirs!.includes(deal)) : undefined
-    })
-    if (same.includes(false))
-      throw new Error(`The log and the ${name} copy name different deals. Select the correct workbooks.`)
-    if (!same.includes(true)) notes.push(`Deal not checked: the log or the ${name} copy doesn't name it`)
+    const named = ["project", "target"]
+      .map((kind) => [w, copy].map((log) => log.cover.filter((deal) => deal.startsWith(kind))))
+      .filter(([ours, theirs]) => ours!.length && theirs!.length)
+    // The same deal can be written two ways, such as Alder Ltd and Alder Limited, so the banker decides.
+    for (const [ours, theirs] of named)
+      if (!ours!.some((deal) => theirs!.includes(deal)))
+        notes.push(`Deal names differ: the log has "${ours!.join(", ")}", the ${name} copy has "${theirs!.join(", ")}"`)
+    if (!named.length) notes.push(`Deal not checked: the log or the ${name} copy doesn't name it`)
   }
   const targets = new Set<string>()
   const dates = [w.columns.raised, w.columns.date]

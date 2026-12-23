@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "S'estan exportant els registres…",
   "rune.exportLogs.failed": "No s'han pogut exportar els registres",
   "rune.exportLogs.noDownloads": "No s'ha trobat cap carpeta de baixades.",
-  "rune.files.root.refused": "S'accedeix a aquesta carpeta mitjançant un enllaç que no s'ha pogut comprovar en iniciar-se, així que els enllaços als fitxers i l'opció «Mostra» estan desactivats. Reinicia OpenCode per tornar-ho a provar.",
+  "rune.files.root.refused": "S'accedeix a aquesta carpeta mitjançant un enllaç que no s'ha pogut comprovar en iniciar-se, així que els enllaços als fitxers i l'opció «Mostra» estan desactivats.",
   "rune.files.video.unsupported": "Aquest vídeo no es pot reproduir aquí",
   "rune.files.video.unsupportedHint": "El reproductor integrat no admet aquest format o còdec.",
   "rune.home.noServers.description": "El servidor local està desactivat. Afegeix un servidor remot o activa el servidor local per començar.",

@@ -51,7 +51,7 @@ describe("Rune pins one login across restart and separates reinstalled profiles"
     await launchCore(file, "repair")
   }, 60000)
 
-  test.each(["free-only", "unknown-price", "off", "opt-in"])("%s", async (scenario) => {
+  test.each(["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only"])("%s", async (scenario) => {
     await install()
     await launchCore(file, scenario)
   })
@@ -116,6 +116,13 @@ test("ZenMux keeps its separate Messages and Chat routes", async () => {
   const file = path.join(dir.path, "installation.json")
   await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
   await launchCore(file, "zenmux")
+})
+
+test("OpenCode Go sends each model to its own API", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  await launchCore(file, "go-routes")
 })
 
 test("Connect keeps Copilot Messages and Responses under the chosen deployment", async () => {

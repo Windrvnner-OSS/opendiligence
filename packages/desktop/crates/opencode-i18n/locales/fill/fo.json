@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Flytur gerðabøkur út…",
   "rune.exportLogs.failed": "Bar ikki til at flyta gerðabøkurnar út",
   "rune.exportLogs.noDownloads": "Bar ikki til at finna nakra niðurtøkumappu.",
-  "rune.files.root.refused": "Henda mappan er atkomulig um eitt leinki, sum ikki kundi kannast við byrjan. Tí eru fíluleinkini og vísingin í mappu óvirkin. Byrja OpenCode av nýggjum og royn aftur.",
+  "rune.files.root.refused": "Henda mappan er atkomulig um eitt leinki, sum ikki kundi kannast við byrjan. Tí eru fíluleinkini og vísingin í mappu óvirkin.",
   "rune.files.video.unsupported": "Hetta sjónbandið kann ikki spælast her",
   "rune.files.video.unsupportedHint": "Innbygdi spælarin stuðlar ikki hesum sniði ella avkóðara.",
   "rune.home.noServers.description": "Staðbundni ambætarin er óvirkin. Legg ein fjarambætara afturat ella ger staðbundna ambætaran virknan fyri at byrja.",

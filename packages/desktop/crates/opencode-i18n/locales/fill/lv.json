@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Eksportē žurnālus…",
   "rune.exportLogs.failed": "Neizdevās eksportēt žurnālus",
   "rune.exportLogs.noDownloads": "Neizdevās atrast mapi Lejupielādes.",
-  "rune.files.root.refused": "Šai mapei piekļūst caur saiti, ko palaišanas laikā neizdevās pārbaudīt, tāpēc tās failu saites un parādīšana mapē ir izslēgtas. Restartējiet OpenCode, lai mēģinātu vēlreiz.",
+  "rune.files.root.refused": "Šai mapei piekļūst caur saiti, ko palaišanas laikā neizdevās pārbaudīt, tāpēc tās failu saites un parādīšana mapē ir izslēgtas.",
   "rune.files.video.unsupported": "Šo video šeit nevar atskaņot",
   "rune.files.video.unsupportedHint": "Iebūvētais atskaņotājs neatbalsta šo formātu vai kodeku.",
   "rune.home.noServers.description": "Lokālais serveris ir atspējots. Lai sāktu darbu, pievienojiet attālu serveri vai iespējojiet lokālo serveri.",

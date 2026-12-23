@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Izvoz zapisnika…",
   "rune.exportLogs.failed": "Izvoz zapisnika nije uspio",
   "rune.exportLogs.noDownloads": "Nije moguće pronaći folder Preuzimanja.",
-  "rune.files.root.refused": "Do ovog foldera se dolazi putem veze koja se nije mogla provjeriti pri pokretanju, pa su veze do njegovih datoteka i opcija Prikaži isključene. Ponovo pokrenite OpenCode kako biste pokušali opet.",
+  "rune.files.root.refused": "Do ovog foldera se dolazi putem veze koja se nije mogla provjeriti pri pokretanju, pa su veze do njegovih datoteka i opcija Prikaži isključene.",
   "rune.files.video.unsupported": "Ovaj video se ne može reprodukovati ovdje",
   "rune.files.video.unsupportedHint": "Ugrađeni plejer ne podržava ovaj format ili kodek.",
   "rune.home.noServers.description": "Lokalni server je onemogućen. Dodajte udaljeni server ili omogućite lokalni server za početak.",

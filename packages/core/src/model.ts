@@ -280,7 +280,11 @@ const layer = Layer.effect(
           }),
         )
         if (Installation.desktop ? !Installation.free() : disableFree)
-          for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
+          for (const providerID of [
+            Provider.ID.opencode,
+            // The installed app asks consent for OpenCode's own free models. A Go plan's zero-price models are not those.
+            ...(Installation.desktop ? [] : [Provider.ID.make("opencode-go")]),
+          ])
             byProvider.get(providerID)?.forEach((model, id, models) => {
               if (freeInput(model)) models.delete(id)
             })
@@ -409,11 +413,7 @@ export const node = makeLocationNode({
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = [
-  "big-pickle",
-  "deepseek-v4.1-flash-free",
-  "muse-spark-1.3-contributor-free",
-]
+const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
 export function isChat(model: Info) {
   return (model.type ?? "chat") === "chat"
