@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [startup-run]
+    branches: [startup-run-2]
     paths:
       - packages/**
       - script/owner-test/**
