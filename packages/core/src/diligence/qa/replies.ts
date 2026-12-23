@@ -184,13 +184,13 @@ function match(asked: Asked[], entries: Entry[], derived = false) {
         return others > Math.max(key.startsWith("other") ? 1 : 2, states.length / 2)
       }),
   )
+  const references = new Set(entries.map((entry) => entry.values.reference).filter(Boolean))
   const evidence = (pair: Pair, key: string) => {
     if (key === "words") return same(pair) ? 2 : 0
     if (key === "number" && !numbered(pair)) return 0
     const state = Math.max(seen(pair, key), rewritten.includes(key) ? 0 : -1)
     // A completed reference says as much as the same one, unless another row has exactly that one.
-    const exact = () => equal.get(pair[0])!.some((entry) => seen([pair[0], entry], key) > 1)
-    return state === 1 && !exact() ? 2 : state
+    return state === 1 && !pair[0].sides.some((side) => references.has(side.values.reference)) ? 2 : state
   }
   const shown = (pair: Pair, keys: string[]) => keys.filter((key) => evidence(pair, key) > 0).length
   // The columns that say it is another question. A priority can change.
@@ -226,7 +226,7 @@ function match(asked: Asked[], entries: Entry[], derived = false) {
     const better = every.map((key) => evidence(a, key) - evidence(b, key))
     // The questions beside it don't outweigh a number that stayed the same.
     const placed = better.every((by, i) => by <= 0 || every[i] === "beside")
-    if (placed && seen(b, "number") > 0) return false
+    if (placed && seen(a, "number") < 0 && seen(b, "number") > 0) return false
     return better.some((by) => by > 0) && better.every((by) => by >= 0)
   }
   // Pairs the questions that fit each other better than any other one, then does so again with what is left.

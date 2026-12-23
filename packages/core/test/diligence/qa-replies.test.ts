@@ -408,6 +408,17 @@ test("numbers that added or sorted rows changed don't stop a reply", () => {
   const cut = numbered(lists).map((row) => answer(nameless(row), `Reply ${row["No."]}.`))
   const firms = compare(numbered(lists).toSpliced(7, 1), cut.toSpliced(8, 1).toSpliced(2, 1))
   expect(firms.asked.map(([key]) => key)).toEqual(["row 4", "row 5", "row 8"])
+  // Each firm's list starts at 1, so the questions beside the same one decide.
+  const own = [
+    ...numbered([others[0]!, first, others[1]!]).map((row) => ({ ...row, Firm: "KKR" })),
+    ...numbered([others[2]!, second, { Question: "Provide the plan." }]).map((row) => ({ ...row, Firm: "Apollo" })),
+  ]
+  const back = own.map((row, i) => answer(nameless(row), `Reply ${i + 1}.`))
+  expect(compare(own, back)).toMatchObject({ written: written([3, 4, 5, 6, 7, 8]), asked: [] })
+  // They also do if every number changed.
+  const renumbered = (rows: Row[], from: number) => rows.map((row, i) => ({ ...row, "No.": from + i }))
+  const later = [{ "No.": 1, Question: "Provide the budget.", Firm: "KKR" }, ...renumbered(own, 2)]
+  expect(compare(later, renumbered(back, 1))).toMatchObject({ written: written([4, 5, 6, 7, 8, 9]), asked: [] })
   // In the whole copy, the numbers show that the deleted one's reply isn't for the other firm's row.
   expect(compare(numbered(lists).toSpliced(7, 1), cut)).toMatchObject({
     written: cut
@@ -719,6 +730,13 @@ test("a reference that the other side completed, rewrote or cleared doesn't stop
   const each = numbered(nested).map((row, i) => answer(row, `Reply ${i + 1}.`))
   expect(compare(numbered([{ Question: "Provide the budget." }, ...nested]), each)).toMatchObject({
     written: ["4: Reply 1.", "5: Reply 2.", "6: Reply 3.", "7: Reply 4."],
+  })
+  // Our side reworded the row that has exactly this reference, and the copy only has this reply.
+  const longest = { ...longer!, Question: "Please provide the lease of the Hamburg office." }
+  const changed = numbered([{ Question: "Provide the budget." }, others[0]!, exact!, others[1]!, longest])
+  expect(compare(changed, [each[0]!, { ...each[2]!, "No.": 4 }])).toMatchObject({
+    written: ["4: Reply 1."],
+    asked: [["row 4", "5", "7", "none"]],
   })
   // Two other references can be two other questions.
   const leases = (n: number) => others.map((row, i) => ({ ...row, Reference: `Lease ${n + i}` }))
