@@ -152,7 +152,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
             .collect::<Vec<_>>();
         let in_totals = |at| totals.iter().any(|range| range.contains(at));
         let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
-        let (mut merged, mut formulas) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
+        let mut formulas = BTreeMap::<_, Vec<_>>::new();
         // The app needs hidden cells only to find free rows, columns and numbers and to compare questions, so a date
         // stays a number.
         for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
@@ -198,9 +198,6 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 }
                 _ => Value::Null,
             };
-            if !value.is_null() && cell.merge.is_some() {
-                merged.push(a1.clone());
-            }
             cells.insert(a1, value);
         }
         let internal = !sheet.hidden_columns.is_empty()
@@ -218,6 +215,9 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 let columns = [start.col, end.col].map(col_to_letters);
                 json!({"columns":columns,"rows":[start.row + 1, end.row + 1],"totals":table.totals_rows > 0})
             })
+            .collect::<Vec<_>>();
+        let merged = (model.merges.iter())
+            .map(|range| [range.start, range.end].map(|at| at.to_a1()))
             .collect::<Vec<_>>();
         let rows = (model.hidden_row_spans(0..=MAX_ROWS - 1))
             .map(|(first, last)| [first + 1, last + 1])
