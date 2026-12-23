@@ -1421,7 +1421,21 @@ it.live("sidecar connection: " + scenario, () =>
       if (!scenario.endsWith("-restart")) {
         const choices = yield* integrations.list()
         expect(choices.map((item) => item.id)).toContain(Integration.ID.make("custom"))
-        expect(choices.flatMap((item) => item.methods).every((m) => m.type === "key" || m.type === "oauth")).toBeTrue()
+        // Every sign-in that isn't a key is one Connect can pin to an account.
+        expect(
+          choices
+            .flatMap((item) =>
+              item.methods.flatMap((m) => (m.type === "key" ? [] : [item.id + " " + ("id" in m ? m.id : m.type)])),
+            )
+            // Offered only where the Azure CLI is installed, as it is on GitHub's runners.
+            .filter((method) => method !== "azure azure-cli")
+            .toSorted(),
+        ).toEqual([
+          "amazon-bedrock aws-profile",
+          "github-copilot device",
+          "google-vertex google-adc",
+          "openai chatgpt-token-sharing",
+        ])
         expect((yield* Installation.authorize("openai", "oauth", gateway).pipe(Effect.result))._tag).toBe("Failure")
         for (const id of ["google", "groq", "deepseek", "openrouter", "opencode", "cohere-north"]) {
           expect(choices.find((item) => item.id === id)?.methods).toContainEqual(
@@ -1635,6 +1649,9 @@ it.live("sidecar connection: " + scenario, () =>
     if (scenario === "chatgpt" || scenario === "chatgpt-manual") {
       const methodID = Integration.MethodID.make("chatgpt-token-sharing")
       const clientID = "oaiapp_issued"
+      // A user ID is not a cloud account name, so it may hold characters a name can't.
+      const email = "user@example.test"
+      const subject = "sso|" + email
       const keys = yield* Effect.promise(() => generateKeyPair("RS256"))
       // This fixture runs in its own process. The browser callback uses fetch outside the HTTP layer.
       let nonce: string
@@ -1644,7 +1661,7 @@ it.live("sidecar connection: " + scenario, () =>
           if (target === "https://auth.openai.com/.well-known/jwks.json")
             return Response.json({ keys: [{ ...(await exportJWK(keys.publicKey)), kid: "fixture", alg: "RS256" }] })
           if (target !== "https://auth.openai.com/api/accounts/oauth/token") throw new Error("Unexpected request")
-          const token = await new SignJWT({ sub: "user-1", nonce, chatgpt_account_id: "workspace-1" })
+          const token = await new SignJWT({ sub: subject, email, nonce, chatgpt_account_id: "workspace-1" })
             .setProtectedHeader({ alg: "RS256", kid: "fixture" })
             .setIssuer("https://auth.openai.com")
             .setAudience(clientID)
@@ -1711,7 +1728,8 @@ it.live("sidecar connection: " + scenario, () =>
         expect(sent.filter((r) => r.method === "POST")).toHaveLength(1)
         return
       }
-      for (const ids of [[], ["unsupported"], ["gpt-5.5"]]) {
+      // The last sign-in reconnects the same account.
+      for (const ids of [[], ["unsupported"], ["gpt-5.5"], ["gpt-5.5"]]) {
         entitlement = ids
         const attempt = yield* integrations.oauth.connect({ integrationID: openai, methodID })
         const params = new URL(attempt.url).searchParams
@@ -1732,7 +1750,7 @@ it.live("sidecar connection: " + scenario, () =>
       }
       const saved = Installation.current()!.connection!
       const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
-      expect(sent.filter((r) => r.url === list)).toHaveLength(3)
+      expect(sent.filter((r) => r.url === list)).toHaveLength(4)
       const resolved = yield* resolver.resolveModel(choice)
       yield* record(choice, "x".repeat(2 ** 20))
       const post = sent.at(-1)!
