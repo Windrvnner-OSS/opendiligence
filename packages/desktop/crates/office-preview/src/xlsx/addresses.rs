@@ -27,6 +27,8 @@ pub fn add(file: &[u8]) -> Result<Cow<'_, [u8]>> {
 
 // Nothing if no address is missing.
 fn addressed(data: &[u8]) -> Result<Option<Vec<u8>>> {
+    // The reader skips a byte order mark without counting it in its position.
+    let data = data.strip_prefix("\u{feff}".as_bytes()).unwrap_or(data);
     let mut reader = Reader::from_reader(data);
     let (mut next, mut copied) = (Vec::new(), 0);
     let (mut row, mut col) = (0, 0);
