@@ -176,14 +176,20 @@ fn mount_family() -> Harness {
 fn mount_routes(endpoint: Option<Endpoint>, routes: Vec<MemoryRoute>) -> Harness {
     let home = opencode_util::temp::tempdir().unwrap();
     let paths = support::home_paths(home.path());
+    // On disk too: a theme switch saves to this file, and the TUI then reloads all of it.
+    let config = r#"{"animations":false}"#;
+    std::fs::create_dir_all(&paths.config).unwrap();
+    std::fs::write(paths.config.join("cli.json"), config).unwrap();
     let state = paths.state.clone();
+    let active = routes.iter().find(|route| route.path == "/api/session/active").unwrap();
+    let idle = serde_json::from_slice::<Value>(&active.body).unwrap()["data"] == json!({});
     let memory = Memory::new(routes);
     let transport: Arc<dyn Transport> = match endpoint {
         Some(endpoint) => Arc::new(Moving { memory: memory.clone(), endpoint }),
         None => Arc::new(memory.clone()),
     };
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false}"#)),
+        config: support::config(support::decode(config)),
         roots: support::roots(paths, CHANNEL),
         events: true,
         ..support::deps(transport)
@@ -204,6 +210,8 @@ fn mount_routes(endpoint: Option<Endpoint>, routes: Vec<MemoryRoute>) -> Harness
     }));
     let harness = Harness { app, tui, memory, opened, state, next: std::cell::Cell::new(0), _home: home };
     assert!(harness.wait(|harness| harness.app.text().contains("1 queued")));
+    // The popup lists only the working subagents if any are known when it opens, else all of them.
+    assert!(harness.wait(|harness| idle || harness.app.text().contains(" working")), "{}", harness.app.text());
     assert!(
         harness.wait(|harness| { !harness.requests("GET", "/api/experimental/session/ses_a/terminal").is_empty() })
     );
