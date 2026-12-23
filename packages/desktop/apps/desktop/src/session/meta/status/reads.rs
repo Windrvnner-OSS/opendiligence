@@ -38,6 +38,26 @@ enum BgPacer {
     Pause { until: f64 },
 }
 
+/// What this connection last heard of a request outside a list, stamped so a list fetched before
+/// it cannot undo it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Heard {
+    /// `permission.asked` / `form.created` arrived: an older list does not prune the request.
+    Asked(u64),
+    /// Answered or cancelled, here or elsewhere: an older list does not bring the request back.
+    Answered(u64),
+}
+
+impl Heard {
+    /// Whether no list can contradict it any more. `oldest_read` is the oldest fetch in flight.
+    fn is_spent(self, live: bool, reset_epoch: u64, oldest_read: Option<u64>) -> bool {
+        match self {
+            Self::Asked(ep) => ep <= reset_epoch || !live,
+            Self::Answered(ep) => ep <= reset_epoch || oldest_read.is_none_or(|read| read > ep),
+        }
+    }
+}
+
 pub(super) type ReadKey = (String, Option<String>);
 
 pub(super) fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
@@ -124,7 +144,7 @@ pub(super) enum ReadEffect {
 }
 
 /// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
-/// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
+/// tabs waiting out their response-gated stagger or retry backoff, and what was heard since.
 pub(super) type StatusPollStamp = ([u64; 10], [u64; 9], u8, bool);
 
 /// Cached poll stamp paired with the earliest future timer deadline (`None` when quiet or
@@ -145,8 +165,8 @@ pub struct RequestReads {
     /// `epoch` at the most recent `Reset`; any `Incoming::Pending` with `epoch <= reset_epoch`
     /// predates the reconnect and is ignored.
     reset_epoch: u64,
-    /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
-    sse_seen: FxHashMap<String, u64>,
+    /// The last ask or answer heard per `request_id`.
+    heard: FxHashMap<String, Heard>,
     /// Per-window short-circuit stamp for [`super::poll`] so multi-window `App` instances never alias.
     pub(super) poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
     /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
@@ -273,16 +293,38 @@ impl RequestReads {
 
     /// Stamps an SSE `permission.asked` / `form.created` arrival after every already-dispatched
     /// fetch epoch so an in-flight GET cannot prune the live request.
-    pub(crate) fn note_sse(&mut self, request_id: &str) {
+    pub(crate) fn note_asked(&mut self, request_id: &str) {
         let ep = self.next_epoch();
-        self.sse_seen.insert(request_id.to_owned(), ep);
+        self.heard.insert(request_id.to_owned(), Heard::Asked(ep));
     }
 
-    pub(crate) fn forget_sse(&mut self, request_id: &str) {
-        self.sse_seen.remove(request_id);
+    /// Stamps an answer the same way so an in-flight GET cannot bring the request back. With no
+    /// GET in flight nothing can, and only the request's own stamp goes.
+    pub(crate) fn note_answered(&mut self, request_id: &str) {
+        if self.oldest_read().is_none() {
+            self.forget_heard(request_id);
+            return;
+        }
+        let ep = self.next_epoch();
+        self.heard.insert(request_id.to_owned(), Heard::Answered(ep));
     }
 
-    /// Untracked pre-check whether `sse_seen` holds stale entries, `sessions` holds closed `Read`
+    pub(crate) fn forget_heard(&mut self, request_id: &str) {
+        self.heard.remove(request_id);
+    }
+
+    /// The epoch of the oldest fetch in flight.
+    fn oldest_read(&self) -> Option<u64> {
+        self.sessions
+            .values()
+            .filter_map(|s| match *s {
+                SessionRead::InFlight { epoch, .. } => Some(epoch),
+                SessionRead::Queued { .. } | SessionRead::Retry { .. } | SessionRead::Read => None,
+            })
+            .min()
+    }
+
+    /// Untracked pre-check whether `heard` holds spent entries, `sessions` holds closed `Read`
     /// entries, or either map retains oversized bucket slack.
     pub(crate) fn has_prunable(
         &self,
@@ -290,24 +332,26 @@ impl RequestReads {
         is_live_request: &dyn Fn(&str) -> bool,
     ) -> bool {
         let slack = |len: usize, cap: usize| (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2);
-        self.sse_seen.iter().any(|(rid, &ep)| ep <= self.reset_epoch || !is_live_request(rid))
+        let oldest = self.oldest_read();
+        self.heard.iter().any(|(rid, heard)| heard.is_spent(is_live_request(rid), self.reset_epoch, oldest))
             || self.sessions.iter().any(|((sid, _), st)| {
                 sid != "global" && matches!(st, SessionRead::Read) && !keep_session(sid)
             })
-            || slack(self.sse_seen.len(), self.sse_seen.capacity())
+            || slack(self.heard.len(), self.heard.capacity())
             || slack(self.sessions.len(), self.sessions.capacity())
     }
 
-    /// Prunes stale `sse_seen` stamps (not live in `requests`/`pending` or predating reconnect)
-    /// and closed `SessionRead::Read` entries, shrinking oversized map capacity.
+    /// Prunes spent `heard` stamps ([`Heard::is_spent`]) and closed `SessionRead::Read` entries,
+    /// shrinking oversized map capacity.
     pub(crate) fn prune_maintenance(
         &mut self,
         keep_session: &dyn Fn(&str) -> bool,
         is_live_request: &dyn Fn(&str) -> bool,
     ) -> bool {
         let reset = self.reset_epoch;
-        let sse_before = self.sse_seen.len();
-        self.sse_seen.retain(|rid, &mut ep| ep > reset && is_live_request(rid));
+        let oldest = self.oldest_read();
+        let heard_before = self.heard.len();
+        self.heard.retain(|rid, heard| !heard.is_spent(is_live_request(rid), reset, oldest));
         let sess_before = self.sessions.len();
         self.sessions.retain(|(sid, _), st| {
             sid == "global" || !matches!(st, SessionRead::Read) || keep_session(sid)
@@ -315,9 +359,9 @@ impl RequestReads {
         if self.sessions.len() != sess_before {
             self.poll_stamp.set(None);
         }
-        shrink_fx_map(&mut self.sse_seen);
+        shrink_fx_map(&mut self.heard);
         shrink_fx_map(&mut self.sessions);
-        self.sse_seen.len() != sse_before || self.sessions.len() != sess_before
+        self.heard.len() != heard_before || self.sessions.len() != sess_before
     }
 
     /// Approximate heap bytes retained by `RequestReads` tables and keys.
@@ -328,16 +372,16 @@ impl RequestReads {
             .capacity()
             .saturating_mul(size_of::<ReadKey>() + size_of::<SessionRead>() + 1)
             .saturating_add(
-                self.sse_seen
+                self.heard
                     .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
+                    .saturating_mul(size_of::<String>() + size_of::<Heard>() + 1),
             );
         for (sid, dir) in self.sessions.keys() {
             total = total
                 .saturating_add(sid.capacity())
                 .saturating_add(dir.as_ref().map_or(0, String::capacity));
         }
-        for rid in self.sse_seen.keys() {
+        for rid in self.heard.keys() {
             total = total.saturating_add(rid.capacity());
         }
         total
@@ -345,7 +389,12 @@ impl RequestReads {
 
     /// True if `request_id` arrived via SSE strictly after `fetch_epoch` was dispatched.
     pub(crate) fn arrived_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
-        self.sse_seen.get(request_id).is_some_and(|&ep| ep > fetch_epoch)
+        matches!(self.heard.get(request_id), Some(Heard::Asked(ep)) if *ep > fetch_epoch)
+    }
+
+    /// True if `request_id` was answered strictly after `fetch_epoch` was dispatched.
+    pub(crate) fn answered_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
+        matches!(self.heard.get(request_id), Some(Heard::Answered(ep)) if *ep > fetch_epoch)
     }
 
     /// True if `Incoming::Pending { session, directory, epoch, .. }` predates a reconnect or a newer fetch.
@@ -497,8 +546,8 @@ impl RequestReads {
             }
             ReadEvent::Reset => {
                 self.sessions.clear();
-                self.sse_seen.clear();
-                shrink_fx_map(&mut self.sse_seen);
+                self.heard.clear();
+                shrink_fx_map(&mut self.heard);
                 self.pacer = BgPacer::Idle;
                 self.poll_stamp.set(None);
                 self.reset_epoch = self.next_epoch();
