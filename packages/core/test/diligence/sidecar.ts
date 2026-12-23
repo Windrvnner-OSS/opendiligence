@@ -423,13 +423,12 @@ it.live("withdrawal discards a mid-read result and queued work but keeps the con
   }),
 )
 
-it.live("discovery omits superseded answers before paging and reads only the requested historical file", () =>
+it.live("discovery omits superseded answers before paging, and read lists and opens them as old", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
     const location = yield* Location.Service
-    const bus = yield* Bus.Service
     yield* Plugin.awaitActivation
     const project = yield* projects.resolve(location.directory)
     const write = (file: string, text: string) =>
@@ -451,30 +450,24 @@ it.live("discovery omits superseded answers before paging and reads only the req
         call: { type: "tool-call", name, id: name, input },
       })
     const read = (path: string) => call("read", { path })
-    const request = Effect.fnUntraced(function* (text: string, metadata?: Record<string, unknown>) {
-      const id = SessionMessage.ID.create()
-      yield* sessions.prompt({ id, sessionID: lead.id, text, metadata, resume: false })
-      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID: lead.id, inboxID: id })
+    expect((yield* read(".")).output).toMatchObject({ entries: ["Archive" + path.sep, "Evidence" + path.sep] })
+    expect((yield* read("Evidence/Terms")).output).toMatchObject({
+      entries: ["00 - Archives", "99_ARCHIVE", "Archive Policy"].map((name) => name + path.sep),
     })
-    yield* request("Review the current lease.")
-    expect((yield* read(".")).output).toMatchObject({ entries: ["Evidence" + path.sep] })
-    expect((yield* read("Evidence/Terms")).output).toMatchObject({ entries: ["Archive Policy" + path.sep] })
     const glob = yield* call("glob", { pattern: "**/*.txt", limit: 1 })
     expect(glob.output).toEqual([{ type: "file", path: path.normalize("Evidence/Terms/Archive Policy/notice.txt") }])
     expect(glob.metadata).toMatchObject({ truncated: false })
     const results = yield* call("grep", { pattern: "Lease" })
     expect(results.output).toMatchObject([{ text: expect.stringContaining("2029") }])
     expect((yield* call("grep", { pattern: "Lease", path: past })).output).toEqual([])
-    expect((yield* read(past).pipe(Effect.result))._tag).toBe("Failure")
-    yield* request("Read " + past + ".old and Outside/Archive/notice.txt.")
-    expect((yield* read(past).pipe(Effect.result))._tag).toBe("Failure")
-    expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
-    expect((yield* read("Evidence/Terms/00 - Archives").pipe(Effect.result))._tag).toBe("Failure")
-    expect(JSON.stringify((yield* read(past + ".old")).content)).toContain("Lease expires 2019")
-    yield* request("Review the current lease again.")
-    expect((yield* read(past + ".old").pipe(Effect.result))._tag).toBe("Failure")
-    yield* request("Read the attached old notice.", { attachments: [{ path: past }] })
+    const listing = yield* read(path.dirname(past))
+    expect(listing.output).toMatchObject({ entries: ["notice.txt", "notice.txt.old"] })
+    for (const content of [listing.content, (yield* read(past)).content, (yield* read("Archive")).content])
+      expect(JSON.stringify(content)).toContain("older versions")
     expect(JSON.stringify((yield* read(past)).content)).toContain("Lease expires 2020")
+    const current = yield* read("Evidence/Terms/Archive Policy/notice.txt")
+    expect(JSON.stringify(current.content)).not.toContain("older versions")
+    expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
   }),
 )
 
