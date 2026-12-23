@@ -11,5 +11,5 @@ test("an artifact may name the canvas package but not contain it", async () => {
   await Bun.write(named, "throw Error(`@napi-rs/canvas is not available in this environment`)")
   await Bun.write(bundled, 'nativeBinding = require("@napi-rs/canvas-linux-x64-gnu")')
   await verifyArtifact(named)
-  await expect(verifyArtifact(bundled)).rejects.toThrow("@napi-rs/canvas-")
+  expect(await verifyArtifact(bundled).catch(String)).toContain("@napi-rs/canvas-")
 })
