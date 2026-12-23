@@ -3210,13 +3210,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
-          live_access_expansion?: boolean
-          financial_modeling?: boolean
-          workbook_editing?: boolean
-          deal_changes?: boolean
           network_drives?: boolean
-          same_deal?: boolean
-          document_readers?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean

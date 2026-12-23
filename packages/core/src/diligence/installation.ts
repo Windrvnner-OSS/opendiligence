@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join } from "node:path"
 import { Array, Effect, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { Hash } from "@opencode/util/hash"
+import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Renewal } from "./renewal.js"
@@ -34,9 +35,12 @@ export function unreachable(error: unknown, message: string): Error {
   return error instanceof Error && error.cause !== undefined ? unreachable(error.cause, message) : new Error(message)
 }
 
-export function credentialRecovery(saved: Connection | undefined) {
+export function credentialRecovery(saved: (Pick<Connection, "method"> & { providerID?: string }) | undefined) {
+  if (saved?.method === "external") return "Sign in to your cloud account again on this computer, then retry."
   return saved?.method === "key" && saved.providerID !== "cohere-north" ? replaceKey : restore
 }
+
+const copilot = "github-copilot"
 
 interface Authority {
   read(): Promise<string | undefined>
@@ -60,6 +64,7 @@ const Connection = Schema.Union([
     method: Schema.Literal("key"),
     identity: digest,
     northAccount: digest,
+    account: Schema.optionalKey(Schema.Never),
   }),
   Schema.Struct({
     ...fields,
@@ -68,7 +73,10 @@ const Connection = Schema.Union([
       Schema.makeFilter((id) => id !== "cohere-north"),
     ),
     northAccount: Schema.optionalKey(Schema.Never),
-    method: Schema.Literals(["key", "oauth"]),
+    method: Schema.Literals(["key", "oauth", "external"]),
+    // What the login names besides its secret, such as an AWS region or an Azure resource. OpenCode's provider code
+    // turns it into addresses, so a request may go only to that account.
+    account: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     // Preserve the original login namespace for saved IDs. A replacement changes only
     // the active key pin, never the installation grant or credential row.
     identity: Schema.NonEmptyString,
@@ -121,6 +129,18 @@ export const defaultBase = (provider: string, endpoint?: unknown) =>
 
 // Start with the catalog's own API root. A user may supply an override only before the receipt is issued.
 export function keyMethod(provider: string, endpoint?: unknown): Integration.KeyMethod {
+  const variables = accountVariables(endpoint)
+  if (Array.isReadonlyArrayNonEmpty(variables))
+    return {
+      type: "key",
+      form: Array.map(variables, (key) => ({
+        type: "string" as const,
+        key,
+        title: key[0] + key.slice(1).toLowerCase().replaceAll("_", " "),
+        description: "Names your account in the provider's address. This is fixed after you connect.",
+        required: true as const,
+      })),
+    }
   const defaultURL = defaultBase(provider, endpoint)
   return {
     type: "key",
@@ -136,6 +156,12 @@ export function keyMethod(provider: string, endpoint?: unknown): Integration.Key
       },
     ],
   }
+}
+
+/** The account names a catalog address leaves open, as in `https://${DATABRICKS_HOST}/serving-endpoints`. */
+export function accountVariables(endpoint: unknown): readonly string[] {
+  if (typeof endpoint !== "string" || !endpoint.startsWith("https://")) return []
+  return Array.dedupe(Array.fromIterable(endpoint.matchAll(/\$\{(\w+)\}/g)).map((match) => match[1]))
 }
 
 export function defaultEndpoint(method: Integration.KeyMethod) {
@@ -201,14 +227,40 @@ export async function verified() {
   return active()
 }
 
+/** The account a sign-in names, and the address OpenCode's provider code works out from it. */
+export type Account = { readonly baseURL: string; readonly account: Readonly<Record<string, string>> }
+
+// Names end up in a host or path, so one can never change where the rest of the address points.
+export function accountNames(value: Credential.Value) {
+  return Object.fromEntries(
+    Object.entries(value.metadata ?? {}).flatMap(([name, input]) => {
+      if (name === "baseURL" || name === modelField || typeof input !== "string" || !input.trim()) return []
+      const text = input.trim()
+      const entry = name === "profile" ? text : text.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
+      if (name !== "profile" && /[/\\@?#%\s]/.test(entry)) throw new Error(`Enter only the name: ${text}`)
+      return [[name, entry]]
+    }),
+  )
+}
+
+const same = (a: Connection["account"], b: Connection["account"]) =>
+  JSON.stringify(Object.entries(a ?? {}).toSorted()) === JSON.stringify(Object.entries(b ?? {}).toSorted())
+
 function pin(saved: Connection) {
   return "keyDigest" in saved ? (saved.keyDigest ?? saved.identity) : saved.identity
 }
 
-function renewed(saved: Connection, identity: string): Connection {
-  if (saved.method !== "key") throw new Error(restore)
+function renewed(
+  saved: Connection,
+  identity: string,
+  next: Pick<Connection, "baseURL" | "account"> = saved,
+): Connection {
+  if (saved.method !== "key" && saved.providerID !== copilot) throw new Error(restore)
   if (saved.northAccount !== undefined) return { ...saved, identity }
-  return { ...saved, keyDigest: identity === saved.identity ? undefined : identity }
+  // GitHub names the account's API address at each sign-in, and it changes with the plan. The deployment can't change.
+  if (saved.providerID === copilot && !same(saved.account, next.account)) throw new Error(restore)
+  const baseURL = saved.providerID === copilot ? next.baseURL : saved.baseURL
+  return { ...saved, baseURL, keyDigest: identity === saved.identity ? undefined : identity }
 }
 
 // Authentication and model discovery do not pass through the inference
@@ -261,6 +313,9 @@ export function permits(action: ConfigPolicy.Action, resource: string) {
 
 function identity(value: Credential.Value) {
   if (value.type === "key" && value.key.trim()) return Hash.sha256(value.key)
+  // The computer's own AWS, Azure or Google sign-in holds the secret. `account` pins which one this is.
+  if (value.type === "external") return value.methodID
+  if (value.type === "oauth" && value.methodID === "device" && value.access) return Hash.sha256(value.access)
   if (value.type !== "oauth" || value.methodID !== "chatgpt-token-sharing") return
   if (
     !value.access ||
@@ -282,6 +337,8 @@ export function matches(provider: string, credentialID: string, value: Credentia
     saved.credentialID === credentialID &&
     saved.method === value.type &&
     pin(saved) === identity(value) &&
+    (saved.account === undefined ||
+      Object.entries(saved.account).every(([name, entry]) => value.metadata?.[name] === entry)) &&
     ((value.metadata?.baseURL === undefined && provider !== "cohere-north") ||
       value.metadata?.baseURL === saved.baseURL)
   )
@@ -306,17 +363,27 @@ export function northBase(input: unknown) {
   return url
 }
 
-export function prepare(provider: string, value: Credential.Value, northUserID?: string): Connection {
+/** Which browser sign-ins setup can pin. */
+export const oauthMethod = (provider: string, methodID: string) =>
+  (provider === "openai" && methodID === "chatgpt-token-sharing") || (provider === copilot && methodID === "device")
+
+export function prepare(
+  provider: string,
+  value: Credential.Value,
+  northUserID?: string,
+  account?: Account,
+): Connection {
   const installation = active()
   const saved = installation?.connection
   const identityKey = identity(value)
-  const baseURL = base(provider, value.metadata?.baseURL ?? saved?.baseURL)
+  const baseURL = base(provider, account?.baseURL ?? value.metadata?.baseURL ?? saved?.baseURL)
   if (
     !installation ||
     !permits("integration.connect", provider) ||
     !identityKey ||
-    value.type === "external" ||
-    (value.type === "oauth" && (provider !== "openai" || baseURL !== keyBases.openai))
+    (value.type === "external" && !account) ||
+    (value.type === "oauth" &&
+      (!oauthMethod(provider, value.methodID) || (provider === "openai" && baseURL !== keyBases.openai)))
   )
     throw new Error(restore)
   if (!baseURL)
@@ -327,7 +394,9 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
   // the actual token separately so a stale or replaced store entry still fails.
   const northAccount = northUserID && Hash.sha256(northUserID)
   if (saved) {
-    if (saved.method !== value.type || saved.baseURL !== baseURL) throw new Error(restore)
+    if (saved.method !== value.type) throw new Error(restore)
+    if (saved.providerID === copilot && account) return renewed(saved, identityKey, account)
+    if (saved.baseURL !== baseURL || !same(saved.account, account?.account)) throw new Error(restore)
     if (saved.providerID === "cohere-north" && saved.northAccount !== northAccount) throw new Error(restore)
     if (saved.method === "key") return renewed(saved, identityKey)
     if (saved.identity !== identityKey) throw new Error(restore)
@@ -341,6 +410,7 @@ export function prepare(provider: string, value: Credential.Value, northUserID?:
     identity: identityKey,
     allowFreeModels: provider === "opencode" && value.metadata?.allowFreeModels === true,
     ...(northAccount && { northAccount }),
+    ...(account && { account: account.account }),
   })
 }
 
@@ -351,7 +421,8 @@ export async function lock(connection: Connection) {
   if (prior.connection) {
     const saved = prior.connection
     if (JSON.stringify(saved) === JSON.stringify(connection)) return
-    if (JSON.stringify(renewed(saved, pin(connection))) !== JSON.stringify(connection)) throw new Error(restore)
+    if (JSON.stringify(renewed(saved, pin(connection), connection)) !== JSON.stringify(connection))
+      throw new Error(restore)
   }
   await commit({ id: prior.id, state: "locked", connection })
 }
@@ -407,14 +478,47 @@ export function project(info: Integration.Info, manualModels = false): Integrati
   return { ...info, metadata: { installation }, methods: methods(info.id, info.methods) }
 }
 
+const modelField = "model"
+
+/** The model a cloud account's sign-in form asked for. */
+export function askedModel(answer: Form.Answer | undefined) {
+  const model = desktop ? answer?.[modelField] : undefined
+  return typeof model === "string" ? model : undefined
+}
+
+// A cloud account has no list of the models it may use, so its sign-in form also asks for one to check it with.
+function withModel(method: Integration.KeyMethod | Integration.ExternalMethod) {
+  const field: Form.Field = {
+    type: "string",
+    key: modelField,
+    title: "Model ID",
+    description:
+      "One model your account can use, as your provider writes it. OpenDiligence sends it a short message to check the connection.",
+    required: true,
+    minLength: 1,
+    pattern: "\\S",
+  }
+  const form: Form.Fields = method.form ? [...method.form, field] : [field]
+  return { ...method, form }
+}
+
 export function methods(id: string, available: Integration.Info["methods"]): Integration.Info["methods"] {
   if (!desktop) return available
   const saved = marker?.connection
   const methods = available.filter(
-    (method) => (method.type === "key" || method.type === "oauth") && (!saved || method.type === saved.method),
+    (method) =>
+      (method.type === "key" || method.type === "oauth" || method.type === "external") &&
+      (!saved || method.type === saved.method),
   )
   return methods.map((method) => {
+    // The saved account can sign in again, but not change.
+    if (saved?.account && method.type === "external")
+      return withModel({ type: method.type, id: method.id, label: method.label })
+    if (saved?.account && method.type === "key") return withModel({ type: method.type, label: "API key" })
+    if (method.type === "external") return withModel(method)
     if (method.type !== "key") return method
+    // Every other key names its address.
+    if (!saved && !method.form?.some((field) => field.key === "baseURL")) return withModel(method)
     // A North login can be renewed for the same account. The deployment stays pinned.
     if (saved && id === "cohere-north")
       return {

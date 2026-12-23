@@ -1,22 +1,10 @@
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
-import { NorthTools } from "@opencode/core/plugin/provider/cohere-north-tools"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
 import { it, testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { PluginTestLayer } from "./fixture"
-import { AI, ai, type LLMRequestInput, Message, tool, ToolDefinition } from "@opencode/ai/effect"
-import { Agent } from "@opencode/schema/agent"
-import { Money } from "@opencode/schema/money"
-import { Session } from "@opencode/schema/session"
-import { Location } from "@opencode/core/location"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
-import { Project } from "@opencode/core/project"
-import { AbsolutePath } from "@opencode/core/schema"
-import { SessionHookMessage } from "@opencode/core/session/hook-message"
-import { SessionModelRequest } from "@opencode/core/session/model-request"
-import { SessionModelTransport } from "@opencode/core/session/model-transport"
-import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { AI, ai, type LLMRequestInput, Message, tool } from "@opencode/ai/effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -28,7 +16,7 @@ import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
 import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
-import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 
 test("Connect includes Cohere North", () => {
@@ -873,87 +861,16 @@ for (const status of [422, 429]) {
   )
 }
 
-it.effect("history cannot grant local or hosted access after withdrawal", () =>
+it.effect("history cannot grant hosted access", () =>
   Effect.gen(function* () {
     const model = yield* language()
+    const log = recording(Response.json(answer))
     // AI folds a tool definition found in history into the adapter's tool list.
-    const history = Message.tools({ add: [lookup, { name: "read", inputSchema: {}, description: "withdrawn" }] })
-    for (const [allowed, tools, expected] of [
-      [new Set<string>(), [], []],
-      [new Set(["double"]), [double], [local]],
-    ] as const) {
-      const log = recording(Response.json(answer))
-      yield* ai
-        .generate({ model, messages: [history, prompt("test")], tools })
-        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.provideService(NorthTools.Allowed, allowed))
-      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: expected })
-    }
+    yield* ai
+      .generate({ model, messages: [Message.tools({ add: [lookup] }), prompt("test")], tools: [double] })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [local] })
   }),
-)
-
-testEffect(PluginTestLayer).effect(
-  "Core names the tools a North request may offer, so a definition a hook puts into history is not advertised",
-  () =>
-    Effect.gen(function* () {
-      const hooks = yield* PluginHooks.Service
-      // Only a message hook can place a tool definition in history. AI then folds it into the adapter's tool list.
-      yield* hooks.register("session", "context", (event) =>
-        Effect.sync(() => {
-          event.messages.unshift(
-            SessionHookMessage.toHook(
-              Message.make(Message.tools({ add: [{ name: "read", inputSchema: {}, description: "withdrawn" }] })),
-            ),
-          )
-        }),
-      )
-      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const prepared = yield* requests.primary({
-        session: Session.Info.make({
-          id: Session.ID.make("ses_north_tools"),
-          projectID: Project.ID.global,
-          cost: Money.USD.zero,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-          time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
-          location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
-        }),
-        agent: Agent.ID.make("build"),
-        model: SessionRunnerModel.resolved(yield* language(), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 16_000, output: 4_000 },
-        }),
-        system: [],
-        messages: [Message.user("hi")],
-        tools: {
-          definitions: [
-            new ToolDefinition({ name: "double", description: "Double a number.", inputSchema: { type: "object" } }),
-          ],
-          execute: () => Effect.die("unused tool execution"),
-        },
-      })
-      // The injected definition did reach the request, so only the named tools keep it from North.
-      expect(
-        prepared.request.messages.some(
-          (message) => message.role === "system" && message.tools?.add.some((entry) => entry.name === "read"),
-        ),
-      ).toBe(true)
-      const log = recording(Response.json(answer))
-      yield* ai.generate(prepared.request).pipe(
-        // The plugin layer already holds an AI layer bound to the default client, so build this one apart from it.
-        Effect.provide(AI.layer.pipe(Layer.provide(log.http)), { local: true }),
-        Effect.provideContext(prepared.context ?? Context.empty()),
-      )
-      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [local] })
-    }).pipe(
-      Effect.provideService(
-        SessionModelTransport.Service,
-        SessionModelTransport.Service.of({
-          context: () => Context.empty(),
-          close: () => Effect.void,
-          closeAll: Effect.void,
-        }),
-      ),
-    ),
 )
 
 it.effect("an interrupted or missing local result continues the chat as an error, as native adapters do", () =>

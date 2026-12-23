@@ -5,8 +5,9 @@ use std::io::Write;
 use anyhow::Result;
 use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
 use betteroffice_xlsx::{CellAddress, CellRange, CellRef, CellValue, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, SheetId, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
-use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
+use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
+use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
 
 use crate::{Kind, xlsx};
@@ -65,6 +66,76 @@ enum Drawing {
     Other,
 }
 
+// A Word file with its tracked changes written into the text, such as "[Insertion: five days]", or None if it has none.
+// The export leaves out paragraphs and tables with some of the marks, and words with others: in a link, a field or
+// another change.
+fn with_written_changes(bytes: &[u8]) -> Option<Vec<u8>> {
+    fn rewrite(part: &[u8]) -> Option<Vec<u8>> {
+        let mut reader = Reader::from_reader(part);
+        // As in the export.
+        reader.config_mut().allow_dangling_amp = true;
+        let mut writer = Writer::new(Vec::with_capacity(part.len()));
+        let (mut next, mut changed) = (None, false);
+        loop {
+            let event = match next.take() {
+                Some(event) => event,
+                None => reader.read_event().ok()?,
+            };
+            match event {
+                Event::Eof => return changed.then(|| writer.into_inner()),
+                Event::Empty(tag) if change(tag.name().as_ref()).is_some() => changed = true,
+                Event::Start(tag) if tag.name().as_ref().ends_with(b"Change") => {
+                    changed = true;
+                    reader.read_to_end(tag.name()).ok()?;
+                }
+                Event::Start(tag) if let Some(kind) = change(tag.name().as_ref()) => {
+                    changed = true;
+                    let inside = reader.read_event().ok()?;
+                    // Around words. Otherwise it is about the end of a paragraph, a table row or a cell.
+                    if !matches!(inside, Event::End(_)) {
+                        write!(writer.get_mut(), "<w:r><w:t xml:space=\"preserve\">[{kind}: </w:t></w:r>").ok()?;
+                        next = Some(inside);
+                    }
+                }
+                Event::End(tag) if change(tag.name().as_ref()).is_some() => writer.get_mut().extend(b"<w:r><w:t>]</w:t></w:r>"),
+                Event::Start(mut tag) if let Some(name) = kept(tag.name().as_ref()) => {
+                    tag.set_name(name.as_bytes());
+                    writer.write_event(Event::Start(tag)).ok()?;
+                }
+                Event::End(tag) if let Some(name) = kept(tag.name().as_ref()) => writer.write_event(Event::End(BytesEnd::new(name))).ok()?,
+                event => writer.write_event(event).ok()?,
+            }
+        }
+    }
+    fn change(name: &[u8]) -> Option<&'static str> {
+        match name {
+            b"w:ins" => Some("Insertion"),
+            b"w:del" => Some("Deletion"),
+            b"w:moveFrom" => Some("MoveFrom"),
+            b"w:moveTo" => Some("MoveTo"),
+            b"w:cellIns" | b"w:cellDel" | b"w:cellMerge" => Some("Change"),
+            name => name.ends_with(b"Change").then_some("Change"),
+        }
+    }
+    // The export reads deleted words only inside a deletion.
+    fn kept(name: &[u8]) -> Option<&'static str> {
+        match name {
+            b"w:delText" => Some("w:t"),
+            b"w:delInstrText" => Some("w:instrText"),
+            _ => None,
+        }
+    }
+    let mut parts = ooxml_opc::unzip_parts(bytes).ok()?;
+    let mut changed = false;
+    for (_, part) in parts.iter_mut().filter(|(name, _)| name.starts_with("word/") && name.ends_with(".xml")) {
+        if let Some(rewritten) = rewrite(part) {
+            changed = true;
+            *part = rewritten;
+        }
+    }
+    changed.then(|| ooxml_opc::rezip_parts(&parts).ok()).flatten()
+}
+
 // The drawings of a Word document by story, in the order of the text. Second is the text of text boxes that the
 // structured export reports as an image.
 fn drawings(bytes: &[u8]) -> (BTreeMap<String, VecDeque<Drawing>>, Vec<String>) {
@@ -74,6 +145,7 @@ fn drawings(bytes: &[u8]) -> (BTreeMap<String, VecDeque<Drawing>>, Vec<String>) 
             Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
                 Some("text") => out.push_str(fields.get("text").and_then(Value::as_str).unwrap_or_default()),
                 Some("tab" | "break") => out.push(' '),
+                Some("noBreakHyphen") => out.push('\u{2011}'),
                 Some(change @ ("insertion" | "deletion" | "moveFrom" | "moveTo")) => {
                     out.push_str(&format!("[{change}: "));
                     fields.values().for_each(|node| text(node, out));
@@ -151,6 +223,14 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             let mut options = ExportOptions::new(RevisionView::Markup);
             use StorySelection::{Body, Comments, Endnotes, Footers, Footnotes, Headers};
             options.stories = Some(vec![Body, Headers, Footers, Footnotes, Endnotes, Comments]);
+            options.include_formatting = Some(false);
+            options.max_blocks = Some(MAX_BLOCKS_LIMIT);
+            options.max_bytes = Some(MAX_BYTES_LIMIT);
+            let written = with_written_changes(bytes);
+            if written.is_some() {
+                text.note("Tracked changes unresolved".into());
+            }
+            let bytes = written.as_deref().unwrap_or(bytes);
             let content = export_docx_structured(bytes, &options)?;
             if content.truncated {
                 text.note("The document is too large to read whole, so its text is incomplete".into());
