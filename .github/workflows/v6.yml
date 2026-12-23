@@ -1,0 +1,18 @@
+name: temporary strace check
+on:
+  push:
+    branches: [strace-v6]
+permissions:
+  contents: read
+jobs:
+  v6:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: |
+          which strace || (sudo apt-get update -q; sudo apt-get install -y strace)
+          sudo ip -6 route add default dev lo || true; ip -6 addr; ip -6 route
+          sudo strace -f --seccomp-bpf -qq -ttt -s 512 -xx -yy -u $USER -e trace=execve,clone,clone3,fork,vfork,socket,close,connect,sendto,sendmsg,sendmmsg -o /tmp/yy.txt -- python3 tmpv6/t.py
+          sudo chmod a+r /tmp/yy.txt
+          grep -E "UDP|TCP" /tmp/yy.txt | cut -c1-330
+          python3 tmpv6/cmp.py tmpv6/egress_old.py script/owner-test/egress.py /tmp/yy.txt
