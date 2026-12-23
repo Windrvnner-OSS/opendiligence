@@ -2,10 +2,13 @@
 //! sheet is a frame, a display list of the cells in that viewport with the grid that places them,
 //! drawn as a scene.
 
+mod addresses;
 pub mod copy;
 mod links;
 mod scene;
 mod text;
+
+use std::borrow::Cow;
 
 use anyhow::{Context, Result};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellValue, SheetId, Viewport, Workbook};
@@ -60,6 +63,12 @@ pub struct SheetFrame {
     pub links: Vec<HyperlinkRegion>,
 }
 
+/// `bytes` with the addresses that some apps leave out. BetterOffice opens some odd files that `addresses::add` refuses, so
+/// those stay as they are.
+pub(crate) fn addressed(bytes: &[u8]) -> Cow<'_, [u8]> {
+    addresses::add(bytes).unwrap_or(Cow::Borrowed(bytes))
+}
+
 pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<Workbook> {
     Ok(Workbook::open_recalculated(bytes, CalculationOptions { now_serial })?)
 }
@@ -78,8 +87,9 @@ impl Xlsx {
     /// A calculation that did not settle puts a circular cell at 0, and everything that reads it
     /// follows. Such a workbook shows the results Excel saved instead, as the extracted text does.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let calculated = open_workbook(bytes, now_serial)?;
-        let workbook = if settled(&calculated) { calculated } else { Workbook::open_for_read(bytes)? };
+        let bytes = addressed(bytes);
+        let calculated = open_workbook(&bytes, now_serial)?;
+        let workbook = if settled(&calculated) { calculated } else { Workbook::open_for_read(&bytes)? };
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
