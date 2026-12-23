@@ -4,7 +4,6 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Service } from "@opencode/client/effect/service"
 import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { ServerInfo } from "@opencode/protocol/groups/server"
-import { createHash } from "node:crypto"
 import { Effect, Schema } from "effect"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -92,12 +91,6 @@ try {
   stage = "service-policy"
   await expectStatus(info.url, "/api/info", 401)
   if (installation) {
-    const receipt = await runBackend(["--registration"])
-    const digest = createHash("sha256")
-      .update(await Bun.file(registration).bytes())
-      .digest("hex")
-    if (receipt.stdout !== digest)
-      throw new Error("Compiled backend registration does not match its credential-store seal")
     await expectStatus(info.url, `/api/info?auth_token=${token}`, 200)
     await expectStatus(info.url, "/api/info", 403, { headers: { ...headers, origin: info.url } })
     await expectStatus(info.url, "/api/session", 403, { headers })
@@ -221,16 +214,10 @@ try {
   await Promise.all(processes.map((process) => process.exited))
   // On hosted macOS the verifier deletes the entire disposable Keychain.
   if (ownsCredentialStoreEntries && !hostedMac) {
-    await Promise.allSettled([
-      Bun.secrets.delete(key),
-      ...(installation ? [Bun.secrets.delete({ ...key, name: `service-${installation.id}` })] : []),
-    ]).then((results) => {
-      for (const result of results) {
-        if (result.status === "rejected" && !failure) {
-          stage = "credential-cleanup"
-          failure = result.reason
-        }
-      }
+    await Bun.secrets.delete(key).catch((cause: unknown) => {
+      if (failure) return
+      stage = "credential-cleanup"
+      failure = cause
     })
   }
   if (failure)

@@ -1,4 +1,4 @@
-//! Only the backend pinned when building this app may run or attest a registration.
+//! Only the backend pinned when building this app may run.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -141,9 +141,4 @@ pub(crate) fn prepare(reinstall: bool) -> Result<bool, String> {
     }
     crate::dirs::set_installation(&raw)?;
     Ok(true)
-}
-
-pub(super) fn registered(text: &str) -> bool {
-    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-    resolve().and_then(|file| run(&file, &["--registration"])).is_ok_and(|actual| actual == digest)
 }
