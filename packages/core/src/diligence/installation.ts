@@ -9,7 +9,6 @@ import { Hash } from "@opencode/util/hash"
 import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
-import { normalizeNorthURL } from "../plugin/provider/cohere-north-url.js"
 import { Renewal } from "./renewal.js"
 
 // Set once, before importing the service graph. The shared library also runs
@@ -102,7 +101,6 @@ export const keyBases = {
 }
 
 export function base(provider: string, input?: unknown) {
-  if (provider === "cohere-north") return normalizeNorthURL(input)
   if (input === undefined && Object.hasOwn(keyBases, provider)) return keyBases[provider as keyof typeof keyBases]
   if (typeof input !== "string") return
   const value = input.trim()
@@ -110,7 +108,19 @@ export function base(provider: string, input?: unknown) {
   if (/\/(?:\.|%2e){1,2}(?:\/|$)|%2f|%5c|%(?![a-f\d]{2})/i.test(value)) return
   const url = URL.parse(value)
   if (!url || (url.protocol === "http:" && !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) return
-  return url.origin + url.pathname.replace(/\/+$/, "")
+  const path = url.pathname.replace(/\/+$/, "")
+  if (provider !== "cohere-north") return url.origin + path
+  return url.protocol === "https:" ? northAPI(url, path) : undefined
+}
+
+/** North takes the instance or its API base. Keep deployment prefixes and reject pasted operations. */
+function northAPI(url: URL, prefix: string) {
+  if (/^api\.cohere\.(ai|com)\.*$/i.test(url.hostname)) return
+  const path = prefix.replace(/%([a-f\d]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+  if (/\/(?:v[12]|developer|api\/+api)(?:\/|$)/i.test(path)) return
+  if (/\/(?:chat|models|responses|chat\/completions)(?:\/+api)?$/i.test(path)) return
+  if (/\/api$/i.test(path) && !prefix.endsWith("/api")) return
+  return url.origin + (prefix.endsWith("/api") ? prefix : prefix + "/api")
 }
 
 /** The API root Connect offers for a provider, given the catalog's address for it. */
@@ -345,7 +355,7 @@ export const renewable = (value: Credential.Value | undefined) =>
 export function northBase(input: unknown) {
   const installation = active()
   const saved = installation?.connection
-  const url = normalizeNorthURL(input ?? saved?.baseURL)
+  const url = base("cohere-north", input ?? saved?.baseURL)
   if (!installation || !permits("integration.connect", "cohere-north") || (saved && saved.baseURL !== url))
     throw new Error(restore)
   if (!url)
