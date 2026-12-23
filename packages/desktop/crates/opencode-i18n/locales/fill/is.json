@@ -885,7 +885,7 @@
   "rune.exportLogs.exporting": "Flyt út atvikaskrár…",
   "rune.exportLogs.failed": "Ekki tókst að flytja út atvikaskrár",
   "rune.exportLogs.noDownloads": "Niðurhalsmappan fannst ekki.",
-  "rune.files.root.refused": "Mappan er aðgengileg um tengil sem ekki tókst að staðfesta við ræsingu. Því eru skráartenglar möppunnar og valkosturinn „Sýna“ óvirk. Endurræstu OpenCode til að reyna aftur.",
+  "rune.files.root.refused": "Mappan er aðgengileg um tengil sem ekki tókst að staðfesta við ræsingu. Því eru skráartenglar möppunnar og valkosturinn „Sýna“ óvirk.",
   "rune.files.video.unsupported": "Ekki er hægt að spila þetta myndskeið hér",
   "rune.files.video.unsupportedHint": "Innbyggði spilarinn styður ekki þetta skráarsnið eða kóðunarsnið.",
   "rune.home.noServers.description": "Slökkt er á staðbundna þjóninum. Bættu við fjarþjóni eða kveiktu á staðbundna þjóninum til að byrja.",

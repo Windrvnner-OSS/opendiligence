@@ -885,7 +885,7 @@
   "rune.exportLogs.exporting": "Izvoz zapisnika…",
   "rune.exportLogs.failed": "Izvoz zapisnika nije uspio",
   "rune.exportLogs.noDownloads": "Nije moguće pronaći mapu Preuzimanja.",
-  "rune.files.root.refused": "Do ove se mape dolazi putem poveznice koja se nije mogla provjeriti pri pokretanju, pa su njezine poveznice na datoteke i opcija Prikaži isključene. Ponovno pokrenite OpenCode da biste pokušali opet.",
+  "rune.files.root.refused": "Do ove se mape dolazi putem poveznice koja se nije mogla provjeriti pri pokretanju, pa su njezine poveznice na datoteke i opcija Prikaži isključene.",
   "rune.files.video.unsupported": "Ovaj se videozapis ne može reproducirati ovdje",
   "rune.files.video.unsupportedHint": "Ugrađeni reproduktor ne podržava ovaj format ili kodek.",
   "rune.home.noServers.description": "Lokalni poslužitelj je onemogućen. Dodajte udaljeni poslužitelj ili omogućite lokalni poslužitelj kako biste započeli.",

@@ -885,7 +885,7 @@
   "rune.exportLogs.exporting": "Eksportuojami žurnalai…",
   "rune.exportLogs.failed": "Nepavyko eksportuoti žurnalų",
   "rune.exportLogs.noDownloads": "Nepavyko rasti atsisiuntimų aplanko.",
-  "rune.files.root.refused": "Šis aplankas pasiekiamas per nuorodą, kurios nepavyko patikrinti paleidimo metu, todėl jo failų nuorodos ir funkcija „Rodyti“ yra išjungtos. Paleiskite OpenCode iš naujo ir bandykite dar kartą.",
+  "rune.files.root.refused": "Šis aplankas pasiekiamas per nuorodą, kurios nepavyko patikrinti paleidimo metu, todėl jo failų nuorodos ir funkcija „Rodyti“ yra išjungtos.",
   "rune.files.video.unsupported": "Šio vaizdo įrašo čia paleisti negalima",
   "rune.files.video.unsupportedHint": "Integruotas leistuvas nepalaiko šio formato ar kodeko.",
   "rune.home.noServers.description": "Vietinis serveris išjungtas. Pridėkite nuotolinį serverį arba įjunkite vietinį serverį, kad pradėtumėte.",

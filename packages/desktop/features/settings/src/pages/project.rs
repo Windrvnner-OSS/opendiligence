@@ -221,13 +221,6 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
         .child(row().grow(1.0).shrink().min_w(0.0).gap(12.0).center_y().child(slots.avatar).child(title_block))
         .child(slots.options);
     let description = t!("project.settings.name.description");
-    let native_name;
-    let description = if cfg!(target_arch = "wasm32") {
-        description
-    } else {
-        native_name = description.replace("OpenCode", "OpenDiligence");
-        &native_name
-    };
     let mut rows = vec![
         ("settings-project-name", setting(p, "settings-project-name", t!("project.settings.name.title"), description, slots.name_field)),
         ("settings-project-icon", setting(p, "settings-project-icon", t!("dialog.project.edit.icon"), t!("project.settings.icon.description"), slots.icon_btn)),

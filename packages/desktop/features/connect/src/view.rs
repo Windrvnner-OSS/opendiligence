@@ -82,7 +82,8 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
         .map(|i| &**i)
         .filter(|i| i.source.as_deref() != Some("mcp"))
         // OpenCode Go connects through OpenCode: listed only for someone who saved a Go key (`#65466`).
-        .filter(|i| i.id != "opencode-go" || i.connections.iter().any(|c| c.credential))
+        // The installed app has one connection, so there Go is a choice of its own.
+        .filter(|i| i.id != "opencode-go" || i.installation.is_some() || i.connections.iter().any(|c| c.credential))
         .collect();
     // A provider's row stands for the providers listed under it too, which come first once the
     // row is opened (`ProviderPicker` `members`, `opencode#70138`).

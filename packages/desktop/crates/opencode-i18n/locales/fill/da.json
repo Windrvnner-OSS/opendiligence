@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Eksporterer logfiler…",
   "rune.exportLogs.failed": "Kunne ikke eksportere logfiler",
   "rune.exportLogs.noDownloads": "Kunne ikke finde en mappe til overførsler.",
-  "rune.files.root.refused": "Denne mappe åbnes via et link, som ikke kunne kontrolleres ved opstart, så fillinks og Vis i mappe er deaktiveret. Genstart OpenCode for at prøve igen.",
+  "rune.files.root.refused": "Denne mappe åbnes via et link, som ikke kunne kontrolleres ved opstart, så fillinks og Vis i mappe er deaktiveret.",
   "rune.files.video.unsupported": "Denne video kan ikke afspilles her",
   "rune.files.video.unsupportedHint": "Dette format eller denne codec understøttes ikke af den indbyggede afspiller.",
   "rune.home.noServers.description": "Den lokale server er deaktiveret. Tilføj en fjernserver, eller aktivér den lokale server for at komme i gang.",

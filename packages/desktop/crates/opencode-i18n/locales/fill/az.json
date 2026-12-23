@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Jurnallar ixrac edilir…",
   "rune.exportLogs.failed": "Jurnalları ixrac etmək mümkün olmadı",
   "rune.exportLogs.noDownloads": "Endirilənlər qovluğu tapılmadı.",
-  "rune.files.root.refused": "Bu qovluğa başlanğıcda yoxlanıla bilməyən keçid vasitəsilə daxil olunur, buna görə də onun fayl keçidləri və Göstər funksiyası söndürülüb. Yenidən cəhd etmək üçün OpenCode tətbiqini yenidən başladın.",
+  "rune.files.root.refused": "Bu qovluğa başlanğıcda yoxlanıla bilməyən keçid vasitəsilə daxil olunur, buna görə də onun fayl keçidləri və Göstər funksiyası söndürülüb.",
   "rune.files.video.unsupported": "Bu video burada oxudula bilmir",
   "rune.files.video.unsupportedHint": "Bu format və ya kodek daxili pleyer tərəfindən dəstəklənmir.",
   "rune.home.noServers.description": "Yerli server söndürülüb. Başlamaq üçün uzaq server əlavə edin və ya yerli serveri aktivləşdirin.",

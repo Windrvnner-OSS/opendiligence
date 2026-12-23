@@ -1215,7 +1215,7 @@
   "rune.exportLogs.exporting": "ログをエクスポート中…",
   "rune.exportLogs.failed": "ログのエクスポートに失敗しました",
   "rune.exportLogs.noDownloads": "ダウンロードフォルダが見つかりませんでした。",
-  "rune.files.root.refused": "このフォルダは起動時に確認できなかったリンク経由でアクセスされているため、ファイルリンクと「表示」機能は無効になっています。再試行するには OpenCode を再起動してください。",
+  "rune.files.root.refused": "このフォルダは起動時に確認できなかったリンク経由でアクセスされているため、ファイルリンクと「表示」機能は無効になっています。",
   "rune.files.video.unsupported": "この動画はここでは再生できません",
   "rune.files.video.unsupportedHint": "この形式またはコーデックは内蔵プレーヤーでサポートされていません。",
   "rune.home.noServers.description": "ローカルサーバーが無効になっています。始めるには、リモートサーバーを追加するか、ローカルサーバーを有効にしてください。",

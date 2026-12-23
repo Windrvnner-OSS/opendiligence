@@ -1215,7 +1215,7 @@
   "rune.exportLogs.exporting": "正在匯出記錄…",
   "rune.exportLogs.failed": "匯出記錄失敗",
   "rune.exportLogs.noDownloads": "找不到「下載」資料夾。",
-  "rune.files.root.refused": "此資料夾是透過啟動時無法檢查的連結存取的，因此已停用其檔案連結與顯示位置功能。請重新啟動 OpenCode 再試一次。",
+  "rune.files.root.refused": "此資料夾是透過啟動時無法檢查的連結存取的，因此已停用其檔案連結與顯示位置功能。",
   "rune.files.video.unsupported": "無法在此播放此影片",
   "rune.files.video.unsupportedHint": "內建播放器不支援此格式或轉碼器。",
   "rune.home.noServers.description": "本機伺服器已停用。請新增遠端伺服器或啟用本機伺服器以開始使用。",

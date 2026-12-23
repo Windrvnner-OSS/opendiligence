@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Exportujú sa protokoly…",
   "rune.exportLogs.failed": "Protokoly sa nepodarilo exportovať",
   "rune.exportLogs.noDownloads": "Priečinok Stiahnuté súbory sa nepodarilo nájsť.",
-  "rune.files.root.refused": "Tento priečinok je dostupný cez odkaz, ktorý sa pri spustení nepodarilo overiť. Odkazy na jeho súbory a akcia Zobraziť v priečinku sú preto vypnuté. Ak to chcete skúsiť znova, reštartujte OpenCode.",
+  "rune.files.root.refused": "Tento priečinok je dostupný cez odkaz, ktorý sa pri spustení nepodarilo overiť. Odkazy na jeho súbory a akcia Zobraziť v priečinku sú preto vypnuté.",
   "rune.files.video.unsupported": "Toto video sa tu nedá prehrať",
   "rune.files.video.unsupportedHint": "Vstavaný prehrávač nepodporuje tento formát alebo kodek.",
   "rune.home.noServers.description": "Lokálny server je vypnutý. Ak chcete začať, pridajte vzdialený server alebo zapnite lokálny server.",
