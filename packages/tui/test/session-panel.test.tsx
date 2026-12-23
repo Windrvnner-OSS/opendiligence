@@ -667,16 +667,13 @@ type AppFixture = Awaited<ReturnType<typeof createAppFixture>>
 
 async function ready(setup: AppFixture) {
   await setup.ready
-  await setup.waitForFrame((frame) => frame.includes("Transcript item 11") && frame.includes("Build · Model Fixture"), {
-    maxPasses: 120,
-  })
+  await setup.waitForFrame((frame) => frame.includes("Transcript item 11") && frame.includes("Build · Model Fixture"))
   await setup.waitFor(() => setup.renderer.currentFocusedEditor instanceof TextareaRenderable)
 }
 
 async function panelReady(setup: AppFixture) {
   await setup.waitForFrame(
     (frame) => frame.includes("file00.txt") && setup.renderer.currentFocusedRenderable?.id === "session-panel",
-    { maxPasses: 120 },
   )
   await setup.flush()
 }

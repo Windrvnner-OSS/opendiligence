@@ -8,7 +8,6 @@ import { directory, json } from "./fixture/tui-client"
 import { takeDraft } from "../src/component/prompt/draft-stash"
 import type { PromptInfo } from "../src/prompt/history"
 import { copyPlugin } from "./fixture/fixture"
-import { waitForHighlightedFrame } from "./fixture/frame"
 import { descendants, imageFixture, showsHeader, videoFixture } from "./fixture/media"
 
 const hash = "e".repeat(64)
@@ -147,7 +146,7 @@ async function openSession(server: {
       return response
     },
   })
-  await waitForHighlightedFrame(setup, (frame) => frame.includes("Looked at it"))
+  await setup.waitForFrame((frame) => frame.includes("Looked at it"))
   return Object.assign(setup, { calls, capabilities })
 }
 
@@ -392,7 +391,7 @@ async function leaveAndReturn(app: App) {
   app.mockInput.pressEnter()
   await app.waitForFrame((frame) => frame.includes("Sessions") && frame.includes("Media refs"))
   app.mockInput.pressEnter()
-  await waitForHighlightedFrame(app, (frame) => frame.includes("Looked at it"))
+  await app.waitForFrame((frame) => frame.includes("Looked at it"))
 }
 
 for (const queued of [false, true]) {

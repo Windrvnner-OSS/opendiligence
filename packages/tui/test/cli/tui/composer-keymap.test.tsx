@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { afterAll, expect, test } from "bun:test"
 import { createSignal, onMount, Show } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
@@ -20,6 +19,7 @@ import { createApi, createEventStream, createFetch, directory, json } from "../.
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { until } from "../../fixture/turn"
+import { testRender } from "../../fixture/render"
 
 const sessions = {
   parent: session("parent", "Parent"),

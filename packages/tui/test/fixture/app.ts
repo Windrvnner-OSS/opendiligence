@@ -1,4 +1,4 @@
-import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
+import type { TestRendererSetup } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import path from "node:path"
 import { Global } from "@opencode/util/global"
@@ -6,6 +6,7 @@ import type { TuiInput } from "../../src/app"
 import type { Config } from "../../src/config"
 import { tmpdir } from "./fixture"
 import { createEventStream, createFetch, type FetchHandler } from "./tui-client"
+import { createTestRenderer, withWaits } from "./render"
 
 export async function createAppFixture(
   input: {
@@ -24,15 +25,15 @@ export async function createAppFixture(
 ) {
   const { run } = await import("../../src/app")
   const root = await tmpdir()
-  const setup =
-    input.setup ??
-    (await createTestRenderer({
-      width: input.width ?? 100,
-      height: input.height ?? 30,
-      kittyKeyboard: true,
-      targetFps: input.targetFps ?? 60,
-      ...(input.maxFps === undefined ? {} : { maxFps: input.maxFps }),
-    }))
+  const setup = input.setup
+    ? withWaits(input.setup)
+    : await createTestRenderer({
+        width: input.width ?? 100,
+        height: input.height ?? 30,
+        kittyKeyboard: true,
+        targetFps: input.targetFps ?? 60,
+        ...(input.maxFps === undefined ? {} : { maxFps: input.maxFps }),
+      })
   if (!input.setup) await setup.renderer.setupTerminal()
   setup.renderer.start()
   const ready = Promise.withResolvers<void>()
@@ -92,8 +93,7 @@ export async function createAppFixture(
       await root[Symbol.asyncDispose]()
     }
   }
-  // Frame waits count passes, and the renderer already ticks. Before the app's first frame, run() is still fetching the
-  // location and scanning plugins, which can outlast a whole wait on a loaded runner.
+  // If run() fails before the app's first frame, report its error here rather than leave the test waiting for a frame.
   await Promise.race([ready.promise, task]).catch(async (error) => {
     await dispose().catch(() => {})
     throw error

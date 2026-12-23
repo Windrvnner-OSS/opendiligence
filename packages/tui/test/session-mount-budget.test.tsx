@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
-import { createTestRenderer } from "@opentui/core/testing"
 import { ScrollBoxRenderable, type Renderable } from "@opentui/core"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { createTestRenderer } from "./fixture/render"
 
 test("an expanded group spends the mounting budget that older rows used", async () => {
   await using state = await tmpdir()

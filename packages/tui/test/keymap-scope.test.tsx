@@ -1,9 +1,9 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal, onCleanup, onMount, Show } from "solid-js"
 import { Keymap } from "../src/context/keymap"
 import { InteractivityProvider, useInteractivity } from "../src/context/interactivity"
+import { testRender } from "./fixture/render"
 
 const config = { keybinds: { get: () => [] } }
 

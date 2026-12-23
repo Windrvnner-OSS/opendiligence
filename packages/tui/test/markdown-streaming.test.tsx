@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { CodeRenderable, MarkdownRenderable, SyntaxStyle } from "@opentui/core"
-import { testRender, useRenderer } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
 import { batch, createSignal } from "solid-js"
+import { testRender } from "./fixture/render"
 
 const renderers: {
   renderer: Awaited<ReturnType<typeof testRender>>["renderer"]

@@ -67,7 +67,7 @@ test("a startup prompt sent to --session is not resubmitted by a later home view
   await using setup = run.setup
 
   await setup.ready
-  await setup.waitForFrame(() => run.prompts.length === 1, { maxPasses: 120 })
+  await setup.waitForFrame(() => run.prompts.length === 1)
   expect(run.prompts[0]).toEqual({ sessionID: "ses_resume", text: "STARTUP_ONCE" })
 
   setup.mockInput.pressKey("F6")
@@ -85,7 +85,7 @@ test("a home startup prompt is submitted once and not refilled by a later home v
   await using setup = run.setup
 
   await setup.ready
-  await setup.waitForFrame(() => run.prompts.length === 1, { maxPasses: 120 })
+  await setup.waitForFrame(() => run.prompts.length === 1)
   expect(run.prompts[0]?.text).toBe("HOME_ONCE")
 
   setup.mockInput.pressKey("F6")
@@ -102,6 +102,6 @@ test("explicit newSessionID takes precedence over --continue for a startup promp
   await using setup = run.setup
 
   await setup.ready
-  await setup.waitForFrame(() => run.prompts.length === 1, { maxPasses: 120 })
+  await setup.waitForFrame(() => run.prompts.length === 1)
   expect(run.prompts).toEqual([{ sessionID: "ses_requested", text: "EXPLICIT_NEW" }])
 })

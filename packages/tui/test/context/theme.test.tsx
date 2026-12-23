@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { CliRenderEvents, RGBA, type TerminalColors } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { resolveThemeDocument } from "@opencode/theme/tui"
 import { ConfigProvider, useConfig, type Info } from "../../src/config"
@@ -9,6 +8,7 @@ import { getOpenCodeTheme, getOpenCodeClassicTheme } from "../../src/theme"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 // OpenTUI emits palette again when an OSC reply arrives after its query ended at DA1.
 test("the system theme follows a palette reply that arrives after the query", async () => {

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 import { SyntaxStyle, type MarkdownInlineHook, type MarkdownRenderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { render } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import type { InlineMathRenderer } from "@opencode/plugin/tui/context"
 import { createInlineMath } from "../src/ui/inline-math"
+import { createTestRenderer } from "./fixture/render"
 
 const upper: InlineMathRenderer = (tex) => (tex === "bad" ? undefined : `<${tex.toUpperCase()}>`)
 

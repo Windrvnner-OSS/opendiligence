@@ -2,9 +2,10 @@
 import { expect, test } from "bun:test"
 import { SyntaxStyle } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
-import { testRender, useRenderer } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
 import { onCleanup } from "solid-js"
 import { clickedLink } from "../../src/ui/link"
+import { testRender } from "../fixture/render"
 
 const url = "https://example.com/catalog/moparts,2004,dodge,ram+1500,4.7l+v8,1432463,brake+pad"
 

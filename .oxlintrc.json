@@ -97,6 +97,29 @@
           }
         ]
       }
+    },
+    {
+      "files": ["packages/tui/test/**"],
+      "excludeFiles": ["packages/tui/test/fixture/render.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@opentui/solid",
+                "importNames": ["testRender"],
+                "message": "Its waits give up after 20 frames. Use testRender from test/fixture/render, whose waits last until the condition holds."
+              },
+              {
+                "name": "@opentui/core/testing",
+                "importNames": ["createTestRenderer"],
+                "message": "Its waits give up after 20 frames. Use createTestRenderer from test/fixture/render, whose waits last until the condition holds."
+              }
+            ]
+          }
+        ]
+      }
     }
   ],
   "ignorePatterns": [

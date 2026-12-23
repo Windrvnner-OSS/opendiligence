@@ -1,13 +1,14 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { EmbeddedTerminalRenderable } from "@opentui/core"
-import { extend, testRender } from "@opentui/solid"
+import { extend } from "@opentui/solid"
 import { onMount } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
 import { ThemeProvider } from "../../../src/context/theme"
 import { Toast, ToastProvider, useToast, type ToastContext } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 extend({ embeddedTerminal: EmbeddedTerminalRenderable })
 
