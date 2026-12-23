@@ -88,8 +88,6 @@ const render = (matches: EncodedOutput, truncated: boolean, maxBytes = ToolOutpu
 /** Format raw search matches into concise model content. */
 export const toModelContent = (matches: EncodedOutput, truncated = false) => render(matches, truncated).content
 
-const unavailable = (file: string) => `Unreviewed ${file}: It changed or became unavailable.`
-
 interface Extracted {
   readonly file: RelativePath
   readonly labels: Buffer
@@ -118,9 +116,7 @@ export const Plugin = {
     ) {
       if (!proc || !scoped || !saved) return []
       const extract = flags?.current().document_readers.enabled
-      const onUnreadable = Effect.sync(
-        () => void notices.push("Partial search: one or more files or folders could not be read."),
-      )
+      const onUnreadable = Effect.sync(() => void notices.push(ToolSearch.partial))
       // Enumerate the same selection once. Never grep raw Office archives or PDF streams.
       const entries = yield* ripgrep.glob({
         environment: options.environment,
@@ -146,7 +142,7 @@ export const Plugin = {
       })
       const resolve = (file: string) =>
         Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
-      const changed = (file: string) => notices.push(unavailable(file))
+      const changed = (file: string) => notices.push(ToolSearch.unavailable(file))
       const check = Effect.fnUntraced(function* (file: string) {
         const absolute = yield* resolve(file)
         if (!absolute) {
@@ -316,7 +312,7 @@ export const Plugin = {
                 ? "directory"
                 : yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
-              const notices = missing.map(unavailable)
+              const notices = missing.map(ToolSearch.unavailable)
               const maximum = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
               const options = (limit: number) => ({
                 environment: target.environment,
@@ -364,11 +360,7 @@ export const Plugin = {
                 )
                 return {
                   output: result.matches,
-                  content: [
-                    ...new Set(result.notices.slice(0, 10)),
-                    ...(result.notices.length > 10 ? ["Additional files unreviewed."] : []),
-                    rendered.content,
-                  ].join("\n"),
+                  content: [...ToolSearch.shown(result.notices), rendered.content].join("\n"),
                   metadata: {
                     matches: result.matches.length,
                     truncated: rendered.truncated,

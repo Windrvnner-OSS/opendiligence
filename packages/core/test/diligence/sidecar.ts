@@ -12,6 +12,7 @@ import { Database } from "@opencode/core/database/database"
 import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
+import { Installation } from "@opencode/core/diligence/installation"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -955,7 +956,7 @@ it.live("selected documents carry source locations through read and grep for lea
   }),
 )
 
-it.live("a search says which selected files it could not reach", () =>
+it.live("searching and listing say which selected files they could not reach", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
@@ -972,17 +973,19 @@ it.live("a search says which selected files it could not reach", () =>
     yield* projects.update({ projectID: project.id, selection: { folders: ["Drive", "Reach"], files: [] } })
     const lead = yield* sessions.create({ location })
     const selected = yield* context.select(lead.id)
-    const search = (input: { path?: string } = {}) =>
+    const call = (name: string, input: unknown) =>
       selected.tools
-        .execute({
-          ...toolIdentity,
-          sessionID: lead.id,
-          call: { type: "tool-call", name: "grep", id: "grep", input: { pattern: "clause", ...input } },
-        })
+        .execute({ ...toolIdentity, sessionID: lead.id, call: { type: "tool-call", name, id: name, input } })
         .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const search = (input: { path?: string } = {}) => call("grep", { pattern: "clause", ...input })
+    const list = (input: { path?: string; pattern?: string } = {}) => call("glob", { pattern: "**/*.txt", ...input })
     const complete = yield* search()
     expect(complete).toContain("Found 3 matches")
-    expect(complete).not.toMatch(/Unreviewed|Partial/)
+    const listed = yield* list()
+    expect(listed).toContain("c.txt")
+    const root = yield* call("read", { path: "." })
+    expect(root).toContain("entries 1-2")
+    expect(complete + listed + root).not.toMatch(/Unreviewed|Partial/)
 
     // As when a network drive goes offline.
     yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
@@ -990,6 +993,16 @@ it.live("a search says which selected files it could not reach", () =>
     expect(offline).toContain("Found 2 matches")
     expect(offline).toContain("Unreviewed Drive: It changed or became unavailable.")
     expect(yield* search({ path: "Drive" })).toContain("Unreviewed Drive: It changed or became unavailable.")
+    const remaining = yield* list()
+    expect(remaining).toContain("b.txt")
+    expect(remaining).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect(yield* list({ path: "Drive" })).toContain("Unreviewed Drive: It changed or became unavailable.")
+    const reachable = yield* call("read", { path: "." })
+    expect(reachable).toContain("Reach")
+    expect(reachable).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect((yield* call("read", { path: "Drive" }).pipe(Effect.flip)).message).toContain(
+      "Unreviewed Drive: It changed or became unavailable.",
+    )
     yield* Effect.promise(() => fs.rename(at("Offline"), at("Drive")))
 
     yield* Effect.acquireRelease(
@@ -1002,6 +1015,10 @@ it.live("a search says which selected files it could not reach", () =>
     const partial = yield* search()
     expect(partial).toContain("Found 2 matches")
     expect(partial).toContain("Partial search: one or more files or folders could not be read.")
+    const open = yield* list()
+    expect(open).toContain("a.txt")
+    expect(open).toContain("Partial search: one or more files or folders could not be read.")
+    expect((yield* call("read", { path: "Reach/Closed" }).pipe(Effect.flip)).message).toContain("Reach/Closed")
   }),
 )
 
@@ -1026,9 +1043,10 @@ it.live("a search covers every file of a large deal, whose documents were read w
     })
     const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
     const stored = async () => {
-      const [name] = await Array.fromAsync(new Bun.Glob("opendiligence-text-*.db").scan(global.data))
-      if (!name) return []
-      const db = new SQLite(path.join(global.data, name), { readonly: true })
+      // Other suites leave theirs in the same folder.
+      const db = new SQLite(path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`), {
+        readonly: true,
+      })
       const rows = db
         .query<{ file: string; stamp: string }, []>("SELECT file, stamp FROM document_text ORDER BY file")
         .all()
@@ -1036,6 +1054,8 @@ it.live("a search covers every file of a large deal, whose documents were read w
       return rows.filter((row) => row.file.startsWith(file("")))
     }
     const texts = Effect.promise(stored).pipe(Effect.map((rows) => rows.map((row) => row.file)))
+    // The app creates its text database on first use. Until that is done, there is no table to look at.
+    if (readers) yield* saved.has(pdf, ["none"])
     yield* projects.update({ projectID: project.id, selection: { folders: ["Large"], files: [] } })
     // Nothing was asked yet: opening or selecting is enough.
     if (readers)

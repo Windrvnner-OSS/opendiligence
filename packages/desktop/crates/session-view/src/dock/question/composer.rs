@@ -211,7 +211,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let advance_btn = advance_button_face(p, f.last(tab), live);
     let advance_btn = if live {
         advance_btn.on_press(|s: &mut S, tx: &mut Tx| {
-            if let Some(f) = asking(s) {
+            if let Some(f) = pressed(s, tx) {
                 next(s, &f, tx)
             }
         })
@@ -321,7 +321,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         OptionKeyAction::Pick { index: i, is_digit } => {
-            if is_digit && !f.multi(tab) && !s.dock().allow_submit_key(&f.id, s.clock()) {
+            if is_digit && !f.multi(tab) && !s.dock().allow_answer(&f.id, s.clock()) {
                 return true;
             }
             s.dock().note_interacted(&f.id);
