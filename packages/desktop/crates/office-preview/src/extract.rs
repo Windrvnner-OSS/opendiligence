@@ -1,11 +1,13 @@
 //! One-shot text export for Core. No paths, rendering, link resolution or save operations.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::Write;
 
 use anyhow::Result;
 use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
 use betteroffice_xlsx::{CellAddress, CellRange, CellRef, CellValue, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, SheetId, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
-use docx_edit::structured::{Block, BlockKind, ExportOptions, Inline, InlineKind, RevisionView, StoryKind, StorySelection, export_docx_structured};
+use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
+use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
+use serde_json::Value;
 
 use crate::{Kind, xlsx};
 
@@ -17,6 +19,10 @@ pub struct Text {
     incomplete: Vec<String>,
     coverage: Vec<String>,
     warnings: std::collections::BTreeSet<String>,
+    /// What a Word document has that its text does not show, and where.
+    omitted: BTreeMap<&'static str, Vec<String>>,
+    /// The drawings of the Word story being read that no paragraph has shown yet. None if they are not known.
+    drawings: Option<VecDeque<Drawing>>,
     bytes: usize,
     stopped: Option<String>,
     /// A formula or defined name uses the current date, or not all of them were read, so the text can be different on
@@ -27,6 +33,101 @@ pub struct Text {
 // Core reads at most 16 MiB of output. Leave room for the coverage notes.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024 - 256 * 1024;
 const UNRESOLVED: &str = "[result unresolved]";
+// A longer table row has text rather than figures in its cells.
+const MAX_ROW_BYTES: usize = 1000;
+// Word's own limit for a table.
+const MAX_COLUMNS: u32 = 63;
+const MISPLACED: &str = "Text boxes may be shown at the wrong paragraph";
+// Places that a note names, before it only counts them.
+const MAX_PLACES: usize = 5;
+
+/// How far a Word story has been read.
+#[derive(Default)]
+struct Count {
+    paragraphs: usize,
+    tables: usize,
+}
+
+/// A line of a Word document: a paragraph, or a table row under the number of its first paragraph.
+struct Line {
+    number: usize,
+    /// Where in a table it is. Empty outside one.
+    table: String,
+    text: String,
+}
+
+/// A drawing in a Word document, which the structured export only counts.
+enum Drawing {
+    /// With the text of its text boxes.
+    TextBox(String),
+    /// A text box whose text is not available.
+    Unread,
+    Other,
+}
+
+// The drawings of a Word document by story, in the order of the text. Second is the text of text boxes that the
+// structured export reports as an image.
+fn drawings(bytes: &[u8]) -> (BTreeMap<String, VecDeque<Drawing>>, Vec<String>) {
+    fn text(node: &Value, out: &mut String) {
+        match node {
+            Value::Array(nodes) => nodes.iter().for_each(|node| text(node, out)),
+            Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
+                Some("text") => out.push_str(fields.get("text").and_then(Value::as_str).unwrap_or_default()),
+                Some("tab" | "break") => out.push(' '),
+                Some(change @ ("insertion" | "deletion" | "moveFrom" | "moveTo")) => {
+                    out.push_str(&format!("[{change}: "));
+                    fields.values().for_each(|node| text(node, out));
+                    out.push(']');
+                }
+                kind => {
+                    if kind == Some("paragraph") && !out.is_empty() && !out.ends_with(" / ") {
+                        out.push_str(" / ");
+                    }
+                    // A group repeats its shapes in a scene.
+                    fields.iter().filter(|(key, _)| *key != "scene").for_each(|(_, node)| text(node, out));
+                }
+            },
+            _ => {}
+        }
+    }
+    fn find(node: &Value, drawings: &mut VecDeque<Drawing>, others: &mut Vec<String>) {
+        let fields = match node {
+            Value::Array(nodes) => return nodes.iter().for_each(|node| find(node, drawings, others)),
+            Value::Object(fields) => fields,
+            _ => return,
+        };
+        let content = match fields.get("type").and_then(Value::as_str) {
+            Some("shape") => fields.get("shape"),
+            Some("opaqueDrawing") => fields.get("textBox"),
+            _ => return fields.values().for_each(|node| find(node, drawings, others)),
+        };
+        let mut out = String::new();
+        content.into_iter().for_each(|content| text(content, &mut out));
+        if fields.contains_key("preview") || fields.contains_key("previews") {
+            others.push(out);
+            return;
+        }
+        drawings.push_back(match node.pointer("/drawing/type").and_then(Value::as_str) {
+            _ if !out.trim().is_empty() => Drawing::TextBox(out),
+            Some("textBox") if content.is_none() => Drawing::Unread,
+            Some("textBox") => Drawing::TextBox(out),
+            _ => Drawing::Other,
+        });
+    }
+    let (mut stories, mut others) = (BTreeMap::new(), Vec::new());
+    let Ok(parsed) = parse_docx_s9_wire(bytes, S9ParseOptions::default()) else {
+        return Default::default();
+    };
+    let package = parsed.document.package;
+    let regions = package.header_entries.iter().flatten().chain(package.footer_entries.iter().flatten());
+    let regions = regions.filter_map(|(id, region)| Some((format!("hf:{id}"), serde_json::to_value(&region.content).ok()?)));
+    for (story, content) in serde_json::to_value(&package.document.content).ok().map(|body| ("body".to_owned(), body)).into_iter().chain(regions) {
+        let mut drawings = VecDeque::new();
+        find(&content, &mut drawings, &mut others);
+        stories.insert(story, drawings);
+    }
+    (stories, others)
+}
 
 #[derive(Clone, Copy)]
 pub enum Numbers {
@@ -51,13 +152,33 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             use StorySelection::{Body, Comments, Endnotes, Footers, Footnotes, Headers};
             options.stories = Some(vec![Body, Headers, Footers, Footnotes, Endnotes, Comments]);
             let content = export_docx_structured(bytes, &options)?;
-            text.diagnostics(content.truncated, content.diagnostics.iter().map(|d| format!("{:?}", d.code)));
+            if content.truncated {
+                text.note("The document is too large to read whole, so its text is incomplete".into());
+            }
+            for diagnostic in &content.diagnostics {
+                // The text itself shows where an object or a block is missing.
+                let shown = diagnostic.message.starts_with("An inline ") || diagnostic.message.ends_with(" block is not represented in the export.");
+                match diagnostic.code {
+                    DiagnosticCode::MergeContinuationContentOmitted => text.note("Text that Word hides in merged table cells is left out".into()),
+                    DiagnosticCode::ParseWarning => text.note("Some content could not be read".into()),
+                    DiagnosticCode::UnsupportedContent if !shown => text.note("Some content could not be read".into()),
+                    _ => {}
+                }
+            }
+            let (mut drawings, others) = match content.diagnostics.iter().any(|d| d.code == DiagnosticCode::UnsupportedContent) {
+                true => drawings(bytes),
+                false => Default::default(),
+            };
             for story in content.stories {
                 let prefix = match story.kind {
                     StoryKind::Body => String::new(),
                     other => format!("{other:?} {} ", story.story),
                 };
-                text.blocks(&story.blocks, &prefix, &mut 0);
+                text.drawings = drawings.remove(&story.story);
+                text.story_blocks(&story.blocks, &prefix);
+            }
+            for other in others {
+                text.push("Text box".into(), other);
             }
         }
         Kind::Presentation => {
@@ -248,7 +369,11 @@ impl Text {
         });
         let incomplete = (!self.incomplete.is_empty())
             .then(|| format!("Sheets that could not be read, or only in part: {}", self.incomplete.join(", ")));
-        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(self.warnings).collect();
+        let omitted = self.omitted.into_iter().map(|(what, places)| {
+            let more = if places.len() > MAX_PLACES { format!(" and {} more", places.len() - MAX_PLACES) } else { String::new() };
+            format!("{what}: {}{more}", places[..places.len().min(MAX_PLACES)].join(", "))
+        });
+        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(omitted).chain(self.warnings).collect();
         serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
         Ok(())
     }
@@ -352,28 +477,116 @@ impl Text {
         self.warnings.extend(codes);
     }
 
-    fn blocks(&mut self, blocks: &[Block], prefix: &str, number: &mut usize) {
+    fn story_blocks(&mut self, blocks: &[Block], prefix: &str) {
+        let mut lines = Vec::new();
+        self.blocks(blocks, prefix, &mut Count::default(), &mut lines);
+        for line in lines {
+            let table = if line.table.is_empty() { String::new() } else { format!(" ({})", line.table) };
+            self.push(format!("{prefix}Paragraph {}{table}", line.number), line.text);
+        }
+        for drawing in self.drawings.take().into_iter().flatten() {
+            self.note(MISPLACED.into());
+            if let Drawing::TextBox(text) = drawing {
+                self.push(format!("{prefix}Text box"), text);
+            }
+        }
+    }
+
+    // Every paragraph counts, also an empty one and those in a table, so that a number names the same paragraph
+    // whatever is shown on its line.
+    fn blocks(&mut self, blocks: &[Block], prefix: &str, count: &mut Count, lines: &mut Vec<Line>) {
         for block in blocks {
             match &block.content {
                 BlockKind::Paragraph { paragraph } | BlockKind::Heading { paragraph, .. } | BlockKind::ListItem { paragraph, .. } => {
-                    *number += 1;
-                    let mut value = String::new();
-                    self.inlines(&paragraph.inlines, &mut value);
-                    self.push(format!("{prefix}Paragraph {number}"), value);
-                }
-                BlockKind::Table { table } => {
-                    for cell in table.rows.iter().flat_map(|row| &row.cells) {
-                        self.blocks(&cell.blocks, prefix, number);
+                    count.paragraphs += 1;
+                    let place = format!("{prefix}Paragraph {}", count.paragraphs);
+                    let mut text = String::new();
+                    self.inlines(&paragraph.inlines, &place, &mut text);
+                    if let BlockKind::ListItem { list, .. } = &block.content
+                        && !text.trim().is_empty()
+                    {
+                        text.insert_str(0, &self.marker(list, &place));
                     }
+                    lines.push(Line { number: count.paragraphs, table: String::new(), text });
                 }
-                BlockKind::ContentControl { blocks, .. } => self.blocks(blocks, prefix, number),
-                BlockKind::Unsupported { .. } => { self.warnings.insert("Unsupported Word content".into()); }
+                BlockKind::Table { table } => self.table(table, prefix, count, lines),
+                BlockKind::ContentControl { blocks, .. } => self.blocks(blocks, prefix, count, lines),
+                BlockKind::Unsupported { element } => {
+                    let what = match element.as_str() {
+                        "w:p" | "w:tbl" => "Paragraphs or tables with tracked changes not read",
+                        _ => "Unsupported content not read",
+                    };
+                    self.omit(what, format!("after {prefix}Paragraph {}", count.paragraphs));
+                }
                 _ => {}
             }
         }
     }
 
-    fn inlines(&mut self, inlines: &[Inline], value: &mut String) {
+    // A table row is one line, so that its cells stay together and an empty one keeps its place. Contracts are also laid
+    // out as tables, with whole clauses in a cell. Those keep a line for each paragraph.
+    fn table(&mut self, table: &TableData, prefix: &str, count: &mut Count, lines: &mut Vec<Line>) {
+        count.tables += 1;
+        let name = format!("table {}", count.tables);
+        for (index, row) in table.rows.iter().enumerate() {
+            let place = format!("{name}, row {}{}", index + 1, if row.header { ", header" } else { "" });
+            let first = count.paragraphs + 1;
+            let mut cells: Vec<Vec<Line>> = Vec::new();
+            for cell in &row.cells {
+                let mut content = Vec::new();
+                self.blocks(&cell.blocks, prefix, count, &mut content);
+                cells.push(content);
+            }
+            let size: usize = cells.iter().flatten().map(|line| line.text.len()).sum();
+            if size > MAX_ROW_BYTES || cells.iter().flatten().any(|line| !line.table.is_empty()) {
+                for (cell, content) in row.cells.iter().zip(cells) {
+                    lines.extend(content.into_iter().map(|line| match line.table.is_empty() {
+                        true => Line { table: format!("{place}, column {}", cell.column + 1), ..line },
+                        false => line,
+                    }));
+                }
+                continue;
+            }
+            if size == 0 {
+                continue;
+            }
+            let mut columns = vec![String::new(); row.grid_before.min(MAX_COLUMNS) as usize];
+            for (cell, content) in row.cells.iter().zip(cells) {
+                columns.push(match cell.vertical_merge {
+                    VerticalMerge::Continue => "[merged with the cell above]".into(),
+                    _ => content.iter().map(|line| line.text.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" / "),
+                });
+                columns.extend((1..cell.grid_span.min(MAX_COLUMNS)).map(|_| "[merged with the cell to the left]".into()));
+            }
+            columns.extend(vec![String::new(); row.grid_after.min(MAX_COLUMNS) as usize]);
+            lines.push(Line { number: first, table: place, text: columns.join(" | ") });
+        }
+    }
+
+    // The number Word shows before a list paragraph, with a space after it.
+    fn marker(&mut self, list: &ListInfo, place: &str) -> String {
+        match list.marker.as_deref() {
+            None => {
+                self.omit("Clause or list numbers not read", place.into());
+                "[number not read] ".into()
+            }
+            Some(_) if list.marker_hidden => String::new(),
+            // Bullets are characters of symbol fonts, which mean nothing in another font.
+            Some(marker) if list.format == "bullet" && !marker.is_empty() => "• ".into(),
+            Some(marker) if marker.trim().is_empty() => String::new(),
+            Some(marker) => format!("{} ", marker.trim()),
+        }
+    }
+
+    /// Notes something that the text of a Word document does not show.
+    fn omit(&mut self, what: &'static str, place: String) {
+        let places = self.omitted.entry(what).or_default();
+        if places.last() != Some(&place) {
+            places.push(place);
+        }
+    }
+
+    fn inlines(&mut self, inlines: &[Inline], place: &str, value: &mut String) {
         for inline in inlines {
             for revision in &inline.revisions {
                 self.warnings.insert("Tracked changes unresolved".into());
@@ -382,16 +595,76 @@ impl Text {
             match &inline.content {
                 InlineKind::Text { text } => value.push_str(text),
                 InlineKind::Tab | InlineKind::Break { .. } => value.push(' '),
-                InlineKind::ContentControl { inlines, .. } => self.inlines(inlines, value),
+                InlineKind::ContentControl { inlines, .. } => self.inlines(inlines, place, value),
                 InlineKind::CommentReference { comment_id, .. } => value.push_str(&format!(" [comment {comment_id}]")),
                 InlineKind::NoteReference { note_id, .. } => value.push_str(&format!(" [note {note_id}]")),
-                _ => {
-                    self.warnings.insert("Word field or object omitted".into());
-                    value.push_str(" [omitted] ");
+                InlineKind::Field { field_type, cached_result, .. } => self.field(field_type, cached_result, place, value),
+                InlineKind::Image { alt_text, .. } => {
+                    self.omit("Images not read", place.into());
+                    match alt_text.as_deref().map(str::trim) {
+                        Some(alt) if !alt.is_empty() => value.push_str(&format!(" [image: {alt}] ")),
+                        _ => value.push_str(" [image] "),
+                    }
                 }
+                InlineKind::Unsupported { element, alt_text, .. } => match (element.as_str(), alt_text) {
+                    ("m:oMath" | "m:oMathPara", Some(text)) => value.push_str(text),
+                    ("v:rect", _) => {}
+                    ("m:oMath" | "m:oMathPara" | "c:chart", _) => self.drawing(Drawing::Other, place, value),
+                    ("wps:txbx" | "wps:wsp" | "w:drawing" | "w:pict" | "w:object" | "mc:AlternateContent", _) => {
+                        let drawing = match &mut self.drawings {
+                            None => Drawing::Other,
+                            Some(drawings) => drawings.pop_front().unwrap_or_else(|| {
+                                self.warnings.insert(MISPLACED.into());
+                                Drawing::Other
+                            }),
+                        };
+                        self.drawing(drawing, place, value);
+                    }
+                    _ => {
+                        self.omit("Unsupported content not read", place.into());
+                        value.push_str(" [content not read] ");
+                    }
+                },
             }
             for _ in &inline.revisions {
                 value.push(']');
+            }
+        }
+    }
+
+    fn drawing(&mut self, drawing: Drawing, place: &str, value: &mut String) {
+        match drawing {
+            Drawing::TextBox(text) if text.trim().is_empty() => {}
+            Drawing::TextBox(text) => value.push_str(&format!(" [text box: {}] ", text.trim())),
+            Drawing::Unread => {
+                self.omit("Text boxes not read", place.into());
+                value.push_str(" [text box not read] ");
+            }
+            Drawing::Other => {
+                self.omit("Drawings, charts or embedded objects not read", place.into());
+                value.push_str(" [drawing not read] ");
+            }
+        }
+    }
+
+    // Word shows a field, such as a cross-reference, with the text that it saved last.
+    fn field(&mut self, kind: &str, result: &CachedResult, place: &str, value: &mut String) {
+        let kind = kind.to_ascii_uppercase();
+        if ["DATE", "TIME"].contains(&kind.as_str()) {
+            self.omit("Dates that Word updates, shown as saved last", place.into());
+        }
+        match result {
+            CachedResult::Inline { inlines } => self.inlines(inlines, place, value),
+            CachedResult::Blocks { blocks } => {
+                let mut lines = Vec::new();
+                self.blocks(blocks, "", &mut Count::default(), &mut lines);
+                value.push_str(&lines.iter().map(|line| line.text.trim()).collect::<Vec<_>>().join(" "));
+            }
+            // Entries for an index or a table of contents, and stored values. Word doesn't show them where they are.
+            CachedResult::Missing if ["XE", "TC", "TA", "RD", "SET", "PRIVATE"].contains(&kind.as_str()) => {}
+            CachedResult::Missing => {
+                self.omit("Cross-references or other fields without saved text", place.into());
+                value.push_str(" [field without saved text] ");
             }
         }
     }
