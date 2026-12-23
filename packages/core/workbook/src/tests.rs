@@ -321,7 +321,7 @@ fn reads_formula_values_and_merged_headings() {
     };
     // The formula in E7 has no value.
     let log = Workbook::open(LOG).unwrap();
-    assert_eq!(marks(&log, 1), [json!(["N5"]), json!([["E7"]])]);
+    assert_eq!(marks(&log, 1), [json!([["N5", "O5"]]), json!([["E7"]])]);
     assert_eq!(marks(&source(), 0), [json!([]), json!([["B1"]])]);
     let mut model = source().model().clone();
     assert_eq!(cells(&source(), 0), json!({"A1": 1.0, "B1": 2.0}));

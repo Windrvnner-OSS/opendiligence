@@ -436,7 +436,8 @@ if (Diligence.desktop) {
         // The sheet's own heading text is shown and saved, not this spelling.
         if (file === log.file)
           return yield* call("qa_select", { ...ledger, columns: { ...columns, question: " questions" } })
-        const { inspection } = yield* call("qa_inspect", { create: file })
+        const { inspection, ...inspected } = yield* call("qa_inspect", { create: file })
+        expect(inspected.new).toBe(true)
         const { proposal } = yield* call("qa_propose", { inspection, project: "Alder" })
         return yield* call("qa_write", { proposal })
       })
@@ -487,6 +488,7 @@ if (Diligence.desktop) {
       const blocked = yield* open
       const missing = " is missing or not selected."
       const choice = missing + " Choose a workbook in the current selection."
+      const archived = "Files in an Archive folder are old. Use a current workbook as the Q&A log."
       const naming = "The name of a new log must end in .xlsx and can't contain : or \\."
       for (const [name, input, message] of [
         [
@@ -497,11 +499,8 @@ if (Diligence.desktop) {
         ["qa_select", { ...ledger, sheet: "Requests\nStatus" }, unnamed],
         ["qa_select", { ...ledger, file: "Room/Gone.xlsx" }, "Room/Gone.xlsx" + choice],
         ["qa_select", { ...ledger, file: "Fees/Log.xlsx" }, "Fees/Log.xlsx" + choice],
-        [
-          "qa_select",
-          { ...ledger, file: "Room/Archive/Ledger.xlsx" },
-          "Ask the banker to name or attach the exact historical file to review.",
-        ],
+        ["qa_select", { ...ledger, file: "Room/Archive/Ledger.xlsx" }, archived],
+        ["qa_inspect", { create: "Room/Archive/New.xlsx" }, archived],
         ["qa_inspect", { create: "Room/New" }, naming],
         ["qa_inspect", { create: "Room/Q:A.xlsx" }, naming],
         ["qa_inspect", { create: "Room/\\A.xlsx" }, naming],

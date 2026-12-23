@@ -282,6 +282,8 @@ export function localRoute(method: string, path: string, locked: boolean) {
     return kind === "oauth" && (complete ? method === "POST" : get || method === "DELETE")
   }
   if (!locked) return false
+  if (method === "POST" && path === "/api/experimental/project/open") return true
+  if (method === "DELETE" && /^\/api\/experimental\/project\/[\w-]+\/text$/.test(path)) return true
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
   if (get && /^\/api\/experimental\/media\/[a-f0-9]{64}$/.test(path)) return true

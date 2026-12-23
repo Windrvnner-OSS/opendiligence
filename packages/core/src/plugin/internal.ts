@@ -1,5 +1,7 @@
 export * as PluginInternal from "./internal.js"
 
+import { ReadAhead } from "../diligence/read-ahead.js"
+import { SavedText } from "../diligence/saved-text.js"
 import { Diligence } from "../diligence/scope.js"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -201,6 +203,7 @@ const nodes = [
   SessionSearch.node,
   SessionSearchBuild.node,
   SessionStore.node,
+  SavedText.node,
   SubagentJob.node,
   SharedCache.node,
   Shell.node,
@@ -339,6 +342,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             SkillPlugin.Plugin,
             ModelsDevPlugin,
             ...DesktopProviders,
+            ToolInputRepairPlugin.Plugin,
             QuestionTool.Plugin,
             FinancialModelTool.Plugin,
             WorkbookTools.Plugin,
@@ -346,6 +350,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             GlobTool.Plugin,
             DealChangesTool.Plugin,
             GrepTool.Plugin,
+            ReadAhead.Plugin,
             SubagentTool.Plugin,
           ]
         : pre,

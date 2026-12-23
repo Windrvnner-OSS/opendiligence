@@ -235,6 +235,12 @@ pub fn busy(status: &ToolStatus, live: bool) -> bool {
     live && matches!(status, ToolStatus::Pending | ToolStatus::Running)
 }
 
+/// How far a running search is through its files.
+pub fn progress(status: &ToolStatus, live: bool, sum: &ToolSummary) -> Option<String> {
+    let (searched, total) = sum.searched().filter(|_| busy(status, live))?;
+    Some(opencode_i18n::t!("rune.search.progress", searched = opencode_i18n::integer(searched as i64), total = opencode_i18n::integer(total.into())))
+}
+
 /// The key that holds call `id` open in [`TimelineHost::expanded`].
 pub fn key(id: &str) -> String {
     format!("tool:{id}")

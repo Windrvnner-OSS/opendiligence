@@ -12,7 +12,7 @@ import {
 } from "../src/routes/session/find"
 import type { SessionRow } from "../src/routes/session/rows"
 import { createAppFixture } from "./fixture/app"
-import { waitForHighlightedFrame } from "./fixture/frame"
+import { untilFrame, waitForHighlightedFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
 
 const chunk = (text: string): TextChunk => ({ __isChunk: true, text })
@@ -236,7 +236,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     },
   })
   await app.ready
-  await waitForHighlightedFrame(app, (frame) => frame.includes("Last needle here") && frame.includes("Demo Model"))
+  await untilFrame(app, (frame) => frame.includes("Last needle here") && frame.includes("Demo Model"))
   expect(app.captureCharFrame()).not.toContain("Where is the needle?")
 
   // Each line's spans, with neighbours on the same background joined: bold splits a painted match.
@@ -335,10 +335,8 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     type: "session.text.delta",
     data: { sessionID, assistantMessageID: "message-01a", ordinal: 0, delta: "\n\n```sh\necho typescript\n```" },
   })
-  await waitForHighlightedFrame(
-    app,
-    (frame) => frame.includes("Find · 1 of 2") && painted("typescript").length === 2,
-  )
+  await untilFrame(app, (frame) => frame.includes("Find · 1 of 2"))
+  await waitForHighlightedFrame(app, () => painted("typescript").length === 2)
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))
   // A folded summary counts what it would show, and opens only while it holds the current match.

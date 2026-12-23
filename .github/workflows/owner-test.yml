@@ -226,7 +226,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - name: Install search and file permission tools before offline tests
-        if: matrix.package == 'core'
+        if: matrix.package == 'core' || matrix.package == 'server'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ripgrep acl

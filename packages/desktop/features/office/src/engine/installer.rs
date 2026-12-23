@@ -19,7 +19,7 @@ pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_
 /// (`0.5.1`) and this revision (`0.5.1.1` on disk, `0.5.1-1` in the release index). Bump it when
 /// the desktop requires a newer `apps/office-engine` protocol or behavior; desktop updates with the
 /// same revision reuse the already-installed engine without redownloading.
-pub const OFFICE_ENGINE_REVISION: u32 = 19;
+pub const OFFICE_ENGINE_REVISION: u32 = 20;
 
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(target_os = "macos") {
     "OpenCode Office Engine.app"
@@ -137,7 +137,7 @@ impl std::fmt::Display for Fault {
             Self::NotPublished => write!(f, "This build has no Office viewer engine download for its platform."),
             Self::Incompatible { expected, served } => write!(
                 f,
-                "No compatible Office viewer engine is available for this build (needs revision {expected}, manifest serves {served}). Update OpenCode to use the Office viewer."
+                "No compatible Office viewer engine is available for this build (needs revision {expected}, manifest serves {served}). Update OpenDiligence to use the Office viewer."
             ),
             Self::Unreachable { host, why } => write!(f, "Couldn't reach {host} ({why:?}). Check your connection and try again."),
             Self::Blocked { host, status } | Self::Server { host, status } => write!(f, "{host} answered HTTP {status}."),
@@ -150,7 +150,7 @@ impl std::fmt::Display for Fault {
             Self::Untrusted(Distrust::Rule) => write!(f, "The Office engine archive isn't trusted by this build."),
             Self::DiskFull => write!(f, "The disk is full."),
             Self::NoMemory => write!(f, "Not enough memory to install the Office viewer engine."),
-            Self::Busy => write!(f, "Another OpenCode window is installing the Office viewer engine. Try again in a moment."),
+            Self::Busy => write!(f, "Another OpenDiligence window is installing the Office viewer engine. Try again in a moment."),
             Self::Write(why) => write!(f, "Couldn't write the Office engine files: {why}"),
             Self::Dirs(what) => write!(f, "{what}"),
             Self::Launch(why) => write!(f, "Couldn't start the Office engine: {why}"),

@@ -106,6 +106,8 @@ export interface GlobInput {
   readonly hidden?: boolean
   readonly follow?: boolean
   readonly signal?: AbortSignal
+  /** Runs when some files or folders could not be read. The others are still returned. */
+  readonly onUnreadable?: Effect.Effect<void>
 }
 
 export interface GrepInput {
@@ -122,6 +124,8 @@ export interface GrepInput {
   readonly caseSensitive?: boolean
   readonly limit: number
   readonly signal?: AbortSignal
+  /** Runs when some files or folders could not be read. The others are still returned. */
+  readonly onUnreadable?: Effect.Effect<void>
 }
 
 export interface Interface {
@@ -158,6 +162,7 @@ const layer = Layer.effect(
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
+      readonly onUnreadable?: Effect.Effect<void>
     }) => {
       if (input.targets?.length === 0) return Effect.succeed<A[]>([])
       const program = Effect.scoped(
@@ -209,6 +214,7 @@ const layer = Layer.effect(
           if (code !== 0 && code !== 1 && code !== 2) {
             return yield* failure(stderr.trim() || `ripgrep failed with code ${code}`)
           }
+          if (code === 2 && input.onUnreadable) yield* input.onUnreadable
           return code === 1 ? [] : rows
         }),
       )
@@ -230,6 +236,7 @@ const layer = Layer.effect(
           cwd: input.cwd,
           limit: input.limit,
           signal: input.signal,
+          onUnreadable: input.onUnreadable,
           args: [
             "--no-config",
             "--files",

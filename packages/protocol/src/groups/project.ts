@@ -1,7 +1,7 @@
 import { Project } from "@opencode/schema/project"
 import { AbsolutePath, optional, PositiveInt } from "@opencode/schema/schema"
 import { Schema, SchemaGetter, Struct } from "effect"
-import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { InvalidRequestError, ProjectNotFoundError, ServiceUnavailableError } from "../errors.js"
 
 const root = "/api/project"
@@ -91,6 +91,19 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
         summary: "Open a deal by any of its folder's addresses",
         description:
           "Find the deal kept in a folder and return the address to open. The same folder reached by another address opens the deal where it is kept. When that address is gone, or both have chats, the deal's chats, file selection, tracked changes and Q&A setup are joined here first. Call it before resolving the directory as a location. Experimental: may change without compatibility guarantees.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.delete("project.removeText", "/api/experimental/project/:projectID/text", {
+      params: { projectID: Project.ID },
+      success: HttpApiSchema.NoContent,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.project.removeText",
+        summary: "Delete a deal's saved text",
+        description:
+          "Delete the text that was read from a deal's documents and kept on this computer for searches. The documents, chats and settings stay, and a later search reads the documents again. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )

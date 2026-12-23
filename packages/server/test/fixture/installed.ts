@@ -75,6 +75,7 @@ const chat = await Effect.gen(function* () {
   const routes = [
     { method: "POST", target: watch, expected: 204 },
     { method: "DELETE", target: watch, expected: 204 },
+    { method: "DELETE", target: new URL("/api/experimental/project/project_1/text", url), expected: 204 },
     { method: "GET", target: new URL("/api/experimental/media/" + "a".repeat(64), url), expected: 404 },
     { method: "POST", target: new URL("/api/experimental/job/ses_1/cancel", url), expected: 204 },
   ]
@@ -105,6 +106,8 @@ const chat = await Effect.gen(function* () {
     }
     assert.equal((await read("/api/location")).directory, profile)
     assert.deepEqual(await read("/api/project"), [])
+    // Rune adds a deal folder with this request.
+    assert.equal((await api(url)("experimental/project/open", "POST", { directory: room })).directory, room)
     await read("/api/location", room)
     assert.deepEqual(
       (await read("/api/project")).map((project: { canonical: string }) => project.canonical),

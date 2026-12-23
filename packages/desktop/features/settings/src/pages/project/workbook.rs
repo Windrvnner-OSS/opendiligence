@@ -39,6 +39,23 @@ fn allowed(selection: &ProjectSelection, file: &str, create: bool) -> bool {
     }
 }
 
+/// Where a new log starts. The app selects the Archive folder it creates, but a new log doesn't belong there.
+fn new_log_folder(selection: &ProjectSelection) -> Option<&String> {
+    selection.folders.iter().find(|name| !is_archive_folder(name))
+}
+
+/// The same names as `isArchiveFolder` in `packages/core/src/diligence/archive.ts`, such as "1.2 Archive".
+fn is_archive_folder(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(prefix) = lower.strip_suffix("archives").or_else(|| lower.strip_suffix("archive")) else {
+        return false;
+    };
+    let number = prefix.trim_end_matches(|c: char| c.is_whitespace() || "._–—-".contains(c));
+    prefix.is_empty()
+        || number.len() < prefix.len()
+            && number.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The open project and its access, while its log can be changed.
 pub(super) fn target(s: &dyn SettingsHost) -> Option<(String, Arc<ProjectSelection>)> {
     let project = &s.settings_pages().project;
@@ -76,7 +93,7 @@ fn pick<H: SettingsHost + 'static>(s: &mut dyn SettingsHost, create: bool, tx: &
     };
     let root = Path::new(&s.settings_pages().project.dir).to_owned();
     let directory = if create {
-        let Some(first) = selection.folders.first() else {
+        let Some(first) = new_log_folder(&selection) else {
             return;
         };
         root.join(first)
@@ -151,6 +168,8 @@ fn save(s: &mut dyn SettingsHost, tx: &mut Tx) {
         Draft::New(_) => return,
     };
     project.workbook = Draft::Saved;
+    // The pressed button goes away, and focus would move to the project's name.
+    tx.focus_when_shown("qa-browse", tx.focus_visible());
     bind(s, &id, &selection, qa, None, tx);
 }
 
@@ -178,6 +197,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
     selection: &ProjectSelection,
 ) -> El {
     let enabled = target(s).is_some();
+    let saving = matches!(s.settings_pages().project.access, Access::Saving(_));
     let workbook = selection.experimental.qa.as_deref();
     let replacing = workbook.is_some();
     let saved = workbook.map_or_else(
@@ -195,8 +215,8 @@ pub(super) fn view<H: SettingsHost + 'static>(
         .child(text(saved).font(COPY).color(p.muted).wrap_anywhere());
     let file = match &s.settings_pages().project.workbook {
         Draft::Saved => {
-            let folders = !selection.folders.is_empty();
-            let can_choose = folders || selection.files.iter().any(|file| xlsx(file));
+            let folders = new_log_folder(selection).is_some();
+            let can_choose = !selection.folders.is_empty() || selection.files.iter().any(|file| xlsx(file));
             return body
                 .child(
                     row()
@@ -213,7 +233,8 @@ pub(super) fn view<H: SettingsHost + 'static>(
                             },
                             None,
                             false,
-                            enabled && can_choose,
+                            // Keeps the focus during a save.
+                            (enabled || saving) && can_choose,
                             |s, tx| pick::<H>(s, false, tx),
                         ))
                         .child(ghost_button::<H>(
@@ -290,6 +311,7 @@ pub(super) fn view<H: SettingsHost + 'static>(
                 true,
                 |s, tx| {
                     tx.instant();
+                    tx.focus_when_shown("qa-browse", tx.focus_visible());
                     s.settings_pages_mut().project.workbook = Draft::Saved;
                 },
             )),

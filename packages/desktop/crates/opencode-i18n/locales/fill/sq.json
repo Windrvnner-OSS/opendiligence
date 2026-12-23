@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Po eksportohen regjistrat…",
   "rune.exportLogs.failed": "Eksportimi i regjistrave dështoi",
   "rune.exportLogs.noDownloads": "Nuk mund të gjendej dosja e shkarkimeve.",
-  "rune.files.root.refused": "Kjo dosje arrihet përmes një lidhjeje që nuk mund të kontrollohej në nisje, ndaj lidhjet e skedarëve të saj dhe opsioni Shfaq janë çaktivizuar. Rinis OpenCode për të provuar përsëri.",
+  "rune.files.root.refused": "Kjo dosje arrihet përmes një lidhjeje që nuk mund të kontrollohej në nisje, ndaj lidhjet e skedarëve të saj dhe opsioni Shfaq janë çaktivizuar.",
   "rune.files.video.unsupported": "Kjo video nuk mund të luhet këtu",
   "rune.files.video.unsupportedHint": "Ky format ose kodek nuk mbështetet nga luajtësi i integruar.",
   "rune.home.noServers.description": "Serveri lokal është i çaktivizuar. Shto një server në distancë ose aktivizo serverin lokal për të filluar.",

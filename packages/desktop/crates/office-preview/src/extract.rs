@@ -19,6 +19,9 @@ pub struct Text {
     warnings: std::collections::BTreeSet<String>,
     bytes: usize,
     stopped: Option<String>,
+    /// A formula or defined name uses the current date, or not all of them were read, so the text can be different on
+    /// another day.
+    dated: bool,
 }
 
 // Core reads at most 16 MiB of output. Leave room for the coverage notes.
@@ -37,11 +40,11 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
         Kind::Spreadsheet => {
             let calculated = xlsx::open_workbook(bytes, now)?;
             let Some(unsettled) = Unsettled::of(&calculated) else {
-                each_export(&calculated, |content| text.workbook(content, numbers, None))?;
+                text.dated |= !each_export(&calculated, |content| text.workbook(content, numbers, None))?;
                 return text.finish(out);
             };
             text.note("Circular reference or calculation limit: every formula shows the result Excel last saved, not a recalculated one, and TODAY() and NOW() are as of that save".into());
-            each_export(&Workbook::open_for_read(bytes)?, |content| text.workbook(content, numbers, Some(&unsettled)))?;
+            text.dated |= !each_export(&Workbook::open_for_read(bytes)?, |content| text.workbook(content, numbers, Some(&unsettled)))?;
         }
         Kind::Document => {
             let mut options = ExportOptions::new(RevisionView::Markup);
@@ -115,11 +118,12 @@ impl<'a> Unsettled<'a> {
 // BetterOffice stops one export at 1,000,000 cells or 16 MiB of its JSON, which a large model passes. Export one sheet
 // at a time and, where an export stops inside a sheet, drop the row it stopped in and continue from that row, so the
 // text keeps sheet and row order. An export that cannot take one whole row, or passes another limit, stays marked
-// truncated and the walk goes on with the next sheet. `chunk` returning false ends it.
-fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent) -> bool) -> Result<()> {
+// truncated and the walk goes on with the next sheet. `chunk` returning false ends it. True if nothing was left out.
+fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent) -> bool) -> Result<bool> {
     // Every export first lists the workbook's defined names, which this text does not use. Leave them out once they alone
     // pass a limit.
     let mut names = true;
+    let mut complete = true;
     for sheet in 0..workbook.sheet_count() as u32 {
         let mut range = None;
         loop {
@@ -142,16 +146,18 @@ fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent)
             range = content.truncated.then(|| rest(&mut content)).flatten();
             if range.is_some() {
                 content.diagnostics.retain(|diagnostic| diagnostic.code != XlsxExportDiagnosticCode::Truncated);
+            } else {
+                complete &= !content.truncated;
             }
             if !chunk(content) {
-                return Ok(());
+                return Ok(false);
             }
             if range.is_none() {
                 break;
             }
         }
     }
-    Ok(())
+    Ok(complete && names)
 }
 
 // The range an export of one sheet left, from the row it stopped in, whose cells are dropped. None when the export
@@ -181,6 +187,11 @@ fn json_len(text: &str) -> usize {
             0..=0x1f => 5,
             _ => 0,
         }).sum::<usize>()
+}
+
+fn uses_date(formula: &str) -> bool {
+    let calls = |function: &[u8]| formula.as_bytes().windows(function.len()).any(|at| at.eq_ignore_ascii_case(function));
+    calls(b"TODAY(") || calls(b"NOW(")
 }
 
 // A cell's text: the formatted value, or with full precision the raw number beside it.
@@ -229,7 +240,7 @@ impl Text {
         self.incomplete.push(sheet);
     }
 
-    /// Writes JSON `(rows, coverage)`: where the output stopped, incomplete sheets, then notes in order, then warnings.
+    /// Writes JSON `(rows, coverage, dated)`. Coverage has where the output stopped, incomplete sheets, then notes in order, then warnings.
     /// Core shows only the first few, so what is missing comes first.
     pub fn finish(self, out: &mut dyn Write) -> Result<()> {
         let stopped = self.stopped.map(|label| {
@@ -238,13 +249,14 @@ impl Text {
         let incomplete = (!self.incomplete.is_empty())
             .then(|| format!("Sheets that could not be read, or only in part: {}", self.incomplete.join(", ")));
         let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(self.warnings).collect();
-        serde_json::to_writer(out, &(&self.rows, &coverage))?;
+        serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
         Ok(())
     }
 
     // One export's cells, labelled Sheet!A1 with visibility markers and formula notes. False once the output is full.
     // With `unsettled`, the export holds Excel's saved results.
     fn workbook(&mut self, content: XlsxStructuredContent, numbers: Numbers, unsettled: Option<&Unsettled>) -> bool {
+        self.dated |= content.defined_names.iter().any(|name| uses_date(&name.formula));
         for diagnostic in content.diagnostics {
             use XlsxExportDiagnosticCode::*;
             match diagnostic.code {
@@ -305,6 +317,7 @@ impl Text {
                 let unconfirmed = unsettled.is_some_and(|unsettled| cell.formula.is_some() && !unsettled.confirms(sheet.index, &a1, &cell.value));
                 let mut value = shown(numbers, cell.value, cell.display_text);
                 if let Some(formula) = &cell.formula {
+                    self.dated |= uses_date(formula);
                     // The export reports cache provenance, not a guarantee of formula freshness.
                     let missing = cell.formula_result == Some(XlsxFormulaResult::Missing);
                     if missing && unsettled.is_some() {

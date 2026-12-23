@@ -3,6 +3,7 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
+import SQLite from "bun:sqlite"
 import { afterAll, expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -13,6 +14,7 @@ import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
+import { SavedText } from "@opencode/core/diligence/saved-text"
 import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
@@ -22,7 +24,7 @@ import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
-import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
@@ -43,6 +45,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
+import { Tool } from "@opencode/core/tool"
 import { Bus } from "@opencode/core/bus"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
@@ -57,6 +60,8 @@ afterAll(() => room[Symbol.asyncDispose]())
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
 const release = Deferred.makeUnsafe<void>()
+// Every document read, and a file that disappears once it was read whole.
+const documentReads: string[] = []
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -76,21 +81,27 @@ const it = testEffect(
       PluginSupervisor.node,
       Plugin.node,
       Location.node,
+      SavedText.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
       Environment.node.replace(
         transformEnvironmentFiles((files) => ({
           read: (file, range) =>
-            files
-              .read(file, range)
-              .pipe(
-                Effect.tap(() =>
-                  path.basename(file) === "held.txt"
-                    ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
-                    : Effect.void,
-                ),
+            files.read(file, range).pipe(
+              Effect.tap(() =>
+                path.basename(file) === "held.txt"
+                  ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                  : Effect.void,
               ),
+              Effect.tap(({ bytes }) =>
+                Effect.promise(async () => {
+                  if (file.endsWith(".pdf")) documentReads.push(path.basename(file))
+                  if (path.basename(file) === "vanishing.pdf" && bytes.length === (await fs.stat(file)).size)
+                    await fs.rm(file)
+                }),
+              ),
+            ),
         })),
       ),
       LocationServiceMap.node.replace(promptLocationNode),
@@ -243,12 +254,16 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       })
     expect((yield* readInitial(selected.instructions)).text).not.toContain("Room instruction")
     expect((yield* readInitial(selected.instructions)).text).toContain("Plan mode")
+    // Reply due dates and expiry dates mean nothing without it.
+    expect((yield* readInitial(selected.instructions)).text).toContain("Today's date: ")
     expect((yield* readInitial(selected.instructions)).text).not.toContain(".opencode")
     expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
     expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
       "Atlas unique phrase",
     )
+    // OpenCode repairs small argument mistakes, such as a number sent as text, before the tool sees them.
+    expect(JSON.stringify((yield* call("read", { path: "VDR", offset: "1", limit: "1" })).content)).toContain("VDR")
     const listing = yield* call("read", { path: "." })
     expect(JSON.stringify(listing.content)).toContain("VDR")
     expect(JSON.stringify(listing.content)).not.toContain("Private")
@@ -419,13 +434,12 @@ it.live("withdrawal discards a mid-read result and queued work but keeps the con
   }),
 )
 
-it.live("discovery omits superseded answers before paging and reads only the requested historical file", () =>
+it.live("discovery omits superseded answers before paging, and read lists and opens them as old", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
     const location = yield* Location.Service
-    const bus = yield* Bus.Service
     yield* Plugin.awaitActivation
     const project = yield* projects.resolve(location.directory)
     const write = (file: string, text: string) =>
@@ -447,30 +461,24 @@ it.live("discovery omits superseded answers before paging and reads only the req
         call: { type: "tool-call", name, id: name, input },
       })
     const read = (path: string) => call("read", { path })
-    const request = Effect.fnUntraced(function* (text: string, metadata?: Record<string, unknown>) {
-      const id = SessionMessage.ID.create()
-      yield* sessions.prompt({ id, sessionID: lead.id, text, metadata, resume: false })
-      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID: lead.id, inboxID: id })
+    expect((yield* read(".")).output).toMatchObject({ entries: ["Archive" + path.sep, "Evidence" + path.sep] })
+    expect((yield* read("Evidence/Terms")).output).toMatchObject({
+      entries: ["00 - Archives", "99_ARCHIVE", "Archive Policy"].map((name) => name + path.sep),
     })
-    yield* request("Review the current lease.")
-    expect((yield* read(".")).output).toMatchObject({ entries: ["Evidence" + path.sep] })
-    expect((yield* read("Evidence/Terms")).output).toMatchObject({ entries: ["Archive Policy" + path.sep] })
     const glob = yield* call("glob", { pattern: "**/*.txt", limit: 1 })
     expect(glob.output).toEqual([{ type: "file", path: path.normalize("Evidence/Terms/Archive Policy/notice.txt") }])
     expect(glob.metadata).toMatchObject({ truncated: false })
     const results = yield* call("grep", { pattern: "Lease" })
     expect(results.output).toMatchObject([{ text: expect.stringContaining("2029") }])
     expect((yield* call("grep", { pattern: "Lease", path: past })).output).toEqual([])
-    expect((yield* read(past).pipe(Effect.result))._tag).toBe("Failure")
-    yield* request("Read " + past + ".old and Outside/Archive/notice.txt.")
-    expect((yield* read(past).pipe(Effect.result))._tag).toBe("Failure")
-    expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
-    expect((yield* read("Evidence/Terms/00 - Archives").pipe(Effect.result))._tag).toBe("Failure")
-    expect(JSON.stringify((yield* read(past + ".old")).content)).toContain("Lease expires 2019")
-    yield* request("Review the current lease again.")
-    expect((yield* read(past + ".old").pipe(Effect.result))._tag).toBe("Failure")
-    yield* request("Read the attached old notice.", { attachments: [{ path: past }] })
+    const listing = yield* read(path.dirname(past))
+    expect(listing.output).toMatchObject({ entries: ["notice.txt", "notice.txt.old"] })
+    for (const content of [listing.content, (yield* read(past)).content, (yield* read("Archive")).content])
+      expect(JSON.stringify(content)).toContain("older versions")
     expect(JSON.stringify((yield* read(past)).content)).toContain("Lease expires 2020")
+    const current = yield* read("Evidence/Terms/Archive Policy/notice.txt")
+    expect(JSON.stringify(current.content)).not.toContain("older versions")
+    expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
   }),
 )
 
@@ -947,6 +955,174 @@ it.live("selected documents carry source locations through read and grep for lea
   }),
 )
 
+it.live("a search says which selected files it could not reach", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const at = (file: string) => path.join(location.directory, file)
+    yield* Effect.promise(() =>
+      Promise.all(
+        ["Reach/Open/a.txt", "Reach/Closed/b.txt", "Drive/c.txt"].map((file) => Bun.write(at(file), "clause")),
+      ),
+    )
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Drive", "Reach"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const search = (input: { path?: string } = {}) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", name: "grep", id: "grep", input: { pattern: "clause", ...input } },
+        })
+        .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const complete = yield* search()
+    expect(complete).toContain("Found 3 matches")
+    expect(complete).not.toMatch(/Unreviewed|Partial/)
+
+    // As when a network drive goes offline.
+    yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
+    const offline = yield* search()
+    expect(offline).toContain("Found 2 matches")
+    expect(offline).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect(yield* search({ path: "Drive" })).toContain("Unreviewed Drive: It changed or became unavailable.")
+    yield* Effect.promise(() => fs.rename(at("Offline"), at("Drive")))
+
+    yield* Effect.acquireRelease(
+      Effect.promise(() => fs.chmod(at("Reach/Closed"), 0)),
+      () => Effect.promise(() => fs.chmod(at("Reach/Closed"), 0o700)),
+    )
+    const opened = yield* Effect.tryPromise(() => fs.readdir(at("Reach/Closed"))).pipe(Effect.option)
+    // Windows and root can open the folder anyway.
+    if (opened._tag === "Some") return
+    const partial = yield* search()
+    expect(partial).toContain("Found 2 matches")
+    expect(partial).toContain("Partial search: one or more files or folders could not be read.")
+  }),
+)
+
+it.live("a search covers every file of a large deal, whose documents were read when it was opened", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const global = yield* Global.Service
+    const saved = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const file = (name: string) => path.join(location.directory, "Large", name)
+    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(file(""), { recursive: true })
+      await Promise.all(["a.pdf", "b.pdf"].map((name) => fs.copyFile(pdf, file(name))))
+      // More files than a search used to look at.
+      for (let i = 0; i < 2_100; i += 100)
+        await Promise.all(Array.from({ length: 100 }, (_, n) => fs.writeFile(file(`${i + n}.txt`), `clause ${i + n}.`)))
+    })
+    const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
+    const stored = async () => {
+      const [name] = await Array.fromAsync(new Bun.Glob("opendiligence-text-*.db").scan(global.data))
+      if (!name) return []
+      const db = new SQLite(path.join(global.data, name), { readonly: true })
+      const rows = db
+        .query<{ file: string; stamp: string }, []>("SELECT file, stamp FROM document_text ORDER BY file")
+        .all()
+      db.close()
+      return rows.filter((row) => row.file.startsWith(file("")))
+    }
+    const texts = Effect.promise(stored).pipe(Effect.map((rows) => rows.map((row) => row.file)))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Large"], files: [] } })
+    // Nothing was asked yet: opening or selecting is enough.
+    if (readers)
+      yield* texts.pipe(
+        Effect.repeat({ until: (files) => files.length === 2, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    const reads = documentReads.length
+
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const steps: Tool.Metadata[] = []
+    const call = (input: { pattern: string; include?: string }) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        progress: (metadata) => Effect.sync(() => steps.push(metadata)),
+        call: { type: "tool-call", name: "grep", id: "grep", input },
+      })
+    // Every look at this clock is a second later, so each step of the search is worth reporting.
+    const clock = yield* Clock.Clock
+    const time = { seconds: 0 }
+    const later = () => clock.currentTimeMillisUnsafe() + ++time.seconds * 1_000
+    const found = yield* call({ pattern: "^clause (0|999|2099)\\.$|PINEAPPLE" }).pipe(
+      Effect.provideService(Clock.Clock, {
+        sleep: (duration) => clock.sleep(duration),
+        currentTimeMillisUnsafe: later,
+        currentTimeMillis: Effect.sync(later),
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+      }),
+    )
+    const matches = (type: string) =>
+      (found.output as FileSystem.Match[])
+        .filter((match) => match.entry.path.endsWith(type))
+        .map((match) => `${match.entry.path}:${match.line}: ${match.text.trimEnd()}`)
+        .toSorted()
+    expect(matches(".txt")).toEqual([0, 2099, 999].map((number) => `Large/${number}.txt:1: clause ${number}.`))
+    expect(JSON.stringify(found.content)).not.toContain("Partial")
+    const total = 2_102
+    expect(steps.length).toBeGreaterThan(1)
+    expect(steps.at(-1)).toEqual({ searched: total, total })
+    expect(steps.map((step) => Number(step.searched))).toEqual(
+      steps.map((step) => Number(step.searched)).toSorted((a, b) => a - b),
+    )
+    if (!readers) return
+
+    expect(matches(".pdf")).toEqual(
+      ["a.pdf", "b.pdf"].map((name) => `Large/${name}:1: Page 1: The secret word is PINEAPPLE`),
+    )
+    expect(documentReads.length).toBe(reads)
+
+    // A file that goes away meanwhile is named, and the others are still searched.
+    yield* Effect.promise(() => fs.copyFile(pdf, file("vanishing.pdf")))
+    const rest = yield* call({ pattern: "PINEAPPLE", include: "*.pdf" })
+    expect(rest.output).toHaveLength(2)
+    expect(JSON.stringify(rest.content)).toContain("Unreviewed Large/vanishing.pdf")
+
+    // Documents are searched together. Each match still names its own file and line.
+    const rows = yield* Effect.promise(stored)
+    yield* Effect.forEach(
+      [
+        ["a.pdf", "Cell 1\nCell 2\nCell 3\n", "Date\nother\nneedle in a\n"],
+        ["b.pdf", "Cell 1\nCell 2\n", "needle in b\nneedle, too\n"],
+      ] as const,
+      ([name, labels, values]) =>
+        saved.set({
+          deal: project.id,
+          file: file(name),
+          stamp: rows.find((row) => row.file === file(name))!.stamp,
+          text: { labels: Buffer.from(labels), values: Buffer.from(values), warnings: [], visual: false, dated: false },
+          removals: saved.removals(project.id),
+        }),
+    )
+    expect((yield* call({ pattern: "^needle", include: "*.pdf" })).output).toMatchObject([
+      { entry: { path: "Large/a.pdf" }, line: 3, text: "Cell 3: needle in a" },
+      { entry: { path: "Large/b.pdf" }, line: 1, text: "Cell 1: needle in b" },
+      { entry: { path: "Large/b.pdf" }, line: 2, text: "Cell 2: needle, too" },
+    ])
+
+    yield* saved.remove(project.id)
+    expect(yield* texts).toEqual([])
+  }),
+)
+
 if (modeling)
   it.live("financial models use full-precision cells and label estimates and incomplete sources", () =>
     Effect.gen(function* () {
@@ -961,6 +1137,8 @@ if (modeling)
       const pdf = yield* Effect.promise(() => Bun.file(path.join(fixtures, "pdf/plain.pdf")).text())
       yield* Effect.promise(() => Bun.write(path.join(directory, "terms.pdf"), pdf))
       yield* Effect.promise(() => Bun.write(path.join(directory, "partial.pdf"), sparseTextPdf(pdf)))
+      const scan = pdf.replace(/BT .* ET/, (s) => "BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
+      yield* Effect.promise(() => Bun.write(path.join(directory, "scan.pdf"), scan))
       yield* Effect.promise(() => Bun.write(path.join(directory, "teaser.txt"), "Sales 125"))
       yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
       const lead = yield* sessions.create({ location })
@@ -991,6 +1169,10 @@ if (modeling)
         notice: expect.stringContaining("No readable text on pages 1–10, 12"),
         result: true,
       })
+      // Without readable text there is nothing to calculate from. An empty input could pass for a zero.
+      expect((yield* calculate("Model/scan.pdf", "return Number(input)").pipe(Effect.flip)).message).toContain(
+        "Choose a complete input",
+      )
       expect(yield* calculate("Model/teaser.txt", "return Number(input.split(' ')[1]) * 2")).toMatchObject({
         approximate: true,
         partial: false,

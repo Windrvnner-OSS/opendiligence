@@ -203,6 +203,8 @@ import type {
   ExperimentalProjectWorkbookSheetsOutput,
   ExperimentalProjectOpenInput,
   ExperimentalProjectOpenOutput,
+  ExperimentalProjectRemoveTextInput,
+  ExperimentalProjectRemoveTextOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1645,6 +1647,17 @@ export function make(options: ClientOptions) {
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,
+            },
+            requestOptions,
+          ),
+        removeText: (input: ExperimentalProjectRemoveTextInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalProjectRemoveTextOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/project/${encodeURIComponent(input.projectID)}/text`,
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
             },
             requestOptions,
           ),

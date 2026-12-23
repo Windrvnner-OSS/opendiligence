@@ -230,22 +230,31 @@ export async function attachment(scope: Scope, uri: string) {
   return resolveRead(scope, fileURLToPath(uri), "file")
 }
 
-export async function targets(scope: Scope, input: string) {
+// Adds what can't be reached to `missing`, such as a folder on a network drive that is offline.
+export async function targets(scope: Scope, input: string, missing: string[] = []) {
   const root = path.resolve(scope.root, input)
   const candidates =
     root === scope.root ? [...allowedRoots(scope), ...scope.files.map((name) => path.join(root, name))] : [root]
   const checked = await Promise.all(
     candidates.map(async (candidate) => {
       const file = await resolveRead(scope, candidate).catch(() => undefined)
-      if (file) return { absolute: file, directory: (await fs.stat(file)).isDirectory() }
+      const info = file && (await fs.stat(file).catch(() => undefined))
+      if (info) return { absolute: file, directory: info.isDirectory() }
+      missing.push(path.relative(scope.root, candidate))
     }),
   )
   return checked.filter((item) => item !== undefined)
 }
 
 // rg always includes explicit file arguments, even if they do not match its --glob.
-export async function searchTargets(scope: Scope, input: string, pattern?: string, hidden = true) {
-  const checked = await targets(scope, input)
+export async function searchTargets(
+  scope: Scope,
+  input: string,
+  pattern?: string,
+  hidden = true,
+  missing: string[] = [],
+) {
+  const checked = await targets(scope, input, missing)
   return checked.flatMap(({ absolute, directory }) => {
     const relative = path.relative(scope.root, absolute)
     if (!hidden && relative.split(path.sep).some((part) => part.startsWith("."))) return []
@@ -267,6 +276,21 @@ export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, s
   const qa = revised(value.qa, log)
   yield* kv.set(key, { ...value, folders: [...value.folders], files: [...value.files], qa })
   return qa.revision
+})
+
+// Select a folder that the app created. The revision stays the same, so open chats continue. So does the
+// time: SameDeal keeps the selection that the banker changed last.
+export const addFolder = Effect.fn("Scope.addFolder")(function* (db: DB, scope: Scope, name: string) {
+  const key = selectionKey(scope.projectId, scope.root)
+  const value = decodeSelection(yield* get(db, key))
+  const folders = [...new Set([...value.folders, name])]
+  yield* db
+    .update(KVTable)
+    .set({ value: { ...value, folders, files: [...value.files] }, time_updated: sql`${KVTable.time_updated}` })
+    .where(eq(KVTable.key, key))
+    .run()
+    .pipe(Effect.orDie)
+  return { ...scope, folders }
 })
 
 export const toolNames = [

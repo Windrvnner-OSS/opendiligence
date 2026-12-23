@@ -8601,6 +8601,12 @@ pub struct ProjectOpened {
 /// Output of `Client::experimental_project_open`.
 pub type ExperimentalProjectOpenOutput = ProjectOpened;
 
+/// Input of `Client::experimental_project_remove_text`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalProjectRemoveTextInput {
+    pub project_id: ProjectID,
+}
+
 /// Input of `Client::form_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FormListInput {

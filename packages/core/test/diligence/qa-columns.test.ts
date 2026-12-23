@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Workbook } from "@opencode/core/diligence/qa/log"
+import { Replies } from "@opencode/core/diligence/qa/replies"
 
 const sheet = {
   name: "Requests",
@@ -143,7 +144,7 @@ test("reads a returned copy with the log's own headings", () => {
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, B5: returned.B3 } }], sheet.name, columns)
   const read = (other: typeof lists | typeof sheet, name?: string) => {
     const copy = Workbook.copy("Return.xlsx", [other, { ...sheet, name: "Return", cells: returned }], name, columns)
-    return Workbook.prepare({ working, returned: copy }, { transfers: [{ from: 3, to: 5 }] }, "2026-12-22").changes
+    return Replies.prepare({ working, returned: copy }).changes
   }
   const reply = [
     { cell: "C5", value: "4 March." },
@@ -155,7 +156,7 @@ test("reads a returned copy with the log's own headings", () => {
   const { D2, E2, F2, F3, ...short } = returned
   const copy = Workbook.copy("Return.xlsx", [{ ...sheet, cells: { ...short, C2: "Sent on" } }], undefined, columns)
   expect(copy.columns).toEqual({ answer: "A", question: "B" })
-  const { changes } = Workbook.prepare({ working, returned: copy }, { transfers: [{ from: 3, to: 5 }] }, "2026-12-22")
+  const { changes } = Replies.prepare({ working, returned: copy })
   expect(changes).toMatchObject([reply[0]!])
 })
 
@@ -205,7 +206,11 @@ test("a sheet that was renamed, hidden or protected after setup says so, with or
 // Merged group headings above the real ones, in B2:C2 and D2:E2, and a merged title in A1:E1.
 const grouped = {
   ...sheet,
-  merged: ["A1", "B2", "D2"],
+  merged: [
+    ["A1", "E1"],
+    ["B2", "C2"],
+    ["D2", "E2"],
+  ] as [string, string][],
   cells: {
     A1: "Project Alder Q&A list - 10 December",
     B1: null,
@@ -239,7 +244,7 @@ test("merged group headings are read only with a map", () => {
     "Rows 2 and 3 both look like heading rows. Remove one, or choose the row.",
   )
   // The sheet's own heading can be merged too.
-  const own = { ...grouped, merged: [...grouped.merged, "B3"] }
+  const own = { ...grouped, merged: [...grouped.merged, ["B3", "B3"] as [string, string]] }
   expect(() => Workbook.log([own], sheet.name)).toThrow("Confirm a unique Q&A sheet")
   expect(Workbook.log([own], sheet.name, { ...map, reference: "Reference" }).columns).toEqual(found)
 })
@@ -261,7 +266,7 @@ test("a log without a map reads formulas, but not as headings", () => {
 
 test("a merged heading isn't added again to a log without a map", () => {
   const cells = { A1: "Number", B1: "Question", C1: "Status", D1: null }
-  const working = Workbook.log([{ ...sheet, merged: ["C1"], cells }], sheet.name)
+  const working = Workbook.log([{ ...sheet, merged: [["C1", "D1"]], cells }], sheet.name)
   expect(working.columns).toEqual({ number: "A", question: "B" })
   expect(() => Workbook.prepare({ working }, { headings: ["status"] }, "2026-12-22")).toThrow(
     "Requests!C1 is already the Status heading.",
@@ -270,14 +275,14 @@ test("a merged heading isn't added again to a log without a map", () => {
 
 test.each([
   ["merged", { merged: grouped.merged }],
-  ["a formula", { merged: ["B2", "D2"], formulas: [["A1"]] }],
+  ["a formula", { merged: grouped.merged.slice(1), formulas: [["A1"]] }],
 ])("a title that is %s doesn't hold a return with another date", (_, marks) => {
   const answered = { A1: "Project Alder Q&A list - 18 December", D4: "Uploaded." }
   for (const columns of [undefined, { ...map, reference: "Reference" }]) {
     const working = Workbook.log([{ ...grouped, ...marks }], sheet.name, columns)
     const copy = [{ ...grouped, ...marks, cells: { ...grouped.cells, ...answered } }]
     const returned = Workbook.copy("Return.xlsx", copy, sheet.name, columns)
-    const { changes } = Workbook.prepare({ working, returned }, { transfers: [{ from: 4, to: 4 }] }, "2026-12-22")
+    const { changes } = Replies.prepare({ working, returned })
     expect(changes).toMatchObject([{ cell: "D4", value: "Uploaded." }])
   }
 })

@@ -209,6 +209,8 @@ import type {
   ExperimentalProjectWorkbookSheetsOutput,
   ExperimentalProjectOpenInput,
   ExperimentalProjectOpenOutput,
+  ExperimentalProjectRemoveTextInput,
+  ExperimentalProjectRemoveTextOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1558,9 +1560,16 @@ const EndpointExperimentalProjectOpen = (raw: RawClient["server.project"]) => (i
     ),
   )
 
+const EndpointExperimentalProjectRemoveText =
+  (raw: RawClient["server.project"]) => (input: ExperimentalProjectRemoveTextInput) =>
+    preserveEffect<ExperimentalProjectRemoveTextOutput>()(
+      raw["project.removeText"]({ params: { projectID: input["projectID"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimentalProject = (raw: RawClient["server.project"]) => ({
   workbookSheets: EndpointExperimentalProjectWorkbookSheets(raw),
   open: EndpointExperimentalProjectOpen(raw),
+  removeText: EndpointExperimentalProjectRemoveText(raw),
 })
 
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>

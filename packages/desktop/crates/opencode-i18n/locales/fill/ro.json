@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Se exportă jurnalele…",
   "rune.exportLogs.failed": "Nu s-au putut exporta jurnalele",
   "rune.exportLogs.noDownloads": "Nu s-a putut găsi un dosar Descărcări.",
-  "rune.files.root.refused": "Acest dosar este accesat printr-un link care nu a putut fi verificat la pornire, astfel că linkurile către fișierele sale și opțiunea Afișează sunt dezactivate. Repornește OpenCode pentru a încerca din nou.",
+  "rune.files.root.refused": "Acest dosar este accesat printr-un link care nu a putut fi verificat la pornire, astfel că linkurile către fișierele sale și opțiunea Afișează sunt dezactivate.",
   "rune.files.video.unsupported": "Acest videoclip nu poate fi redat aici",
   "rune.files.video.unsupportedHint": "Acest format sau codec nu este acceptat de playerul integrat.",
   "rune.home.noServers.description": "Serverul local este dezactivat. Adaugă un server la distanță sau activează serverul local pentru a începe.",

@@ -1364,6 +1364,13 @@ pub fn experimental_project_open(input: &ExperimentalProjectOpenInput) -> Call<E
     call
 }
 
+/// `DELETE /api/experimental/project/:projectID/text` (`removeText`)
+pub fn experimental_project_remove_text(input: &ExperimentalProjectRemoveTextInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401]);
+    call.path = format!("/api/experimental/project/{}/text", call.param(&input.project_id));
+    call
+}
+
 /// `GET /api/form` (`list`)
 pub fn form_list(input: &FormListInput) -> Call<FormListOutput> {
     let mut call = Call::new("GET", "/api/form".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -3382,6 +3389,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_project_open(&ExperimentalProjectOpenInput {
                 directory: field(input, "directory")?,
                 answer: field(input, "answer")?,
+            })
+            .cast())
+        })()),
+        "experimental.project.removeText" => Some((|| {
+            Ok(experimental_project_remove_text(&ExperimentalProjectRemoveTextInput {
+                project_id: field(input, "projectID")?,
             })
             .cast())
         })()),

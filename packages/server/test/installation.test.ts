@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { ClientApi } from "@opencode/protocol/client"
+import { OpenApi } from "effect/http-api"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { localRoute } from "../src/process"
 
@@ -61,6 +63,8 @@ const locked = [
   "GET fs/list",
   "GET fs/find",
   "GET fs/read/dir/report.pdf",
+  "POST experimental/project/open",
+  "DELETE experimental/project/project_1/text",
   "POST experimental/fs/watch",
   "DELETE experimental/fs/watch",
   "POST experimental/job/ses_1/cancel",
@@ -76,8 +80,17 @@ const locked = [
   "POST session/ses_1/revert/commit",
   "DELETE session/ses_1/revert",
   "POST experimental/session/ses_1/wait",
+  "GET session/ses_1/context",
+  "PATCH session/ses_1/inbox/id",
+  "POST session/ses_1/form",
+  "GET session/ses_1/form/id",
+  "POST session/ses_1/permission",
+  "GET session/ses_1/permission/id",
 ]
 const denied = [
+  "GET experimental/project/open",
+  "GET experimental/project/project_1/text",
+  "DELETE experimental/project/project_1/text/other",
   "POST experimental/project/project_1/workbook/sheets",
   "GET experimental/project/project_1/workbook/sheets/other",
   "POST experimental/session/ses_1/citation",
@@ -150,6 +163,118 @@ const denied = [
   "GET experimental/media/id",
   "POST location/reload",
   "PATCH experimental/config",
+  "POST pair",
+  "GET /auth/connect/id",
+  "GET experimental/session/stats",
+  "POST experimental/session/import",
+  "GET experimental/session/ses_1/export",
+  "POST experimental/session/ses_1/skill",
+  "POST session/ses_1/synthetic",
+  "GET experimental/session/ses_1/context/raw",
+  "GET session/ses_1/diff",
+  "GET experimental/session/ses_1/instructions/entries",
+  "PUT experimental/session/ses_1/instructions/entries/id",
+  "DELETE experimental/session/ses_1/instructions/entries/id",
+  "GET experimental/session/ses_1/log",
+  "PUT session/ses_1/environment",
+  "GET model/default",
+  "POST experimental/generate/text",
+  "POST experimental/generate",
+  "POST experimental/generate/image",
+  "POST experimental/generate/speech",
+  "POST experimental/generate/video",
+  "GET experimental/generate/video/id",
+  "POST experimental/generate/decisions",
+  "POST experimental/integration/wellknown",
+  "POST integration/id/connect/command",
+  "GET integration/id/connect/command/id",
+  "DELETE integration/id/connect/command/id",
+  "PUT experimental/mcp/id",
+  "DELETE experimental/mcp/id",
+  "POST experimental/mcp/id/disconnect",
+  "GET mcp/resource",
+  "POST experimental/mcp/id/app/resource",
+  "POST experimental/mcp/id/app/call",
+  "GET experimental/client-mcp",
+  "POST credential",
+  "PATCH credential/id",
+  "PATCH permission/saved/id",
+  "DELETE permission/saved/id",
+  "GET experimental/skill/id/file/file",
+  "POST pty",
+  "GET pty/id",
+  "PUT pty/id",
+  "DELETE pty/id",
+  "POST pty/id/connect-token",
+  "GET pty/id/connect",
+  "GET experimental/session/ses_1/terminal/read",
+  "GET experimental/session/ses_1/terminal",
+  "POST experimental/persistent-pty/shutdown",
+  "POST experimental/persistent-pty/handoff",
+  "GET experimental/persistent-pty/id",
+  "PUT experimental/persistent-pty/id",
+  "DELETE experimental/persistent-pty/id",
+  "GET experimental/persistent-pty/id/connect",
+  "GET experimental/blob",
+  "POST experimental/blob",
+  "GET experimental/blob/id",
+  "PATCH experimental/blob/id",
+  "DELETE experimental/blob/id",
+  "POST experimental/automation",
+  "GET experimental/automation/id",
+  "PATCH experimental/automation/id",
+  "DELETE experimental/automation/id",
+  "POST experimental/automation/id/pause",
+  "POST experimental/automation/id/resume",
+  "POST experimental/automation/id/run",
+  "GET experimental/artifacts/providers",
+  "GET experimental/artifacts",
+  "POST experimental/artifacts",
+  "PATCH experimental/artifacts/id",
+  "DELETE experimental/artifacts/id",
+  "GET experimental/artifacts/id/view/file",
+  "PUT experimental/secret",
+  "DELETE experimental/secret",
+  "GET experimental/machine/link",
+  "POST experimental/machine",
+  "DELETE experimental/machine/id",
+  "POST experimental/machine/id/update",
+  "GET experimental/machine/file/list",
+  "GET experimental/push",
+  "PUT experimental/push/device/id",
+  "DELETE experimental/push/device/id",
+  "PATCH experimental/push/device/id",
+  "PUT experimental/push/device/id/session/ses_1",
+  "DELETE experimental/push/device/id/session/ses_1",
+  "PUT experimental/push/session/ses_1",
+  "DELETE experimental/push/session/ses_1",
+  "PUT experimental/push/settings",
+  "POST experimental/space/write",
+  "POST experimental/space/sync",
+  "POST experimental/space/subscribe",
+  "POST experimental/space/unsubscribe",
+  "POST experimental/space/reset",
+  "GET shell",
+  "POST shell",
+  "GET shell/id",
+  "DELETE shell/id",
+  "GET shell/id/output",
+  "GET worktree",
+  "POST worktree",
+  "POST worktree/refresh",
+  "POST vcs/init",
+  "GET vcs/base",
+  "GET vcs/status",
+  "GET vcs/branch",
+  "GET vcs/diff",
+  "POST debug/heap-dump",
+  "GET debug/location",
+  "DELETE debug/location",
+  "GET experimental/migration/v1",
+  "GET websearch/provider",
+  "POST websearch",
+  "GET experimental/usage/limits",
+  "GET config/shell",
 ]
 
 for (const [routes, duringSetup, afterLock] of [
@@ -163,6 +288,24 @@ for (const [routes, duringSetup, afterLock] of [
     expect(localRoute(method, "/api/" + endpoint, true)).toBe(afterLock)
   })
 }
+
+// Only the installed app applies `localRoute`, so nothing else notices a request missing from it.
+test("every API route is listed above as open to the installed app or refused", () => {
+  const routes = Object.entries(OpenApi.fromApi(ClientApi).paths).flatMap(([route, item]) =>
+    Object.keys(item).map((method) => `${method.toUpperCase()} ${route.replace("/api/", "")}`),
+  )
+  const listed = new Set(
+    [...setup, ...locked, ...denied].map((entry) =>
+      routes.includes(entry)
+        ? entry
+        : routes.find((route) =>
+            new RegExp(`^${route.replace(/\{[^}]+\}/g, "[^/]+").replace("*", ".+")}$`).test(entry),
+          ),
+    ),
+  )
+  expect(routes.length).toBeGreaterThan(100)
+  expect(routes.filter((route) => !listed.has(route))).toEqual([])
+})
 
 // Installation binding is one-shot. Keep it out of other server tests in this process.
 test("installed service enforces the receipt, rejects browser origins and continues a narrowed chat after restart", async () => {

@@ -8,6 +8,7 @@ import path from "node:path"
 import { Hash } from "@opencode/util/hash"
 import { Flock } from "@opencode/util/flock"
 import { Installation } from "@opencode/server/installation"
+import { SystemProxy } from "./system-proxy"
 import { OPENCODE_VERSION } from "./version"
 
 declare const OPENDILIGENCE_BACKEND: boolean
@@ -153,6 +154,8 @@ async function main(args: string[]) {
 
   process.chdir(profile)
   configureEnvironment(process.env, profile)
+  // Every request to a provider goes through this, and none can take its proxy from the environment.
+  globalThis.fetch = SystemProxy.wrap(globalThis.fetch, SystemProxy.read)
   const engine = await officeEngine(process.execPath, officePin).catch(() => undefined)
   if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
   const { start } = await import("@opencode/server/process")

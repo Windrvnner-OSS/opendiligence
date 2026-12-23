@@ -16,17 +16,28 @@ process.stdout.write(JSON.stringify(sheets))
 `
 
 // Windows runs only a real executable as the workbook component, not a script.
-// One process runs 15 tests, each on a full Core. That is 9 to 11 s of CPU time, and past 30 s on a slow CI runner. A
+// One process runs 16 tests, each on a full Core. That is 9 to 11 s of CPU time, and past 30 s on a slow CI runner. A
 // test that hangs still fails after the process's own 25 s.
-test.skipIf(process.platform === "win32")("saves through the real tool on a slow share", () => save(), 60_000)
+test.skipIf(process.platform === "win32")(
+  "saves through the real tool on a slow share",
+  () => run("qa-save-sidecar.ts"),
+  60_000,
+)
+
+// Each test runs a scripted lead and its reviewers on a full Core.
+test.skipIf(process.platform === "win32")(
+  "a reviewer's report keeps the banker's request open, and nothing else does",
+  () => run("qa-subagent-sidecar.ts"),
+  60_000,
+)
 
 // The installed component is beside the Office engine.
 const office = process.env.OPENDILIGENCE_OFFICE_ENGINE
 test.skipIf(process.platform === "win32" || !office)("saves real logs through the real tool", async () =>
-  save(await fs.readFile(path.join(path.dirname(office!), "opencode-workbook"))),
+  run("qa-save-sidecar.ts", await fs.readFile(path.join(path.dirname(office!), "opencode-workbook"))),
 )
 
-async function save(installed?: Buffer) {
+async function run(file: string, installed?: Buffer) {
   await using dir = await tmpdir()
   const bun = path.join(dir.path, "bun")
   const helper = installed ?? engine(bun)
@@ -69,7 +80,7 @@ async function save(installed?: Buffer) {
       "--timeout",
       "25000",
       ...(installed ? ["-t", "real log"] : []),
-      "./test/diligence/qa-save-sidecar.ts",
+      `./test/diligence/${file}`,
     ],
     {
       cwd: path.join(import.meta.dir, "../.."),

@@ -189,6 +189,8 @@ pub(crate) struct MetaFields {
     pub(crate) files: Box<[ToolFileSummary]>,
     pub(crate) execute: Option<Box<ExecuteSummary>>,
     pub(crate) clean_output_lines: u32,
+    /// How many files a running `grep` searches, `meta_count` of them so far. 0 for any other call.
+    pub(crate) total: u32,
     pub(crate) sources_hash: u64,
 }
 
@@ -363,6 +365,8 @@ impl ToolSummary {
         pub fn meta_command(&self) -> Option<&str> { MetaDetail::Overflow(o) => o.meta_command.as_deref(); _ => None }
         pub fn meta_count(&self) -> Option<u64> { MetaDetail::Count { value, kind: CountKind::MetaCount } => Some(*value), MetaDetail::Overflow(o) => o.meta_count; _ => None }
         pub fn meta_matches(&self) -> Option<u64> { MetaDetail::Count { value, kind: CountKind::MetaMatches } => Some(*value), MetaDetail::Overflow(o) => o.meta_matches; _ => None }
+        /// How many of its files a running `grep` has searched (`metadata.searched`, `metadata.total`).
+        pub fn searched(&self) -> Option<(u64, u32)> { MetaDetail::Overflow(o) => o.meta_count.filter(|_| o.total > 0).map(|n| (n, o.total)); _ => None }
         pub fn exit(&self) -> Option<i64> { MetaDetail::Shell { exit, has_exit: true, .. } => Some(*exit), MetaDetail::Overflow(o) => o.exit; _ => None }
         pub fn diagnostics(&self) -> &[ToolDiagnosticSummary] { MetaDetail::Overflow(o) => &o.diagnostics; _ => &[] }
         pub fn repeat_count(&self) -> Option<u64> { MetaDetail::Synthetic { repeat_count, .. } => repeat_count.map(NonZeroU64::get), MetaDetail::Overflow(o) => o.repeat_count; _ => None }
