@@ -22,7 +22,6 @@ import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { WorkbookEngine } from "./diligence/qa/engine.js"
 import { Workbook } from "./diligence/qa/log.js"
 import { WorkbookFiles } from "./diligence/qa/files.js"
-import { FlagResolve } from "./flag/resolve.js"
 import { Diligence } from "./diligence/scope.js"
 import { Installation } from "./diligence/installation.js"
 import { KV } from "./kv.js"
@@ -158,17 +157,13 @@ export interface ActivateOptions {
   readonly forkIn?: Scope.Scope
 }
 
-export interface UpdateOptions {
-  readonly liveAccessExpansion?: boolean
-}
-
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
   readonly workbookSheets: (
     projectID: ID,
     file: string,
   ) => Effect.Effect<{ sheets: ReturnType<typeof Workbook.describe>[] }, NotFoundError | WorkbookError>
-  readonly update: (input: UpdateInput, options?: UpdateOptions) => Effect.Effect<Info, NotFoundError | WorkbookError>
+  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError | WorkbookError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -389,7 +384,7 @@ const layer = Layer.effect(
       return { sheets: sheets.map(Workbook.describe) }
     })
 
-    const update = Effect.fn("Project.update")(function* (input: UpdateInput, options?: UpdateOptions) {
+    const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
       // A banker choosing another root opens that project, without moving the old sessions or selection.
       if (Diligence.desktop && input.canonical) {
         const target = yield* resolve(input.canonical)
@@ -399,11 +394,6 @@ const layer = Layer.effect(
           return opened
         }
       }
-      const liveAccessExpansion =
-        options?.liveAccessExpansion ??
-        (!Diligence.desktop ||
-          FlagResolve.resolve({ entries: [], channel: "release", overrides: yield* FlagResolve.Overrides })
-            .live_access_expansion.enabled)
       const qa = input.selection?.experimental?.qa
       const validateBinding = Effect.gen(function* () {
         if (!Diligence.desktop || !qa) return
@@ -475,7 +465,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         if (!row) return yield* new NotFoundError({ projectID: input.projectID })
         // Compare with the last committed grants. Two concurrent additions can drop each other's grants.
-        return yield* Diligence.update(kv, fromRow(row), input.selection, liveAccessExpansion, db)
+        return yield* Diligence.update(kv, fromRow(row), input.selection, db)
       })
       const { project, previous } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))

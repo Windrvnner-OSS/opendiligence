@@ -24,7 +24,6 @@ import { Template } from "../../diligence/qa/template.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
-import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { KV } from "../../kv.js"
@@ -157,7 +156,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
 export const Plugin = {
   id: "opencode.tool.workbook",
   effect: Effect.fn("WorkbookTools.Plugin")(function* (ctx: Context) {
-    if (!Diligence.desktop || !WorkbookEngine.enabled || !(yield* Flag.enabled("workbook_editing"))) return
+    if (!Diligence.desktop || !WorkbookEngine.enabled) return
     const db = (yield* Database.Service).db
     const kv = yield* KV.Service
     const proc = yield* AppProcess.Service
