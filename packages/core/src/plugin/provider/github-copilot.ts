@@ -7,6 +7,7 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Credential } from "../../credential.js"
 import { CopilotModels } from "../../github-copilot/models.js"
 import { App } from "../../app.js"
+import { Installation } from "../../diligence/installation.js"
 import { Integration } from "../../integration.js"
 import { Model } from "../../model.js"
 import { Agent } from "../../agent.js"
@@ -194,7 +195,8 @@ export const GithubCopilotPlugin = define({
       reload: ctx.provider.reload(),
       load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
-        const token = copilotToken(credential)
+        // The installed app lists a key's models itself, at the address saved with it.
+        const token = Installation.desktop && credential?.type === "key" ? undefined : copilotToken(credential)
         if (!connection || !token) return { connection, value: {}, poll: false }
         const metadata = credential?.type === "oauth" ? credential.metadata : undefined
         // The account's API endpoint changes with its plan, so read it again on every refresh; the one stored at
@@ -233,7 +235,8 @@ export const GithubCopilotPlugin = define({
             ),
           })
           .pipe(Effect.orElseSucceed(() => undefined))
-        const url = endpoint || copilotBaseURL(metadata)
+        // The installed app stays at the address it signed in to until the next sign-in.
+        const url = Installation.current()?.connection?.baseURL || endpoint || copilotBaseURL(metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
         const key = modelsKey(connection, url, headers)
         const discovery = yield* Effect.all(
@@ -294,7 +297,7 @@ export const GithubCopilotPlugin = define({
     })
 
     yield* ctx.integration.transform((editor) => {
-      editor.method.remove("github-copilot", { type: "key" })
+      if (!Installation.desktop) editor.method.remove("github-copilot", { type: "key" })
       // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
       // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
       editor.method.update({
@@ -305,12 +308,15 @@ export const GithubCopilotPlugin = define({
     })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)
-      if (!item) return
+      if (!item || (Installation.desktop && Installation.current()?.connection?.method === "key")) return
       const loaded = discovered.current
       const url = loaded.baseURL ?? (typeof login.settings.baseURL === "string" ? login.settings.baseURL : baseURL())
       if (loaded.models) {
         // Until the account's tiers are known, offer the standard ones and let Copilot's router check them.
-        const router = CopilotModels.autoModel(url, loaded.models, loaded.tiers ?? CopilotModels.standardTiers)
+        // The router and the title request below read the chat outside the installed app's check on where it is sent.
+        const router = Installation.desktop
+          ? undefined
+          : CopilotModels.autoModel(url, loaded.models, loaded.tiers ?? CopilotModels.standardTiers)
         evt.add({
           info: item.provider,
           models: [
@@ -474,7 +480,7 @@ export const GithubCopilotPlugin = define({
       (evt) =>
         Effect.gen(function* () {
           const loaded = discovered.current
-          if (!loaded.baseURL || !loaded.token || !loaded.models) return
+          if (Installation.desktop || !loaded.baseURL || !loaded.token || !loaded.models) return
           const agent = yield* ctx.agent
             .get({ agentID: Agent.ID.make("title") })
             .pipe(Effect.orElseSucceed(() => undefined))

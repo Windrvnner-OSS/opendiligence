@@ -3,6 +3,7 @@ import path from "node:path"
 import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { Installation } from "../../diligence/installation.js"
 import { Provider } from "../../provider.js"
 import { credentialSettings, metadataSettings } from "./credential-settings.js"
 
@@ -46,6 +47,18 @@ export const AmazonBedrockPlugin = define({
     )
       .filter(Boolean)
       .toSorted()
+    // The installed app keeps the region with the sign-in. Elsewhere it comes from config or the environment.
+    const region = {
+      key: "region",
+      type: "string" as const,
+      title: "AWS region",
+      description: "Requests go to Amazon Bedrock in this region. This is fixed after you connect.",
+      required: true,
+      minLength: 1,
+      pattern: "\\S",
+      placeholder: "e.g. eu-west-2",
+      default: process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION,
+    }
     yield* ctx.integration.transform((editor) => {
       // models.dev advertises AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and
       // AWS_REGION alongside the bearer token. Only the bearer token is a key;
@@ -56,7 +69,7 @@ export const AmazonBedrockPlugin = define({
       })
       editor.method.update({
         integrationID: Provider.ID.amazonBedrock,
-        method: { type: "key", label: "Bedrock API key" },
+        method: { type: "key", label: "Bedrock API key", ...(Installation.desktop && { form: [region] }) },
       })
       editor.method.update({
         integrationID: Provider.ID.amazonBedrock,
@@ -79,6 +92,7 @@ export const AmazonBedrockPlugin = define({
               custom: true,
               options: profiles.map((profile) => ({ value: profile, label: profile })),
             },
+            ...(Installation.desktop ? [region] : []),
           ],
         },
       })

@@ -5,6 +5,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
+import { Installation } from "../../diligence/installation.js"
 import { Provider } from "../../provider.js"
 import { configuredSettings } from "./configured.js"
 
@@ -35,7 +36,7 @@ function resolveLocation(options: Record<string, unknown>) {
   return typeof location === "string" ? location : undefined
 }
 
-function vertexEndpoint(location: string) {
+export function vertexEndpoint(location: string) {
   if (location === "global") return "aiplatform.googleapis.com"
   // Jurisdictional multi-regions use Regional Endpoint Platform domains.
   if (location === "eu" || location === "us") return `aiplatform.${location}.rep.googleapis.com`
@@ -122,6 +123,12 @@ export const GoogleVertexPlugin = define({
         integrationID: Provider.ID.googleVertex,
         method: { type: "env", names: ["GOOGLE_VERTEX_API_KEY"] },
       })
+      // An Express Mode key names no project, so there is nothing else to ask for.
+      if (Installation.desktop)
+        editor.method.update({
+          integrationID: Provider.ID.googleVertex,
+          method: { type: "key", label: "Express Mode API key" },
+        })
       editor.method.update({
         integrationID: Provider.ID.googleVertex,
         method: {

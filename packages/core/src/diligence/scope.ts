@@ -65,7 +65,6 @@ export const update = Effect.fn("Scope.update")(function* (
   kv: KV.Interface,
   project: Project.Info,
   input: Project.UpdateInput["selection"],
-  liveAccessExpansion: boolean,
   db: DB,
 ) {
   const key = selectionKey(project.id, project.canonical)
@@ -85,14 +84,12 @@ export const update = Effect.fn("Scope.update")(function* (
   // A log-only change does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
-  const retire = removed || (!same && !liveAccessExpansion)
-  const revision = retire ? crypto.randomUUID() : (old?.revision ?? key)
+  const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
   // A withdrawn grant invalidates every old execution immediately, including
   // orphaned restart claims. Only the banker's next prompt can reopen a lead.
-  if (desktop && liveAccessExpansion && removed && old)
-    yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
+  if (desktop && removed && old) yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
   const next = selected(project, value)
   // Keep Restore across unrelated source changes. Only removing or
   // rebinding the log retires its private copy after commit.

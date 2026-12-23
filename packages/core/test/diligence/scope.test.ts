@@ -213,56 +213,48 @@ it.live("saveLog refuses when the log setting changed meanwhile", () =>
   }),
 )
 
-it.live("live access expansion only preserves revisions for add-only changes when enabled", () =>
+it.live("adding access keeps running chats valid, and removing it does not", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const folder = yield* tmpdirScoped()
     const project = yield* projects.resolve(AbsolutePath.make(folder.path))
-    const select = (files: string[], liveAccessExpansion: boolean) =>
-      projects.update({ projectID: project.id, selection: { files, folders: [] } }, { liveAccessExpansion })
-    const initial = yield* select(["First.xlsx"], false)
-    const rotated = yield* select(["First.xlsx", "Second.xlsx"], false)
-    expect(rotated.selection?.revision).not.toBe(initial.selection?.revision)
-    const preserved = yield* select(["First.xlsx", "Second.xlsx", "Third.xlsx"], true)
-    expect(preserved.selection?.revision).toBe(rotated.selection?.revision)
-    const revoked = yield* select(["First.xlsx", "Third.xlsx", "Fourth.xlsx"], true)
-    expect(revoked.selection?.revision).not.toBe(preserved.selection?.revision)
-    const noChange = yield* select(["Fourth.xlsx", "Third.xlsx", "First.xlsx"], false)
-    expect(noChange.selection?.revision).toBe(revoked.selection?.revision)
+    const select = (files: string[]) => projects.update({ projectID: project.id, selection: { files, folders: [] } })
+    const initial = yield* select(["First.xlsx", "Second.xlsx"])
+    const added = yield* select(["First.xlsx", "Second.xlsx", "Third.xlsx"])
+    expect(added.selection?.revision).toBe(initial.selection?.revision)
+    const removed = yield* select(["First.xlsx", "Third.xlsx", "Fourth.xlsx"])
+    expect(removed.selection?.revision).not.toBe(added.selection?.revision)
+    const unchanged = yield* select(["Fourth.xlsx", "Third.xlsx", "First.xlsx"])
+    expect(unchanged.selection?.revision).toBe(removed.selection?.revision)
   }),
 )
 
 // Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
-test.each(["document_readers,financial_modeling", "-document_readers"])(
-  "Rune sidecar enforces project access with %s",
-  async (flags) => {
-    await using dir = await tmpdir()
-    const file = path.join(dir.path, "installation.json")
-    await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "test",
-        "--preload",
-        "./test/diligence/preload.ts",
-        "--timeout",
-        "25000",
-        "./test/diligence/sidecar.ts",
-      ],
-      {
-        env: {
-          ...process.env,
-          OPENCODE_CLIENT: undefined,
-          OPENCODE_FLAGS: `${flags},live_access_expansion,${flags.startsWith("-") ? "-" : ""}deal_changes`,
-          OPENDILIGENCE_INSTALLATION: file,
-        },
-        stderr: "pipe",
+// The child loads all of Core and runs a dozen tests of its own: 7s alone, over a minute on a busy runner. Its own 25s
+// limit per test reports a hang, so it has to run out before the limit here.
+test("Rune sidecar enforces project access", async () => {
+  await using dir = await tmpdir()
+  const file = path.join(dir.path, "installation.json")
+  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "test",
+      "--preload",
+      "./test/diligence/preload.ts",
+      "--timeout",
+      "25000",
+      "./test/diligence/sidecar.ts",
+    ],
+    {
+      env: {
+        ...process.env,
+        OPENCODE_CLIENT: undefined,
+        OPENDILIGENCE_INSTALLATION: file,
       },
-    )
-    const output = await new Response(child.stderr).text()
-    expect(await child.exited, output).toBe(0)
-  },
-  // The child loads all of Core and runs a suite of its own: 5s alone, several times that on a busy runner. Its own
-  // 25s limit per test reports a hang, so it has to run out first.
-  60_000,
-)
+      stderr: "pipe",
+    },
+  )
+  const output = await new Response(child.stderr).text()
+  expect(await child.exited, output).toBe(0)
+}, 300_000)

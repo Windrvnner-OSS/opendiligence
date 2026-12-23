@@ -8,7 +8,6 @@ import { Effect, Schema } from "effect"
 import { Database } from "../../database/database.js"
 import { Documents } from "../../diligence/documents.js"
 import { Diligence } from "../../diligence/scope.js"
-import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
 import { ToolOutput } from "../../tool-output.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
@@ -63,7 +62,7 @@ ${code}
 export const Plugin = {
   id: "opencode.tool.financial-model",
   effect: Effect.fn("FinancialModel.Plugin")(function* (ctx: Context) {
-    if (!Diligence.desktop || !(yield* Flag.enabled("financial_modeling"))) return
+    if (!Diligence.desktop) return
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
     yield* ctx.tool

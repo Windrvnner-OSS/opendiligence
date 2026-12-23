@@ -194,8 +194,15 @@ type SetupCheck = (
 // Checks a sign-in's account grants before setup locks, and an entered model ID against them, with no test message.
 type GrantCheck = (credential: Credential.OAuth, model?: string) => Effect.Effect<void, globalThis.Error>
 
+// The account a sign-in names, when OpenCode's provider code works out its address. Nothing for a typed address.
+type AccountLookup = (
+  provider: string,
+  value: Credential.Value,
+) => Effect.Effect<Installation.Account | undefined, globalThis.Error>
+
 type Data = {
   checkSetup?: SetupCheck
+  account?: AccountLookup
   checkGrant?: GrantCheck
   integrations: Map<ID, Entry>
   /** Integrations whose provider sends an identity's token instead of a credential of their own; see offered. */
@@ -205,6 +212,7 @@ type Data = {
 export type Editor = {
   checkSetup: (check: SetupCheck) => void
   checkGrant: (check: GrantCheck) => void
+  account: (lookup: AccountLookup) => void
   list: () => readonly Types.DeepMutable<Ref>[]
   get: (id: ID) => Types.DeepMutable<Ref> | undefined
   update: (id: ID, update: (integration: Types.DeepMutable<Ref>) => void) => void
@@ -404,6 +412,9 @@ const layer = Layer.effect(
           checkSetup: (check) => {
             editor.checkSetup = check
           },
+          account: (lookup) => {
+            editor.account = lookup
+          },
           list: () => Array.from(editor.integrations.values(), (entry) => entry.ref),
           get: (id) => editor.integrations.get(id)?.ref,
           update: (id, update) => {
@@ -462,9 +473,12 @@ const layer = Layer.effect(
     ) {
       if (Installation.desktop) {
         if (login?.aborted) return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
+        const account = yield* authorize(
+          state.get().account?.(input.integrationID, input.value) ?? Effect.succeed(undefined),
+        )
         const connection = yield* authorize(
           Effect.try({
-            try: () => Installation.prepare(input.integrationID, input.value, northUserID),
+            try: () => Installation.prepare(input.integrationID, input.value, northUserID, account),
             catch: (cause) => cause,
           }),
         )
@@ -479,10 +493,13 @@ const layer = Layer.effect(
                 key: input.value.key,
                 metadata: {
                   baseURL: connection.baseURL,
+                  ...connection.account,
                   ...(input.value.metadata?.authentication === "browser" && { authentication: "browser" }),
                 },
               })
-            : input.value
+            : input.value.type === "external"
+              ? Credential.External.make({ ...input.value, metadata: connection.account })
+              : input.value
         // Keep the installation pin and its credential together. A later login or sign-out
         // can win while authentication and discovery are in flight.
         return yield* authorize(
@@ -563,7 +580,7 @@ const layer = Layer.effect(
       const replacing =
         value.type === "key" && current && !Installation.matches(integrationID, current.credentialID, value)
       let ids: ReadonlySet<string> | undefined
-      if (value.type === "key") {
+      if (value.type === "key" && !saved.account) {
         const north = integrationID === "cohere-north"
         const read = <A>(key: string, request: Effect.Effect<A, globalThis.Error, HttpClient.HttpClient>) => {
           const load = request.pipe(Effect.provideService(HttpClient.HttpClient, http))
@@ -604,9 +621,10 @@ const layer = Layer.effect(
           )
       }
       if (current && !replacing && !model) return publish
-      if (!checkSetup || (value.type === "oauth" && !checkGrant))
+      const chatgpt = value.type === "oauth" && integrationID === "openai"
+      if (!checkSetup || (chatgpt && !checkGrant))
         return yield* new AuthorizationError({ cause: new Error("Connection setup is unavailable.") })
-      if (value.type === "oauth" && checkGrant) yield* authorize(checkGrant(value, model))
+      if (chatgpt && checkGrant) yield* authorize(checkGrant(value, model))
       // A provider-listed saved ID can be the only available model outside the bundled
       // catalog. Never probe a saved ID automatically during replacement.
       const listed = replacing && ids && !model ? (yield* ManualModels.list(kv)).find((id) => ids.has(id)) : undefined
@@ -910,7 +928,7 @@ const layer = Layer.effect(
         (!Installation.active() ||
           !Installation.permits("integration.connect", input.integrationID) ||
           Installation.current()?.connection?.method === "key" ||
-          input.methodID !== "chatgpt-token-sharing")
+          !Installation.oauthMethod(input.integrationID, input.methodID))
       )
         return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
       const method = state.get().integrations.get(input.integrationID)?.implementations.get(input.methodID)
@@ -1120,8 +1138,9 @@ const layer = Layer.effect(
           if (!method) return yield* Effect.die(new Error(`Key method not found: ${input.integrationID}`))
           const north = Installation.desktop && input.integrationID === "cohere-north"
           const entered = Installation.desktop && !!state.get().checkSetup
-          const model = input.model === undefined ? undefined : ManualModels.normalize(input.model)
-          if (input.model !== undefined && (!entered || model === undefined))
+          const requested = input.model ?? Installation.askedModel(input.answer)
+          const model = requested === undefined ? undefined : ManualModels.normalize(requested)
+          if (requested !== undefined && (!entered || model === undefined))
             return yield* new AuthorizationError({ cause: new Error(manualOnly(entered)) })
           const defaultURL =
             Installation.desktop && !Installation.current()?.connection && Installation.defaultEndpoint(method)
@@ -1181,17 +1200,28 @@ const layer = Layer.effect(
           if (method?.type !== "external")
             return yield* new AuthorizationError({ cause: new Error(`External method not found: ${input.methodID}`) })
           const answer = input.answer ?? {}
-          const invalid = answerError(method.form, answer, "External")
+          const form = Installation.methods(input.integrationID, [method])[0]
+          if (form?.type !== "external")
+            return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
+          const invalid = answerError(form.form, answer, "External")
           if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
-          yield* createCredential({
-            integrationID: input.integrationID,
-            label: input.label,
-            value: Credential.External.make({
-              type: "external",
-              methodID: method.id,
-              ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
-            }),
-          })
+          const requested = Installation.askedModel(answer)
+          const model = requested === undefined ? undefined : ManualModels.normalize(requested)
+          if (Installation.desktop && model === undefined)
+            return yield* new AuthorizationError({ cause: new Error(manualOnly(true)) })
+          yield* createCredential(
+            {
+              integrationID: input.integrationID,
+              label: input.label,
+              value: Credential.External.make({
+                type: "external",
+                methodID: method.id,
+                ...(Object.keys(answer).length > 0 ? { metadata: answer } : {}),
+              }),
+            },
+            undefined,
+            model,
+          )
         }),
         addModel: Effect.fn("Integration.connection.addModel")(function* (input) {
           const model = ManualModels.normalize(input.model)
