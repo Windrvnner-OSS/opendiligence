@@ -1462,6 +1462,7 @@ dependencies = [
  "betteroffice-xlsx-render",
  "image",
  "office-protocol",
+ "quick-xml 0.41.0",
  "rustybuzz",
  "serde_json",
  "sha2",

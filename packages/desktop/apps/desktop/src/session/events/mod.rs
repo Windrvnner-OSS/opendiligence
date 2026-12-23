@@ -511,7 +511,7 @@ impl App {
             "permission.asked" | "form.created" => {
                 let parsed = if ty == "form.created" { opencode_kit::model::parse_form(data) } else { opencode_kit::model::parse_permission(data) };
                 let Some(p) = parsed else { return false };
-                self.request_reads.note_sse(p.id());
+                self.request_reads.note_asked(p.id());
                 self.add_pending(p)
             }
             "permission.replied" | "form.replied" | "form.cancelled" => {
@@ -520,7 +520,7 @@ impl App {
                 let had_r = rune::Tracked::untracked(&self.requests).iter().any(|(_, r)| r == rid);
                 if had_p { self.pending.retain(|p| p.id() != rid); }
                 if had_r { self.requests.retain(|(_, r)| r != rid); }
-                self.request_reads.forget_sse(rid);
+                self.request_reads.note_answered(rid);
                 crate::notifications::answered(self, rid);
                 had_p || had_r
             }
