@@ -1220,7 +1220,7 @@
   "rune.exportLogs.exporting": "Protokolle werden exportiert…",
   "rune.exportLogs.failed": "Protokolle konnten nicht exportiert werden",
   "rune.exportLogs.noDownloads": "Der Downloads-Ordner wurde nicht gefunden.",
-  "rune.files.root.refused": "Dieser Ordner ist über einen Link erreichbar, der beim Start nicht überprüft werden konnte. Daher sind Datei-Links und „Im Ordner anzeigen“ deaktiviert. Starte OpenCode neu, um es erneut zu versuchen.",
+  "rune.files.root.refused": "Dieser Ordner ist über einen Link erreichbar, der beim Start nicht überprüft werden konnte. Daher sind Datei-Links und „Im Ordner anzeigen“ deaktiviert.",
   "rune.files.video.unsupported": "Dieses Video kann hier nicht abgespielt werden",
   "rune.files.video.unsupportedHint": "Dieses Format oder dieser Codec wird vom integrierten Player nicht unterstützt.",
   "rune.home.noServers.description": "Der lokale Server ist deaktiviert. Füge einen Remote-Server hinzu oder aktiviere den lokalen Server, um loszulegen.",

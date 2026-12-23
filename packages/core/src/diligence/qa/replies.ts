@@ -294,13 +294,17 @@ const visible = (log: Log, cell = "") =>
 function deals(working: Log, copies: Record<string, Log | undefined>) {
   return Object.entries(copies).flatMap(([name, copy]) => {
     if (!copy) return []
-    const same = ["project", "target"].map((kind) => {
-      const [ours, theirs] = [working, copy].map((log) => log.cover.filter((deal) => deal.startsWith(kind)))
-      return ours!.length && theirs!.length ? ours!.some((deal) => theirs!.includes(deal)) : undefined
-    })
-    if (same.includes(false))
-      throw new Error(`The log and the ${name} copy name different deals. Select the correct workbooks.`)
-    return same.includes(true) ? [] : [`Deal not checked: the log or the ${name} copy doesn't name it`]
+    const named = ["project", "target"]
+      .map((kind) => [working, copy].map((log) => log.cover.filter((deal) => deal.startsWith(kind))))
+      .filter(([ours, theirs]) => ours!.length && theirs!.length)
+    if (!named.length) return [{ note: `Deal not checked: the log or the ${name} copy doesn't name it`, differ: false }]
+    // The same deal can be written two ways, such as Alder Ltd and Alder Limited, so the banker decides.
+    return named
+      .filter(([ours, theirs]) => !ours!.some((deal) => theirs!.includes(deal)))
+      .map(([ours, theirs]) => ({
+        note: `Deal names differ: the log has "${ours!.join(", ")}", the ${name} copy has "${theirs!.join(", ")}"`,
+        differ: true,
+      }))
   })
 }
 
@@ -323,6 +327,10 @@ export function prepare(
       "This log has no Answer column, so it can't take replies. Inspect the log without the return, add the heading, save, then compare again.",
     )
   const checked = deals(working, { returned, sent })
+  // A copy of another deal can have questions for the banker too, so its names are above the first one.
+  const differ = checked.filter(({ differ }) => differ).map(({ note }) => literal(note))
+  const below = (lines: string[], questions: Question[]) =>
+    questions.map((question, i) => (i ? question : { ...question, text: [...lines, question.text].join("\n\n") }))
   // The key of a question can't show a hidden name.
   const about = (name: string) => `firm ${Hash.sha256(name).slice(0, 16)}`
   const firm = (name: string): string => {
@@ -379,7 +387,7 @@ export function prepare(
       },
     ]
   })
-  if (firms.length) return { ...own, questions: firms, changes: [], notes: [] }
+  if (firms.length) return { ...own, questions: below(differ, firms), changes: [], notes: [] }
 
   // With one firm, a copy without that column is usual. But one with an unknown heading can be for another firm.
   const names = headings(working).map(({ name }) => name)
@@ -608,9 +616,16 @@ export function prepare(
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
     ...own,
-    questions: questions.map((question, i) => (i ? question : { ...question, text: `${total}\n\n${question.text}` })),
+    questions: below([total, ...differ], questions),
     changes: outcomes.flatMap(({ changes }) => changes ?? []),
-    notes: [total, ...checked, ...firmless, ...others, ...compared, ...outcomes.flatMap(({ note }) => note ?? [])],
+    notes: [
+      total,
+      ...checked.map(({ note }) => note),
+      ...firmless,
+      ...others,
+      ...compared,
+      ...outcomes.flatMap(({ note }) => note ?? []),
+    ],
   }
 }
 

@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "ምዝግብ ማስታወሻዎችን ወደ ውጭ በመላክ ላይ…",
   "rune.exportLogs.failed": "ምዝግብ ማስታወሻዎችን ወደ ውጭ መላክ አልተቻለም",
   "rune.exportLogs.noDownloads": "የውርዶች አቃፊ ማግኘት አልተቻለም።",
-  "rune.files.root.refused": "ይህ አቃፊ የሚደረስበት በጅማሬ ወቅት ሊረጋገጥ ባልቻለ አገናኝ በኩል ስለሆነ የፋይል አገናኞቹ እና ማሳየት ጠፍተዋል። ድጋሚ ለመሞከር OpenCodeን እንደገና ያስጀምሩ።",
+  "rune.files.root.refused": "ይህ አቃፊ የሚደረስበት በጅማሬ ወቅት ሊረጋገጥ ባልቻለ አገናኝ በኩል ስለሆነ የፋይል አገናኞቹ እና ማሳየት ጠፍተዋል።",
   "rune.files.video.unsupported": "ይህን ቪዲዮ እዚህ ማጫወት አይቻልም",
   "rune.files.video.unsupportedHint": "ይህ ቅርጸት ወይም ኮዴክ አብሮ በተሰራው ማጫወቻ አይደገፍም።",
   "rune.home.noServers.description": "የአካባቢው አገልጋይ ተሰናክሏል። ለመጀመር የርቀት አገልጋይ ያክሉ ወይም የአካባቢውን አገልጋይ ያንቁ።",

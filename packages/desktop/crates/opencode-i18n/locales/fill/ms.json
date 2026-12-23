@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Mengeksport log…",
   "rune.exportLogs.failed": "Gagal mengeksport log",
   "rune.exportLogs.noDownloads": "Tidak dapat mencari folder Muat Turun.",
-  "rune.files.root.refused": "Folder ini dicapai melalui pautan yang tidak dapat disemak semasa permulaan, jadi pautan fail dan Dedahkannya dimatikan. Mulakan semula OpenCode untuk mencuba lagi.",
+  "rune.files.root.refused": "Folder ini dicapai melalui pautan yang tidak dapat disemak semasa permulaan, jadi pautan fail dan Dedahkannya dimatikan.",
   "rune.files.video.unsupported": "Video ini tidak boleh dimainkan di sini",
   "rune.files.video.unsupportedHint": "Format atau kodek ini tidak disokong oleh pemain terbina dalam.",
   "rune.home.noServers.description": "Pelayan setempat dilumpuhkan. Tambah pelayan jauh atau dayakan pelayan setempat untuk bermula.",

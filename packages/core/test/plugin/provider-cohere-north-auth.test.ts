@@ -1,5 +1,8 @@
 import { authenticate } from "@opencode/core/plugin/provider/cohere-north-auth"
-import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import { discover, probe } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import { accountModels } from "@opencode/core/plugin/provider/account-model-discovery"
+import { Credential } from "@opencode/core/credential"
+import { Installation } from "@opencode/core/diligence/installation"
 import { expect } from "bun:test"
 import { Effect, Fiber } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -196,5 +199,37 @@ it.effect("North authentication times out when either request stalls", () =>
       expect((yield* Fiber.join(job)).message).toContain("timed out")
       expect(log.sent).toHaveLength(index + 1)
     }
+  }),
+)
+
+it.effect("connecting says when this computer's proxy is why the provider can't be reached", () =>
+  Effect.gen(function* () {
+    const proxy = new Installation.ProxyError(
+      "Can't connect to this computer's proxy.",
+      "ECONNREFUSED",
+      new Error("refused"),
+    )
+    const send = Object.assign(() => Promise.reject(proxy), { preconnect: fetch.preconnect })
+    const failures = Effect.all([
+      Effect.flip(authenticate(base, token)),
+      Effect.flip(discover(base, token)),
+      Effect.flip(probe(base, token, "model")),
+      Effect.flip(accountModels("openai", "synthetic")),
+      Effect.flip(
+        accountModels("openrouter", "synthetic", {
+          providerID: "openrouter",
+          baseURL: "https://openrouter.ai/api/v1",
+          credentialID: Credential.ID.make("cred_proxy"),
+          method: "key",
+          identity: "synthetic",
+        }),
+      ),
+    ]).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send))
+    expect((yield* failures).map((error) => error.message)).toEqual(Array(5).fill(proxy.message))
+    // Any other failure keeps the advice for that step.
+    expect(yield* Effect.flip(fixture(new Error("socket detail")).run(base, token))).toHaveProperty(
+      "message",
+      "Cannot reach Cohere North. Check the HTTPS deployment base.",
+    )
   }),
 )

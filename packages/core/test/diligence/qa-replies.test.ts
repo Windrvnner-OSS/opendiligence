@@ -984,7 +984,7 @@ test("hidden cells are compared and counted, but never shown", () => {
   expect(asked.questions[0]!.text).toContain("Reference: (hidden)")
 })
 
-test("a return cannot cross deals when the project and target are above the column headings", () => {
+test("a return that names another deal is matched, with a note that shows both names", () => {
   const file = (project: string, target: string, Answer = "") => {
     const own = sheet([{ Question: lease, Answer }], { title: project })
     return Workbook.log([{ ...own, cells: { ...own.cells, B1: target } }], "Q&A", chosen)
@@ -996,11 +996,22 @@ test("a return cannot cross deals when the project and target are above the colu
   // What follows the name isn't part of it.
   for (const title of [" - Q&A Log", ": Responses 18 December", ", draft", " | Q&A", " (sent)", " q&a log"])
     expect(propose(file("Project Alder" + title, "Target: Alder Ltd – UK", "Included.")).notes).toHaveLength(1)
-  for (const name of ["Project Alder II - Q&A Log", "Project Alder-Pine"])
-    expect(() => propose(file(name, "", "Included."))).toThrow("deal")
-  expect(() => propose(file("Project Pine", "Target: Alder Ltd", "Included."))).toThrow("deal")
-  expect(() => propose(file("Project Alder", "Target: Pine Ltd", "Included."))).toThrow("deal")
-  expect(() => propose(good, file("Project Pine", "Target: Pine Ltd"))).toThrow("deal")
+  const differ = (ours: string, theirs: string, copy = "returned") =>
+    `Deal names differ: the log has "${ours}", the ${copy} copy has "${theirs}"`
+  for (const [project, target, ours, theirs] of [
+    ["Project Alder II - Q&A Log", "", "project: alder", "project: alder ii"],
+    ["Project Alder-Pine", "", "project: alder", "project: alder-pine"],
+    ["Project Pine", "Target: Alder Ltd", "project: alder", "project: pine"],
+    ["Project Alder", "Target: Alder Limited", "target: alder ltd", "target: alder limited"],
+  ] as const)
+    expect(propose(file(project, target, "Included."))).toMatchObject({
+      changes: [{ cell: "H3", value: "Included." }],
+      notes: [expect.any(String), differ(ours, theirs)],
+    })
+  expect(propose(good, file("Project Pine", "Target: Pine Ltd")).notes.slice(1)).toEqual([
+    differ("project: alder", "project: pine", "sent"),
+    differ("target: alder ltd", "target: pine ltd", "sent"),
+  ])
   const note = "Deal not checked: the log or the returned copy doesn't name it"
   expect(propose(file("Enquiries", "", "Included."))).toMatchObject({
     changes: [{ cell: "H3" }],
@@ -1021,19 +1032,36 @@ test("cover sheets can name the deal in other ways", () => {
   expect(book([], { ...cover.cells, Z1: "Target", AA1: "Pine Ltd" }).cover).toEqual(working.cover)
   const propose = (cells: Record<string, string>) =>
     Replies.prepare({ working, returned: book([{ Question: lease, Answer: "Uploaded." }], cells) })
-  expect(propose({ D3: "Target: ALDER LTD", D4: "Project — Alder" }).changes).toHaveLength(1)
-  expect(() => propose({ ...cover.cells, B2: "Alder Holdings Ltd" })).toThrow("deal")
+  const equal = propose({ D3: "Target: ALDER LTD", D4: "Project — Alder" })
+  expect(equal).toMatchObject({ changes: [{ value: "Uploaded." }], notes: ["1 reply in the returned copy: 1 matched"] })
+  expect(propose({ ...cover.cells, B2: "Alder Holdings Ltd" }).notes[1]).toBe(
+    'Deal names differ: the log has "target: alder ltd", the returned copy has "target: alder holdings ltd"',
+  )
+})
+
+test("the banker sees that the deal names differ before the first question", () => {
+  const working = log([{ Question: lease, Firm: "Stone Peak Partners" }], { title: "Project Alder" })
+  const returned = copy([{ Question: lease, Firm: "Stonepeak", Answer: "Uploaded." }], { title: "Project *Pine*" })
+  const { questions } = Replies.prepare({ working, returned })
+  expect(questions.map(({ text }) => text.split("\n\n"))).toEqual([
+    [
+      'Deal names differ: the log has "project: alder", the returned copy has "project: \\*pine\\*"',
+      expect.stringContaining("“Stonepeak”"),
+      "Is it one of these firms, spelled differently?",
+    ],
+  ])
 })
 
 test("text of a workbook isn't formatted in a question", () => {
   const Answer = "![x](https://example.com/x.png)\n\n# Paid **in full**"
   const { questions } = Replies.prepare({
-    working: log([{ Question: lease }, { Question: lease }]),
-    returned: copy([{ Question: lease, Answer }]),
+    working: log([{ Question: lease }, { Question: lease }], { title: "Project Alder" }),
+    returned: copy([{ Question: lease, Answer }], { title: "Project *Pine*" }),
   })
   expect(questions[0]!.text).toBe(
     [
       "1 reply in the returned copy: 1 to pick",
+      'Deal names differ: the log has "project: alder", the returned copy has "project: \\*pine\\*"',
       "Row 3 of the returned copy: Please provide the lease.",
       "Reply: !\\[x\\](https://example.com/x.png) \\# Paid \\*\\*in full\\*\\*",
       "Which row of the log does this reply answer?",
