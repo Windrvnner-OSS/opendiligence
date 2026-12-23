@@ -349,15 +349,10 @@ export async function backup(data: string, saved: Prepared, original: Buffer) {
   await exclusive(await backupFile(data, saved.backup, true), original)
 }
 
-// Confirming the log authorizes this one sibling backup, never a new agent grant.
-// Derive both the directory and filename here, without accepting a destination from the model.
-export async function archive(
-  scope: Diligence.Scope,
-  target: Pin,
-  saved: Prepared,
-  original: Buffer,
-): Promise<Copy | undefined> {
-  if (scope.qa?.file !== target.file || scope.qa.create) return
+const noArchive = "Could not create and verify the Archive copy. The Q&A log is unchanged."
+
+/** The Archive folder beside the log, and whether this call created it. */
+export async function archiveFolder(target: Pin) {
   try {
     const parent = path.dirname(target.absolute)
     const matches = (await fs.promises.readdir(parent, { withFileTypes: true })).filter((entry) =>
@@ -373,6 +368,23 @@ export async function archive(
       await fs.promises.mkdir(dir, { mode: 0o700 })
     }
     if (!(await fs.promises.lstat(dir)).isDirectory() || !(await canonical(dir))) throw new Error(changed)
+    return { dir, created: !folder }
+  } catch (cause) {
+    throw new Error(noArchive, { cause })
+  }
+}
+
+// Confirming the log authorizes this one sibling backup.
+// Derive both the directory and filename here, without accepting a destination from the model.
+export async function archive(
+  scope: Diligence.Scope,
+  target: Pin,
+  saved: Prepared,
+  original: Buffer,
+): Promise<Copy | undefined> {
+  if (scope.qa?.file !== target.file || scope.qa.create) return
+  const { dir } = await archiveFolder(target)
+  try {
     const timestamp = new Date().toISOString().replaceAll(":", "-")
     const suffix = ` ${timestamp} ${saved.backup.slice(0, 8)}.xlsx`
     const stem = path.parse(target.absolute).name
@@ -381,7 +393,7 @@ export async function archive(
     const file = path.join(dir, stem.slice(0, read) + suffix)
     return { file, stamp: await exclusive(file, original, target.absolute) }
   } catch (cause) {
-    throw new Error("Could not create and verify the Archive copy. The Q&A log is unchanged.", { cause })
+    throw new Error(noArchive, { cause })
   }
 }
 

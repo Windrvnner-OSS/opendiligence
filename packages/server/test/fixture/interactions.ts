@@ -37,6 +37,7 @@ export const makeRequest = (handler: (request: Request) => Promise<Response>): I
 }
 
 // Plugin activation installs the config's agent permissions; asking before then auto-allows.
+// Loading the plugins took over 5 s on a busy CI runner, so only the test's own limit bounds this wait.
 export const waitForAskPermission = (request: InteractionRequest, headers: Record<string, string>) =>
   request("/api/agent", { headers }).pipe(
     Effect.map((response) =>
@@ -51,7 +52,6 @@ export const waitForAskPermission = (request: InteractionRequest, headers: Recor
       ),
     ),
     Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (ready) => ready }),
-    Effect.timeout("5 seconds"),
   )
 
 export const untilEmpty = (request: InteractionRequest, path: string, headers: Record<string, string>) =>

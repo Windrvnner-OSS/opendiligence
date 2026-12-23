@@ -1,9 +1,7 @@
 export * as ReadTool from "./read.js"
 
 import { AppProcess } from "@opencode/util/process"
-import { Database } from "../../database/database.js"
-import { inArchive, isArchiveFolder } from "../../diligence/archive.js"
-import { checkHistoricalFile } from "../../diligence/history.js"
+import { inArchive } from "../../diligence/archive.js"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { Diligence } from "../../diligence/scope.js"
@@ -53,7 +51,6 @@ export const Plugin = {
   id: "opencode.tool.read",
   effect: Effect.fn("ReadTool.Plugin")(function* (ctx: Context) {
     const scoped = yield* Diligence.access
-    const db = scoped && Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
     const store = scoped && Option.getOrThrow(yield* Effect.serviceOption(SavedText.Service))
     const access = yield* FileAccess.Service
@@ -87,20 +84,13 @@ export const Plugin = {
                 const absolute = path.resolve(scope.root, input.path)
                 const root = absolute === scope.root
                 const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
-                const historical = inArchive(resource)
                 const validate = root
                   ? Effect.void
                   : Effect.tryPromise({
-                      try: () =>
-                        Diligence.resolveRead(
-                          scope,
-                          absolute,
-                          historical || isArchiveFolder(path.basename(resource)) ? "file" : undefined,
-                        ),
+                      try: () => Diligence.resolveRead(scope, absolute),
                       catch: () => new ToolFailure({ message: "Choose a file or folder enabled in Project Settings." }),
                     })
                 yield* validate
-                if (db && historical) yield* checkHistoricalFile(db, context.sessionID, scope.root, resource)
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
@@ -254,8 +244,9 @@ export const Plugin = {
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
                 const attachment = "attachment" in result && result.attachment
+                const old = scoped && inArchive(result.path + (result.output.type === "directory" ? "/" : ""))
                 const body = (text: string, attached?: string) =>
-                  [metadata, notice, attached, text].filter(Boolean).join("\n")
+                  [old && archived, metadata, notice, attached, text].filter(Boolean).join("\n")
                 return Effect.succeed({
                   output: toOutput(result.output),
                   content:
@@ -443,6 +434,9 @@ const editDistance = (a: string, b: string) => {
   }
   return previous[b.length]
 }
+
+const archived =
+  "Archive: older versions. Use them only for questions about earlier versions, never as the current one."
 
 const toOutput = (
   output: ReadToolFileSystem.TextPage | ReadToolFileSystem.DirectoryContent | ReadToolFileSystem.Media,

@@ -11,6 +11,7 @@ import {
 } from "@opencode/ai/effect"
 import { Effect, Option, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { Installation } from "../../diligence/installation.js"
 import { NorthTools } from "./cohere-north-tools.js"
 import { normalizeNorthURL } from "./cohere-north-url.js"
 
@@ -212,7 +213,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     seed: request.seed,
     stop_sequences: request.stop,
   }
-  const lost = failed("North Chat delivery is uncertain. Submit a new question to continue.")
+  const uncertain = "North Chat delivery is uncertain. Submit a new question to continue."
+  const lost = failed(uncertain)
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(context.apiKey),
     HttpClientRequest.bodyJsonUnsafe(body),
@@ -223,7 +225,8 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
       const cause = error.reason.cause
       // A gateway can lose the upstream reply after North has accepted the request.
       if (status === 502 || status === 504) return lost
-      if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout")) return lost
+      if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
+        return failed(Installation.unreachable(cause.reason.cause, uncertain).message)
       if (!status || !(cause instanceof AIError)) return failed("North Chat delivery is uncertain.")
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))

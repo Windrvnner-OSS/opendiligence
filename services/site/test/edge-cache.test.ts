@@ -14,10 +14,8 @@ describe("staleValue", () => {
       fallback: () => "snapshot",
     })
     expect(await read()).toEqual({ value: "snapshot", standIn: true })
-    // A read while the refresh runs doesn't wait for it.
-    const started = Date.now()
-    expect(await read()).toEqual({ value: "snapshot", standIn: true })
-    expect(Date.now() - started).toBeLessThan(20)
+    // A read while the refresh runs doesn't wait for it. If it did, this one would run into the test's own time limit.
+    expect(await read(60_000)).toEqual({ value: "snapshot", standIn: true })
     finish("live")
     await Bun.sleep(0)
     expect(await read()).toEqual({ value: "live", standIn: false })

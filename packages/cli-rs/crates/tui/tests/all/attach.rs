@@ -519,6 +519,8 @@ fn a_pop_whose_prompt_went_meanwhile_stashes_the_entry_again() {
     setup.app.type_text("kept");
     setup.dispatch("prompt.stash");
     let stashed = setup.wait_stash_file(|file| file.contains("\"kept\""));
+    // The stash clears the prompt last. Until then a pop waits behind it, and would go with the prompt.
+    setup.wait_text("");
     let state = setup.home.path().join("state");
     let file = state.join("prompt-stash.jsonl").to_string_lossy().into_owned();
     let lock = opencode_local::lock::acquire(&state.join("locks"), &file, &Default::default()).unwrap();

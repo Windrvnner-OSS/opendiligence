@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
+import { untilFrame } from "./fixture/frame"
 import { json } from "./fixture/tui-client"
+import { until } from "./fixture/turn"
 
 type SessionInput = { id?: string; location?: { directory: string } }
 
@@ -67,10 +69,10 @@ test("the first new session uses the launch session ID and later ones mint their
   await using setup = run.setup
 
   await setup.ready
-  await setup.waitForFrame((frame) => frame.includes("Demo Model"))
+  await untilFrame(setup, (frame) => frame.includes("Demo Model"))
   await setup.mockInput.typeText("hello")
   setup.mockInput.pressEnter()
-  await setup.waitForFrame(() => run.prompts.length === 1)
+  await until(() => run.prompts.length === 1)
   expect(run.prompts[0]).toBe("ses_chosen")
   expect(run.created.map((item) => item.id)).toEqual(["ses_chosen"])
 
@@ -78,7 +80,8 @@ test("the first new session uses the launch session ID and later ones mint their
   await setup.renderOnce()
   await setup.mockInput.typeText("again")
   setup.mockInput.pressEnter()
-  await setup.waitForFrame(() => run.created.length === 2)
+  // Not only until it is created: ending mid-request puts the text back as a draft, which the next test would start with.
+  await until(() => run.prompts.length === 2)
   expect(run.created[1]?.id).toMatch(/^ses/)
   expect(run.created[1]?.id).not.toBe("ses_chosen")
 })
@@ -88,15 +91,15 @@ test("a failed first create keeps the launch session ID for the retry", async ()
   await using setup = run.setup
 
   await setup.ready
-  await setup.waitForFrame((frame) => frame.includes("Demo Model"))
+  await untilFrame(setup, (frame) => frame.includes("Demo Model"))
   await setup.mockInput.typeText("hello 中文")
   setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes("Creating a session failed") && frame.includes("hello"))
+  await untilFrame(setup, (frame) => frame.includes("Creating a session failed") && frame.includes("hello"))
   expect(run.attempts).toEqual(["ses_chosen"])
   await setup.mockInput.typeText("!")
   expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hello 中文!")
 
   setup.mockInput.pressEnter()
-  await setup.waitForFrame(() => run.created.length === 1)
+  await until(() => run.created.length === 1)
   expect(run.attempts).toEqual(["ses_chosen", "ses_chosen"])
 })

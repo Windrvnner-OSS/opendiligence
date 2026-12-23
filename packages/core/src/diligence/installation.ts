@@ -18,6 +18,23 @@ export let desktop = typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGEN
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
 export const replaceKey = "Replace the API key in Settings → Providers → Replace API key."
 
+/** This computer's proxy settings stopped a request (packages/cli/src/system-proxy.ts). */
+export class ProxyError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    cause: Error,
+  ) {
+    super(message, { cause })
+  }
+}
+
+/** `message`, unless the computer's proxy is why the provider couldn't be reached. */
+export function unreachable(error: unknown, message: string): Error {
+  if (error instanceof ProxyError) return error
+  return error instanceof Error && error.cause !== undefined ? unreachable(error.cause, message) : new Error(message)
+}
+
 export function credentialRecovery(saved: Connection | undefined) {
   return saved?.method === "key" && saved.providerID !== "cohere-north" ? replaceKey : restore
 }
