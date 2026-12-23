@@ -9,6 +9,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Context, Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { failure } from "../../core/test/lib/failure"
 import { serveRoutes } from "./fixture/routes"
 
 const client = (handler: (request: Request) => Promise<Response>) =>
@@ -103,9 +104,9 @@ export default {
 
     const remoteID = yield* Effect.promise(async () => {
       // Disabled location returns ForbiddenError
-      await expect(
-        api.experimental.artifacts.list({ location: { directory: disabled } }),
-      ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      expect(await failure(api.experimental.artifacts.list({ location: { directory: disabled } }))).toMatchObject({
+        _tag: "ForbiddenError",
+      })
 
       // Providers list includes built-in local (default) and plugin-registered s3
       const providers = await api.experimental.artifacts.providers({ location: { directory: enabled } })
@@ -165,12 +166,16 @@ export default {
       // Another enabled project cannot list, read, update, or delete this project's artifacts
       const otherList = await api.experimental.artifacts.list({ location: { directory: enabledOther } })
       expect(otherList.data).toEqual([])
-      await expect(
-        api.experimental.artifacts.get({ artifactID: created.data.id, location: { directory: enabledOther } }),
-      ).rejects.toMatchObject({ _tag: "ArtifactNotFoundError" })
-      await expect(
-        api.experimental.artifacts.delete({ artifactID: created.data.id, location: { directory: enabledOther } }),
-      ).rejects.toMatchObject({ _tag: "ArtifactNotFoundError" })
+      expect(
+        await failure(
+          api.experimental.artifacts.get({ artifactID: created.data.id, location: { directory: enabledOther } }),
+        ),
+      ).toMatchObject({ _tag: "ArtifactNotFoundError" })
+      expect(
+        await failure(
+          api.experimental.artifacts.delete({ artifactID: created.data.id, location: { directory: enabledOther } }),
+        ),
+      ).toMatchObject({ _tag: "ArtifactNotFoundError" })
 
       const v1Js = await handler(
         new Request(`http://opencode.local/api/experimental/artifacts/${created.data.id}/view/assets/app.js`),
@@ -219,9 +224,11 @@ export default {
 
       // Delete removes record and returns 404 thereafter
       await api.experimental.artifacts.delete({ artifactID: created.data.id, location: { directory: enabled } })
-      await expect(
-        api.experimental.artifacts.get({ artifactID: created.data.id, location: { directory: enabled } }),
-      ).rejects.toMatchObject({
+      expect(
+        await failure(
+          api.experimental.artifacts.get({ artifactID: created.data.id, location: { directory: enabled } }),
+        ),
+      ).toMatchObject({
         _tag: "ArtifactNotFoundError",
       })
 

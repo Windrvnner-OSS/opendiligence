@@ -9,6 +9,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Deferred, Effect, Layer } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { failure } from "../../core/test/lib/failure"
 import { ServerFetch } from "../src/fetch"
 
 const client = (handler: (request: Request) => Promise<Response>) =>
@@ -56,7 +57,7 @@ it.live("lists background jobs by session, kind, and descendants until completio
     const otherID = Session.ID.make(other.id)
 
     yield* Effect.promise(async () => {
-      await expect(api.experimental.job.list({ sessionID: Session.ID.create() })).rejects.toMatchObject({
+      expect(await failure(api.experimental.job.list({ sessionID: Session.ID.create() }))).toMatchObject({
         _tag: "SessionNotFoundError",
       })
     })
