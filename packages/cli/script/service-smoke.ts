@@ -59,6 +59,8 @@ let installation: { id: string; profile: string } | undefined
 let ownsCredentialStoreEntries = false
 const processes: Array<ReturnType<typeof Bun.spawn>> = []
 const errors: Array<Promise<string>> = []
+// Blanked in the error this prints: every service password, also as sent in a header or a URL.
+const hidden = new Set<string>()
 let failure: unknown
 let stage = "installation-preflight"
 try {
@@ -251,12 +253,9 @@ await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 10
   }
 })
 if (failure) {
-  console.error("OPENDILIGENCE_SMOKE_STAGE=" + stage)
-  if (process.platform === "win32") process.exitCode = 1
-  else
-    throw new Error(output.filter(Boolean).join("\n") || "Compiled service lifecycle smoke test failed", {
-      cause: failure,
-    })
+  const text = [...output, `Service smoke failed at ${stage}: ${Bun.inspect(failure)}`].filter(Boolean).join("\n")
+  console.error([...hidden].reduce((text, value) => text.replaceAll(value, "***"), text))
+  process.exitCode = 1
 }
 
 async function waitForLeaseExpiry(profile: string) {
@@ -303,6 +302,12 @@ function spawnService() {
   return process
 }
 
+function hide(password: string) {
+  const credential = btoa(`opencode:${password}`)
+  for (const value of [password, credential, encodeURIComponent(password), encodeURIComponent(credential)])
+    hidden.add(value)
+}
+
 async function waitForRegistration(pid?: number) {
   const directory = path.join(installation?.profile ?? path.join(root, "state"), "opencode")
   for (let attempt = 0; attempt < 400; attempt++) {
@@ -312,15 +317,11 @@ async function waitForRegistration(pid?: number) {
     )
     if (file) {
       const registration = path.join(directory, file)
-      if (
-        pid === undefined ||
-        (
-          await Bun.file(registration)
-            .json()
-            .catch(() => undefined)
-        )?.pid === pid
-      )
-        return registration
+      const info = await Bun.file(registration)
+        .json()
+        .catch(() => undefined)
+      if (info?.password) hide(info.password)
+      if (pid === undefined || info?.pid === pid) return registration
     }
     await Bun.sleep(25)
   }
