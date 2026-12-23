@@ -265,7 +265,7 @@ fn dismiss_button<S: DockHost>(p: &Pal, live: bool, track_action_hover: bool) ->
     if !live {
         return b;
     }
-    let b = b.help_keys([opencode_i18n::t!("common.key.esc")]).on_press(|s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { dismiss(s, &f, tx) });
+    let b = b.help_keys([opencode_i18n::t!("common.key.esc")]).on_press(|s: &mut S, tx: &mut Tx| if let Some(f) = pressed(s, tx) { dismiss(s, &f, tx) });
     if track_action_hover { b.on_hover_change(track_actions_hover::<S>) } else { b }
 }
 

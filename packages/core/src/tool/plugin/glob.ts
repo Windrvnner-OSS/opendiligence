@@ -87,11 +87,13 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               if (scoped) yield* scoped(context.sessionID)
+              const missing: string[] = []
               const targets = scope
                 ? yield* Effect.promise(() =>
-                    Diligence.searchTargets(scope, searchPath, input.pattern, input.hidden ?? false),
+                    Diligence.searchTargets(scope, searchPath, input.pattern, input.hidden ?? false, missing),
                   )
                 : undefined
+              const notices = missing.map(ToolSearch.unavailable)
               const type = scope
                 ? "directory"
                 : yield* ToolSearch.pathType(target.environment.files, target.absolute, searchPath)
@@ -107,10 +109,12 @@ export const Plugin = {
                   pattern: input.pattern,
                   hidden: input.hidden,
                   limit,
+                  onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
                 }),
               )
               if (scoped) yield* scoped(context.sessionID)
               return {
+                notices,
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
                     ...entry,
@@ -122,12 +126,18 @@ export const Plugin = {
             }).pipe(
               Effect.map((result) => ({
                 output: result.entries,
-                content: toModelContent(
-                  scoped
-                    ? result.entries
-                    : result.entries.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
-                  result.truncated,
-                ),
+                content: [
+                  ...ToolSearch.shown(result.notices),
+                  toModelContent(
+                    scoped
+                      ? result.entries
+                      : result.entries.map((entry) => ({
+                          ...entry,
+                          path: path.resolve(location.directory, entry.path),
+                        })),
+                    result.truncated,
+                  ),
+                ].join("\n"),
                 metadata: { count: result.entries.length, truncated: result.truncated },
               })),
               Effect.mapError((error) =>
