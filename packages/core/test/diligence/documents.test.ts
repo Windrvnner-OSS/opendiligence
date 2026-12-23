@@ -667,6 +667,9 @@ officeAt("reads every row of a workbook whose rows and cells have no addresses",
       "12",
       "11",
     ])
+    // The step that adds addresses can't read this one, which the Excel library can.
+    yield* files.write(file, workbook([["Model", '<row r="1"><c r="&#65;1"><v>7</v></c></row>']]))
+    expect(shown(yield* Documents.extract(proc, files, file, "model.xlsx"), "Model!A1")).toBe("7")
   }),
 )
 

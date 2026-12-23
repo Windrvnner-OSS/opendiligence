@@ -211,7 +211,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     let mut text = Text::default();
     match kind {
         Kind::Spreadsheet => {
-            let bytes = &xlsx::addresses::add(bytes)?;
+            let bytes = &xlsx::addressed(bytes);
             let calculated = xlsx::open_workbook(bytes, now)?;
             let Some(unsettled) = Unsettled::of(&calculated) else {
                 text.dated |= !each_export(&calculated, |content| text.workbook(content, numbers, None))?;
