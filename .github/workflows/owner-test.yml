@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [dev, excel-review, diligence-integration]
+    branches: [startup-run]
     paths:
       - packages/**
       - script/owner-test/**
@@ -176,6 +176,17 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ${{ matrix.py }} script/owner-test/egress.py check "${{ runner.temp }}/egress"
+      - name: Update from 0.1.2 without signing in
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OD_TEST_RUNNER: ${{ runner.environment }}
+          OD_OUTPUT: ${{ runner.temp }}/packages
+        run: |
+          if ($IsLinux) { bash script/owner-test/linux.sh run python3 script/owner-test/update_check.py }
+          else { ${{ matrix.py }} script/owner-test/update_check.py }
+          exit $LASTEXITCODE
       - name: Prepare pinned ripgrep for offline Q&A evidence tests
         if: ${{ !cancelled() }}
         shell: bash
