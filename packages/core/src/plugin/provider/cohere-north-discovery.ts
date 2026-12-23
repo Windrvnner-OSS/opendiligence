@@ -41,7 +41,9 @@ export const discover = Effect.fn("North.discover")(
         cursor ? HttpClientRequest.setUrlParam(request, "next_token", cursor) : request,
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
+        Effect.mapError((error) =>
+          Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+        ),
       )
       if (response.status !== 200) return yield* Effect.fail(connectionError("model discovery", response.status))
       const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
@@ -101,7 +103,9 @@ export const probe = Effect.fn("North.probe")(
       }),
       HttpClient.execute,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
+      Effect.mapError((error) =>
+        Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+      ),
     )
     if (response.status !== 200) return yield* Effect.fail(connectionError("test message", response.status))
     const reply = yield* HttpClientResponse.schemaBodyJson(Reply)(response).pipe(

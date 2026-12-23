@@ -1,3 +1,4 @@
+import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
 import { NorthTools } from "@opencode/core/plugin/provider/cohere-north-tools"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
@@ -719,6 +720,11 @@ for (const [name, response, message] of [
   ],
   ["reported timeout", { finish_reason: "TIMEOUT", messages: [] }, /TIMEOUT/],
   ["lost response", new Error("connection lost"), /delivery is uncertain/i],
+  [
+    "unreachable proxy",
+    new Installation.ProxyError("Can't connect to this computer's proxy.", "ECONNREFUSED", new Error("refused")),
+    /^Can't connect to this computer's proxy\.$/,
+  ],
   ["bad gateway", new Response(null, { status: 502 }), /delivery is uncertain/i],
   ["gateway timeout", new Response(null, { status: 504 }), /delivery is uncertain/i],
 ] as const) {
