@@ -17,6 +17,7 @@ on:
       - packages/schema/**
       - .github/workflows/check-desktop.yml
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
