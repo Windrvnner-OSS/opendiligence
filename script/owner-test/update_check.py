@@ -30,6 +30,8 @@ with tempfile.TemporaryDirectory(prefix="od-update-", ignore_cleanup_errors=True
     subprocess.run(["gh", "release", "download", "v0.1.2-beta", "-R", os.environ["GITHUB_REPOSITORY"],
                     "-p", ASSET, "-D", str(work)], check=True, timeout=600)
     package = next(item for item in Path(os.environ["OD_OUTPUT"]).iterdir() if item.suffix in {".deb", ".zip", ".exe"})
+    if os.environ.get("OD_SELF"):
+        package = work / ASSET
     for name in ("old", "new"):
         (work / name).mkdir()
     old, new = unpack(work / ASSET, work / "old"), unpack(package, work / "new")

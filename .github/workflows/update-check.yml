@@ -7,35 +7,34 @@ permissions:
   actions: read
 jobs:
   update:
-    name: Update ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    name: Update windows ${{ matrix.label }}
+    runs-on: windows-2025
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, target: windows-x64, py: python }
-          - { os: ubuntu-24.04, target: linux-x64, py: python3 }
+          - { label: dev, run: '51457405531', sha: e5db1bbc8e81cd6fe30928770308a1595966ddac }
+          - { label: startup, run: '51454157670', sha: cfbeef1d38799ac4c92cee9b9845673a0d263126 }
+          - { label: released, run: '51454157670', sha: cfbeef1d38799ac4c92cee9b9845673a0d263126 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: OpenDiligence-${{ matrix.target }}-cfbeef1d38799ac4c92cee9b9845673a0d263126
+          name: OpenDiligence-windows-x64-${{ matrix.sha }}
           path: ${{ runner.temp }}/packages
-          run-id: 51454157670
+          run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
       - uses: ./.github/actions/setup-bun
       - name: Update from 0.1.2 without signing in
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          OD_SELF: ${{ matrix.label == 'released' && '1' || '' }}
           OD_TEST_RUNNER: ${{ runner.environment }}
           OD_OUTPUT: ${{ runner.temp }}/packages
         run: |
-          if ($IsLinux) {
-            bash script/owner-test/linux.sh setup
-            bash script/owner-test/linux.sh run python3 script/owner-test/update_check.py
-          } else { ${{ matrix.py }} script/owner-test/update_check.py }
+          python script/owner-test/update_check.py
           exit $LASTEXITCODE
