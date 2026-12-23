@@ -130,6 +130,19 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = Lazy
             r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
             MediaFollowExclusion::None,
         ),
+        // Limits on the pages of PDFs rather than on their number.
+        (
+            r"(?i)\btoo many (?:pdf|document) pages\b",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\bmaximum of \d+ (?:pdf|document) pages\b",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\b\d+ pages,? which exceeds the (?:\d+-page|(?:\w+ )?page) limit\b",
+            MediaFollowExclusion::None,
+        ),
     ];
     specs
         .iter()
@@ -867,7 +880,7 @@ mod tests {
         assert!(OVERFLOW_NO_BODY.is_some());
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
-        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 12);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
@@ -909,6 +922,23 @@ mod tests {
             size_err.reason(),
             AiErrorReason::InvalidRequest { .. }
         ));
+    }
+
+    #[test]
+    fn classifies_pdf_page_limits_as_media_limits() {
+        for message in [
+            "messages.32.content.2.pdf.source.base64.data: A maximum of 600 PDF pages may be provided.",
+            "too many PDF pages: max 100",
+            "PDF has 501 pages, which exceeds the 100-page limit.",
+            "The document contains 1200 pages which exceeds the supported page limit of 1000.",
+        ] {
+            let body = serde_json::json!({ "error": { "message": message } }).to_string();
+            let error = classify(Some(400), &body, BTreeMap::new());
+            assert!(
+                matches!(error.reason(), AiErrorReason::MediaLimit),
+                "{message}"
+            );
+        }
     }
 
     #[test]

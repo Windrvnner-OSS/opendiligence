@@ -1,6 +1,48 @@
 export * as Pdf from "./pdf.js"
 
 import { createCipheriv, createHash } from "node:crypto"
+import type { getDocument, OPS } from "pdfjs-serverless"
+
+/** Opens a PDF with PDF.js. The caller destroys the task. */
+export async function open(bytes: Uint8Array): Promise<{ task: ReturnType<typeof getDocument>; OPS: typeof OPS }> {
+  const { resolvePDFJS } = await import("#pdfjs")
+  const pdfjs = await resolvePDFJS()
+  const task = pdfjs.getDocument({
+    // PDF.js takes over the buffer it is given.
+    data: new Uint8Array(bytes),
+    // Operator inspection can decode embedded images. Bound individual rasters even in small PDFs.
+    maxImageSize: 4096 * 4096,
+    useWorkerFetch: false,
+    stopAtErrors: true,
+    verbosity: 0,
+  })
+  return { task, OPS: pdfjs.OPS }
+}
+
+/** How many pages the PDF has, or `undefined` when it cannot be opened. */
+export async function pageCount(bytes: Uint8Array) {
+  const opened = await open(bytes).catch(() => undefined)
+  if (!opened) return
+  try {
+    return (await opened.task.promise).numPages
+  } catch {
+    return
+  } finally {
+    await opened.task.destroy()
+  }
+}
+
+/** A PDF of only these pages, numbered from 1 and in ascending order. The same bytes when that is every page. */
+export async function selectPages(bytes: Uint8Array, pages: readonly number[]) {
+  const { task } = await open(bytes)
+  try {
+    const doc = await task.promise
+    if (pages.length === doc.numPages) return bytes
+    return await doc.extractPages([{ document: null, includePages: pages.map((page) => page - 1) }])
+  } finally {
+    await task.destroy()
+  }
+}
 
 // The standard security handler pads every password to 32 bytes with this string, so it also stands for an empty one.
 const PADDING = Buffer.from("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a", "hex")

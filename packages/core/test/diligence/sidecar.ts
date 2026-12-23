@@ -895,6 +895,7 @@ it.live("selected documents carry source locations through read and grep for lea
         expect(excerpt).not.toContain("application/pdf")
         expect(excerpt).not.toContain("PDF attached")
       }
+      expect(yield* call("read", { path: "VDR/mixed.pdf", pages: "1" })).toContain("application/pdf")
       const unreadable = yield* call("read", { path: "VDR/scan.pdf", offset: 1, limit: 1 }).pipe(Effect.flip)
       expect(unreadable.message).toContain("No readable text")
       expect(yield* call("grep", { path: "VDR/mixed.pdf", pattern: "Q1" })).toContain("Images on page 1")
@@ -1128,7 +1129,7 @@ it.live("a search covers every file of a large deal, whose documents were read w
           deal: project.id,
           file: file(name),
           stamp: rows.find((row) => row.file === file(name))!.stamp,
-          text: { labels: Buffer.from(labels), values: Buffer.from(values), warnings: [], visual: false, dated: false },
+          text: { labels: Buffer.from(labels), values: Buffer.from(values), warnings: [], visual: [], dated: false },
           removals: saved.removals(project.id),
         }),
     )

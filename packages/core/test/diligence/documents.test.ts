@@ -5,6 +5,7 @@ import { Documents } from "@opencode/core/diligence/documents"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Pdf } from "@opencode/core/pdf"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ReadToolFileSystem } from "@opencode/core/tool/read-filesystem"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -12,6 +13,7 @@ import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { Deferred, Effect, Fiber } from "effect"
 import { withEnv } from "../fixture/env"
+import { pdfOf } from "../fixture/pdf"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
@@ -224,12 +226,12 @@ it.live("reads the text of a PDF over the attachment limit without attaching it"
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make("/long.pdf")
     yield* files.write(file, longPdf())
-    expect((yield* Documents.extract(proc, files, file, "long.pdf")).visual).toBe(true)
+    expect((yield* Documents.extract(proc, files, file, "long.pdf")).visual).toEqual([1])
     yield* files.write(file, longPdf(ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES))
     const doc = yield* Documents.extract(proc, files, file, "long.pdf")
     expect(doc.lines[0]?.[1]).toContain("FINAL MARKER")
     expect(doc.notice).toContain("Vector drawings on")
-    expect(doc.visual).toBe(false)
+    expect(doc.visual).toEqual([])
     expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "available" })
     const stat: Environment.Files["stat"] = (path) =>
       files.stat(path).pipe(Effect.map((info) => ({ ...info, size: 100 * 1024 * 1024 + 1 })))
@@ -557,7 +559,7 @@ it.live("gives the space of a removed deal's text back to the disk", () =>
             deal: "atlas",
             file: `/${file}.pdf`,
             stamp: "1",
-            text: { labels: Buffer.from(""), values, warnings: [], visual: false, dated: false },
+            text: { labels: Buffer.from(""), values, warnings: [], visual: [], dated: false },
             removals: 0,
           }),
         )
@@ -1183,5 +1185,88 @@ office("stops at the 16 MiB output limit with a note instead of failing", () =>
     expect(doc.notice).toContain(
       `Export stopped at the 16 MiB text limit before Notes!A${kept + 1}; nothing from there on is covered.`,
     )
+  }),
+)
+
+// Reads a generated PDF and says which of its pages came back as an attachment, by the words on them.
+const readPdf = (bytes: Uint8Array, input: Parameters<typeof Documents.read>[4]) =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/deal.pdf")
+    yield* files.write(file, bytes)
+    const doc = yield* Documents.read(proc, files, file, "deal.pdf", input)
+    const attached = doc.output.type === "media" ? doc.output : doc.attachment
+    return {
+      ...doc,
+      text: doc.output.type === "text" ? doc.output : undefined,
+      attached: attached && (yield* Effect.promise(() => Pdf.pageCount(attached.bytes))),
+      attachedBytes: attached?.bytes,
+    }
+  })
+
+it.live("attaches only the pages of a long PDF that have more than text", () =>
+  Effect.gen(function* () {
+    const scans = [3, 77, 140]
+    const pdf = pdfOf(150, (page) => (scans.includes(page) ? undefined : `Clause ${page}`))
+    const doc = yield* readPdf(pdf, {})
+    expect(doc.text?.content).toContain("Page 2: Clause 2")
+    expect(doc.attached).toBe(3)
+    expect(doc.notice).toContain("Attached: pages 3, 77, 140, in that order")
+
+    expect(
+      (yield* readPdf(
+        pdfOf(150, (page) => `Clause ${page}`),
+        {},
+      )).attached,
+    ).toBeUndefined()
+  }),
+)
+
+it.live("attaches a long scan 100 pages at a time and names the pages left out", () =>
+  Effect.gen(function* () {
+    const pdf = pdfOf(150)
+    const first = yield* readPdf(pdf, {})
+    expect(first.attached).toBe(100)
+    expect(first.notice).toContain("Not reviewed visually: pages 101–150")
+
+    const rest = yield* readPdf(pdf, { pages: "101-150" })
+    expect(rest.attached).toBe(50)
+    expect(rest.notice).toContain("Attached: pages 101–150")
+    expect(rest.notice).not.toContain("Not reviewed visually")
+    // Page 101 is the first of the attachment, by the rectangle drawn on it.
+    const { task, OPS } = yield* Effect.promise(() => Pdf.open(rest.attachedBytes!))
+    const box = yield* Effect.promise(async () => {
+      const page = await (await task.promise).getPage(1)
+      const ops = await page.getOperatorList()
+      await task.destroy()
+      return ops.argsArray[ops.fnArray.indexOf(OPS.constructPath)]
+    })
+    expect(JSON.stringify(box)).toContain("101")
+
+    const short = pdfOf(100)
+    expect(Buffer.from((yield* readPdf(short, {})).attachedBytes!).equals(short)).toBe(true)
+  }),
+)
+
+it.live("reads a PDF by its real page numbers", () =>
+  Effect.gen(function* () {
+    const pdf = pdfOf(150, (page) => (page % 50 === 0 ? undefined : `Clause ${page}`))
+    const doc = yield* readPdf(pdf, { pages: "99-102" })
+    expect(doc.text?.content).toBe("Page 99: Clause 99\nPage 101: Clause 101\nPage 102: Clause 102")
+    expect(doc.text?.next).toBeUndefined()
+    expect(doc.attached).toBe(1)
+    expect(doc.notice).toContain("Attached: page 100")
+    expect((yield* readPdf(pdf, { pages: "7" })).text?.content).toBe("Page 7: Clause 7")
+    expect((yield* readPdf(pdf, { pages: "100" })).attached).toBe(1)
+
+    const failure = (input: Parameters<typeof readPdf>[1]) =>
+      readPdf(pdf, input).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      )
+    expect(yield* failure({ pages: "200-210" })).toContain("no pages 200-210")
+    expect(yield* failure({ pages: "9-3" })).toContain('such as "12" or "12-40"')
+    expect(yield* failure({ pages: "7", offset: 3 })).toContain("Use either")
   }),
 )
