@@ -325,6 +325,32 @@ function createSync() {
   }
 }
 
+/**
+ * Lists of requests that wait for an answer. Events can overtake a list on its way here, so what was asked and answered
+ * since it was requested is applied over it: a new request stays, and an answered one does not come back.
+ */
+function createRequestReads<T extends { id: string }>() {
+  type Change = { owner: string; id: string; request?: T }
+  const reads = new Set<Change[]>()
+  return {
+    note(change: Change) {
+      reads.forEach((changes) => changes.push(change))
+    },
+    async read(load: () => Promise<{ owner: string; list: T[] }>) {
+      const changes: Change[] = []
+      reads.add(changes)
+      const answer = await load().finally(() => reads.delete(changes))
+      const current = new Map(answer.list.map((request) => [request.id, request]))
+      changes.forEach((change) => {
+        if (change.owner !== answer.owner) return
+        if (change.request) current.set(change.id, change.request)
+        if (!change.request) current.delete(change.id)
+      })
+      return { owner: answer.owner, list: [...current.values()] }
+    },
+  }
+}
+
 const CHILD_PAGE = 200
 // TODO: `sequence` and SEQUENCE_HANDOFF_MS patch a rare ordering race: a
 // `!shell` or `/command` sent behind a prompt that waits on a gate (the
@@ -443,6 +469,8 @@ export function createData(config: CreateDataInput) {
   // once settled.
   const jobUpdates = new Map<string, Map<string, JobInfo | undefined>>()
   const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
+  const permissionReads = createRequestReads<PermissionRequest>()
+  const formReads = createRequestReads<FormWithLocation>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -462,6 +490,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removePermission(sessionID: string, requestID: string) {
+    permissionReads.note({ owner: sessionID, id: requestID })
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
     setStore(
@@ -472,7 +501,13 @@ export function createData(config: CreateDataInput) {
     )
   }
 
+  // Global forms belong to the location that asks.
+  function formOwner(sessionID: string, ref?: LocationRef) {
+    return sessionID === "global" ? locationKey(ref ?? defaultLocation()) : sessionID
+  }
+
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
+    formReads.note({ owner: formOwner(sessionID, ref), id: formID })
     const forms = store.session.form[sessionID]
     if (!forms) return false
     const location = ref && locationKey(ref)
@@ -1519,6 +1554,7 @@ export function createData(config: CreateDataInput) {
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
+        permissionReads.note({ owner: event.data.sessionID, id: event.data.id, request: event.data })
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
         setStore("session", "permission", event.data.sessionID, [
           ...(store.session.permission[event.data.sessionID] ?? []),
@@ -1592,13 +1628,13 @@ export function createData(config: CreateDataInput) {
         // it, and a read served before the location's VCS provider loaded has neither.
         refreshLocation("vcs", result.location.vcs, location)
         break
-      case "form.created":
-        if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
-        setStore("session", "form", event.data.form.sessionID, [
-          ...(store.session.form[event.data.form.sessionID] ?? []),
-          event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form,
-        ])
+      case "form.created": {
+        const form = event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form
+        formReads.note({ owner: formOwner(form.sessionID, location), id: form.id, request: form })
+        if (store.session.form[form.sessionID]?.some((item) => item.id === form.id)) break
+        setStore("session", "form", form.sessionID, [...(store.session.form[form.sessionID] ?? []), form])
         break
+      }
       case "shell.created":
         setStore("location", locationKey(location), (data) => ({
           shell: {
@@ -2334,9 +2370,12 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
-            const list = await api().permission.list({ sessionID }).catch(evictMissing)
+            const answer = await permissionReads.read(async () => ({
+              owner: sessionID,
+              list: await api().permission.list({ sessionID }).catch(evictMissing),
+            }))
             if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            setStore("session", "permission", sessionID, answer.list)
           })
         },
         invalidate(sessionID: string) {
@@ -2368,25 +2407,35 @@ export function createData(config: CreateDataInput) {
           const key = `session.form:${sessionID}:${sessionID === "global" ? locationKey(ref ?? defaultLocation()) : ""}`
           return sync.run(key, async () => {
             if (sessionID === "global") {
-              const response = await api().form.list({
-                location: locationQuery(ref ?? defaultLocation()),
+              const answer = await formReads.read(async () => {
+                const response = await api().form.list({
+                  location: locationQuery(ref ?? defaultLocation()),
+                })
+                const location = {
+                  directory: response.location.directory,
+                }
+                return {
+                  owner: locationKey(location),
+                  list: response.data
+                    .filter((form) => form.sessionID === "global")
+                    .map((form): FormWithLocation => ({ ...form, location })),
+                }
               })
-              const location = {
-                directory: response.location.directory,
-              }
-              const locationID = locationKey(location)
               setStore("session", "form", sessionID, [
                 ...(store.session.form[sessionID] ?? []).filter(
-                  (form) => form.location && locationKey(form.location) !== locationID,
+                  (form) => form.location && locationKey(form.location) !== answer.owner,
                 ),
-                ...response.data.filter((form) => form.sessionID === "global").map((form) => ({ ...form, location })),
+                ...answer.list,
               ])
               return
             }
             const started = deletionEpoch
-            const list = await api().session.form.list({ sessionID }).catch(evictMissing)
+            const answer = await formReads.read(async () => ({
+              owner: sessionID,
+              list: await api().session.form.list({ sessionID }).catch(evictMissing),
+            }))
             if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "form", sessionID, list)
+            setStore("session", "form", sessionID, answer.list)
           })
         },
         invalidate(sessionID: string, ref?: LocationRef) {
