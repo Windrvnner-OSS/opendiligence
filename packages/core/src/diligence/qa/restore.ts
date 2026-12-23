@@ -324,7 +324,7 @@ export const make = Effect.gen(function* () {
         scope.qa.create ||
         scope.qa.revision !== initial.qa?.revision ||
         scope.root !== initial.root ||
-        Installation.active()?.state !== "locked"
+        Installation.current()?.state !== "locked"
       )
         return
       const saved = Option.getOrUndefined(decode(yield* kv.get(WorkbookFiles.backupKey(scope))))

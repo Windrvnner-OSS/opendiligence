@@ -310,21 +310,28 @@ test("every API route is listed above as open to the installed app or refused", 
 })
 
 // Installation binding is one-shot. Keep it out of other server tests in this process.
-test("installed service enforces the receipt, rejects browser origins and continues a narrowed chat after restart", async () => {
-  await using dir = await tmpdir()
-  const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/installed.ts")], {
-    cwd: dir.path,
-    env: {
-      ...process.env,
-      HOME: dir.path,
-      XDG_DATA_HOME: dir.path,
-      XDG_CONFIG_HOME: dir.path,
-      XDG_STATE_HOME: dir.path,
-      XDG_CACHE_HOME: dir.path,
-    },
-    stdout: "ignore",
-    stderr: "pipe",
-  })
-  const errors = await new Response(child.stderr).text()
-  expect(await child.exited, errors).toBe(0)
-}, 30_000)
+test.each([
+  ["refuses to start with a wrong receipt", "wrong-receipt"],
+  ["rejects browser origins and continues a narrowed chat after restart", "valid-receipt"],
+])(
+  "installed service %s",
+  async (_, receipt) => {
+    await using dir = await tmpdir()
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/installed.ts"), receipt], {
+      cwd: dir.path,
+      env: {
+        ...process.env,
+        HOME: dir.path,
+        XDG_DATA_HOME: dir.path,
+        XDG_CONFIG_HOME: dir.path,
+        XDG_STATE_HOME: dir.path,
+        XDG_CACHE_HOME: dir.path,
+      },
+      stdout: "ignore",
+      stderr: "pipe",
+    })
+    const errors = await new Response(child.stderr).text()
+    expect(await child.exited, errors).toBe(0)
+  },
+  30_000,
+)

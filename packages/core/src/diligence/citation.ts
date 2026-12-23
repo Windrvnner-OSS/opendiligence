@@ -21,7 +21,7 @@ export const make = Effect.gen(function* () {
   const db = (yield* Database.Service).db
   return Effect.fn("Citation.check")(
     function* (sessionID: Session.ID, input: { file: string; location?: string }) {
-      if (!Diligence.desktop || Installation.active()?.state !== "locked") return unavailable
+      if (!Diligence.desktop || Installation.current()?.state !== "locked") return unavailable
       if (input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part)))
         return unavailable
       const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
@@ -48,7 +48,7 @@ export const make = Effect.gen(function* () {
         current.root !== scope.root ||
         current.projectId !== scope.projectId ||
         current.revision !== scope.revision ||
-        Installation.active()?.state !== "locked"
+        Installation.current()?.state !== "locked"
       )
         return unavailable
       yield* Effect.tryPromise(() => Diligence.resolveRead(current, input.file, "file"))

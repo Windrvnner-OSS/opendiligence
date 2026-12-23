@@ -60,10 +60,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   transform?: Transform,
   remoteURLs?: () => ReadonlyArray<string>,
 ) {
-  if (
-    Installation.desktop &&
-    (!(yield* Effect.promise(Installation.verified)) || options.hostname !== "127.0.0.1" || options.simulation)
-  )
+  if (Installation.desktop && (!Installation.current() || options.hostname !== "127.0.0.1" || options.simulation))
     return yield* Effect.fail(new Error(Installation.restore))
   const password = options.password
   if (!password) return yield* Effect.fail(new Error("Missing server password"))
@@ -228,7 +225,7 @@ function dispatch(
     const request = yield* HttpServerRequest.HttpServerRequest
     const url = rawRequestURL(request.url)
     if (Installation.desktop) {
-      const installation = yield* Effect.promise(Installation.verified)
+      const installation = Installation.current()
       if (
         !installation ||
         !url ||

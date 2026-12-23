@@ -1093,7 +1093,7 @@ export const layer = (options?: Options) =>
       >()
       const finishReviewStops = Effect.gen(function* () {
         // Resolve interrupted saves before admitting new file or access changes.
-        if (WorkbookEngine.enabled && Installation.active()?.state === "locked")
+        if (WorkbookEngine.enabled && Installation.current()?.state === "locked")
           yield* WorkbookRestore.recover.pipe(Effect.provideContext(workbook))
         const pending = yield* SessionReviewStop.pending(db)
         if (pending.length === 0) return

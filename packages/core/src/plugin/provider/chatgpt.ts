@@ -527,10 +527,7 @@ export function verifyIDToken(
 ) {
   return Effect.tryPromise({
     try: async () => {
-      if (
-        Installation.desktop &&
-        (jwksURL.href !== issuer + "/.well-known/jwks.json" || !(await Installation.verified()))
-      )
+      if (Installation.desktop && jwksURL.href !== issuer + "/.well-known/jwks.json")
         throw new Error(Installation.restore)
       const { createRemoteJWKSet, jwtVerify } = await import("jose")
       const { payload } = await jwtVerify(token, createRemoteJWKSet(jwksURL), {

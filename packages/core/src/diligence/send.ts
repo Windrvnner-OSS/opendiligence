@@ -194,10 +194,6 @@ export function guarded(
     if (value.type === "oauth" && (!value.expires || value.expires > Date.now())) return value.access
     if (value.type === "external") return external
   })
-  const authorized = Effect.gen(function* () {
-    const token = yield* current
-    if (token && (yield* Effect.promise(Installation.verified))) return token
-  })
   const guarded: typeof globalThis.fetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -211,7 +207,7 @@ export function guarded(
       if (!validBody(model, body)) throw new Error("Choose a model available on the saved connection.")
       const exchange = async (request: Request) => {
         login.throwIfAborted()
-        const token = await Effect.runPromise(authorized, { signal: request.signal })
+        const token = await Effect.runPromise(current, { signal: request.signal })
         login.throwIfAborted()
         const headers = request.headers
         // A renewal can replace the token this request was prepared with.
@@ -231,9 +227,8 @@ export function guarded(
           login.throwIfAborted()
           throw error
         })
-        const verified = !login.aborted && !request.signal.aborted && (await Installation.verified())
         login.throwIfAborted()
-        if (request.signal.aborted || !verified) throw new Error(Installation.restore)
+        if (request.signal.aborted) throw new Error(Installation.restore)
         return { token: token === external ? bearer(headers) : token, response }
       }
       const first = await exchange(request)

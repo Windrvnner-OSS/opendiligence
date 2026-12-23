@@ -424,7 +424,7 @@ it.live(name, () =>
       yield* connect({ answer: { ...scenario.answer, model: entered } })
       expect(chats().map((request) => request.url)).toEqual([scenario.urls[0]])
     }
-    const saved = (yield* Effect.promise(Installation.verified))!.connection!
+    const saved = Installation.current()!.connection!
     expect(saved).toMatchObject({ providerID: scenario.provider, account: scenario.account })
     expect(scenario.urls[0].startsWith(saved.baseURL) || scenario.urls[1].startsWith(saved.baseURL)).toBeTrue()
     expect(yield* credentials.all()).toHaveLength(1)
@@ -506,7 +506,7 @@ it.live(name, () =>
     yield* integrations.connection.remove(saved.credentialID)
     if (scenario.method === "device") expect(yield* device).toMatchObject({ status: "complete" })
     if (scenario.method !== "device") yield* connect({ answer: { model: entered } })
-    const again = (yield* Effect.promise(Installation.verified))!.connection!
+    const again = Installation.current()!.connection!
     expect(again).toMatchObject({ credentialID: saved.credentialID, baseURL: saved.baseURL, account: scenario.account })
     yield* send(second)
   }),
