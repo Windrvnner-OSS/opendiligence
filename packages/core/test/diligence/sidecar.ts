@@ -12,6 +12,7 @@ import { Database } from "@opencode/core/database/database"
 import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
+import { Installation } from "@opencode/core/diligence/installation"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -1042,9 +1043,10 @@ it.live("a search covers every file of a large deal, whose documents were read w
     })
     const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
     const stored = async () => {
-      const [name] = await Array.fromAsync(new Bun.Glob("opendiligence-text-*.db").scan(global.data))
-      if (!name) return []
-      const db = new SQLite(path.join(global.data, name), { readonly: true })
+      // Other suites leave theirs in the same folder.
+      const db = new SQLite(path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`), {
+        readonly: true,
+      })
       const rows = db
         .query<{ file: string; stamp: string }, []>("SELECT file, stamp FROM document_text ORDER BY file")
         .all()
@@ -1052,6 +1054,8 @@ it.live("a search covers every file of a large deal, whose documents were read w
       return rows.filter((row) => row.file.startsWith(file("")))
     }
     const texts = Effect.promise(stored).pipe(Effect.map((rows) => rows.map((row) => row.file)))
+    // The app creates its text database on first use. Until that is done, there is no table to look at.
+    if (readers) yield* saved.has(pdf, ["none"])
     yield* projects.update({ projectID: project.id, selection: { folders: ["Large"], files: [] } })
     // Nothing was asked yet: opening or selecting is enough.
     if (readers)

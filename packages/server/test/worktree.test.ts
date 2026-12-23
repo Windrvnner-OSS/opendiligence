@@ -7,6 +7,7 @@ import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { startServer } from "./fixture/server"
 import { OpenCode } from "@opencode/client"
 import { initRepo } from "../../core/test/fixture/git"
+import { failure } from "../../core/test/lib/failure"
 
 const live = <A, E>(name: string, body: () => Effect.Effect<A, E, Scope.Scope>, timeout?: number) =>
   test.concurrent(name, () => Effect.runPromise(Effect.scoped(body())), timeout)
@@ -26,7 +27,7 @@ live("list and refresh read saved inventory even when its checkout is missing, w
       const loaded = await api.debug.location.list()
       await fs.rm(directory, { recursive: true })
       expect(await api.worktree.list({ projectID: session.projectID })).toEqual([{ directory }])
-      await expect(api.worktree.create({ projectID: session.projectID })).rejects.toMatchObject({
+      expect(await failure(api.worktree.create({ projectID: session.projectID }))).toMatchObject({
         _tag: "WorktreeError",
         name: "WorktreeError",
         data: { message: `Worktree directory unavailable: ${directory}` },
@@ -108,9 +109,9 @@ live("remove loads canonical strategies and enforces project ownership", () =>
     yield* Effect.promise(async () => {
       const session = await api.session.create({ location: { directory: linked } })
       const foreign = await api.session.create({ location: { directory: other } })
-      await expect(
-        api.worktree.remove({ projectID: foreign.projectID, directory: linked, force: true }),
-      ).rejects.toMatchObject({ _tag: "WorktreeError", name: "WorktreeError" })
+      expect(
+        await failure(api.worktree.remove({ projectID: foreign.projectID, directory: linked, force: true })),
+      ).toMatchObject({ _tag: "WorktreeError", name: "WorktreeError" })
       expect(await fs.stat(linked).then((stat) => stat.isDirectory())).toBe(true)
       await api.worktree.remove({ projectID: session.projectID, directory: linked, force: false })
       expect(await api.debug.location.list()).toContainEqual({ directory })
