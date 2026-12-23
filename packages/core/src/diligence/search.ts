@@ -1,0 +1,198 @@
+export * as DealSearch from "./search.js"
+
+import path from "node:path"
+import { FileSystem } from "../filesystem.js"
+
+// How much of a workbook row is shown with a match, and how many files a list names.
+const ROW_CHARS = 1_000
+const MAX_NAMES = 50
+const MAX_PARTIAL = 10
+
+// Contracts mix these characters, and they look the same or nearly so. Each finds the others.
+const alike = [
+  { same: /[ \u00a0\u2000-\u200a\u202f]/, group: "\\s" },
+  { same: /['\u2018-\u201b]/, group: "'\u2018-\u201b" },
+  { same: /["\u201c-\u201f]/, group: '"\u201c-\u201f' },
+  // In [ and ], a hyphen usually means a range.
+  { same: /[-\u2010-\u2015\u2212]/, set: /^\[\^?-|\\-|-\]$|[\u2010-\u2015\u2212]/, group: "\\-\u2010-\u2015\u2212" },
+]
+// Options such as (?i-s), a set such as [^a-z], a repetition or class with braces, or one character.
+const token = /\(\?[a-zA-Z-]+[:)]|\[\^?\]?(?:\\.|\[:\^?\w+:\]|[^\]\\])*\]|\\[A-Za-z]\{[^}]*\}|\\?[\s\S]/gu
+
+/** A regular expression that also finds other forms of the quotes, dashes and spaces in a pattern. */
+export const pattern = (input: string, literal = false) =>
+  (literal ? input.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&") : input).replace(token, (part) => {
+    if (part.startsWith("(?")) return part
+    if (part.startsWith("[") && part.length > 1)
+      return part.replace(
+        /^\[\^?/,
+        (open) => open + alike.flatMap((item) => ((item.set ?? item.same).test(part) ? [item.group] : [])).join(""),
+      )
+    const found = alike.find((item) => part.length < 3 && item.same.test(part))
+    return found ? `[${found.group}]` : part
+  })
+
+/** The matches kept of a file. It has more if they were cut off. */
+export interface Found {
+  readonly file: string
+  readonly matches: readonly FileSystem.Match[]
+  readonly more: boolean
+}
+
+// The largest number up to a maximum that fits, or 0.
+const largest = (maximum: number, fits: (value: number) => boolean, minimum = 0): number => {
+  if (minimum >= maximum) return minimum
+  const middle = Math.ceil((minimum + maximum) / 2)
+  return fits(middle) ? largest(maximum, fits, middle) : largest(middle - 1, fits, minimum)
+}
+
+/** How many matches each file may show, so that one file with many can't use up all the results. */
+export const share = (found: readonly Found[], limit: number) =>
+  largest(
+    limit,
+    (each) => found.reduce((total, item) => total + Math.min(item.matches.length, each), 0) <= limit,
+    // Files beyond the limit are named.
+    1,
+  )
+
+const names = (files: readonly string[], maximum = MAX_NAMES) =>
+  files.slice(0, maximum).join(", ") + (files.length > maximum ? ` and ${files.length - maximum} more files` : "")
+
+/** Model content with as many matches of each file as fit. The files with more are named. */
+export const render = (
+  found: readonly Found[],
+  limit: number,
+  notes: readonly string[],
+  maxBytes: number,
+  show: (match: FileSystem.Match) => string,
+) => {
+  const select = (files: number, each: number) => {
+    const shown = found.slice(0, files).map((item) => ({ ...item, matches: item.matches.slice(0, each) }))
+    const matches = shown.flatMap((item) => item.matches)
+    const more = shown.filter((item, index) => item.more || item.matches.length < found[index]!.matches.length)
+    const rest = found.slice(files)
+    const truncated = more.length > 0 || rest.length > 0
+    const count = truncated ? `Showing ${matches.length} matches. There are more.` : `Found ${matches.length} matches`
+    const cut = [
+      "Results are truncated. To see the rest, search one of these files with path, or use a more specific pattern.",
+      ...(rest.length ? [`Matches not shown: ${names(rest.map((item) => item.file))}.`] : []),
+      ...(more.length ? [`More matches in ${names(more.map((item) => item.file))}.`] : []),
+    ]
+    const content = [
+      [...notes, found.length ? count : "No matches found"].join("\n"),
+      ...shown.map((item) => [`${item.file}:`, ...item.matches.map(show)].join("\n")),
+      ...(truncated ? [`(${cut.join("\n")})`] : []),
+    ].join("\n\n")
+    return { matches, truncated, content }
+  }
+  const fits = (files: number, each: number) => {
+    const result = select(files, each)
+    return result.matches.length <= limit && Buffer.byteLength(result.content) <= maxBytes
+  }
+  const each = largest(limit, (each) => fits(found.length, each))
+  return each
+    ? select(found.length, each)
+    : select(
+        largest(found.length, (files) => fits(files, 1)),
+        1,
+      )
+}
+
+const cell = /^((?:\[[^\]]*\] )*)(.*)!([A-Z]+)(\d+)$/
+
+// A label's sheet and row. Hidden rows, columns and sheets have a mark in front, which sheet names can't have.
+export const place = (label: string | undefined) => {
+  const parts = cell.exec(label ?? "")
+  return parts ? `${parts[2]}!${parts[4]}` : undefined
+}
+
+/** The other cells in a workbook match's row, so that a label comes with its figures. `offset` is where its line starts. */
+export const row = (labels: readonly string[], values: Buffer, line: number, offset: number) => {
+  const at = line - 1
+  const key = place(labels[at])
+  if (!key) return ""
+  let first = at
+  let start = offset
+  while (place(labels[first - 1]) === key) {
+    first--
+    start = values.lastIndexOf(10, start - 2) + 1
+  }
+  let last = at
+  let end = values.indexOf(10, offset)
+  while (place(labels[last + 1]) === key) {
+    last++
+    end = values.indexOf(10, end + 1)
+  }
+  const cells = values
+    .toString("utf8", start, end)
+    .split("\n")
+    .map((value, index) => ({ index, text: labels[first + index]!.replace(cell, "$1$3$4") + ": " + value }))
+  const own = at - first
+  // A wide row shows its first cell, which often has the label, and then what follows the match.
+  const order = [cells[0]!, ...cells.slice(own + 1), ...cells.slice(1, own)].filter((item) => item.index !== own)
+  const fits = largest(
+    order.length,
+    (count) => order.slice(0, count).reduce((total, item) => total + item.text.length + 3, 0) <= ROW_CHARS,
+  )
+  return [
+    ...order
+      .slice(0, fits)
+      .toSorted((a, b) => a.index - b.index)
+      .map((item) => " | " + item.text),
+    ...(fits < order.length ? [" | ..."] : []),
+  ].join("")
+}
+
+/** What a search left out of a file, or a file it left out. */
+export type Note =
+  | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
+  | { readonly kind: "type" | "images"; readonly file: string }
+
+export const unavailable = (file: string): Note => ({
+  kind: "unread",
+  file,
+  text: "It changed or became unavailable.",
+})
+
+// Nearly every deal has these. Any other warning means that a search can miss text.
+const routine =
+  /^(?:Images|Vector drawings|Unverified visual content|Drawings, charts|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+
+/** What the warnings of a document that was read mean for a search in it. */
+export const coverage = (file: string, warnings: readonly string[]): Note[] => {
+  const missed = warnings.filter((warning) => !routine.test(warning))
+  return [
+    ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
+    ...(missed.length < warnings.length ? [{ kind: "images" as const, file }] : []),
+  ]
+}
+
+/** Files that were not searched come first, by name. */
+export const notes = (input: readonly Note[]) => {
+  // Files are read at the same time and finish in any order.
+  const sorted = input.toSorted((a, b) => (a.file < b.file ? -1 : 1))
+  const files = (kind: Note["kind"]) => sorted.flatMap((note) => (note.kind === kind ? [note.file] : []))
+  const types = Map.groupBy(files("type"), (file) => path.extname(file).toLowerCase() || "no extension")
+  const part = sorted.flatMap((note) => (note.kind === "part" ? [note] : []))
+  const images = files("images")
+  return [
+    ...Map.groupBy(
+      sorted.flatMap((note) => (note.kind === "unread" ? [note] : [])),
+      (note) => note.text,
+    )
+      .entries()
+      .map(([text, notes]) => `Unreviewed ${names(notes.map((note) => note.file))}: ${text}`),
+    ...(types.size
+      ? [
+          `Not searched, because a search can't read these file types: ${[...types]
+            .map(([type, files]) => `${type} (${files.length > 5 ? `${files.length} files` : files.join(", ")})`)
+            .join(", ")}.`,
+        ]
+      : []),
+    ...part.slice(0, MAX_PARTIAL).map((note) => `Partial review of ${note.file}: ${note.text}`),
+    ...(part.length > MAX_PARTIAL
+      ? [`Also searched only in part: ${names(part.slice(MAX_PARTIAL).map((note) => note.file))}.`]
+      : []),
+    ...(images.length ? [`Images, drawings or formatting not searched in ${names(images, 5)}.`] : []),
+  ]
+}

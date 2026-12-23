@@ -1,0 +1,171 @@
+import { expect, test } from "bun:test"
+import path from "path"
+import { Effect } from "effect"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { DealSearch } from "@opencode/core/diligence/search"
+import { Environment } from "@opencode/core/environment/index"
+import { FileSystem } from "@opencode/core/filesystem"
+import { Location } from "@opencode/core/location"
+import { Ripgrep } from "@opencode/core/ripgrep"
+import { RelativePath } from "@opencode/core/schema"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { tempLocationLayer } from "../fixture/location"
+import { testEffect } from "../lib/effect"
+
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Ripgrep.node, Environment.node]), [Location.node.replace(tempLocationLayer)]),
+)
+
+it.live("a search pattern finds other quotes, dashes and spaces", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const environment = yield* Environment.Service
+    const ripgrep = yield* Ripgrep.Service
+    const text = [
+      "Section\u00a04.2 of the Company\u2019s articles",
+      "a \u201cMaterial Adverse Effect\u201d, non\u2011compete 2020\u20132023",
+      'Company\'s "Permitted Liens" non-compete (a.b)',
+      "x&y",
+    ]
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "a.txt"), text.join("\r\n")))
+    const lines = (pattern: string, literal = false) =>
+      ripgrep
+        .grep({
+          environment,
+          cwd: tmp.path,
+          pattern: DealSearch.pattern(pattern, literal),
+          crlf: true,
+          limit: 10,
+        })
+        .pipe(Effect.map((found) => found.map((match) => match.line)))
+    for (const [pattern, expected] of [
+      ["Section 4.2", [1]],
+      ["Section[ ]4\\.2", [1]],
+      ["Company's", [1, 3]],
+      ["Company\u2019s", [1, 3]],
+      ["Company\\'s", [1, 3]],
+      ["Company[']s", [1, 3]],
+      ["Company[^']s", []],
+      ['"Material Adverse', [2]],
+      ["\u201cPermitted Liens\u201d", [3]],
+      ["non-compete", [2, 3]],
+      ["non[ -]compete", [2, 3]],
+      ["2020-2023$", [2]],
+      ["(?i-s)SECTION 4", [1]],
+      ["(?-i:x)[%-)]y", [4]],
+      ["[[:alpha:]]{4} the company.?s", []],
+      ["\\w{2,3}-compete", [2, 3]],
+    ] as const)
+      expect([pattern, yield* lines(pattern)]).toEqual([pattern, [...expected]])
+    expect(yield* lines('Permitted Liens" non-compete (a.b)', true)).toEqual([3])
+    expect(yield* lines("(a.b", true)).toEqual([3])
+    expect(yield* lines("[a.b]", true)).toEqual([])
+  }),
+)
+
+const found = (file: string, count: number, text = "match") => ({
+  file: RelativePath.make(file),
+  matches: Array.from({ length: count }, (_, index) =>
+    FileSystem.Match.make({
+      entry: FileSystem.Entry.make({ path: RelativePath.make(file), type: "file" }),
+      line: index + 1,
+      offset: 0,
+      text,
+      submatches: [],
+    }),
+  ),
+  more: false,
+})
+const show = (match: { readonly line: number; readonly text: string }) => `${match.line}: ${match.text}`
+
+test("matching files share the results", () => {
+  const all = [found("a.csv", 5), found("b.docx", 1), found("c.pdf", 3)]
+  const complete = DealSearch.render(all, 9, [], 10_000, show)
+  expect(complete).toMatchObject({ truncated: false, matches: { length: 9 } })
+  expect(complete.content).toBe(
+    "Found 9 matches\n\na.csv:\n1: match\n2: match\n3: match\n4: match\n5: match\n\nb.docx:\n1: match\n\nc.pdf:\n1: match\n2: match\n3: match",
+  )
+
+  const shared = DealSearch.render(all, 5, [], 10_000, show)
+  expect(shared.matches.map((match) => `${match.entry.path}:${match.line}`)).toEqual([
+    "a.csv:1",
+    "a.csv:2",
+    "b.docx:1",
+    "c.pdf:1",
+    "c.pdf:2",
+  ])
+  expect(shared.truncated).toBe(true)
+  expect(shared.content).toContain("More matches in a.csv, c.pdf.")
+
+  const fewer = DealSearch.render(all, 2, ["Note"], 10_000, show)
+  expect(fewer.matches.map((match) => match.entry.path)).toEqual(
+    ["a.csv", "b.docx"].map((file) => RelativePath.make(file)),
+  )
+  expect(fewer.content).toStartWith("Note\n")
+  expect(fewer.content).toContain("Matches not shown: c.pdf.")
+  expect(fewer.content).toContain("More matches in a.csv.")
+})
+
+test("results stay within the size limit and still name every file", () => {
+  const all = ["a.csv", "b.docx", "c.pdf"].map((file) => found(file, 3, "x".repeat(300)))
+  const less = DealSearch.render(all, 100, [], 1_500, show)
+  expect(Buffer.byteLength(less.content)).toBeLessThanOrEqual(1_500)
+  expect(new Set(less.matches.map((match) => match.entry.path)).size).toBe(3)
+  const least = DealSearch.render(all, 100, [], 700, show)
+  expect(Buffer.byteLength(least.content)).toBeLessThanOrEqual(700)
+  expect(least.matches).toHaveLength(1)
+  expect(least.content).toContain("Matches not shown: b.docx, c.pdf.")
+})
+
+test("a match in a workbook comes with its row", () => {
+  const cells = [
+    ["P&L!B4", "2023"],
+    ["P&L!A5", "Adjusted EBITDA"],
+    ["[Hidden column] P&L!B5", "120"],
+    ["P&L!C5", "130"],
+    ["P&L!A6", "Margin"],
+    ["Notes!A6", "Other"],
+  ]
+  const labels = cells.map((cell) => cell[0]!)
+  const values = Buffer.from(cells.map((cell) => cell[1] + "\n").join(""))
+  const row = (line: number) =>
+    DealSearch.row(
+      labels,
+      values,
+      line,
+      Buffer.byteLength(
+        cells
+          .slice(0, line - 1)
+          .map((cell) => cell[1] + "\n")
+          .join(""),
+      ),
+    )
+  expect(row(2)).toBe(" | [Hidden column] B5: 120 | C5: 130")
+  expect(row(4)).toBe(" | A5: Adjusted EBITDA | [Hidden column] B5: 120")
+  expect(row(1)).toBe("")
+  expect(row(5)).toBe("")
+  expect(row(6)).toBe("")
+})
+
+test("files that were not searched come first, and notes about images take one line", () => {
+  expect(
+    DealSearch.notes([
+      { kind: "images", file: "a.pdf" },
+      { kind: "part", file: "b.xlsx", text: "Comments are omitted" },
+      { kind: "type", file: "c.msg" },
+      { kind: "unread", file: "d.pdf", text: "Password protected PDF." },
+      { kind: "images", file: "e.pdf" },
+      { kind: "unread", file: "f.pdf", text: "Password protected PDF." },
+      { kind: "unread", file: "g.doc", text: "Unsupported Office format." },
+      ...Array.from({ length: 7 }, (_, index) => ({ kind: "type" as const, file: `photos/${index}.JPG` })),
+      ...Array.from({ length: 7 }, (_, index) => ({ kind: "images" as const, file: `h${index}.pdf` })),
+    ]),
+  ).toEqual([
+    "Unreviewed d.pdf, f.pdf: Password protected PDF.",
+    "Unreviewed g.doc: Unsupported Office format.",
+    "Not searched, because a search can't read these file types: .msg (c.msg), .jpg (7 files).",
+    "Partial review of b.xlsx: Comments are omitted",
+    "Images, drawings or formatting not searched in a.pdf, e.pdf, h0.pdf, h1.pdf, h2.pdf and 4 more files.",
+  ])
+})

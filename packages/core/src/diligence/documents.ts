@@ -494,6 +494,21 @@ export const slow = Effect.fn("Documents.slow")(function* (files: Environment.Fi
   return sample.length > 0
 })
 
+// A byte order mark says that a text file is UTF-16, which has zero bytes in ordinary text.
+const utf16 = (bytes: Buffer) => {
+  const mark = bytes.toString("hex", 0, 2)
+  return mark === "fffe" ? "utf-16le" : mark === "feff" ? "utf-16be" : undefined
+}
+
+/** Whether a file of a type that isn't known here has text to search. Outlook emails, ZIP files and pictures don't. */
+export const searchable = Effect.fn("Documents.searchable")(function* (
+  files: Environment.Files,
+  absolute: AbsolutePath,
+) {
+  const { bytes } = yield* files.read(absolute, { offset: 0, length: 1_024 })
+  return !bytes.includes(0) || !!utf16(Buffer.from(bytes))
+})
+
 // How many bytes of text files are read at the same time. The text of a larger file is not saved.
 const copyLimit = 32 * 1024 * 1024
 const copies = Semaphore.makeUnsafe(copyLimit)
@@ -507,7 +522,7 @@ export const copy = Effect.fn("Documents.copy")(
     return yield* Effect.gen(function* () {
       const stamp = stamps(info, 0).always
       const found = yield* saved.store.get(absolute, [stamp])
-      if (found) return { values: found.values, notice: undefined }
+      if (found) return { values: found.values, warnings: [] }
       const values = decoded(yield* contents(files, absolute, info.size))
       if (!values) return
       yield* saved.store.set({
@@ -517,7 +532,7 @@ export const copy = Effect.fn("Documents.copy")(
         text: { labels: Buffer.alloc(0), values, warnings: [], visual: [], dated: false },
         removals,
       })
-      return { values, notice: undefined }
+      return { values, warnings: [] }
     }).pipe(copies.withPermits(Math.max(info.size, 1)))
   },
   Effect.orElseSucceed(() => undefined),
@@ -527,11 +542,10 @@ export const copy = Effect.fn("Documents.copy")(
 // bytes is not text.
 function decoded(input: Uint8Array) {
   const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
-  const mark = bytes.toString("hex", 0, 3)
-  const encoding = mark.startsWith("fffe") ? "utf-16le" : mark.startsWith("feff") ? "utf-16be" : undefined
+  const encoding = utf16(bytes)
   const text = encoding
     ? Buffer.from(new TextDecoder(encoding).decode(bytes))
-    : bytes.subarray(mark === "efbbbf" ? 3 : 0)
+    : bytes.subarray(bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0)
   if (text.includes(0)) return
   return !text.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
 }
@@ -588,7 +602,7 @@ export const text = Effect.fn("Documents.text")(function* (
     const notice = warnings.length
       ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
       : undefined
-    return { labels, values, notice, visual }
+    return { labels, values, warnings, notice, visual }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
 

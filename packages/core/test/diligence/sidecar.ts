@@ -133,6 +133,10 @@ const it = testEffect(
   ),
 )
 
+// The same size as before, so the positions in its cross-reference table stay right.
+const withImage = (pdf: string) =>
+  pdf.replace(/BT .* ET/, (s) => "BT /F1 9 Tf (Q1) Tj ET BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
+
 it.live("desktop Core limits real tool snapshots, attachments and restored sessions", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -622,7 +626,8 @@ if (process.env.OPENCODE_FLAGS?.split(",").includes("workbook_editing")) {
       })
       const review = yield* inspect()
       expect(review.evidence).toContain("Results are truncated")
-      expect(review.evidence).not.toContain("PINEAPPLE")
+      // The notes have more matches than fit, but don't push out the only match of the PDF.
+      expect(review.evidence).toContain("PINEAPPLE")
       expect(review.appendBlocked).toContain("Restart qa_inspect")
       const blocked = yield* call("qa_propose", {
         inspection: review.inspection,
@@ -825,11 +830,7 @@ it.live("selected documents carry source locations through read and grep for lea
         pdf.replace(/BT .* ET/, (s) => "BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length)),
         "latin1",
       )
-      await fs.writeFile(
-        path.join(root, "VDR/mixed.pdf"),
-        pdf.replace(/BT .* ET/, (s) => "BT /F1 9 Tf (Q1) Tj ET BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length)),
-        "latin1",
-      )
+      await fs.writeFile(path.join(root, "VDR/mixed.pdf"), withImage(pdf), "latin1")
       await fs.writeFile(path.join(root, "VDR/export.csv"), 'cost,£\npipe,5",10\nvalve,12\n', "latin1")
       await Bun.write(path.join(root, "VDR/tape.csv"), "ledger,23\n" + "row,1\n".repeat(3_670_016))
       await Bun.write(path.join(root, "VDR/binary.csv"), "untrusted fallback\0")
@@ -908,7 +909,9 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(yield* call("read", { path: "VDR/mixed.pdf", pages: "1" })).toContain("application/pdf")
       const unreadable = yield* call("read", { path: "VDR/scan.pdf", offset: 1, limit: 1 }).pipe(Effect.flip)
       expect(unreadable.message).toContain("No readable text")
-      expect(yield* call("grep", { path: "VDR/mixed.pdf", pattern: "Q1" })).toContain("Images on page 1")
+      expect(yield* call("grep", { path: "VDR/mixed.pdf", pattern: "Q1" })).toContain(
+        "Images, drawings or formatting not searched in VDR/mixed.pdf",
+      )
       expect(yield* call("read", { path: "VDR/plain.pdf" })).not.toContain("application/pdf")
       const firstHit = yield* call("grep", { pattern: "PINEAPPLE", include: "*.{pdf,txt}", limit: 1 })
       expect(firstHit).toContain("VDR/note.txt")
@@ -920,7 +923,7 @@ it.live("selected documents carry source locations through read and grep for lea
         })
         expect(result).toContain("No readable text on pages 1–10, 12")
         expect(result).toContain("Page 11: The secret word is PINEAPPLE")
-        expect(result).toContain("Vector drawings on page 11")
+        expect(result).toContain(name === "read" ? "Vector drawings on page 11" : "drawings or formatting not searched")
         if (name === "read") expect(result).toContain("application/pdf")
       }
       for (const [file, pattern, anchor] of cases) {
@@ -1139,6 +1142,85 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
 
     yield* saved.remove(project.id)
     expect(stored()).toEqual([])
+  }),
+)
+
+it.live("a search looks at every file, shares the results between them and says what it could not search", () =>
+  Effect.gen(function* () {
+    if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) return
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const pdf = yield* Effect.promise(() =>
+      fs.readFile(path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"), "latin1"),
+    )
+    yield* Effect.forEach(
+      Object.entries({
+        "a.csv": "Change of Control,1\r\n".repeat(150),
+        "terms.txt": "The Company\u2019s change\u00a0of control\r\n",
+        // As an Outlook email stores its text.
+        "mail.msg": Buffer.concat([
+          Buffer.from("d0cf11e0a1b11ae10000", "hex"),
+          Buffer.from("change of control", "utf16le"),
+        ]),
+        "scan.jpg": Buffer.from("ffd8ffe000104a464946000101", "hex"),
+        "notes.other": "change of control",
+        "plain.pdf": Buffer.from(pdf, "latin1"),
+        "mixed.pdf": Buffer.from(withImage(pdf), "latin1"),
+        "blank.pdf": Buffer.from(
+          pdf.replace(/BT .* ET/, (s) => " ".repeat(s.length)),
+          "latin1",
+        ),
+        "wide.dat": Buffer.from("\uFEFFchange of control", "utf16le"),
+      }),
+      ([name, content]) => Effect.promise(() => Bun.write(path.join(location.directory, "Search", name), content)),
+    )
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Search"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const search = Effect.fnUntraced(function* (input: Record<string, unknown>) {
+      const result = yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", name: "grep", id: "grep", input },
+      })
+      const matches = result.output as FileSystem.Match[]
+      return {
+        content: result.content!.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        files: Object.fromEntries(
+          [...Map.groupBy(matches, (match) => path.basename(match.entry.path))].map(([file, found]) => [
+            file,
+            found.length,
+          ]),
+        ),
+      }
+    })
+
+    // The long list doesn't use up the results, and all files are searched.
+    const all = yield* search({ pattern: "change of control" })
+    expect(all.files).toEqual({ "a.csv": 97, "notes.other": 1, "terms.txt": 1, "wide.dat": 1 })
+    expect(all.content).toContain("More matches in Search/a.csv.")
+    expect(all.content).toContain(".msg (Search/mail.msg), .jpg (Search/scan.jpg)")
+    expect(all.content).toStartWith("Unreviewed Search/blank.pdf: No readable text.")
+    expect(all.content).toContain("Images, drawings or formatting not searched in Search/mixed.pdf.")
+    expect(all.content).not.toContain("Partial review")
+    // One file can use all of them.
+    expect((yield* search({ pattern: "change of control", path: "Search/a.csv" })).files).toEqual({ "a.csv": 100 })
+    expect((yield* search({ pattern: "change of control", limit: 2 })).content).toContain(
+      "Matches not shown: Search/terms.txt, Search/wide.dat.",
+    )
+
+    expect((yield* search({ pattern: "Company's Change of control$" })).files).toEqual({ "terms.txt": 1 })
+    expect((yield* search({ pattern: "change of control", caseSensitive: true })).files).toEqual({
+      "notes.other": 1,
+      "terms.txt": 1,
+      "wide.dat": 1,
+    })
+    expect((yield* search({ pattern: "pineapple" })).files).toEqual({ "plain.pdf": 1 })
+    expect((yield* search({ pattern: "Company\\n" }).pipe(Effect.flip)).message).toContain("one line at a time")
   }),
 )
 
