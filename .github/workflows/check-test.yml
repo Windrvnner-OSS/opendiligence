@@ -11,11 +11,15 @@ permissions:
   checks: write
 jobs:
   probe:
-    name: probe ${{ matrix.arm }}
+    name: probe ${{ matrix.arm }} ${{ matrix.n }}
     strategy:
       fail-fast: false
       matrix:
-        arm: [deal-old, deal-new, life]
+        arm: [deal-suite]
+        n: [1, 2, 3, 4, 5, 6]
+        include:
+          - { arm: life, n: 8 }
+          - { arm: life, n: 12 }
     runs-on: windows-2025
     timeout-minutes: 25
     defaults:
@@ -59,7 +63,7 @@ jobs:
         run: powershell -NoProfile -NonInteractive -Command 'exit 0'
 
       - name: Probe
-        run: bun .github/probe/two.ts ${{ matrix.arm }} ${{ matrix.arm == 'life' && 3 || 4 }} 9
+        run: bun .github/probe/two.ts ${{ matrix.arm }} ${{ matrix.arm == 'life' && matrix.n || 3 }} 13
         env:
           GITHUB_ACTIONS: "false"
           AGENT: "0"

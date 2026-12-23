@@ -19,6 +19,33 @@ if (arm.startsWith("deal")) {
           Effect.tapCause((cause) => Effect.sync(() => process.stderr.write("PROBE discard failed: " + String(cause).slice(0, 600) + "\\n"))),
           Effect.andThen(connect))),
         Effect.tapCause((cause) => Effect.sync(() => process.stderr.write("PROBE store unavailable: " + String(cause).slice(0, 600) + "\\n"))),`)
+  const mark = (name: string) => `yield* Effect.sync(() => process.stderr.write("PROBE at " + Math.round(performance.now()) + " ${name}\\n"))\n`
+  const test = "test/diligence/sidecar.ts"
+  await swap(test, `    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(file(""), { recursive: true })
+      await Promise.all(["a.pdf", "b.pdf"]`, `    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
+    ${mark("test: plugins ready")}    yield* Effect.promise(async () => {
+      await fs.mkdir(file(""), { recursive: true })
+      await Promise.all(["a.pdf", "b.pdf"]`)
+  await swap(test, `    // Nothing was asked yet: opening or selecting is enough.\n`, `    ${mark("test: files written and selected")}`)
+  await swap(test, `        Effect.timeout("10 seconds"),
+      )
+    const reads = documentReads.length
+`, `        Effect.timeout("20 seconds"),
+      )
+    ${mark("test: both saved")}    const reads = documentReads.length
+`)
+  await swap(test, `    const matches = (type: string) =>
+      (found.output`, `    ${mark("test: searched")}    const matches = (type: string) =>
+      (found.output`)
+  const ahead = "src/diligence/read-ahead.ts"
+  await swap(ahead, `      const removals = store.removals(deal)\n`, `      const removals = store.removals(deal)\n      ${mark('reader: start " + JSON.stringify(scope.folders) + "')}`)
+  await swap(ahead, `      yield* Effect.forEach(
+        files.filter`, `      ${mark('reader: listed " + files.length + "')}      yield* Effect.forEach(
+        files.filter`)
+  await swap(ahead, `            }).pipe(turns.withPermit)\n`, `            }).pipe(turns.withPermit)\n            ${mark('reader: done " + file.path + "')}`)
+  await swap(ahead, `          }).pipe(Effect.ignore),`, `          }).pipe(Effect.tapCause((cause) => Effect.sync(() => process.stderr.write("PROBE reader: file failed " + String(cause).slice(0, 400) + "\\n"))), Effect.ignore),`)
   if (arm === "deal-new")
     await swap("test/diligence/sidecar.ts", "    const texts = Effect.promise(stored)", `    yield* saved.has("", [""])\n    const texts = Effect.promise(stored)`)
 }
@@ -28,7 +55,7 @@ if (arm === "life")
           process.stderr.write("PROBE wait " + outcome + " " + Math.round(performance.now() - t0) + "\\n")`)
 
 const args = arm.startsWith("deal")
-  ? ["--preload", "./test/diligence/preload.ts", "--timeout", "25000", "./test/diligence/sidecar.ts", "-t", "large deal"]
+  ? ["--preload", "./test/diligence/preload.ts", "--timeout", "25000", "./test/diligence/sidecar.ts", ...(arm === "deal-suite" ? [] : ["-t", "large deal"])]
   : ["--timeout", "30000", "test/subagent-lifetime.test.ts"]
 const end = Date.now() + minutes * 60_000
 const counts = { pass: 0, fail: 0 }
@@ -56,6 +83,13 @@ await Promise.all(
       const lines = (out + "\n" + err).replaceAll(/\x1b\[[0-9;]*m/g, "").split("\n")
       waits.push(...lines.flatMap((line) => /PROBE wait cancelled (\d+)/.exec(line)?.slice(1).map(Number) ?? []))
       const wanted = lines.filter((line) => /^PROBE|^\((pass|fail)\)|^error:|SQLiteError|unavailable|timed out/.test(line.trim()))
+      if (arm.startsWith("deal")) {
+        const at = lines.flatMap((line) => /^PROBE at (\d+) (.*)/.exec(line)?.slice(1) ?? [])
+        const begin = at.findLastIndex((text) => text === "test: plugins ready")
+        const steps = at.slice(begin - 1)
+        const zero = Number(steps[0])
+        console.log("STEPS " + Array.from({ length: steps.length / 2 }, (_, i) => `${Number(steps[2 * i]) - zero} ${steps[2 * i + 1]}`).join(" | ").slice(0, 900))
+      }
       console.log(`#${counts.pass + counts.fail} copy ${copy} exit ${code}\n  ` + wanted.slice(0, 14).map((line) => line.slice(0, 500)).join("\n  "))
     }
   }),
