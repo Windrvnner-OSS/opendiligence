@@ -12,6 +12,7 @@ import { Database } from "@opencode/core/database/database"
 import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
+import { Documents } from "@opencode/core/diligence/documents"
 import { Installation } from "@opencode/core/diligence/installation"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
@@ -61,6 +62,15 @@ afterAll(() => room[Symbol.asyncDispose]())
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
 const release = Deferred.makeUnsafe<void>()
+// The files that have saved text. Other suites leave their text database in the same folder.
+const savedFiles = (data: string) => {
+  const db = new SQLite(path.join(data, `opendiligence-text-${Installation.current()!.id}.db`), { readonly: true })
+  const rows = db
+    .query<{ file: string; stamp: string }, []>("SELECT file, stamp FROM document_text ORDER BY file")
+    .all()
+  db.close()
+  return rows
+}
 // Every document read, and a file that disappears once it was read whole.
 const documentReads: string[] = []
 const it = testEffect(
@@ -1023,6 +1033,115 @@ it.live("searching and listing say which selected files they could not reach", (
   }),
 )
 
+it.live("a search saves the text of text files only on a slow drive, and finds the same in it", () =>
+  Effect.gen(function* () {
+    if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) return
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const global = yield* Global.Service
+    const saved = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const at = (name: string) => path.join(location.directory, "Share", name)
+    const long = "x".repeat(3_000)
+    const files = {
+      // As Excel saves CSV files: with a byte order mark, in the Windows character set, or as UTF-16.
+      "a.csv": Buffer.from("\uFEFFclause,1\r\nother\r\nlast clause"),
+      "b.csv": Buffer.from("caf\xe9 clause\r\n", "latin1"),
+      "c.txt": Buffer.from("\uFEFFfirst\r\nclause \u20ac\r\n", "utf16le"),
+      "d.txt": Buffer.from(`${long}clause${long}clause\n\nclause\n`),
+      "e.txt": Buffer.from("clause\n\0\0clause\n"),
+      "f.md": Buffer.from(""),
+    }
+    yield* Effect.forEach(Object.entries(files), ([name, bytes]) => Effect.promise(() => Bun.write(at(name), bytes)))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Share"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const search = (pattern: string, slow = true) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", name: "grep", id: "grep", input: { pattern } },
+        })
+        .pipe(
+          Effect.provideService(Documents.SlowStart, slow ? 0 : Number.POSITIVE_INFINITY),
+          Effect.map((result) =>
+            (result.output as FileSystem.Match[])
+              // Saved text always ends with a line break.
+              .map((match) => ({ ...match, text: match.text.replace(/\n$/, "") }))
+              .toSorted((a, b) => a.entry.path.localeCompare(b.entry.path) || a.line - b.line),
+          ),
+        )
+    // The app creates its text database on first use.
+    yield* saved.has(at("a.csv"), ["none"])
+    const stored = () =>
+      savedFiles(global.data)
+        .filter((row) => row.file.startsWith(at("")))
+        .map((row) => path.basename(row.file))
+
+    const patterns = ["clause", "^clause", "clause$", "^$", "caf.*clause"]
+    const direct = yield* Effect.forEach(patterns, (pattern) => search(pattern, false))
+    expect(direct[0]!.map((match) => path.basename(match.entry.path))).toEqual([
+      "a.csv",
+      "a.csv",
+      "b.csv",
+      "c.txt",
+      "d.txt",
+      "d.txt",
+      "e.txt",
+      "e.txt",
+    ])
+    expect(stored()).toEqual([])
+    // Once while the files are saved, and once from the saved text.
+    for (const _ of [1, 2]) expect(yield* Effect.forEach(patterns, (pattern) => search(pattern))).toEqual(direct)
+    // One with zero bytes is not text. ripgrep reads it each time.
+    expect(stored()).toEqual(Object.keys(files).filter((name) => name !== "e.txt"))
+
+    // The second search didn't read the files again.
+    const [row] = savedFiles(global.data).filter((row) => row.file === at("b.csv"))
+    yield* saved.set({
+      deal: project.id,
+      file: at("b.csv"),
+      stamp: row!.stamp,
+      text: {
+        labels: Buffer.alloc(0),
+        values: Buffer.from("needle\n"),
+        warnings: [],
+        visual: [],
+        dated: false,
+      },
+      removals: saved.removals(project.id),
+    })
+    expect(yield* search("needle")).toMatchObject([{ entry: { path: "Share/b.csv" }, line: 1 }])
+
+    // A changed file is read again, and a deleted one is not found.
+    yield* Effect.promise(() => Bun.write(at("b.csv"), "changed clause"))
+    yield* Effect.promise(() => fs.rm(at("a.csv")))
+    expect(yield* search("needle")).toEqual([])
+    expect(yield* search("changed|last")).toMatchObject([{ entry: { path: "Share/b.csv" }, line: 1 }])
+
+    // Neither is one that the project may no longer use.
+    yield* Effect.promise(() => Bun.write(path.join(location.directory, "Kept/g.txt"), "clause"))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Kept"], files: [] } })
+    const next = yield* sessions.create({ location })
+    const kept = yield* context.select(next.id)
+    const rest = yield* kept.tools
+      .execute({
+        ...toolIdentity,
+        sessionID: next.id,
+        call: { type: "tool-call", name: "grep", id: "grep", input: { pattern: "clause" } },
+      })
+      .pipe(Effect.provideService(Documents.SlowStart, 0))
+    expect(rest.output).toMatchObject([{ entry: { path: "Kept/g.txt" } }])
+
+    yield* saved.remove(project.id)
+    expect(stored()).toEqual([])
+  }),
+)
+
 it.live("a search covers every file of a large deal, whose documents were read when it was opened", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -1043,17 +1162,7 @@ it.live("a search covers every file of a large deal, whose documents were read w
         await Promise.all(Array.from({ length: 100 }, (_, n) => fs.writeFile(file(`${i + n}.txt`), `clause ${i + n}.`)))
     })
     const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
-    const stored = async () => {
-      // Other suites leave theirs in the same folder.
-      const db = new SQLite(path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`), {
-        readonly: true,
-      })
-      const rows = db
-        .query<{ file: string; stamp: string }, []>("SELECT file, stamp FROM document_text ORDER BY file")
-        .all()
-      db.close()
-      return rows.filter((row) => row.file.startsWith(file("")))
-    }
+    const stored = async () => savedFiles(global.data).filter((row) => row.file.startsWith(file("")))
     const texts = Effect.promise(stored).pipe(Effect.map((rows) => rows.map((row) => row.file)))
     // The app creates its text database on first use. Until that is done, there is no table to look at.
     if (readers) yield* saved.has(pdf, ["none"])

@@ -30,6 +30,12 @@ export function supports(file: string) {
   return formats.has(ext) || unsupported.has(ext)
 }
 
+// ripgrep searches these itself. Saving their text only helps if the drive is slow.
+const textFormats = new Set([".txt", ".csv", ".tsv", ".md", ".log", ".json", ".xml", ".html", ".htm", ".eml"])
+export function plain(file: string) {
+  return textFormats.has(path.extname(file).toLowerCase())
+}
+
 export function workbook(file: string) {
   return workbooks.has(path.extname(file).toLowerCase())
 }
@@ -475,8 +481,70 @@ export const save = Effect.fn("Documents.save")(function* (
   yield* text(proc, files, absolute, resource, saved)
 })
 
+/** Milliseconds. An SSD starts to answer sooner, and a server over a VPN later. Tests change it. */
+export const SlowStart = Context.Reference<number>("@opencode/Documents/SlowStart", { defaultValue: () => 3 })
+
+/** Whether these files are on a slow drive. A busy computer can delay some of them, so the fastest one decides. */
+export const slow = Effect.fn("Documents.slow")(function* (files: Environment.Files, sample: readonly AbsolutePath[]) {
+  const limit = yield* SlowStart
+  for (const file of sample) {
+    const [elapsed] = yield* files.read(file, { offset: 0, length: 1 }).pipe(Effect.ignore, Effect.timed)
+    if (Duration.toMillis(elapsed) < limit) return false
+  }
+  return sample.length > 0
+})
+
+// How many bytes of text files are read at the same time. The text of a larger file is not saved.
+const copyLimit = 32 * 1024 * 1024
+const copies = Semaphore.makeUnsafe(copyLimit)
+
+/** A text file's content, saved so that a slow drive sends each version once. None if ripgrep has to read the file. */
+export const copy = Effect.fn("Documents.copy")(
+  function* (files: Environment.Files, absolute: AbsolutePath, saved: Saved) {
+    const removals = saved.store.removals(saved.deal)
+    const info = yield* files.stat(absolute)
+    if (info.size > copyLimit) return
+    return yield* Effect.gen(function* () {
+      const stamp = stamps(info, 0).always
+      const found = yield* saved.store.get(absolute, [stamp])
+      if (found) return { values: found.values, notice: undefined }
+      const values = decoded(yield* contents(files, absolute, info.size))
+      if (!values) return
+      yield* saved.store.set({
+        deal: saved.deal,
+        file: absolute,
+        stamp,
+        text: { labels: Buffer.alloc(0), values, warnings: [], visual: [], dated: false },
+        removals,
+      })
+      return { values, notice: undefined }
+    }).pipe(copies.withPermits(Math.max(info.size, 1)))
+  },
+  Effect.orElseSucceed(() => undefined),
+)
+
+// Decodes a file as ripgrep does: only by its byte order mark, which is not part of the text. A file with other zero
+// bytes is not text.
+function decoded(input: Uint8Array) {
+  const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
+  const mark = bytes.toString("hex", 0, 3)
+  const encoding = mark.startsWith("fffe") ? "utf-16le" : mark.startsWith("feff") ? "utf-16be" : undefined
+  const text = encoding
+    ? Buffer.from(new TextDecoder(encoding).decode(bytes))
+    : bytes.subarray(mark === "efbbbf" ? 3 : 0)
+  if (text.includes(0)) return
+  return !text.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
+}
+
 /** The lines of a `Text` block. */
 export const lines = (block: Buffer) => block.toString().split("\n").slice(0, -1)
+
+/** How many lines a block has, without the memory that the lines themselves would take. */
+export function lineCount(block: Buffer) {
+  let count = 0
+  for (let at = block.indexOf(10); at !== -1; at = block.indexOf(10, at + 1)) count++
+  return count
+}
 
 // Only called after local scope and permissions have been checked. Reads and searches consume this same snapshot.
 export const text = Effect.fn("Documents.text")(function* (
