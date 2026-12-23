@@ -214,6 +214,37 @@ describe("Project archiving", () => {
     }),
   )
 
+  it.live("keeps projects whose drive is disconnected", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const project = yield* Project.Service
+      const db = (yield* Database.Service).db
+      // A disconnected drive leaves nothing, or the empty folder it was mounted on.
+      const missing =
+        process.platform === "win32" ? ["Q:\\", "Q:\\deals\\falcon"] : ["/Volumes/deals", "/mnt/deals/falcon"]
+      const mounted = path.join(tmp.path, "mounted")
+      yield* Effect.promise(() => fs.mkdir(mounted))
+      const kept = [...missing, path.join(mounted, "osprey")]
+      // Deleted together with the folder it was in.
+      const deleted = path.join(tmp.path, "old", "heron")
+      yield* db
+        .insert(ProjectTable)
+        .values(
+          [...kept, deleted].map((directory) => ({
+            id: Project.ID.make(directory),
+            worktree: abs(directory),
+            sandboxes: [],
+          })),
+        )
+        .run()
+      yield* idle()
+
+      yield* project.sweep()
+
+      expect((yield* project.list()).map((item) => String(item.canonical)).toSorted()).toEqual(kept.toSorted())
+    }),
+  )
+
   it.live("moves the canonical directory to a surviving clone instead of archiving", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
