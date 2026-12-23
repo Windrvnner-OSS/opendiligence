@@ -76,11 +76,10 @@ export const Plugin = {
           options: flags.current().full_codemode.enabled
             ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
-          description:
-            scoped && flags.current().document_readers.enabled
-              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. Use pages for a range of PDF pages. Without offset or limit, a PDF read also attaches up to 100 pages that have more than text, such as scans and charts, for visual review. Report unreviewed or ambiguous material."
-              : description(false),
-          input: scoped && flags.current().document_readers.enabled ? DocumentInput : Input,
+          description: scoped
+            ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. Use pages for a range of PDF pages. Without offset or limit, a PDF read also attaches up to 100 pages that have more than text, such as scans and charts, for visual review. Report unreviewed or ambiguous material."
+            : description(false),
+          input: scoped ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
           execute: (input, context) => {
             return Effect.gen(function* () {
@@ -108,10 +107,7 @@ export const Plugin = {
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
                 yield* scoped(context.sessionID)
                 yield* validate
-                const info =
-                  !root && flags.current().document_readers.enabled
-                    ? yield* target.environment.files.stat(target.absolute)
-                    : undefined
+                const info = root ? undefined : yield* target.environment.files.stat(target.absolute)
                 const metadata =
                   info?.type === "file"
                     ? `${info.size} bytes, modified ${new Date(info.mtimeMs).toISOString()}`

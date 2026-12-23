@@ -8,17 +8,8 @@ export const wildcard = "all"
  * named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`. Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
-  live_access_expansion:
-    "Keep existing Rune chats and reviews running when project file access expands. Off by default in every build; opt in with OPENCODE_FLAGS=live_access_expansion or experimental.live_access_expansion: true.",
-  financial_modeling: "Run read-only financial calculations with Code Mode on selected OpenDiligence inputs.",
-  workbook_editing:
-    "Enable Analyze’s Q&A workbook tools. OpenDiligence opts in at startup and requires a matching installed workbook component.",
-  deal_changes: "Track changes to selected Rune deal files locally and list the changed paths on request.",
   network_drives:
     "In the desktop app, open, preview, reveal and open in other apps the files on mapped drives, mounted network shares and the project's own server like files on this computer. Paths on a server this computer isn't connected to stay refused.",
-  same_deal:
-    "Treat a deal folder reached by several addresses, such as a server name and its IP address, as one deal: open it where it is kept, or move it when the old address is gone. Needs deal_changes.",
-  document_readers: "Read and search selected Office, PDF and CSV files with source locations in Rune.",
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
   media_blob: "Store new session media once in a deduplicated blob table instead of inline in every message row.",
   session_asset:
@@ -81,14 +72,10 @@ export const ui: readonly Key[] = [
   "env_secrets",
   "sidebar_multi_select",
   "no_project",
-  "live_access_expansion",
   "network_drives",
 ]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
-  "live_access_expansion",
-  "financial_modeling",
-  "workbook_editing",
   "todo",
   "codemode_wait",
   "env_secrets",
