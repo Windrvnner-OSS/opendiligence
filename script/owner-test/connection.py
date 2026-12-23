@@ -367,6 +367,8 @@ def wait_for(action, message, process, timeout=15):
 
 
 def check_connection(cli, office, root, server, token, requests, cert, project, notes, original):
+    newer = cli
+    cli = os.environ.get("OD_OLD_CLI") or cli
     # Use the fresh hosted Mac user's own home with its selected test Keychain.
     # Project data, TLS material and any diagnostics stay in the scratch directory.
     hosted_mac = sys.platform == "darwin" and os.environ.get("OD_TEST_RUNNER") == "github-hosted"
@@ -438,6 +440,31 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         def api(path, payload=None, method=None):
             return request(opener, origin, authorization, path, payload, method)
 
+        if cli != newer:
+            result = subprocess.run([newer, "--installation"], env=env, capture_output=True, timeout=30)
+            require(result.returncode == 0 and json.loads(result.stdout)["id"] == identity,
+                    f"New version did not open the old installation {result.stderr!r}")
+            refused = subprocess.run([newer, "serve", "--service"], env=service_env, capture_output=True, timeout=30)
+            require(refused.returncode != 0 and process.poll() is None, "New service ran beside the old one")
+            process.terminate()
+            process.wait(timeout=15)
+            registration.unlink(missing_ok=True)
+            seen = len(requests)
+            process = subprocess.Popen([newer, "serve", "--service"], env=service_env,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            details = json.loads(wait_for(lambda: registration.read_bytes() if registration.is_file() else None,
+                                          "New service did not register", process))
+            require(details["pid"] == process.pid, "Unexpected new service process")
+            origin = details["url"]
+            authorization = "Basic " + base64.b64encode(("opencode:" + details["password"]).encode()).decode()
+            wait_for(lambda: listed("/api/model", lambda entry: entry.get("id") == MODEL
+                                   and entry.get("providerID") == "cohere-north"),
+                     "New version lost the saved connection", process)
+            require("identity" not in requests[seen:], "New version signed in again")
+            seal = subprocess.run(["bun", "-e", "console.log((await Bun.secrets.get({service: "
+                                   f"{json.dumps(INSTALLATION_SERVICE)}, name: 'service-{identity}'" "})) ? 'kept' : 'gone')"],
+                                  env=env, capture_output=True, timeout=30) if not hosted_mac else None
+            print("Updated from 0.1.2 without signing in; old service entry:", seal.stdout.decode().strip() if seal else "not read")
         if hosted_mac:
             # The service reads its receipt at startup only, so locking the Keychain later must not stop work.
             subprocess.run(["/usr/bin/security", "lock-keychain"], check=True, timeout=15)
