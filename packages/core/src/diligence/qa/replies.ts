@@ -30,6 +30,9 @@ const words = (text: string) =>
 const squeeze = (name: string) => words(known(name)).replaceAll(" ", "")
 // Only spaces look blank in Excel.
 const content = ({ sheet }: Log, cell = "") => `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.replace(/^\s+$/, "")
+// The other side still owes the answer. "None" and "n/a" aren't here, because they can be the answer.
+const placeholders = ["-", "–", "—", "tbc", "tbd", "pending"]
+const owed = (reply: string) => placeholders.includes(Workbook.normalize(reply))
 
 const headings = (log: Log) =>
   Object.entries({ ...log.sheet.cells, ...log.sheet.hidden }).flatMap(([cell, value]) => {
@@ -340,7 +343,10 @@ export function prepare(
   const entries = read(working, working, firm)
   const theirs = read(working, returned, firm)
   const originals = sent ? read(working, sent, firm) : []
-  const copied = theirs.map((side) => ({ row: side.row, reply: content(returned, side.at.answer), sides: [side] }))
+  const copied = theirs.map((side) => {
+    const reply = content(returned, side.at.answer)
+    return { row: side.row, reply: owed(reply) ? "" : reply, sides: [side] }
+  })
   const before = match(copied, originals, true).pairs
   const asked = copied.map((item): Asked => {
     const original = before.get(item)
@@ -429,7 +435,8 @@ export function prepare(
       const text = original && sent!.get(key, original.row)
       return text && text !== working.get(key, to)
     })
-    if (changed) return `the reply in row ${to} changed since the sent copy`
+    if (changed && !owed(sent!.get("answer", original!.row)))
+      return `the reply in row ${to} changed since the sent copy`
     if (!recorded && !writable(answer)) return `${answer} is merged or a formula`
     if (usable && recordedDate && recordedDate !== date) return `row ${to} has another date`
     const [ours, their] = [visible.bind(null, working), visible.bind(null, returned)]
@@ -580,12 +587,15 @@ export function prepare(
   const counted = new Set(returned.sheet.formulas.flat())
   const outcomes = [
     ...answered.map(outcome),
-    // Such as TRUE, an error or a formula without its result.
     ...asked.flatMap(({ row, sides: [side] }) => {
       const cell = side!.at.answer!
+      const about = [...named(returned, side!), visible(returned, side!.at.question)]
+      const text = content(returned, cell)
+      if (owed(text))
+        return [leave([row, cell], "not copied", [...about, JSON.stringify(text), "a placeholder, not an answer"])]
+      // Such as TRUE, an error or a formula without its result.
       const unread = [returned.sheet.cells[cell], returned.sheet.hidden[cell]].includes(null)
       if (!unread || Workbook.isMerged(returned.sheet, cell)) return []
-      const about = [...named(returned, side!), visible(returned, side!.at.question)]
       return [leave([row, cell], "not copied", [...about, "the answer can't be read"])]
     }),
     ...returned.all

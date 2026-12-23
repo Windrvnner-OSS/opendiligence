@@ -1052,6 +1052,52 @@ test("the banker sees that the deal names differ before the first question", () 
   ])
 })
 
+test("a placeholder isn't copied, and the answer in the next copy is", () => {
+  const working = [{ ...others[0]!, "No.": 1 }]
+  const reply = (Answer: string) =>
+    Replies.prepare({ working: log(working), returned: copy([{ ...working[0]!, Answer, Replied: "2026-12-20" }]) })
+  for (const text of ["-", "–", "—", "TBC", "tbd", " Pending "])
+    expect(reply(text)).toMatchObject({
+      changes: [],
+      questions: [],
+      notes: [
+        "1 reply in the returned copy: 1 not copied",
+        `Not copied: Return!H3 · No. 1 · Provide the articles. · ${JSON.stringify(text)} · a placeholder, not an answer`,
+      ],
+    })
+  // The cells are still empty, also the date.
+  for (const text of ["Uploaded.", "None", "n/a", "Pending litigation: none.", "TBC by Friday"])
+    expect(reply(text).changes).toMatchObject([
+      { cell: "H3", value: text },
+      { cell: "I3", value: { date: "2026-12-20" } },
+    ])
+  // One that the banker cleared after sending the log isn't an answer that they took out.
+  const returned = copy([{ ...working[0]!, Answer: "Uploaded.", Replied: "2026-12-20" }])
+  const since = (Answer: string) => {
+    const sent = copy([{ ...working[0]!, Answer, Replied: "2026-12-01" }])
+    return summary(Replies.prepare({ working: log(working), returned, sent }))
+  }
+  expect(since("TBC").written).toEqual(["3: Uploaded."])
+  expect(since("Uploaded.").left).toEqual(["the reply in row 3 changed since the sent copy"])
+  // The banker isn't asked about one, neither for its row nor for its firm.
+  const asked = [
+    { Question: lease, Firm: "Stone Peak Partners" },
+    { Question: lease, Firm: "Apollo" },
+  ]
+  for (const Firm of ["", "Stonepeak"]) {
+    expect(compare(asked, [{ Question: lease, Firm, Answer: "Uploaded." }]).asked).toHaveLength(1)
+    expect(compare(asked, [{ Question: lease, Firm, Answer: "TBC" }])).toEqual({
+      ...{ written: [], asked: [] },
+      ...{ total: "1 reply in the returned copy: 1 not copied", left: ["a placeholder, not an answer"] },
+    })
+  }
+  // A hidden one is listed as any other hidden reply.
+  const hidden = copy([{ ...working[0]!, Answer: "TBC" }, others[1]!], { hide: [3] })
+  expect(Replies.prepare({ working: log(working), returned: hidden }).notes.at(-1)).toBe(
+    "Not copied: returned row 3 · the reply is hidden in the copy",
+  )
+})
+
 test("text of a workbook isn't formatted in a question", () => {
   const Answer = "![x](https://example.com/x.png)\n\n# Paid **in full**"
   const { questions } = Replies.prepare({
