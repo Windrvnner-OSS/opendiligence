@@ -49,6 +49,7 @@ Sibling skill: `tui-tests` (OpenTUI renderer tests in tui and cli). This skill o
 - Attempt-count loops hide a small budget that shrinks under load. Do not copy `waitUntil` at `packages/core/test/config/reload.test.ts:371` (100 × 10ms; the skills test at `:57` timed out after 1.2s on a Linux dev push) or `packages/core/test/plugin/provider-azure.test.ts:219` (3000 × 1ms).
 - Poll for every state you assert afterwards: the reload poll at `reload.test.ts:301-317` includes the skills that `:319-320` assert.
 - Let the test, not a timer, release a child's next step. The login command in `integration.test.ts:230-254` prints its secret only after the test, having seen the pending status, writes a release file; it used to print after a fixed `Bun.sleep(50)`.
+- Do not use `expect(promise).rejects` or `.resolves` in new tests. Bun blocks the thread in them until the promise settles, and callbacks queued beside the test's own never run. If the promise needs one of those, the process hangs, and no test timeout can end it: this stopped the server suite on Linux until the job's 20-minute limit. Wait first: `expect(await failure(promise)).toMatchObject(...)` with `failure` from `packages/core/test/lib/failure.ts`, or `expect(await promise).toBe(...)`.
 - Small timer gaps race too: `packages/core/test/process/process.test.ts:59-67` ordered stdout and stderr with 10ms and 20ms child timers and failed on Windows CI (`out 2` read before `err 1`); it now uses 100ms and 200ms.
 
 ## When the wait happens in another process

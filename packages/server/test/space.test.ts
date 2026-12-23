@@ -4,6 +4,7 @@ import { OpenCode } from "@opencode/client"
 import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { failure } from "../../core/test/lib/failure"
 import { ServerFetch } from "../src/fetch"
 
 const authorization = `Basic ${btoa("opencode:secret")}`
@@ -142,15 +143,19 @@ it.live("syncs a space through the API and follows it on the event stream, acros
           cursor = `${epoch}.3`
 
           // A closed stream, or one that never existed, cannot be subscribed.
-          await expect(
-            writer.experimental.space.subscribe({ stream: readerStream, spaces: [{ space: "app", cursor }] }),
-          ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "stream_not_found", field: "stream" })
-          await expect(
-            writer.experimental.space.subscribe({ stream: "not-a-stream", spaces: [{ space: "app", cursor }] }),
-          ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "stream_not_found", field: "stream" })
-          await expect(
-            writer.experimental.space.unsubscribe({ stream: "not-a-stream", spaces: ["app"] }),
-          ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "stream_not_found", field: "stream" })
+          expect(
+            await failure(
+              writer.experimental.space.subscribe({ stream: readerStream, spaces: [{ space: "app", cursor }] }),
+            ),
+          ).toMatchObject({ _tag: "InvalidRequestError", kind: "stream_not_found", field: "stream" })
+          expect(
+            await failure(
+              writer.experimental.space.subscribe({ stream: "not-a-stream", spaces: [{ space: "app", cursor }] }),
+            ),
+          ).toMatchObject({ _tag: "InvalidRequestError", kind: "stream_not_found", field: "stream" })
+          expect(
+            await failure(writer.experimental.space.unsubscribe({ stream: "not-a-stream", spaces: ["app"] })),
+          ).toMatchObject({ _tag: "InvalidRequestError", kind: "stream_not_found", field: "stream" })
 
           // Offline, in one write: repeated updates, a key created and deleted, and deletes of already deleted keys.
           // It reports the head after its last change that changed a key.
@@ -188,7 +193,7 @@ it.live("syncs a space through the API and follows it on the event stream, acros
             () => anonymous.experimental.space.subscribe({ stream, spaces: [{ space: "app", cursor }] }),
             () => anonymous.experimental.space.unsubscribe({ stream, spaces: ["app"] }),
           ])
-            await expect(call()).rejects.toMatchObject({ _tag: "UnauthorizedError" })
+            expect(await failure(call())).toMatchObject({ _tag: "UnauthorizedError" })
           expect((await subscribe(handler, "", {})).status).toBe(401)
           const post = (path: string, body: unknown) =>
             handler(
@@ -211,21 +216,23 @@ it.live("syncs a space through the API and follows it on the event stream, acros
             expect((await post("unsubscribe", { stream: openStream, spaces })).status).toBe(400)
           }
           const repeated = { _tag: "InvalidRequestError", field: "spaces" }
-          await expect(
-            writer.experimental.space.sync({ spaces: [{ space: "app" }, { space: "app", cursor }] }),
-          ).rejects.toMatchObject(repeated)
-          await expect(
-            writer.experimental.space.subscribe({
-              stream: openStream,
-              spaces: [
-                { space: "app", cursor },
-                { space: "app", cursor },
-              ],
-            }),
-          ).rejects.toMatchObject(repeated)
-          await expect(
-            writer.experimental.space.unsubscribe({ stream: openStream, spaces: ["app", "app"] }),
-          ).rejects.toMatchObject(repeated)
+          expect(
+            await failure(writer.experimental.space.sync({ spaces: [{ space: "app" }, { space: "app", cursor }] })),
+          ).toMatchObject(repeated)
+          expect(
+            await failure(
+              writer.experimental.space.subscribe({
+                stream: openStream,
+                spaces: [
+                  { space: "app", cursor },
+                  { space: "app", cursor },
+                ],
+              }),
+            ),
+          ).toMatchObject(repeated)
+          expect(
+            await failure(writer.experimental.space.unsubscribe({ stream: openStream, spaces: ["app", "app"] })),
+          ).toMatchObject(repeated)
           expect(
             (await writer.experimental.space.sync({ spaces: names(100).map((space) => ({ space })) })).pages,
           ).toHaveLength(100)
@@ -318,7 +325,7 @@ it.live("syncs a space through the API and follows it on the event stream, acros
       await reader.close()
 
       // A reset, as after a restore, makes every saved cursor unusable; only an authenticated client may do it.
-      await expect(client(handler).experimental.space.reset()).rejects.toMatchObject({ _tag: "UnauthorizedError" })
+      expect(await failure(client(handler).experimental.space.reset())).toMatchObject({ _tag: "UnauthorizedError" })
       await writer.experimental.space.reset()
       const reset = (await writer.experimental.space.sync({ spaces: [{ space: "app", cursor }] })).pages[0]
       expect(reset?.type).toBe("snapshot")

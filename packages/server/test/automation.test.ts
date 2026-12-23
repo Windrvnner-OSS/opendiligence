@@ -5,6 +5,7 @@ import { OpenCode } from "@opencode/client"
 import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { failure } from "../../core/test/lib/failure"
 import { ServerFetch } from "../src/fetch"
 import { ServerProcess } from "../src/process"
 import { startServer } from "./fixture/server"
@@ -54,14 +55,16 @@ it.live(
         const session = await api.session.create({
           location: { directory: enabled },
         })
-        await expect(
-          api.experimental.automation.create({
-            sessionID: session.id,
-            name: "build watch",
-            trigger: { type: "event", server: "ci", event: "build.changed" },
-            action: { type: "prompt", prompt: "Check the build" },
-          }),
-        ).rejects.toMatchObject({
+        expect(
+          await failure(
+            api.experimental.automation.create({
+              sessionID: session.id,
+              name: "build watch",
+              trigger: { type: "event", server: "ci", event: "build.changed" },
+              action: { type: "prompt", prompt: "Check the build" },
+            }),
+          ),
+        ).toMatchObject({
           _tag: "InvalidRequestError",
           message: expect.stringContaining("tool call"),
         })
@@ -84,7 +87,7 @@ it.live(
         expect(await api.experimental.automation.list({ sessionID: session.id })).toMatchObject([{ id: created.id }])
         expect(await api.experimental.automation.list({ directory: enabled })).toMatchObject([{ id: created.id }])
         expect(await api.experimental.automation.list({})).toMatchObject([{ id: created.id }])
-        await expect(api.experimental.automation.list({ directory: "relative" })).rejects.toMatchObject({
+        expect(await failure(api.experimental.automation.list({ directory: "relative" }))).toMatchObject({
           _tag: "InvalidRequestError",
         })
         expect(await api.experimental.automation.get({ automationID: created.id })).toMatchObject({ id: created.id })
@@ -104,9 +107,11 @@ it.live(
         expect(
           (await api.experimental.automation.update({ automationID: created.id, expires: false })).expires,
         ).toBeUndefined()
-        await expect(
-          api.experimental.automation.update({ automationID: created.id, trigger: { type: "every", every: "soon" } }),
-        ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
+        expect(
+          await failure(
+            api.experimental.automation.update({ automationID: created.id, trigger: { type: "every", every: "soon" } }),
+          ),
+        ).toMatchObject({ _tag: "InvalidRequestError" })
         expect(await api.experimental.automation.pause({ automationID: created.id })).toMatchObject({
           status: "paused",
         })
@@ -114,7 +119,7 @@ it.live(
           status: "active",
         })
         await api.experimental.automation.delete({ automationID: created.id })
-        await expect(api.experimental.automation.get({ automationID: created.id })).rejects.toMatchObject({
+        expect(await failure(api.experimental.automation.get({ automationID: created.id }))).toMatchObject({
           _tag: "AutomationNotFoundError",
         })
 
@@ -135,14 +140,16 @@ it.live(
         })
         expect(standalone.sessionID).toBeUndefined()
         // A subagent target needs a creating Session to be the parent of each run's child.
-        await expect(
-          api.experimental.automation.create({
-            name: "orphan",
-            directory: enabled,
-            trigger: hourly,
-            action: { type: "prompt", prompt: "hello", to: { subagent: "general" } },
-          }),
-        ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
+        expect(
+          await failure(
+            api.experimental.automation.create({
+              name: "orphan",
+              directory: enabled,
+              trigger: hourly,
+              action: { type: "prompt", prompt: "hello", to: { subagent: "general" } },
+            }),
+          ),
+        ).toMatchObject({ _tag: "InvalidRequestError" })
         const triage = await api.experimental.automation.create({
           sessionID: session.id,
           name: "triage",
@@ -159,14 +166,16 @@ it.live(
         })
         await api.experimental.automation.delete({ automationID: triage.id })
 
-        await expect(
-          api.experimental.automation.create({
-            sessionID: session.id,
-            name: "bad",
-            trigger: { type: "every", every: "soon" },
-            action: { type: "prompt", prompt: "ping" },
-          }),
-        ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
+        expect(
+          await failure(
+            api.experimental.automation.create({
+              sessionID: session.id,
+              name: "bad",
+              trigger: { type: "every", every: "soon" },
+              action: { type: "prompt", prompt: "ping" },
+            }),
+          ),
+        ).toMatchObject({ _tag: "InvalidRequestError" })
         // A trigger without its type, or a target naming both a Session and an agent, is rejected rather than guessed.
         expect(
           (
@@ -194,31 +203,35 @@ it.live(
         await fs.writeFile(path.join(enabled, "opencode.json"), JSON.stringify({ automations: false }))
         await api.location.reload()
         expect(await api.experimental.automation.list({})).toEqual([])
-        await expect(api.experimental.automation.get({ automationID: standalone.id })).rejects.toMatchObject({
+        expect(await failure(api.experimental.automation.get({ automationID: standalone.id }))).toMatchObject({
           _tag: "ForbiddenError",
         })
-        await expect(
-          api.experimental.automation.create({
-            sessionID: session.id,
-            name: "x",
-            trigger: hourly,
-            action: { type: "prompt", prompt: "ping" },
-          }),
-        ).rejects.toMatchObject({ _tag: "ForbiddenError" })
-        await expect(api.experimental.automation.list({ sessionID: session.id })).rejects.toMatchObject({
+        expect(
+          await failure(
+            api.experimental.automation.create({
+              sessionID: session.id,
+              name: "x",
+              trigger: hourly,
+              action: { type: "prompt", prompt: "ping" },
+            }),
+          ),
+        ).toMatchObject({ _tag: "ForbiddenError" })
+        expect(await failure(api.experimental.automation.list({ sessionID: session.id }))).toMatchObject({
           _tag: "ForbiddenError",
         })
 
         // A code action that would need an interactive approval is refused over stateless HTTP instead of hanging.
         const askSession = await api.session.create({ location: { directory: ask } })
-        await expect(
-          api.experimental.automation.create({
-            sessionID: askSession.id,
-            name: "blocked",
-            trigger: hourly,
-            action: { type: "code", code: "return" },
-          }),
-        ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+        expect(
+          await failure(
+            api.experimental.automation.create({
+              sessionID: askSession.id,
+              name: "blocked",
+              trigger: hourly,
+              action: { type: "code", code: "return" },
+            }),
+          ),
+        ).toMatchObject({ _tag: "ForbiddenError" })
       })
     }).pipe(Effect.scoped),
   // Boots three Locations (enabled, enabled again on reload, ask) as one of the suite's first server boots, which
