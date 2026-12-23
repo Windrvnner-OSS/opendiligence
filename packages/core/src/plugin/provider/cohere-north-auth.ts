@@ -19,7 +19,9 @@ function request<S extends Schema.Top>(baseURL: string, req: HttpClientRequest.H
   return Effect.gen(function* () {
     yield* Installation.authorize("cohere-north", "key", baseURL)
     const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(req)).pipe(
-      Effect.mapError(() => new Error("Cannot reach Cohere North. Check the HTTPS deployment base.")),
+      Effect.mapError((error) =>
+        Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+      ),
     )
     if (response.status !== 200) return yield* Effect.fail(connectionError("authentication", response.status))
     return yield* HttpClientResponse.schemaBodyJson(schema)(response).pipe(

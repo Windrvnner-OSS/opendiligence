@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Logide eksportimine…",
   "rune.exportLogs.failed": "Logide eksportimine ebaõnnestus",
   "rune.exportLogs.noDownloads": "Allalaadimiste kausta ei leitud.",
-  "rune.files.root.refused": "Selle kaustani viib link, mida ei saanud käivitamisel kontrollida, seetõttu on selle faililingid ja failihalduris kuvamine välja lülitatud. Uuesti proovimiseks taaskäivita OpenCode.",
+  "rune.files.root.refused": "Selle kaustani viib link, mida ei saanud käivitamisel kontrollida, seetõttu on selle faililingid ja failihalduris kuvamine välja lülitatud.",
   "rune.files.video.unsupported": "Seda videot ei saa siin esitada",
   "rune.files.video.unsupportedHint": "Sisseehitatud pleier ei toeta seda vormingut ega koodekit.",
   "rune.home.noServers.description": "Kohalik server on keelatud. Alustamiseks lisa kaugserver või luba kohalik server.",

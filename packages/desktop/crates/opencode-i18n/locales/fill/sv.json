@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Exporterar loggar…",
   "rune.exportLogs.failed": "Det gick inte att exportera loggarna",
   "rune.exportLogs.noDownloads": "Det gick inte att hitta mappen Hämtade filer.",
-  "rune.files.root.refused": "Mappen nås via en länk som inte kunde kontrolleras vid start. Därför är fillänkarna och funktionen för att visa filer i filhanteraren avstängda för mappen. Starta om OpenCode för att försöka igen.",
+  "rune.files.root.refused": "Mappen nås via en länk som inte kunde kontrolleras vid start. Därför är fillänkarna och funktionen för att visa filer i filhanteraren avstängda för mappen.",
   "rune.files.video.unsupported": "Videon kan inte spelas upp här",
   "rune.files.video.unsupportedHint": "Den inbyggda spelaren stöder inte formatet eller kodeken.",
   "rune.home.noServers.description": "Den lokala servern är avstängd. Lägg till en fjärrserver eller aktivera den lokala servern för att komma igång.",

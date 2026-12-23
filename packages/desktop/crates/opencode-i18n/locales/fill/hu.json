@@ -885,7 +885,7 @@
   "rune.exportLogs.exporting": "Naplók exportálása…",
   "rune.exportLogs.failed": "Nem sikerült exportálni a naplókat",
   "rune.exportLogs.noDownloads": "Nem található a Letöltések mappa.",
-  "rune.files.root.refused": "Ez a mappa egy olyan hivatkozáson keresztül érhető el, amelyet indításkor nem sikerült ellenőrizni, ezért a fájlhivatkozások és a Megjelenítés funkció ki vannak kapcsolva. Az újrapróbálkozáshoz indítsa újra az OpenCode-ot.",
+  "rune.files.root.refused": "Ez a mappa egy olyan hivatkozáson keresztül érhető el, amelyet indításkor nem sikerült ellenőrizni, ezért a fájlhivatkozások és a Megjelenítés funkció ki vannak kapcsolva.",
   "rune.files.video.unsupported": "Ez a videó nem játszható le itt",
   "rune.files.video.unsupportedHint": "A beépített lejátszó nem támogatja ezt a formátumot vagy kodeket.",
   "rune.home.noServers.description": "A helyi kiszolgáló le van tiltva. A kezdéshez adjon hozzá egy távoli kiszolgálót, vagy engedélyezze a helyi kiszolgálót.",

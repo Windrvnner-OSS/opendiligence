@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Viedään lokeja…",
   "rune.exportLogs.failed": "Lokien vienti epäonnistui",
   "rune.exportLogs.noDownloads": "Lataukset-kansiota ei löytynyt.",
-  "rune.files.root.refused": "Tähän kansioon johtavaa linkkiä ei voitu tarkistaa käynnistyksen yhteydessä. Siksi kansion tiedostolinkit ja tiedostojen näyttäminen kansiossa eivät ole käytössä. Yritä uudelleen käynnistämällä OpenCode uudelleen.",
+  "rune.files.root.refused": "Tähän kansioon johtavaa linkkiä ei voitu tarkistaa käynnistyksen yhteydessä. Siksi kansion tiedostolinkit ja tiedostojen näyttäminen kansiossa eivät ole käytössä.",
   "rune.files.video.unsupported": "Tätä videota ei voi toistaa tässä",
   "rune.files.video.unsupportedHint": "Sisäinen soitin ei tue tätä tiedostomuotoa tai koodekkia.",
   "rune.home.noServers.description": "Paikallinen palvelin ei ole käytössä. Aloita lisäämällä etäpalvelin tai ottamalla paikallinen palvelin käyttöön.",
