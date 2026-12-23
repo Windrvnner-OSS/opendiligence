@@ -374,13 +374,13 @@ const layer = Layer.effect(
     })
 
     const workbookSheets = Effect.fn("Project.workbookSheets")(function* (projectID: ID, file: string) {
-      if (!WorkbookEngine.enabled || !Diligence.desktop || Installation.active()?.state !== "locked")
+      if (!WorkbookEngine.enabled || !Diligence.desktop || Installation.current()?.state !== "locked")
         return yield* workbookUnavailable
       const project = (yield* list()).find((project) => project.id === projectID)
       if (!project) return yield* new NotFoundError({ projectID })
       const entry = yield* selectedWorkbook(project, file)
       const sheets = yield* workbookCatalog(proc, entry.bytes)
-      if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
+      if (Installation.current()?.state !== "locked") return yield* workbookUnavailable
       const refreshed = (yield* list()).find((project) => project.id === projectID)
       if (!refreshed || refreshed.canonical !== project.canonical)
         return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
@@ -413,7 +413,7 @@ const layer = Layer.effect(
         if (!qa.columns && isDeepStrictEqual({ ...old, ...qa }, old)) return { project }
         if (qa.create && qa.columns)
           return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
-        if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
+        if (!WorkbookEngine.enabled || Installation.current()?.state !== "locked") return yield* workbookUnavailable
         if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
         const entry = yield* selectedWorkbook(project, qa.file, qa.create)
         if (!qa.create) {
@@ -449,7 +449,7 @@ const layer = Layer.effect(
             })
           const { pin } = checked
           if (pin) {
-            if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
+            if (Installation.current()?.state !== "locked") return yield* workbookUnavailable
             const scope = { ...now!, root: saved.canonical, projectId: saved.id }
             yield* Effect.tryPromise({ try: () => WorkbookFiles.samePin(scope, pin), catch: () => workbookChanged })
           }

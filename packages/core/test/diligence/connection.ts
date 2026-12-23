@@ -107,7 +107,7 @@ afterAll(() => {
 })
 let entitlement: string[] | undefined
 let restoring = false
-let loseReceipt = false
+let onList: (() => Promise<unknown>) | undefined
 // North's model list in the manual ID scenario, and whether its next test reply is blank.
 let northList: "empty" | "expired" | "outage" | "recovered" | "listed" | "refused" = "outage"
 let blankReply = false
@@ -268,8 +268,8 @@ const it = testEffect(
             coldDiscovery.arrived.resolve()
             await coldDiscovery.response.promise
           }
-          if (loseReceipt && (req.url === list || req.url === base + "/v2/models")) {
-            await Bun.write(file, "{}")
+          if (onList && (req.url === list || req.url === base + "/v2/models")) {
+            await onList()
             return new Response(null, { status: 403 })
           }
           if (req.url === base + "/v1/chat" && stateful) return chat(req)
@@ -1393,13 +1393,13 @@ it.live("sidecar connection: " + scenario, () =>
         (yield* connect(provider, "redirect", { baseURL: "https://other.example" }).pipe(Effect.result))._tag,
       ).toBe("Failure")
       expect(yield* credentials.all()).toEqual(original)
-      expect(yield* Effect.promise(Installation.verified)).toEqual(installed)
+      expect(Installation.current()).toEqual(installed)
       expect(prior.aborted).toBeFalse()
       for (const key of ["first", "second", "third"]) {
         const old = Installation.loginSignal()
         yield* connect(provider, key)
         expect(old.aborted).toBeTrue()
-        const current = yield* Effect.promise(Installation.verified)
+        const current = Installation.current()
         expect(current?.id).toBe(installed.id)
         expect(current?.connection).toMatchObject({
           baseURL: saved.baseURL,
@@ -1484,16 +1484,16 @@ it.live("sidecar connection: " + scenario, () =>
         baseURL: gateway,
       })
       expect((yield* send("third").pipe(Effect.result))._tag).toBe("Failure")
-      const signedOut = yield* Effect.promise(Installation.verified)
+      const signedOut = Installation.current()
       expect((yield* connect(provider, "invalid").pipe(Effect.result))._tag).toBe("Failure")
       expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
       expect((yield* connect(provider, "rotated", { baseURL: "https://other.example" }).pipe(Effect.result))._tag).toBe(
         "Failure",
       )
-      expect(yield* Effect.promise(Installation.verified)).toEqual(signedOut)
+      expect(Installation.current()).toEqual(signedOut)
       expect(yield* credentials.all()).toHaveLength(0)
       yield* connect(provider, "rotated")
-      const restored = yield* Effect.promise(Installation.verified)
+      const restored = Installation.current()
       expect(restored?.id).toBe(signedOut?.id)
       expect(restored?.connection).toMatchObject({
         credentialID: saved.credentialID,
@@ -1882,8 +1882,8 @@ it.live("sidecar connection: " + scenario, () =>
       yield* eventually(models.available(), (xs) => !!xs.length && !xs.some((m) => m.id === "gpt-5.4"))
       expect((yield* sessions.get(session.id)).model?.id).toBe(entered.id)
       expect(posts()).toHaveLength(count)
-      // Loss of the installation during discovery must prevent even a deliberate test message.
-      loseReceipt = true
+      // Signing out during discovery must prevent even a deliberate test message.
+      onList = () => Effect.runPromise(integrations.connection.remove(Installation.current()!.connection!.credentialID))
       expect((yield* add("test-blocked").pipe(Effect.result))._tag).toBe("Failure")
       expect(posts()).toHaveLength(count)
       return
@@ -2367,7 +2367,7 @@ it.live("sidecar connection: " + scenario, () =>
       yield* db.run("CREATE TRIGGER refuse BEFORE UPDATE ON credential BEGIN SELECT RAISE(ABORT, 'full'); END")
       expect((yield* rotate("failed").pipe(Effect.exit))._tag).toBe("Failure")
       yield* db.run("DROP TRIGGER refuse")
-      expect(yield* Effect.promise(Installation.verified)).toEqual(beforeFailure)
+      expect(Installation.current()).toEqual(beforeFailure)
       expect(signal.aborted).toBeFalse()
       expect(yield* credentials.all()).toMatchObject([{ id, value: { key: "latest" } }])
       for (let index = 0; index < 12; index++) {
@@ -2379,7 +2379,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect(rows).toMatchObject([{ id, value: { key: token } }])
         expect(Installation.matches(north, id, rows[0].value)).toBeTrue()
         // The installation names the account, not its token, so signing in again leaves it alone.
-        expect(yield* Effect.promise(Installation.verified)).toEqual(beforeFailure)
+        expect(Installation.current()).toEqual(beforeFailure)
       }
       expect(
         sent.every((r) =>
@@ -2496,8 +2496,8 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* ManualModels.list(kv)).toEqual(ids.slice(0, 2))
       yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "second" && !m.experimental?.manual))
       const final = chats().length
-      // Loss of the installation during discovery must prevent even a deliberate test message.
-      loseReceipt = true
+      // Signing out during discovery must prevent even a deliberate test message.
+      onList = () => Effect.runPromise(integrations.connection.remove(Installation.current()!.connection!.credentialID))
       expect((yield* add("test-blocked").pipe(Effect.result))._tag).toBe("Failure")
       expect(chats()).toHaveLength(final)
       return
@@ -2621,23 +2621,19 @@ it.live("sidecar connection: " + scenario, () =>
     const current = yield* resolver.resolveModel(restored[0])
     const locked = yield* Effect.promise(() => Bun.file(file).text())
     expect(locked).not.toContain("fixture-key")
-    expect(yield* Effect.promise(Installation.verified)).toBeDefined()
     const authorize = (base: string, key: string) =>
       Installation.authorize("openai", "key", base, key).pipe(Effect.result)
     expect((yield* authorize(saved.baseURL, "fixture-key"))._tag).toBe("Success")
     expect((yield* authorize(saved.baseURL, "other"))._tag).toBe("Failure")
     expect((yield* authorize("https://example.invalid/v1", "fixture-key"))._tag).toBe("Failure")
-    // A syntactically valid new marker still lacks the original receipt.
+    // The setup file is checked at startup. Changing it later neither reopens setup nor stops work in progress.
     yield* Effect.promise(() => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" })))
-    expect(Installation.active()).toBeUndefined()
-    expect(yield* Effect.promise(Installation.verified)).toBeUndefined()
-    expect((yield* authorize(saved.baseURL, "fixture-key"))._tag).toBe("Failure")
-    yield* Effect.promise(() => Bun.write(file, "{}"))
-    expect((yield* send(current).pipe(Effect.result))._tag).toBe("Failure")
-    expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* authorize(saved.baseURL, "other"))._tag).toBe("Failure")
+    expect((yield* connect("opencode").pipe(Effect.result))._tag).toBe("Failure")
+    expect((yield* send(current).pipe(Effect.result))._tag).toBe("Success")
     yield* Effect.promise(() => Bun.write(file, locked))
     const posts = sent.filter((r) => r.method === "POST")
-    expect(posts).toHaveLength(5)
+    expect(posts).toHaveLength(6)
     expect(
       posts.every(
         (r) => r.url === url && r.redirect === "error" && r.headers.get("authorization") === "Bearer fixture-key",

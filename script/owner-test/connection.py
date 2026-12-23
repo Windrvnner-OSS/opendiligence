@@ -462,6 +462,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         def api(path, payload=None, method=None):
             return request(opener, origin, authorization, path, payload, method)
 
+        if hosted_mac:
+            # The service reads its receipt at startup only, so locking the Keychain later must not stop work.
+            subprocess.run(["/usr/bin/security", "lock-keychain"], check=True, timeout=15)
         check_chat(api, project, requests, notes, original, office, process)
     finally:
         if process is not None and process.poll() is None:

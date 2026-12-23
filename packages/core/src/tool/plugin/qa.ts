@@ -195,7 +195,7 @@ export const Plugin = {
         !session.time_busy ||
         session.time_busy < started ||
         session.resume_attempts ||
-        Installation.active()?.state !== "locked"
+        Installation.current()?.state !== "locked"
       )
         return yield* onlyLead()
       return scope

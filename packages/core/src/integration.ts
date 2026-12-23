@@ -930,7 +930,7 @@ const layer = Layer.effect(
     }) {
       if (
         Installation.desktop &&
-        (!Installation.active() ||
+        (!Installation.current() ||
           !Installation.permits("integration.connect", input.integrationID) ||
           Installation.current()?.connection?.method === "key" ||
           !Installation.oauthMethod(input.integrationID, input.methodID))
@@ -1056,7 +1056,7 @@ const layer = Layer.effect(
     })
 
     const currentLogin = Effect.fnUntraced(function* (id: ID) {
-      if (!state.get().checkSetup || Installation.active()?.connection?.providerID !== id) return
+      if (!state.get().checkSetup || Installation.current()?.connection?.providerID !== id) return
       const connection = yield* service.connection.active(id)
       if (connection?.type === "credential") return connection
     })
@@ -1118,7 +1118,7 @@ const layer = Layer.effect(
           return resolveConnections(entry, saved.own, saved.shared)[0]
         }),
         resolve: Effect.fn("Integration.connection.resolve")(function* (connection) {
-          if (Installation.desktop && (connection.type !== "credential" || !Installation.active())) return undefined
+          if (Installation.desktop && (connection.type !== "credential" || !Installation.current())) return undefined
           if (connection.type === "env") {
             const key = process.env[connection.name]
             return key ? Credential.Key.make({ type: "key", key }) : undefined

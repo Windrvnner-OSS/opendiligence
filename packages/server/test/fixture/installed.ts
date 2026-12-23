@@ -18,7 +18,8 @@ await mkdir(room)
 const file = path.join(root, "installation.json")
 const text = JSON.stringify({ id, state: "setup" })
 await Bun.write(file, text)
-let receipt = Hash.sha256(text)
+const refused = process.argv[2] === "wrong-receipt"
+let receipt = Hash.sha256(refused ? "wrong" : text)
 await Installation.protect(file, {
   read: async () => receipt,
   save: async (next) => {
@@ -33,6 +34,16 @@ const options = {
   password: "test",
   database: { path: path.join(profile, "installed.db") },
   models: { fetch: false },
+}
+if (refused) {
+  const result = await start<never, never>(options).pipe(
+    Effect.result,
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    Effect.runPromise,
+  )
+  assert.equal(result._tag, "Failure")
+  process.exit()
 }
 const auth = { authorization: "Basic " + btoa("opencode:test") }
 const api =
@@ -54,10 +65,6 @@ const prompt = (name: string) => ({
 })
 const select = (...files: string[]) => ({ selection: { files, folders: [] } })
 const chat = await Effect.gen(function* () {
-  receipt = Hash.sha256("wrong")
-  const refused = yield* start<never, never>(options).pipe(Effect.result)
-  assert.equal(refused._tag, "Failure")
-  receipt = Hash.sha256(text)
   const server = yield* start<never, never>(options)
   const url = new URL("/api/info", HttpServer.formatAddress(server.address))
   const status = (headers: Record<string, string>) =>
@@ -94,7 +101,7 @@ const chat = await Effect.gen(function* () {
   yield* Effect.promise(async () => {
     await Bun.write("note.txt", "test")
     await Installation.lock(Installation.prepare("openai", { type: "key", key: "test" }))
-    assert.equal((await Installation.verified())?.state, "locked")
+    assert.equal(Installation.current()?.state, "locked")
   })
   yield* Effect.promise(async () => {
     const read = async (route: string, directory?: string) => {
@@ -130,10 +137,10 @@ const chat = await Effect.gen(function* () {
     await send(project, "PATCH", select("keep.txt"))
     return { project, session }
   })
+  // Losing the credential store later doesn't stop a service that has started.
   const valid = receipt
   receipt = Hash.sha256("lost")
-  for (const route of routes) assert.equal(yield* request(route, auth), 403)
-  assert.equal(yield* status(auth), 403)
+  assert.equal(yield* status(auth), 200)
   receipt = valid
   return chat
 }).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise)

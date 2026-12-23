@@ -198,6 +198,7 @@ export function resetLogin(reason = new Error(restore)) {
   login = undefined
 }
 
+// Checked against the credential store once, at startup. Only `commit` changes it while the service runs.
 let marker: ReturnType<typeof read>
 export async function protect(path: string | undefined, store: Authority) {
   if (authority) throw new Error(restore)
@@ -208,13 +209,6 @@ export async function protect(path: string | undefined, store: Authority) {
   marker = read()
   if (!marker && file && receipt) marker = publish(file, receipt)
   return marker
-}
-
-// Check both copies at execution time. Rolling back a setup file, clearing
-// preferences or losing access to the OS credential store cannot reopen Connect.
-export async function verified() {
-  if (!authority || !receipt || (await authority.read().catch(() => undefined)) !== receipt) return
-  return active()
 }
 
 /** The account a sign-in names, and the address OpenCode's provider code works out from it. */
@@ -265,10 +259,8 @@ export const authorize = (
 ) =>
   Effect.gen(function* () {
     if (!desktop) return
-    const installation = yield* Effect.promise(verified)
-    const saved = installation?.connection
+    const saved = marker?.connection
     if (
-      !installation ||
       !permits("integration.connect", provider) ||
       base(provider, baseURL) !== baseURL ||
       (method === "oauth" && (provider !== "openai" || baseURL !== keyBases.openai)) ||
@@ -286,10 +278,6 @@ export const authorize = (
 
 export const current = () => marker
 export const profile = () => (file && marker ? join(dirname(file), marker.id) : undefined)
-export const active = () => {
-  const disk = read()
-  return disk && JSON.stringify(disk) === JSON.stringify(marker) ? disk : undefined
-}
 export const free = () => marker?.connection?.providerID === "opencode" && marker.connection.allowFreeModels === true
 
 export function permits(action: ConfigPolicy.Action, resource: string) {
@@ -344,11 +332,9 @@ export const renewable = (value: Credential.Value | undefined) =>
 
 // Validate deployment authorization before sending *either* sign-in secret.
 export function northBase(input: unknown) {
-  const installation = active()
-  const saved = installation?.connection
+  const saved = marker?.connection
   const url = normalizeNorthURL(input ?? saved?.baseURL)
-  if (!installation || !permits("integration.connect", "cohere-north") || (saved && saved.baseURL !== url))
-    throw new Error(restore)
+  if (!permits("integration.connect", "cohere-north") || (saved && saved.baseURL !== url)) throw new Error(restore)
   if (!url)
     throw new Error("Enter the HTTPS deployment URL with at most one final /api. Omit /developer and operation paths.")
   return url
@@ -364,12 +350,10 @@ export function prepare(
   northUserID?: string,
   account?: Account,
 ): Connection {
-  const installation = active()
-  const saved = installation?.connection
+  const saved = marker?.connection
   const identityKey = identity(value)
   const baseURL = base(provider, account?.baseURL ?? value.metadata?.baseURL ?? saved?.baseURL)
   if (
-    !installation ||
     !permits("integration.connect", provider) ||
     !identityKey ||
     (value.type === "external" && !account) ||
@@ -406,19 +390,18 @@ export function prepare(
 
 // Consume authorization before storing the secret. Interrupted setup can restore only that identity.
 export async function lock(connection: Connection) {
-  const prior = await verified()
-  if (!prior || !file || !authority) throw new Error(restore)
-  if (prior.connection) {
-    const saved = prior.connection
+  if (!marker) throw new Error(restore)
+  const saved = marker.connection
+  if (saved) {
     if (JSON.stringify(saved) === JSON.stringify(connection)) return
     if (JSON.stringify(renewed(saved, pin(connection), connection)) !== JSON.stringify(connection))
       throw new Error(restore)
   }
-  await commit({ id: prior.id, state: "locked", connection })
+  await commit({ id: marker.id, state: "locked", connection })
 }
 
 export async function reinstall(id: string) {
-  if ((await verified())?.id !== id) throw new Error(restore)
+  if (marker?.id !== id) throw new Error(restore)
   await commit({ id: randomUUID(), state: "setup" })
 }
 
@@ -434,7 +417,6 @@ async function commit(next: NonNullable<ReturnType<typeof read>>) {
   } finally {
     rmSync(temp, { force: true })
   }
-  if (!(await verified())) throw new Error(restore)
   // Keep the stage on error; the OS store may have committed before throwing.
   await authority.save(expected)
   const installed = publish(file, expected)
