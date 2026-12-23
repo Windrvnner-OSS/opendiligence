@@ -20,7 +20,7 @@ import time
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from package_metadata import ARCHIVE_CHECK, PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import ARCHIVE_CHECK, PACKAGE_VERSION, package_name, service_version
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -198,7 +198,7 @@ def artifact(output, system):
     require(manifest.get("arch") == arch, "Manifest architecture does not match runner")
     name = package_name(target, arch)
     require(manifest.get("package") == name, "Unexpected package name")
-    require(manifest.get("version") == PACKAGE_VERSION and manifest.get("service_version") == SERVICE_VERSION,
+    require(manifest.get("version") == PACKAGE_VERSION and manifest.get("service_version") == service_version(sha),
             "Unexpected package or service version")
     package = output / name
     require(package.is_file() and not package.is_symlink(), "Missing regular downloaded package")
@@ -211,7 +211,7 @@ def artifact(output, system):
     require(manifest.get("sha256") == checksum, "Downloaded package SHA-256 mismatch")
     return package, {
         "sha": sha, "version": PACKAGE_VERSION, "platform": system,
-        "arch": arch, "package": name, "size": size, "sha256": checksum, "service_version": SERVICE_VERSION,
+        "arch": arch, "package": name, "size": size, "sha256": checksum, "service_version": service_version(sha),
     }
 
 
