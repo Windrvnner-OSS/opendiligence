@@ -17,20 +17,23 @@ const alike = [
   { same: /[-\u2010-\u2015\u2212]/, set: /^\[\^?-|\\-|-\]$|[\u2010-\u2015\u2212]/, group: "\\-\u2010-\u2015\u2212" },
 ]
 // Options such as (?i-s), a set such as [^a-z], a repetition or class with braces, or one character.
-const token = /\(\?[a-zA-Z-]+[:)]|\[\^?\]?(?:\\.|\[:\^?\w+:\]|[^\]\\])*\]|\\[A-Za-z]\{[^}]*\}|\\?[\s\S]/gu
+const token = /\(\?[a-zA-Z-]+[:)]|\{\d[\d, ]*\}|\[\^?\]?(?:\\.|\[:\^?\w+:\]|[^\]\\])*\]|\\[A-Za-z]\{[^}]*\}|\\?[\s\S]/gu
 
 /** A regular expression that also finds other forms of the quotes, dashes and spaces in a pattern. */
-export const pattern = (input: string, literal = false) =>
-  (literal ? input.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&") : input).replace(token, (part) => {
+export const pattern = (input: string, literal = false) => {
+  // Where (?x) turns on extended patterns, spaces mean nothing.
+  const folded = !literal && /(?<!\\)\(\?[a-zA-Z]*x/.test(input) ? alike.slice(1) : alike
+  return (literal ? input.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&") : input).replace(token, (part) => {
     if (part.startsWith("(?")) return part
     if (part.startsWith("[") && part.length > 1)
       return part.replace(
         /^\[\^?/,
-        (open) => open + alike.flatMap((item) => ((item.set ?? item.same).test(part) ? [item.group] : [])).join(""),
+        (open) => open + folded.flatMap((item) => ((item.set ?? item.same).test(part) ? [item.group] : [])).join(""),
       )
-    const found = alike.find((item) => part.length < 3 && item.same.test(part))
+    const found = folded.find((item) => part.length < 3 && item.same.test(part))
     return found ? `[${found.group}]` : part
   })
+}
 
 /** The matches kept of a file. It has more if they were cut off. */
 export interface Found {

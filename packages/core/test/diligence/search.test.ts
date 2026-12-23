@@ -56,6 +56,10 @@ it.live("a search pattern finds other quotes, dashes and spaces", () =>
       ["(?-i:x)[%-)]y", [4]],
       ["[[:alpha:]]{4} the company.?s", []],
       ["\\w{2,3}-compete", [2, 3]],
+      ["\\w{2, 3}-compete", [2, 3]],
+      // Spaces mean nothing in this mode.
+      ["(?ix) section \\s 4 [.] 2", [1]],
+      ["(?i)non-compete \\(?x?", [2, 3]],
     ] as const)
       expect([pattern, yield* lines(pattern)]).toEqual([pattern, [...expected]])
     expect(yield* lines('Permitted Liens" non-compete (a.b)', true)).toEqual([3])
