@@ -1,12 +1,14 @@
 export * as Documents from "./documents.js"
 
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { ToolFailure } from "@opencode/ai/effect"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
 import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
 import { Environment } from "../environment/index.js"
+import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
@@ -51,6 +53,12 @@ type Numbers = "display" | "full"
 
 // Mirrors office_protocol::MAX_BIN_BYTES, the Office engine's stdin limit.
 const officeLimit = 512 * 1024 * 1024
+
+// Only the text of a PDF over the attachment limit is read. Its pages are never sent to a model.
+const pdfLimit = 100 * 1024 * 1024
+const attachable = (size: number) => size <= ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES
+// Reading a 100 MiB PDF takes about half a gigabyte of memory, so PDFs over the attachment limit take turns.
+const largePdfs = Semaphore.makeUnsafe(1)
 
 const unavailable =
   "Office engine unavailable. Open the file in Rune to check its preview, then retry or update the app."
@@ -165,9 +173,8 @@ export const locate = Effect.fn("Documents.locate")(
     if (ext === ".pdf") {
       const match = /^Page ([1-9]\d*)$/.exec(location)
       if (!match) return stale
-      const media = yield* ReadToolFileSystem.read(files, absolute, absolute)
-      if (media.type !== "media" || media.mime !== "application/pdf") return stale
-      return yield* Effect.tryPromise(async () => {
+      const { size } = yield* files.stat(absolute)
+      return yield* withPdf(files, absolute, size, async (media) => {
         const { task } = await openPdf(media.bytes)
         try {
           const doc = await task.promise
@@ -204,6 +211,42 @@ export const locate = Effect.fn("Documents.locate")(
   },
   (effect) => effect.pipe(Effect.orElseSucceed(() => stale)),
 )
+
+// Reads the whole file, whose size came from stat.
+const contents = Effect.fnUntraced(function* (files: Environment.Files, absolute: AbsolutePath, size: number) {
+  const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 }).pipe(
+    // A share that stops answering must not keep its place forever.
+    Effect.timeoutOrElse({
+      duration: "5 minutes",
+      orElse: () => Effect.fail(new ToolFailure({ message: Environment.unavailableMessage })),
+    }),
+  )
+  if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
+  return bytes
+})
+
+const withPdf = <A>(
+  files: Environment.Files,
+  absolute: AbsolutePath,
+  size: number,
+  use: (media: ReadToolFileSystem.Media, signal: AbortSignal) => Promise<A>,
+) =>
+  Effect.gen(function* () {
+    if (size > pdfLimit) return yield* new ToolFailure({ message: "Exceeds 100 MiB PDF limit." })
+    const bytes = yield* contents(files, absolute, size)
+    if (Mime.detectMedia(bytes) !== "application/pdf")
+      return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
+    if (yield* Effect.try(() => Pdf.needsPassword(bytes)))
+      return yield* new ToolFailure({ message: "Password protected PDF." })
+    const media = {
+      type: "media" as const,
+      uri: pathToFileURL(absolute).href,
+      mime: "application/pdf",
+      name: path.basename(absolute),
+      bytes,
+    }
+    return yield* Effect.tryPromise((signal) => use(media, signal))
+  }).pipe((effect) => (attachable(size) ? effect : largePdfs.withPermit(effect)))
 
 async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   const { task, OPS } = await openPdf(media.bytes)
@@ -295,7 +338,7 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         annotationsOnly.length) &&
         "Inspect the original PDF for content outside the extracted text",
     ].filter((warning): warning is string => typeof warning === "string")
-    return { rows, warnings, visual: warnings.length > 0, dated: false }
+    return { rows, warnings, visual: warnings.length > 0 && attachable(media.bytes.length), dated: false }
   } finally {
     await task.destroy()
   }
@@ -317,7 +360,7 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   files: Environment.Files,
   version: Version,
 ) {
-  const { rows, warnings, visual, dated } = yield* contents(proc, files, version)
+  const { rows, warnings, visual, dated } = yield* extracted(proc, files, version)
   // A byte order mark would keep `^` from matching: ripgrep skips it only at the start of all documents it is given.
   const block = (column: 0 | 1) =>
     Buffer.from(
@@ -330,34 +373,26 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
 })
 
 // Files are read inside the permit, so files waiting for their turn take no memory.
-const contents = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
+const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
   const [absolute, numbers, , size] = version
   const ext = path.extname(absolute).toLowerCase()
-  // A share that stops answering must not keep its place forever.
-  const limited = Effect.timeoutOrElse({
-    duration: "5 minutes",
-    orElse: () => Effect.fail(new ToolFailure({ message: Environment.unavailableMessage })),
-  })
+  // Large PDFs wait for their own turn, so they never hold up the other readers.
   if (ext === ".pdf") {
-    if (size > ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES)
-      return yield* new ToolFailure({ message: "Exceeds 20 MiB ingestion limit." })
-    const input = yield* originalPdf(files, absolute).pipe(limited)
-    if (input.bytes.length !== size) return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
-    if (yield* Effect.try(() => Pdf.needsPassword(input.bytes)))
-      return yield* new ToolFailure({ message: "Password protected PDF." })
-    return yield* Effect.tryPromise((signal) => pdf(input, signal))
+    const read = withPdf(files, absolute, size, pdf)
+    return yield* attachable(size) ? engines.withPermit(read) : read
   }
   if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
-  const { bytes } = yield* files.read(absolute, { offset: 0, length: size + 1 }).pipe(limited)
-  if (bytes.length !== size) return yield* new ToolFailure({ message: "Incomplete read." })
-  // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
-  if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
-    return yield* new ToolFailure({
-      message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
-    })
-  const [rows, warnings, dated] = yield* office(proc, ext, bytes, numbers)
-  return { rows, warnings, visual: false, dated }
-}, engines.withPermit)
+  return yield* Effect.gen(function* () {
+    const bytes = yield* contents(files, absolute, size)
+    // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
+    if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
+      return yield* new ToolFailure({
+        message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
+      })
+    const [rows, warnings, dated] = yield* office(proc, ext, bytes, numbers)
+    return { rows, warnings, visual: false, dated }
+  }).pipe(engines.withPermit)
+})
 
 // Reads, searches and citation checks share one extraction per file version. Failures are not kept, so a locked
 // file or a dropped share is read again on the next call. Concurrent requests for one version share one run.
@@ -483,7 +518,13 @@ export const text = Effect.fn("Documents.text")(function* (
         removals,
       })
     const { labels, values, warnings, visual } = text
-    if (!values.length && !visual) return yield* new ToolFailure({ message: "No readable text." })
+    if (!values.length && !visual)
+      return yield* new ToolFailure({
+        message:
+          ext === ".pdf" && !attachable(info.size)
+            ? "No readable text. Scanned PDFs over 20 MiB can't be read."
+            : "No readable text.",
+      })
     const notice = warnings.length
       ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
       : undefined

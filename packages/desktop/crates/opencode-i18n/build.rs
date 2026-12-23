@@ -39,8 +39,13 @@ fn product_locales(out: &Path) -> io::Result<PathBuf> {
                     "provider.connect.oauth.paste.description", "provider.connect.chatgptWelcome.description",
                     "provider.connect.chatgptUsageLimit.request", "desktop.", "rune.crash.", "rune.browser.", "rune.files.", "rune.home.",
                     "rune.renderer.", "rune.sidecar.", "rune.send", "settings.general.", "settings.secrets.",
-                    "plugin.browser.", "session.error.", "settings.about.notices.", "ui.secret."]
-                    .iter().any(|prefix| key.starts_with(prefix)) && key != "desktop.menu.documentation" {
+                    "plugin.browser.", "session.error.", "settings.about.notices.", "ui.secret.",
+                    "command.provider.connect.", "deepLink.", "dialog.mcp.", "error.chain.mcpFailed", "error.page.report.", "plugin.details.",
+                    "plugin.terminal.", "plugin.updater.", "project.settings.", "rune.composer.", "rune.office.", "rune.plugins.", "rune.settings.",
+                    "rune.stop.", "rune.storage.", "rune.tips.", "rune.web.", "settings.workspaces.", "tips.browse.", "voice.assistant"]
+                    .iter().any(|prefix| key.starts_with(prefix))
+                    // The seed messages are about the separate OpenCode Desktop app. The prompts name OpenCode's config for the agent.
+                    && key != "desktop.menu.documentation" && !key.starts_with("rune.storage.seed") && !key.ends_with(".prompt") {
                     let (name, value) = line.split_once(':').unwrap_or((line, ""));
                     catalog.push_str(name);
                     catalog.push(':');
