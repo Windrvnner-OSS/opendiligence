@@ -64,7 +64,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
                 new Error(`Could not list models (HTTP ${error.status}). Check the API key and its model access.`),
                 { status: error.status },
               )
-            : new Error("Could not list models. Check the API base URL and try again."),
+            : Installation.unreachable(error, "Could not list models. Check the API base URL and try again."),
         ),
       )
       return new Set(listed.filter((model) => model.chat !== false).map((model) => model.id))
@@ -89,7 +89,9 @@ export const accountModels = Effect.fn("AccountModels.list")(
         cursor ? HttpClientRequest.setUrlParam(request, parameter, cursor) : request,
       ).pipe(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError(() => new Error("Could not reach this provider. Check the connection and try again.")),
+        Effect.mapError((error) =>
+          Installation.unreachable(error, "Could not reach this provider. Check the connection and try again."),
+        ),
       )
       if (response.status !== 200)
         return yield* Effect.fail(
