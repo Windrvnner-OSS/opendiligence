@@ -656,6 +656,15 @@ test("new questions follow the last one, whatever is between the others, and con
     insert: { row: 4, count: 2 },
     notes: ['Row 4 moves down to row 6: "All answers are final."', counts.replace("G10", "Summary!A1")],
   })
+  // The text below the totals row of the log's table isn't a question, unless the numbers go on there.
+  const closed = { tables: [{ columns: ["A", "G"], rows: [3, 8], totals: true }] }
+  const under = { A8: "Total", B9: "Open questions", D9: 2, B11: "Contact: Alex Example" }
+  expect(row(closed, under)).toMatchObject({
+    insert: { row: 8, count: 1 },
+    changes: { 0: { cell: "A8", value: 3 } },
+    notes: ['Rows 8–11 move down to rows 9–12: "Total", "Open questions", "Contact: Alex Example"'],
+  })
+  expect(row(closed, { ...under, A11: 3 }).changes[0]).toMatchObject({ cell: "A12", value: 4 })
   // A question is never left out for a formula in its cell that is blank now, or for a merged area. The file can leave out
   // the cells of that area.
   for (const formulas of [[["B8"]], [["B7", "B8"]]])
@@ -666,12 +675,34 @@ test("new questions follow the last one, whatever is between the others, and con
     })
   const none = { raised: null, party: null, category: null, priority: null, date: null, reference: null }
   const chosen = { ...none, number: "Number", question: "Question", answer: "Answer", status: "Status" }
-  const across = (area: [string, string], more: Sheet["cells"] = {}) => {
-    const working = Workbook.log([{ ...sheet, cells: { ...cells, ...more }, merged: [area] }], sheet.name, chosen)
+  const across = (area: [string, string], more: Sheet["cells"] = {}, ...others: [string, string][]) => {
+    const merged = [area, ...others]
+    const working = Workbook.log([{ ...sheet, cells: { ...cells, ...more }, merged }], sheet.name, chosen)
     return prepare({ working }, { append: [{ question }] })
   }
   expect(across(["B8", "C8"])).toMatchObject({ insert: { row: 8, count: 1 }, changes: { 2: { cell: "B8" } } })
   expect(across(["A8", "D8"], { A8: 3 }).changes.map(({ cell }) => cell)).toContain("B8")
+  // The app can't write a merged question, even if the others are merged too.
+  expect(across(["B8", "C8"], { B8: null }, ["B7", "C7"]).insert).toMatchObject({ row: 8, count: 1 })
+  expect(() => across(["B8", "C8"], { A8: 3, B8: null }, ["B7", "C7"])).toThrow("Requests!B8 can't be written.")
+  // An area that the questions have too is ready for a new one, with or without a number.
+  const broad = (more: Sheet["cells"], ...rows: number[]) =>
+    row({ merged: rows.map((row) => ["E" + row, "F" + row]) }, { E8: null, E9: null, ...more }, two)
+  expect(broad({}, 7, 8, 9).insert).toBeUndefined()
+  expect(broad({ A8: 3, A9: 4 }, 7, 8, 9)).toMatchObject({
+    insert: undefined,
+    changes: { 1: { source: "keeps No. 3" } },
+  })
+  expect(broad({}, 8, 9)).toMatchObject({ insert: { row: 8, count: 2 } })
+  // A merged note can start left of the log and its margin.
+  const inset = { D2: "Question", E2: "Answer", D3: "One" }
+  const outer = Workbook.log([{ ...sheet, cells: { ...inset, A4: "Notes" }, merged: [["A4", "H4"]] }])
+  expect(prepare({ working: outer }, { append: two }).insert).toMatchObject({ row: 4, count: 2 })
+  // Numbers without a heading would go on without the new questions, but a note can move.
+  expect(row({}, { A2: "", A8: "Note" }).insert).toMatchObject({ row: 8, count: 1 })
+  expect(() => row({}, { A2: "", A8: 3 })).toThrow(
+    "Column A has numbers but no heading in row 2. Give it one in Excel.",
+  )
   // A number below a label is a phone number or a count, unless it goes on from the last question.
   for (const A9 of [442071234567, 250])
     expect(row({}, { A8: "Contact: Jane", A9 })).toMatchObject({
@@ -687,7 +718,8 @@ test("new questions follow the last one, whatever is between the others, and con
     changes: { 0: { cell: "A3" } },
     notes: ['Row 4 moves down to row 5: "Notes"'],
   })
-  expect(headed({ A3: "Notes" })).toMatchObject({ insert: { row: 3, count: 2 }, changes: { 0: { cell: "A3" } } })
+  // Without that row, the app can't tell which ranges are for the questions.
+  expect(() => headed({ A3: "Notes" })).toThrow("Row 3, right below the headings, isn't empty. Insert an empty row")
   expect(headed({ G2: "Open", H2: 0, G3: "All", H3: 0 }).insert).toBeUndefined()
   // Another list beside the log stays in one piece, and its ranges have nothing to do with the questions.
   const list = { H2: "List", H7: "Open", H8: "Closed", H9: "On hold" }
@@ -728,20 +760,26 @@ test("new questions follow the last one, whatever is between the others, and con
     insert: undefined,
     changes: { 1: { cell: "B9" } },
   })
-  // A row that goes on from the last question can have a value that a question has, which stays. Otherwise it moves down.
+  // A row that goes on from the last question can have a value that a question has or a blank formula, which stay. Two
+  // rows can also have another category. A single one is a count.
   const topics = { G2: "Category", G7: "Tax", G8: "Tax", G9: "Tax", A8: 3, A9: 4 }
   const tax = row({}, topics, [{ question, category: "Legal" }, { question }])
   expect(tax).toMatchObject({ insert: undefined, notes: ["Requests!G8 keeps its value instead of Legal"] })
   expect(tax.changes.map(({ cell }) => cell)).toEqual(["D8", "B8", "D9", "B9"])
-  for (const more of [{ G8: "in total" }, { C7: "None", C8: "None" }, { B8: null }] as Sheet["cells"][])
-    expect(row({}, { ...topics, ...more })).toMatchObject({
+  for (const more of [{ C7: "None", C8: "None" }, { B8: null }] as Sheet["cells"][])
+    expect(row({ formulas: [["B8"]] }, { ...topics, ...more })).toMatchObject({
       insert: { row: 8, count: 1 },
       changes: { 0: { cell: "A8", value: 5 }, 2: { source: undefined } },
     })
+  const pensions = { ...topics, C8: "", G8: "Pensions", G9: "Pensions" }
+  const spare = row({ formulas: [["C8"]] }, pensions, [...two, { question: "Third" }])
+  expect(spare).toMatchObject({ insert: undefined, changes: { 1: { source: "keeps No. 3" }, 3: { cell: "B9" } } })
+  expect(row({}, { ...pensions, A9: "" }).insert).toMatchObject({ row: 8, count: 1 })
   const count = { ...topics, G9: "", A9: "" }
   expect(row({ formulas: [["A8"]] }, count)).toMatchObject({ insert: { row: 8, count: 1 } })
   const series = { formulas: [["A4", "A7", "A8", "A9"]] }
   expect(row(series, { B4: "Supply it.", ...topics }, two).insert).toBeUndefined()
+  expect(row(series, { B4: "Supply it.", ...topics, G8: "Total" }).insert).toMatchObject({ row: 8, count: 1 })
   const joined = row({ merged: [["D7", "E8"]] }, { A8: 3, D8: null, E8: null })
   expect(joined).toMatchObject({ insert: undefined, changes: [{ cell: "B8" }] })
   // Hidden text can be about something else.

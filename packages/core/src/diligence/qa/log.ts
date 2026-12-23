@@ -437,6 +437,7 @@ export function prepare(
     ({ col, value }) =>
       typeof value !== "string" && working.questions.some((row) => whole(Number(sheet.cells[col + row]))),
   )
+  const noHeading = `Column ${untitled?.col} has numbers but no heading in row ${header}. Give it one in Excel. If these are the question numbers, also choose it in Project Settings.`
   const titled = working.headings.filter((cell) => cell.value !== null)
   let end = [...titled, ...hidden].toSorted((a, b) => byColumn(a.col, b.col)).at(-1)!.col
   for (const key of input.headings ?? []) {
@@ -448,10 +449,7 @@ export function prepare(
       throw new Error(
         `${sheet.name}!${used ?? unseen}${header} is already the ${value} heading. ${used ? "" : "Unhide its column in Excel. "}The banker can check the Q&A log columns in Project Settings.`,
       )
-    if (key === "number" && untitled)
-      throw new Error(
-        `Column ${untitled.col} has numbers but no heading in row ${header}. Give it one in Excel. If these are the question numbers, also choose it in Project Settings.`,
-      )
+    if (key === "number" && untitled) throw new Error(noHeading)
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)
     while (working.headings.some((cell) => cell.col === end) || sheet.hiddenColumns.some((span) => covers(span, end)))
@@ -501,10 +499,17 @@ export function prepare(
     const blank = !w.get("date", row) && !formulas.has(date)
     if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
-  // Only the model can tell a note or a total from a question if its text is in the Question column.
-  const notesRow = input.notesRow ?? Infinity
+  // Only the model can tell a note or a total from a question if its text is in the Question column. The questions of a
+  // table end at its totals row, unless there are more numbers below it.
+  const rows = w.asked(header)
+  const list = sheet.tables.find(
+    ({ columns, rows: [top], totals }) => totals && top <= header + 1 && covers(columns, w.columns.question ?? ""),
+  )
+  const below = list ? list.rows[1] + 1 : Infinity
+  const goOn = rows.some((row) => row >= below && w.get("number", row))
+  const notesRow = Math.min(input.notesRow ?? Infinity, goOn ? Infinity : below)
   if (notesRow <= header) throw new Error(`The headings are in row ${header}, and notesRow is below the last question.`)
-  const questions = w.asked(header).filter((row) => row < notesRow)
+  const questions = rows.filter((row) => row < notesRow)
   if (input.append?.length) {
     // The log's own table, unless visible questions are below it already.
     const visible = questions.findLast((row) => !(w.at("question", row) in sheet.hidden)) ?? header
@@ -549,13 +554,25 @@ export function prepare(
         (["number", "question", "answer"] as const).some((key) => covers([from.col, to.col], w.columns[key] ?? "")),
       )
       .reduce((row, [, to]) => Math.max(row, to.row), last)
+    // A merged area that the questions have too, such as a wide answer, is ready for a new one. The app can't write a
+    // merged question.
+    const merges = sheet.merged
+      .filter(([from]) => first.has(split(from).row))
+      .map(([from, to]) => [split(from).col, split(to).col] as const)
+      .filter((columns) => !covers(columns, w.columns.question!))
+    const wide = sheet.merged
+      .filter(([from, to]) => covers([split(from).col, split(to).col], span[0]))
+      .map(([from]) => span[0] + split(from).row)
     // A formula filled down from a question isn't content, nor is a status beside a number that is one. Another formula
-    // is, also if it is blank now, and so is a merged area.
-    const content = [...new Set([...Object.keys(cells), ...sheet.merged.flat()])]
+    // is, also if it is blank now, and so is another merged area.
+    const content = [...new Set([...Object.keys(cells), ...sheet.merged.flat(), ...wide])]
       .map((cell) => ({ cell, value: cells[cell] ?? null, ...split(cell) }))
       .filter(({ cell, row }) => row > base && !filledDown.has(cell))
       .filter(({ col, row }) => col !== w.columns.status || !filledDown.has(w.at("number", row)))
-      .filter(({ cell, value }) => value === null || formulas.has(cell) || String(value).trim())
+      .filter(({ cell, col, value }) => {
+        if (formulas.has(cell)) return true
+        return value === null ? !merges.some((columns) => covers(columns, col)) : String(value).trim()
+      })
       .sort((a, b) => a.row - b.row)
     const numbered = questions.filter((row) => w.get("number", row))
     const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
@@ -563,12 +580,12 @@ export function prepare(
     const used = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
     const equal = (a: unknown, b: unknown) => normalize(`${a}`) === normalize(`${b}`)
     const inUse = (number: unknown) => used.some((n) => equal(n, number))
-    const following = content.find(({ col, row }) => col === w.columns.number && row >= notesRow)
+    const following = content.find(({ col, row }) => col === w.columns.number && row >= (input.notesRow ?? Infinity))
     // In an empty log, the notes can be numbered too.
     const listed = questions.length || following?.row === header + 1
     if (following && listed && equal(following.value, nextNumber(used)))
       throw new Error(
-        `Row ${following.row} goes on with the question numbers, so row ${notesRow} isn't below the last question. Correct notesRow or leave it out.`,
+        `Row ${following.row} goes on with the question numbers, so row ${input.notesRow} isn't below the last question. Correct notesRow or leave it out.`,
       )
     // What counts the questions.
     const sums = sheet.totals
@@ -600,12 +617,16 @@ export function prepare(
       const goesOn = counts && equal(cells[number], nextNumber(used))
       const next = goesOn && original(row) === original(counted) + 1
       if (next) counted = row
-      const filledIn = rest.every(
-        ({ col, value }) =>
-          col !== w.columns.question &&
-          col !== w.columns.answer &&
-          (value === null || questions.some((row) => equal(cells[col + row], value))),
-      )
+      // Two numbers in a row aren't a count. Hidden text can be about something else.
+      const after = cells[w.at("number", row + 1)]
+      const series = next && (prepared.includes(row - 1) || equal(after, nextNumber([...used, cells[number]!])))
+      // A merged Question cell is refused when it is written.
+      const filledIn = rest.every(({ cell, col, value }) => {
+        if (col === w.columns.question) return value === null && !formulas.has(cell)
+        if (!`${value ?? ""}`.trim()) return true
+        const known = questions.some((row) => equal(cells[col + row], value))
+        return col !== w.columns.answer && (known || (series && !(cell in sheet.hidden)))
+      })
       const alone = taken.length ? goesOn : counts
       const free = rest.length ? (next || filledDown.has(number)) && filledIn && !taken.length : alone
       if (counts && (next || free || number in sheet.hidden)) used.unshift(cells[number]!)
@@ -620,13 +641,20 @@ export function prepare(
     // The ranges for an empty log start right below its headings.
     if (tail === header && stop > header + 1) ready.push(header + 1)
     const room = Math.max(tail, Math.min(table?.rows[1] ?? 0, stop - 1), ...ready) + 1
-    const start = prepared.find((row) => row > tail && row < room) ?? tail + 1
+    const start = prepared[0] ?? tail + 1
     const end = start + input.append.length - 1
     // Questions first take the prepared rows. The others can take empty ones, except one right above the content and those
     // that a total leaves out. If they don't fit, everything below moves down.
     const empty = Math.min(stop - 2, ...sums.map(([, end]) => end))
     // The rest of the batch then has the row numbers of the file with the new rows.
     if (!insert && stop !== Infinity && end >= room && end > empty) {
+      // The numbers would go on without the new questions.
+      if (!w.columns.number && content.some(({ col, value }) => col === untitled?.col && whole(Number(value))))
+        throw new Error(noHeading)
+      if (room === header + 1)
+        throw new Error(
+          `Row ${room}, right below the headings, isn't empty. Insert an empty row above it in Excel, so the questions can go there.`,
+        )
       const rows = { row: room, count: end - room + 1, columns: span }
       const moved = moveDown(working, input, rows)
       const batch = prepare({ working: moved.working, create, insert: rows }, moved.input, today)

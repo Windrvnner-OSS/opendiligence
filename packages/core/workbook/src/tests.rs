@@ -1039,42 +1039,6 @@ fn rows_below_the_questions_move_down_as_in_excel() {
         .unwrap()
         .0;
     assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&file).unwrap());
-
-    // Directly below the headings, the new rows don't look like them and don't belong to a range that ends there. One that
-    // starts there is for the questions.
-    let formulas = [
-        ("H1", "COUNTA(B1:B4)", "COUNTA(B1:B4)"),
-        ("H2", "COUNTA(B5:B200)+B5", "COUNTA(B5:B202)+B7"),
-        ("H4", "COUNTA(B9:B12)", "COUNTA(B11:B14)"),
-        ("H3", "COUNTA(H5:H200)", "COUNTA(H7:H202)"),
-    ];
-    let mut model = book.model().clone();
-    for (cell, formula, _) in formulas {
-        let total = Cell {
-            formula: Some(formula.into()),
-            ..Cell::default()
-        };
-        model.sheets[0].set_cell(CellRef::parse_a1(cell).unwrap(), total);
-    }
-    let mut name = model.defined_names[0].clone();
-    (name.name, name.formula) = ("Questions".into(), "'Q&A log'!$B$5:$B$8".into());
-    (name.hidden, name.local_sheet) = (false, None);
-    model.defined_names.push(name);
-    model.sheets[0].charts.clear();
-    let first = package(model);
-    let rows = insert::Insert { row: 5, ..rows };
-    let book = Workbook::open(&first).unwrap();
-    let (first, book) = insert::insert(&first, &book, "Q&A log", 4, &rows).unwrap();
-    let cell = |a1| book.model().sheets[0].cell(CellRef::parse_a1(a1).unwrap());
-    for (at, _, formula) in formulas {
-        assert_eq!(cell(at).unwrap().formula.as_deref(), Some(formula));
-    }
-    let name = book.model().defined_names.last().unwrap();
-    assert_eq!(name.formula, "'Q&A log'!$B$5:$B$10");
-    let xml = unzip_parts(&first).unwrap().into_iter();
-    let xml = xml.map(|(_, xml)| String::from_utf8_lossy(&xml).into_owned());
-    assert!(xml.collect::<String>().contains("sqref=\"D5:D10\""));
-    assert!(cell("A5").is_none() && cell("A7").is_some());
 }
 
 // The parts of a file with two new rows above row 9, after a change to the file. New text can go before an old one.
@@ -1139,6 +1103,10 @@ fn only_addresses_in_the_moved_rows_change() {
         (
             "SUM('Q&amp;A log'!$F$5:$F$8,F8:F8,5:8)",
             "SUM('Q&amp;A log'!$F$5:$F$10,F8:F10,5:10)",
+        ),
+        (
+            "SUM(B5 : B8,'Q&amp;A log'!B5: B8,9 :\n12,Summary!A9 B9)",
+            "SUM(B5 : B10,'Q&amp;A log'!B5: B10,11 :\n14,Summary!A9 B11)",
         ),
         ("SUM(A8:D8,B8,F5:F7)", "SUM(A8:D8,B8,F5:F7)"),
     ] {

@@ -34,8 +34,8 @@ struct Shift {
     // The first row that moves down, from 0.
     at: u32,
     count: u32,
-    // The column and format of each cell in the row above the new ones, which look the same. Headings look different.
-    above: Option<Vec<(u32, u32)>>,
+    // The column and format of each cell in the row above the new ones, which look the same.
+    above: Vec<(u32, u32)>,
     // The cells with content that move down.
     moving: Vec<CellRef>,
 }
@@ -88,9 +88,7 @@ pub fn insert(
 ) -> Result<(Vec<u8>, Workbook)> {
     let (id, sheet) = (book.model().sheet_by_name(name)).context("Missing sheet")?;
     let (at, count) = (rows.row.checked_sub(1).context("Invalid row")?, rows.count);
-    let looks = (sheet.iter_cells())
-        .filter(|(cell, _)| cell.row + 1 == at)
-        .filter_map(|(cell, own)| Some((cell.col, own.style?)));
+    ensure!(at > header, "Invalid row");
     let filled = |own: &Cell| own.formula.is_some() || own.value != CellValue::Empty;
     let shift = Shift {
         sheets: names(book),
@@ -98,7 +96,10 @@ pub fn insert(
         columns: (number(&rows.columns.0), number(&rows.columns.1)),
         at,
         count,
-        above: (at > header).then(|| looks.collect()),
+        above: (sheet.iter_cells())
+            .filter(|(cell, _)| cell.row + 1 == at)
+            .filter_map(|(cell, own)| Some((cell.col, own.style?)))
+            .collect(),
         moving: (sheet.iter_cells())
             .filter(|(cell, own)| cell.row >= at && filled(own))
             .map(|(cell, _)| cell)
@@ -311,7 +312,7 @@ impl Shift {
                 0
             };
             let ends = row > MAX_ROWS - self.count;
-            if ends || row == self.at && self.above.is_some() {
+            if ends || row == self.at {
                 let mut ahead = reader.clone();
                 if open {
                     ahead.read_to_end(node.name())?;
@@ -335,7 +336,7 @@ impl Shift {
                 let tag = std::str::from_utf8(node.name().into_inner())?;
                 let prefix = tag.trim_end_matches("row");
                 let new = (self.at..self.at + self.count).map(|row| {
-                    let cells = (self.above.iter().flatten())
+                    let cells = (self.above.iter())
                         .map(|&(col, style)| (CellRef::new(row, col).to_a1(), style))
                         .map(|(cell, style)| format!("<{prefix}c r=\"{cell}\" s=\"{style}\"/>"))
                         .collect::<String>();
@@ -581,7 +582,7 @@ impl Shift {
                 return Ok(address.text.to_owned());
             }
             let letters = address.text.trim_end_matches(|c: char| c.is_ascii_digit());
-            let last = self.above.is_some() && row + 1 == self.at;
+            let last = row + 1 == self.at;
             let total = last && self.has_column(address);
             let next = match grows {
                 Grows::Cells if last && !address.starts => {
@@ -594,15 +595,6 @@ impl Shift {
                 Grows::Range(cell) if total && address.ends_rows(cell) => row + self.count,
                 Grows::Fixed if total && address.ends_rows(None) && address.is_fixed() => {
                     row + self.count
-                }
-                // In an empty log, a range that starts right below the headings is for the questions.
-                Grows::Range(_) | Grows::Fixed | Grows::Cells
-                    if self.above.is_none()
-                        && address.starts
-                        && row == self.at
-                        && self.has_column(address) =>
-                {
-                    row
                 }
                 _ => self.row(row),
             };
@@ -626,6 +618,12 @@ fn readdress(
     while let Some(start) = rest.chars().next() {
         let (token, after) = rest.split_at(token(rest, start));
         rest = after;
+        let before_colon = rest.trim_start().starts_with(':');
+        // A colon can have spaces beside it. Other spaces are between two areas.
+        if start.is_whitespace() && (colon || before_colon) {
+            next += token;
+            continue;
+        }
         let word = start == '\'' || start == '[' || is_word(start);
         if let Some(after) = rest.strip_prefix('!').filter(|_| word) {
             let name = (token.trim_matches('\'').replace("''", "'")).replace("%20", " ");
@@ -645,9 +643,8 @@ fn readdress(
         }
         let (col, row) = token.split_at(token.trim_end_matches(|c: char| c.is_ascii_digit()).len());
         let letters = col.trim_matches('$').to_uppercase();
-        let starts = rest.starts_with(':');
         let is_address = if letters.is_empty() {
-            starts || colon && top.is_some()
+            before_colon || colon && top.is_some()
         } else {
             (letters.len() < 3 || letters.len() == 3 && *letters <= *"XFD")
                 && letters.bytes().all(|c| c.is_ascii_uppercase())
@@ -661,7 +658,7 @@ fn readdress(
                 col,
                 row: row - 1,
                 top: top.filter(|_| colon),
-                starts,
+                starts: before_colon,
             };
             next += &replace(&address)?;
             (top, colon) = (Some((col, row - 1, address.is_fixed())), false);
