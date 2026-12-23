@@ -345,7 +345,7 @@ test("a valid returned reply cannot carry an unrelated edit, append or new-log h
   expect(() => prepare({ working: blank, returned: reply, create: true }, { transfers: [] })).toThrow("transfers")
 })
 
-test("a return cannot cross deals when the project and target are above the column headings", () => {
+test("a return that names another deal is copied with a note that shows both names", () => {
   const log = (project: string, target: string, answer = "") =>
     Workbook.log([{ ...sheet, cells: { ...sheet.cells, A1: project, B1: target, C3: answer } }])
   const working = log("Project Alder", "Target: Alder Ltd")
@@ -356,11 +356,20 @@ test("a return cannot cross deals when the project and target are above the colu
   // What follows the name isn't part of it.
   for (const title of [" - Q&A Log", ": Responses 18 December", ", draft", " | Q&A", " (sent)", " q&a log"])
     expect(propose(log("Project Alder" + title, "Target: Alder Ltd – UK", "Included.")).notes).toEqual([])
-  for (const name of ["Project Alder II - Q&A Log", "Project Alder-Pine"])
-    expect(() => propose(log(name, "", "Included."))).toThrow("deal")
-  expect(() => propose(log("Project Pine", "Target: Alder Ltd", "Included."))).toThrow("deal")
-  expect(() => propose(log("Project Alder", "Target: Pine Ltd", "Included."))).toThrow("deal")
-  expect(() => propose(good, log("Project Pine", "Target: Pine Ltd"))).toThrow("deal")
+  const differ = (project: string, target: string) => {
+    const batch = propose(log(project, target, "Included."))
+    expect(batch.changes).toMatchObject([{ cell: "C3", value: "Included." }])
+    return batch.notes
+  }
+  const note = (ours: string, theirs: string, copy = "returned") =>
+    `Deal names differ: the log has "${ours}", the ${copy} copy has "${theirs}"`
+  expect(differ("Project Alder II - Q&A Log", "")).toEqual([note("project: alder", "project: alder ii")])
+  expect(differ("Project Pine", "Target: Alder Ltd")).toEqual([note("project: alder", "project: pine")])
+  expect(differ("Project Alder", "Target: Alder Limited")).toEqual([note("target: alder ltd", "target: alder limited")])
+  expect(propose(good, log("Project Pine", "Target: Pine Ltd")).notes).toEqual([
+    note("project: alder", "project: pine", "sent"),
+    note("target: alder ltd", "target: pine ltd", "sent"),
+  ])
 })
 
 test("a deal that only one workbook names is mentioned, and doesn't hold the return", () => {
@@ -547,7 +556,7 @@ test("a new question goes into the next prepared row and keeps its number and st
     expect(() => fill(cells)).toThrow(`Requests!${cell} has content below the last question.`)
 })
 
-test("equivalent cover labels match, but identical rows alone cannot identify a deal", () => {
+test("equivalent cover labels name the same deal", () => {
   const cover = {
     ...sheet,
     name: "Cover",
@@ -562,7 +571,10 @@ test("equivalent cover labels match, but identical rows alone cannot identify a 
   const proposed = prepare({ working, returned }, { transfers: [{ from: 2, to: 3 }] })
   expect(proposed.changes.map((change) => change.cell)).toEqual(["C3", "F3"])
   const wrong = Workbook.log([replies, { ...cover, cells: { ...cover.cells, B2: "Alder Holdings Ltd" } }])
-  expect(() => prepare({ working, returned: wrong }, { transfers: [{ from: 2, to: 3 }] })).toThrow("deal")
+  expect(proposed.notes).toEqual([])
+  expect(prepare({ working, returned: wrong }, { transfers: [{ from: 2, to: 3 }] }).notes).toEqual([
+    'Deal names differ: the log has "target: alder ltd", the returned copy has "target: alder holdings ltd"',
+  ])
 })
 
 test("a reply that can't be matched or conflicts is left out with its reason, and the others are copied", () => {
