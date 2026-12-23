@@ -16,7 +16,7 @@ process.stdout.write(JSON.stringify(sheets))
 `
 
 // Windows runs only a real executable as the workbook component, not a script.
-// One process runs 15 tests, each on a full Core. That is 9 to 11 s of CPU time, and past 30 s on a slow CI runner. A
+// One process runs 16 tests, each on a full Core. That is 9 to 11 s of CPU time, and past 30 s on a slow CI runner. A
 // test that hangs still fails after the process's own 25 s.
 test.skipIf(process.platform === "win32")(
   "saves through the real tool on a slow share",

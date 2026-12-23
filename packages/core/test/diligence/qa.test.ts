@@ -436,7 +436,8 @@ if (Diligence.desktop) {
         // The sheet's own heading text is shown and saved, not this spelling.
         if (file === log.file)
           return yield* call("qa_select", { ...ledger, columns: { ...columns, question: " questions" } })
-        const { inspection } = yield* call("qa_inspect", { create: file })
+        const { inspection, ...inspected } = yield* call("qa_inspect", { create: file })
+        expect(inspected.new).toBe(true)
         const { proposal } = yield* call("qa_propose", { inspection, project: "Alder" })
         return yield* call("qa_write", { proposal })
       })

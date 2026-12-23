@@ -13,6 +13,7 @@ import { Diligence } from "@opencode/core/diligence/scope"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
+import { Form } from "@opencode/core/form"
 import { KV } from "@opencode/core/kv"
 import { KVTable } from "@opencode/core/kv/sql"
 import { Location } from "@opencode/core/location"
@@ -54,6 +55,7 @@ const it = testEffect(
       Permission.node,
       FileAccess.node,
       FileMutation.node,
+      Form.node,
       Project.node,
       Session.node,
       SessionContext.node,
@@ -100,6 +102,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   const { db } = yield* Database.Service
   const bus = yield* Bus.Service
   const permission = yield* Permission.Service
+  const forms = yield* Form.Service
   const global = yield* Global.Service
   yield* Plugin.awaitActivation
   const project = yield* projects.resolve(location.directory)
@@ -162,14 +165,28 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
       permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!.resources)),
     ),
   )
-  const propose = Effect.fnUntraced(function* (input: object, roles = {}) {
+  // Waits for the next question to the banker and answers it, or dismisses it.
+  const respond = (answer?: Form.Answer) =>
+    forms.list({ sessionID }).pipe(
+      Effect.filterOrFail((pending) => pending.length > 0),
+      Effect.retry(Schedule.spaced("5 millis")),
+      Effect.flatMap(([form]) =>
+        (answer ? forms.reply({ id: form!.id, answer }) : forms.cancel(form!.id)).pipe(Effect.as(form!.fields)),
+      ),
+    )
+  const draft = Effect.fnUntraced(function* (input: object, roles = {}) {
     const { inspection } = (yield* call("qa_inspect", roles)).data
-    const { proposal, notes } = (yield* call("qa_propose", { inspection, ...input })).data
+    return (yield* call("qa_propose", { inspection, ...input })).data
+  })
+  const propose = Effect.fnUntraced(function* (input: object, roles = {}) {
+    const { proposal, notes } = yield* draft(input, roles)
     const prompt = yield* Effect.forkScoped(approve)
     return { ...(yield* call("qa_write", { proposal })), notes, prompt: yield* Fiber.join(prompt) }
   })
   return {
     select,
+    respond,
+    draft,
     propose,
     // Sets the log up again with the banker's own headings.
     map: (columns: Columns) =>
@@ -466,12 +483,13 @@ it.live("real log: copies the good replies from a return with few headings and n
     const none = { raised: null, party: null, category: null, priority: null }
     const own = { number: "Number", question: "Question", answer: "Answer", status: "Status" }
     yield* room.map({ ...none, ...own, date: "Replied", reference: "Folder" })
-    const transfers = Object.entries({ 2: 3, 3: 2, 4: 4 }).map(([from, to]) => ({ from: Number(from), to }))
-    const { notes, prompt } = yield* room.propose({ transfers }, { returned: "Deal/Return.xlsx" })
+    const { notes, prompt } = yield* room.propose({}, { returned: "Deal/Return.xlsx" })
     expect(notes).toEqual([
+      "4 replies in the returned copy: 2 matched, 1 not copied, 1 with no row in the log",
       "Deal not checked: the log or the returned copy doesn't name it",
-      "Not copied: returned row 5 · the row is hidden in the copy",
-      "Not copied: returned row 4 · no single matching question",
+      "Hidden cells in the returned copy were compared too: row 5",
+      'Not copied: Replies!B4 · Provide all leases. · "To follow." · the log has no question with these words',
+      "Not copied: returned row 5 · the reply is hidden in the copy",
     ])
     expect(prompt.slice(2)).toEqual([
       "Deal/Return.xlsx",
@@ -480,6 +498,74 @@ it.live("real log: copies the good replies from a return with few headings and n
       'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
     ])
+  }),
+)
+
+it.live("asks the banker about the replies that the files leave open, before one approval", () =>
+  Effect.gen(function* () {
+    const lease = "Provide the lease."
+    const firms = {
+      A2: 1,
+      B2: lease,
+      E2: "Stone Peak",
+      A3: 2,
+      B3: lease,
+      E3: "Apollo",
+      A4: 3,
+      B4: "Any audits?",
+      C4: " ",
+    }
+    const room = yield* dealWith(book({ E1: "Asking Party / Firm", ...firms }))
+    const save = (rows: Record<string, string>) =>
+      fs.writeFileSync(path.join(room.folder, "Return.xlsx"), book({ A1: "", ...rows }))
+    const roles = { returned: "Deal/Return.xlsx" }
+    yield* Effect.sync(() => save({ B2: lease, C2: "Uploaded.", B3: "Any audits?", C3: "None." }))
+    const picking = yield* Effect.forkScoped(room.respond({ "row 2": "3" }))
+    const { prompt } = yield* room.propose({}, roles)
+    expect(yield* Fiber.join(picking)).toMatchObject([
+      {
+        key: "row 2",
+        description: expect.stringMatching(
+          /^2 replies in the returned copy: 1 matched, 1 to pick\n\n[^]*Reply: Uploaded\./,
+        ),
+        ...{ required: true, custom: false },
+        options: [
+          { label: "Row 2 · No. 1 · Stone Peak" },
+          { label: "Row 3 · No. 2 · Apollo" },
+          { label: "None of these" },
+        ],
+      },
+    ])
+    expect(prompt.slice(3)).toEqual([
+      "2 replies in the returned copy: 2 matched",
+      "Deal not checked: the log or the returned copy doesn't name it",
+      "The returned copy has no clear column with the firms, so they weren't compared",
+      `Requests!C3  "" → "Uploaded."  ·  Requests!C2 · No. 2 · Apollo · ${lease}`,
+      'Requests!C4  " " → "None."  ·  Requests!C3 · No. 3 · Any audits?',
+    ])
+    // Dismissing the question ends the step, as it does for the model's own questions.
+    yield* Effect.sync(() => save({ B2: lease, C2: "Signed." }))
+    yield* Effect.forkScoped(room.respond())
+    expect(Exit.isFailure(yield* Effect.exit(room.draft({}, roles)))).toBe(true)
+    // The banker picks none of the rows. Without a change there is no approval, so the list is a question.
+    yield* Effect.sync(() => save({ B2: lease, C2: "Signed.", B3: "Any audits?", C3: "None." }))
+    const reading = yield* Effect.forkScoped(
+      room.respond({ "row 2": "none" }).pipe(Effect.andThen(room.respond({ left: "ok" }))),
+    )
+    const { changes, notes } = yield* room.draft({}, roles)
+    expect(changes).toEqual([])
+    expect(yield* Fiber.join(reading)).toMatchObject([
+      {
+        description: `${notes[0]}\n\n${notes
+          .slice(1)
+          .map((note: string) => `- ${note}`)
+          .join("\n")}`,
+        options: [{ label: "OK" }],
+      },
+    ])
+    expect(notes[0]).toBe("2 replies in the returned copy: 1 already in the log, 1 with no row in the log")
+    const mixed = yield* Effect.flip(room.draft({ edits: [{ cell: "C2", value: "Yes." }] }, roles))
+    expect(String(mixed)).toContain("Replies are saved on their own.")
   }),
 )
 
