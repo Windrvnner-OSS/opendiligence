@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { TextAttributes } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal } from "solid-js"
 import { ConfigProvider } from "../../src/config"
@@ -13,6 +12,7 @@ import { SESSION_TABS_COMPACT_WIDTH } from "../../src/ui/layout"
 import { emptyThemeSource } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 test("compact rail renders and controls session tabs", async () => {
   const [active, setActive] = createSignal("first")

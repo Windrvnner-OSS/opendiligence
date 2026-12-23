@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import FastCheck from "fast-check"
 import { createSignal, type JSX } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -17,6 +16,7 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { descendants } from "../../fixture/media"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 test("retains nested expansion state and registers exact headers and parts", async () => {
   addDefaultParsers(parsers.parsers)

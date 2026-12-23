@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { takeDraft } from "../src/component/prompt/draft-stash"
-import { waitForHighlightedFrame } from "./fixture/frame"
 
 const session = {
   id: "ses_interrupt_rearm",
@@ -37,7 +36,7 @@ test("an escape armed during one run does not interrupt the next run", async () 
       }
     },
   })
-  await waitForHighlightedFrame(app, (frame) => frame.includes(ask.text) && frame.includes("interrupt"))
+  await app.waitForFrame((frame) => frame.includes(ask.text) && frame.includes("interrupt"))
 
   // One escape arms the interrupt, then the run ends on its own and the next one starts.
   app.mockInput.pressEscape()

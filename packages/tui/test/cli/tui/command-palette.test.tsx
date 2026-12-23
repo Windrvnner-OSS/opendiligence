@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
 import { ConfigProvider, resolve, type Info, type Interface } from "../../../src/config"
@@ -17,6 +16,7 @@ import { createApi, createEventStream, createFetch, json } from "../../fixture/t
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 test("searches settings globally and opens the matching setting", async () => {
   let current: Info = { experimental: { "new-designs": false } }

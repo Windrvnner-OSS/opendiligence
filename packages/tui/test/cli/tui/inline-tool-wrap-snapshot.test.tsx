@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { For } from "solid-js"
-import { testRender, type JSX } from "@opentui/solid"
+import { type JSX } from "@opentui/solid"
 import {
   ExecuteCallSummaryRow,
   InlineToolRow,
@@ -13,6 +13,7 @@ import {
   subagentModelLabel,
   toolDisplay,
 } from "../../../src/routes/session"
+import { testRender } from "../../fixture/render"
 
 let testSetup: Awaited<ReturnType<typeof testRender>> | undefined
 

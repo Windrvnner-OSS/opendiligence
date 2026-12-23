@@ -1,9 +1,9 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import type { Plugin } from "@opencode/plugin/tui"
 import { busyCounts, busyTab, createComposerTabs } from "../../src/routes/session/composer/tabs"
+import { testRender } from "../fixture/render"
 
 async function setup(defaultTab?: string) {
   const [open, setOpen] = createSignal(false)

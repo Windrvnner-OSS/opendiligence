@@ -2,7 +2,6 @@ import { test } from "bun:test"
 import { InputRenderable } from "@opentui/core"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createAppFixture } from "./fixture/app"
-import { waitForHighlightedFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
 import { until } from "./fixture/turn"
 
@@ -64,7 +63,7 @@ async function find(app: App, query: string) {
   app.mockInput.pressKey("f")
   await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
   await app.mockInput.pasteBracketedText(query)
-  await waitForHighlightedFrame(app, (frame) => frame.includes("Find · 1 of 1") && frame.split(query).length === 3)
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1") && frame.split(query).length === 3)
 }
 
 /** Its match stays on screen. */
@@ -93,14 +92,14 @@ test("a summary opens and closes in place, and the last one opens from its start
   await find(app, "b1")
   await closeFind(app, "b1")
   await command(app, "Toggle compaction summary")
-  await waitForHighlightedFrame(app, (frame) => rowOf(frame, "− Compaction") === top && frame.includes("last step 0"))
+  await app.waitForFrame((frame) => rowOf(frame, "− Compaction") === top && frame.includes("last step 0"))
 })
 
 test("a summary that folds around its reader leaves them on its line", async () => {
   await using app = await open([compaction("long"), ...prompts("b", 12), compaction("live", "running")], "high")
   const line = () => app.waitForFrame((frame) => rowOf(frame, "+ Compaction") === top)
   const step = "long step 30"
-  await waitForHighlightedFrame(app, (frame) => frame.includes("live step 39"))
+  await app.waitForFrame((frame) => frame.includes("live step 39"))
 
   // High shows it anyway, so closing Find leaves nothing that keeps it open at Low.
   await find(app, step)
@@ -124,5 +123,5 @@ test("a summary that folds around its reader leaves them on its line", async () 
 
   // A running one never folds.
   app.mockInput.pressKey("END")
-  await waitForHighlightedFrame(app, (frame) => frame.includes("live step 39"))
+  await app.waitForFrame((frame) => frame.includes("live step 39"))
 })

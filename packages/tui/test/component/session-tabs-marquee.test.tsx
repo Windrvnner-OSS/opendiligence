@@ -1,8 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import { describe, expect, test } from "bun:test"
 import { ManualClock } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
 import { createMarquee, createTabMarquee } from "../../src/component/session-tabs"
+import { testRender } from "../fixture/render"
 
 // The marquee waits and scrolls on the renderer's clock, so a manual clock drives it.
 async function mount<T>(create: () => T) {

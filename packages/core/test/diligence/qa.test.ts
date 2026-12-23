@@ -671,7 +671,6 @@ if (Diligence.desktop) {
       {
         env: {
           ...process.env,
-          OPENCODE_FLAGS: "live_access_expansion,workbook_editing",
           OPENDILIGENCE_INSTALLATION: file,
         },
         stderr: "pipe",

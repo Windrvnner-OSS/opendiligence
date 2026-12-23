@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import {
@@ -11,6 +10,7 @@ import {
   type Info as TuiConfigInfo,
   useTuiConfig,
 } from "../src/config/v1"
+import { testRender } from "./fixture/render"
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 

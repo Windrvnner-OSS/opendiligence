@@ -1,7 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
 import type { FormFields, LocationRef } from "@opencode/client"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
 import { DialogIntegration } from "../../../src/component/dialog-integration"
@@ -17,6 +16,8 @@ import { emptyThemeSource } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
+import { until } from "../../fixture/turn"
 
 test("renders account management with an uncategorized add row and marks the active credential", async () => {
   const fixture = await renderIntegration()
@@ -92,8 +93,7 @@ test("switches the selected account with enter and keeps the reactive account ma
     const frame = fixture.app.captureCharFrame()
     expect(frame.indexOf("Personal")).toBeLessThan(frame.indexOf("Work"))
     expect(fixture.reads.integration).toBe(1)
-    expect(fixture.reads.model).toBeGreaterThan(0)
-    expect(fixture.reads.provider).toBeGreaterThan(0)
+    await fixture.app.waitFor(() => fixture.reads.model > 0 && fixture.reads.provider > 0)
   } finally {
     fixture.app.renderer.destroy()
   }
@@ -151,7 +151,9 @@ test("requires delete confirmation and preserves the account manager when anothe
     expect(fixture.requests).toEqual([])
 
     fixture.app.mockInput.pressKey("d", { ctrl: true })
-    await fixture.app.waitForFrame((frame) => frame.includes("Connected accounts") && !frame.includes("Work"))
+    // The row reads "Press ctrl+d again to confirm" at this point, so "Work" is already gone from the screen.
+    await fixture.app.waitFor(() => fixture.accounts.length === 1)
+    await fixture.app.waitForFrame((frame) => frame.includes("Connected accounts") && !/Work|again to/.test(frame))
 
     expect(fixture.requests).toEqual([{ method: "DELETE", path: "/api/credential/cred_work" }])
     expect(fixture.accounts).toEqual([{ type: "credential", method: "key", id: "cred_personal", label: "Personal" }])
@@ -757,14 +759,6 @@ async function renderOAuth(input: {
 const cancelled = { method: "DELETE", path: "/api/integration/opensend/connect/oauth/att_test" }
 const statusChecks = (requests: Array<{ method: string; path: string }>) =>
   requests.filter((request) => request.method === "GET").length
-
-async function until(predicate: () => boolean) {
-  const deadline = Date.now() + 2_000
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for the predicate")
-    await Bun.sleep(10)
-  }
-}
 
 test("cancels the sign-in when its status check fails", async () => {
   await using fixture = await renderOAuth({

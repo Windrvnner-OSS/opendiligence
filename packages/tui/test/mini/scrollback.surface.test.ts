@@ -11,7 +11,7 @@ import {
   TextAttributes,
   TextRenderable,
 } from "@opentui/core"
-import { ManualClock, MockTreeSitterClient, createTestRenderer, type TestRenderer } from "@opentui/core/testing"
+import { ManualClock, MockTreeSitterClient, type TestRenderer } from "@opentui/core/testing"
 import { monoSnapshot } from "../../src/mini/mono"
 import { RunScrollbackStream } from "../../src/mini/scrollback.surface"
 import { entryLook } from "../../src/mini/scrollback.shared"
@@ -19,6 +19,7 @@ import { entryGroupKey, entryWriter } from "../../src/mini/scrollback.writer"
 import { RUN_THEME_FALLBACK, RUN_THEME_MONO, type RunTheme } from "../../src/mini/theme"
 import type { StreamCommit } from "../../src/mini/types"
 import { canonicalToolPart } from "./fixture/tool-part"
+import { createTestRenderer } from "../fixture/render"
 
 type ClaimedCommit = {
   snapshot: {

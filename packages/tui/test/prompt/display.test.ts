@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { measureEditText, TextareaRenderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { mentionTriggerIndex, promptOffsetIndex, slashTriggerIndex } from "../../src/prompt/display"
+import { createTestRenderer } from "../fixture/render"
 
 // A real textarea checks the helpers against the offsets that the prompt editor shows.
 const setup = await createTestRenderer({ width: 40, height: 4 })

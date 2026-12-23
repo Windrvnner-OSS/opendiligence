@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { RendererControlState } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { destroyRenderer, setTerminalTitle } from "../../src/util/renderer"
+import { createTestRenderer } from "../fixture/render"
 
 test("sets a title that contains control characters", async () => {
   await using setup = await createTestRenderer({ width: 10, height: 2 })

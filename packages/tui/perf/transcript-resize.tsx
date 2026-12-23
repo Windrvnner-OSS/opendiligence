@@ -9,7 +9,6 @@
 import { ScrollBoxRenderable, type Renderable } from "@opentui/core"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createAppFixture } from "../test/fixture/app"
-import { waitForHighlightedFrame } from "../test/fixture/frame"
 import { tmpdir } from "../test/fixture/fixture"
 import { directory, json } from "../test/fixture/tui-client"
 
@@ -105,12 +104,12 @@ const mounted = (scroll: ScrollBoxRenderable) => ({
 })
 
 await app.ready
-await waitForHighlightedFrame(app, (frame) => frame.includes(`Done with turn ${turns - 1}.`), { maxPasses: 200 })
+await app.waitForFrame((frame) => frame.includes(`Done with turn ${turns - 1}.`))
 const scroll = find(app.renderer.root)!
 if (mode === "navigated") {
   // Navigate to the last prompt: message navigation mounts the whole transcript first.
   app.mockInput.pressKey("u", { ctrl: true, shift: true })
-  await app.waitFor(() => scroll.getRenderable(id(0, 0)) !== undefined, { maxPasses: 400 })
+  await app.waitFor(() => scroll.getRenderable(id(0, 0)) !== undefined)
 }
 await app.waitForVisualIdle({ quietFrames: 5, maxFrames: 400 })
 const before = mounted(scroll)

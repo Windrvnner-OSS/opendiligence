@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { createTestRenderer } from "@opentui/core/testing"
 import { CliRenderEvents, RGBA, TextRenderable } from "@opentui/core"
 import path from "node:path"
 import { Writable } from "node:stream"
@@ -12,6 +11,7 @@ import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 import { tmpdir } from "../fixture/fixture"
 import { createFooterApiFixture } from "./fixture/footer-api"
 import { getOpenCodeTheme } from "../../src/theme"
+import { createTestRenderer } from "../fixture/render"
 
 function progress(input: Partial<StreamCommit> = {}): StreamCommit {
   return {

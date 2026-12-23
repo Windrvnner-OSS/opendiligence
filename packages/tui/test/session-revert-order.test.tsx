@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
-import { waitForHighlightedFrame } from "./fixture/frame"
 
 const session = {
   id: "ses_revert_order",
@@ -53,7 +52,7 @@ test("a staged revert at a queued prompt keeps the replies delivered before it",
       return undefined
     },
   })
-  await waitForHighlightedFrame(app, (frame) => frame.includes("queued prompt") && frame.includes("First answer"))
+  await app.waitForFrame((frame) => frame.includes("queued prompt") && frame.includes("First answer"))
 
   app.events.emit({
     id: "evt_staged",

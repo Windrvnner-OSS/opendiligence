@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { RGBA } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
-import { testRender, type JSX } from "@opentui/solid"
+import { type JSX } from "@opentui/solid"
 import { createSignal, Show } from "solid-js"
 import { FadeInText } from "../../src/component/fade-in-text"
 import { OneCellSpinner } from "../../src/component/one-cell-spinner"
@@ -17,6 +17,7 @@ import { countTickers } from "../fixture/animation-ticks"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 // Mounts `view` on a manual clock and counts frames; each step waits for renderer.idle(), so it also shows that
 // the renderer goes idle between ticks while the view animates.

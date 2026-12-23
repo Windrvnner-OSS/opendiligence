@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import path from "node:path"
 import { RGBA, type CliRenderer, type TerminalColors } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { resolveThemeDocument, selectTheme, type ResolvedTheme } from "@opencode/theme/tui"
 import {
   RUN_THEME_MONO,
@@ -13,6 +12,7 @@ import {
 import { DEFAULT_THEMES, getOpenCodeTheme, parseTheme } from "../../src/theme"
 import { generateSystem } from "../../src/theme/system"
 import { tmpdir } from "../fixture/fixture"
+import { createTestRenderer } from "../fixture/render"
 
 const tmp = await tmpdir()
 const resources = await createTestRenderer({})

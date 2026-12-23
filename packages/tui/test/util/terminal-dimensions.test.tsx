@@ -1,8 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import { createSignal, Index } from "solid-js"
 import { useTerminalDimensions } from "../../src/util/terminal-dimensions"
+import { testRender } from "../fixture/render"
 
 function Size(props: { label: number }) {
   const dimensions = useTerminalDimensions()

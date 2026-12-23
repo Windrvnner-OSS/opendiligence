@@ -1,7 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, spyOn, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
-import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
 import path from "path"
 import { ConfigProvider, useConfig } from "../../src/config"
@@ -19,6 +18,7 @@ import { TestTuiContexts } from "../fixture/tui-environment"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 import { until } from "../fixture/turn"
+import { testRender } from "../fixture/render"
 
 const wait = until
 

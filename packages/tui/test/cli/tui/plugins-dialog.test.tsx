@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { onCleanup } from "solid-js"
@@ -24,6 +23,7 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { createApi, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 const target = "git+ssh://git@github.com/example/team-plugins.git"
 
@@ -171,7 +171,7 @@ test("checking for updates refreshes the inventory and reveals the update action
     await fixture.app.waitFor(() => fixture.requests.length === 1)
     expect(fixture.requests).toEqual([{ path: "/api/plugin/check", body: {} }])
     // Let the check response apply before triggering the now-enabled update.
-    await fixture.app.flush()
+    await fixture.app.waitForFrame((frame) => frame.includes("update ctrl+u"))
 
     fixture.app.mockInput.pressKey("u", { ctrl: true })
     await fixture.app.waitFor(() => fixture.requests.length === 2)

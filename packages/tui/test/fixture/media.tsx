@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { VideoRenderable, type CliRenderer, type Clock, type Renderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { afterEach } from "bun:test"
 import path from "node:path"
 import type { JSX } from "solid-js"
@@ -14,6 +13,7 @@ import { Toast, ToastProvider, useToast } from "../../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "./fixture"
 import { TestTuiContexts } from "./tui-environment"
 import { createTuiResolvedConfig } from "./tui-runtime"
+import { testRender } from "./render"
 
 // 2 s and 4 s 160x90 H.264 clips without audio: ffmpeg -f lavfi -i testsrc2=size=160x90:rate=10 -t 2 -c:v libx264 -an
 export const videoFixture = path.join(import.meta.dir, "media", "video-only.mp4")

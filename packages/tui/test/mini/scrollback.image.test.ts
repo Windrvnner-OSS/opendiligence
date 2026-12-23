@@ -6,11 +6,11 @@ import {
   type NativeImage,
   type ScrollbackSurface,
 } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { RunScrollbackStream } from "../../src/mini/scrollback.surface"
 import { RUN_THEME_FALLBACK, RUN_THEME_MONO } from "../../src/mini/theme"
 import type { StreamCommit } from "../../src/mini/types"
 import { diffImageFixture } from "../fixture/diff-image"
+import { createTestRenderer } from "../fixture/render"
 
 const wide = `data:image/png;base64,${Buffer.from(diffImageFixture).toString("base64")}`
 // A 48 x 192 PNG with four colored quadrants.

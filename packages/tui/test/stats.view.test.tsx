@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
-import { createTestRenderer } from "@opentui/core/testing"
 import { Global } from "@opencode/util/global"
 import { Effect, FileSystem } from "effect"
 import { createEventStream, createFetch, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { takeDraft } from "../src/component/prompt/draft-stash"
+import { createTestRenderer } from "./fixture/render"
 
 test("stats shows only this year and returns after errors or success", async () => {
   // Other app tests can leave a home draft in the process-wide stash.
