@@ -9,7 +9,7 @@ on:
         options: [stage, verify]
         required: true
       run_id:
-        description: Successful owner test Actions run ID
+        description: ID of a successful manual owner test run on the release tag
         type: string
         required: true
       tag:

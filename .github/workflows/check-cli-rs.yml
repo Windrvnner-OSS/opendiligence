@@ -14,15 +14,18 @@ on:
       - packages/cli-rs/**
       - packages/cli/src/**
       - packages/client/**
+      - packages/core/**
       - packages/plugin/**
       - packages/protocol/**
       - packages/schema/**
+      - packages/server/**
       - packages/theme/**
       - packages/tui/**
       - packages/util/**
       - bun.lock
       - .github/workflows/check-cli-rs.yml
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
