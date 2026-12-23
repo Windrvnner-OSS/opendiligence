@@ -10,7 +10,6 @@ import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
 import { discover, providerID, northModelsKey } from "./cohere-north-discovery.js"
-import { normalizeNorthURL } from "./cohere-north-url.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -107,7 +106,7 @@ export const CohereNorthPlugin = define({
       ),
       load: Effect.fn("North.refresh")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
-        const baseURL = normalizeNorthURL(credential?.metadata?.baseURL)
+        const baseURL = Installation.base(providerID, credential?.metadata?.baseURL)
         if (connection?.type !== "credential" || credential?.type !== "key" || !baseURL)
           return { connection, value: undefined }
         const listed = yield* cache
