@@ -10,29 +10,45 @@ const MAX_PARTIAL = 10
 
 // Contracts mix these characters, and they look the same or nearly so. Each finds the others.
 const alike = [
-  { same: /[ \u00a0\u2000-\u200a\u202f]/, group: "\\s" },
+  // \s would include the end of a Windows line.
+  { same: /[ \u00a0\u2000-\u200a\u202f]/, group: " \\t\u00a0\u2000-\u200a\u202f\u205f\u3000" },
   { same: /['\u2018-\u201b]/, group: "'\u2018-\u201b" },
   { same: /["\u201c-\u201f]/, group: '"\u201c-\u201f' },
   // In [ and ], a hyphen usually means a range.
-  { same: /[-\u2010-\u2015\u2212]/, set: /^\[\^?-|\\-|-\]$|[\u2010-\u2015\u2212]/, group: "\\-\u2010-\u2015\u2212" },
+  {
+    same: /[-\u2010-\u2015\u2212]/,
+    set: /^\[\^?-|^(?:\\.|[^\\])*?\\-|-\]$|[\u2010-\u2015\u2212]/,
+    group: "\\-\u2010-\u2015\u2212",
+  },
 ]
 // Options such as (?i-s), a set such as [^a-z], a repetition or class with braces, or one character.
-const token = /\(\?[a-zA-Z-]+[:)]|\{\d[\d, ]*\}|\[\^?\]?(?:\\.|\[:\^?\w+:\]|[^\]\\])*\]|\\[A-Za-z]\{[^}]*\}|\\?[\s\S]/gu
+const token =
+  /\(\?[a-zA-Z-]+[:)]|\{[\d,\s]*\}|\[(?:\^?\]|(?!\^?\]))(?:\\.|(?<!-)\[:\^?\w+:\]|[^[\]\\])*\]|\\[A-Za-z]\{[^}]*\}|\\?[\s\S]/gu
+// A set within a set, one with &&, -- or ~~, and bytes instead of characters. All are rare.
+const exact = /^(\[$|\[.*(&&|--|~~)|\(\?[a-zA-Z]*-[a-zA-Z]*u)/s
 
-/** A regular expression that also finds other forms of the quotes, dashes and spaces in a pattern. */
+/**
+ * A regular expression that also finds other forms of the quotes, dashes and spaces in a pattern. A pattern with one of
+ * the rare parts above stays as it is.
+ */
 export const pattern = (input: string, literal = false) => {
+  const parts = (literal ? input.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&") : input).match(token) ?? []
+  if (parts.some((part) => exact.test(part))) return input
   // Where (?x) turns on extended patterns, spaces mean nothing.
-  const folded = !literal && /(?<!\\)\(\?[a-zA-Z]*x/.test(input) ? alike.slice(1) : alike
-  return (literal ? input.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&") : input).replace(token, (part) => {
-    if (part.startsWith("(?")) return part
-    if (part.startsWith("[") && part.length > 1)
-      return part.replace(
-        /^\[\^?/,
-        (open) => open + folded.flatMap((item) => ((item.set ?? item.same).test(part) ? [item.group] : [])).join(""),
-      )
-    const found = folded.find((item) => part.length < 3 && item.same.test(part))
-    return found ? `[${found.group}]` : part
-  })
+  const folded = parts.some((part) => /^\(\?[a-zA-Z]*x/.test(part)) ? alike.slice(1) : alike
+  return parts
+    .map((part) => {
+      if (part.startsWith("(?")) return part
+      if (part.startsWith("[")) {
+        const group = folded.flatMap((item) => ((item.set ?? item.same).test(part) ? [item.group] : [])).join("")
+        if (!group) return part
+        // The set itself stays as it is: its first and last characters can have a meaning of their own there.
+        return part.startsWith("[^") ? `[${part}&&[^${group}]]` : `[${group}${part}]`
+      }
+      const found = folded.find((item) => part.length < 3 && item.same.test(part))
+      return found ? `[${found.group}]` : part
+    })
+    .join("")
 }
 
 /** The matches kept of a file. It has more if they were cut off. */
