@@ -751,7 +751,7 @@ fn saves_the_files_of_other_apps() {
             xml.replace(&format!("<row r=\"{row}\""), "<row")
         })
     });
-    let file = package::add_addresses(file).unwrap();
+    let file = crate::addresses::add(&file).unwrap();
     assert_eq!(
         unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
         expected

@@ -651,6 +651,25 @@ it.effect("reads a saved workbook again on another day only if it uses the date"
 )
 
 const officeAt = process.env.OPENDILIGENCE_OFFICE_ENGINE ? it.effect : it.effect.skip
+officeAt("reads every row of a workbook whose rows and cells have no addresses", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const { files } = countedFiles()
+    const file = AbsolutePath.make("/model.xlsx")
+    const row = (...values: number[]) => `<row>${values.map((value) => `<c><v>${value}</v></c>`).join("")}</row>`
+    yield* files.write(file, workbook([["Model", row(100, 200) + row(30, 45) + row(12, 11)]]))
+    const doc = yield* Documents.extract(proc, files, file, "model.xlsx")
+    expect(["A1", "B1", "A2", "B2", "A3", "B3"].map((cell) => shown(doc, `Model!${cell}`))).toEqual([
+      "100",
+      "200",
+      "30",
+      "45",
+      "12",
+      "11",
+    ])
+  }),
+)
+
 officeAt("reads a saved workbook again on another day if only a name uses the date", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path

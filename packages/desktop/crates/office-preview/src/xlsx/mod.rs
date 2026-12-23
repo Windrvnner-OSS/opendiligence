@@ -2,6 +2,7 @@
 //! sheet is a frame, a display list of the cells in that viewport with the grid that places them,
 //! drawn as a scene.
 
+pub(crate) mod addresses;
 pub mod copy;
 mod links;
 mod scene;
@@ -78,8 +79,9 @@ impl Xlsx {
     /// A calculation that did not settle puts a circular cell at 0, and everything that reads it
     /// follows. Such a workbook shows the results Excel saved instead, as the extracted text does.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let calculated = open_workbook(bytes, now_serial)?;
-        let workbook = if settled(&calculated) { calculated } else { Workbook::open_for_read(bytes)? };
+        let bytes = addresses::add(bytes)?;
+        let calculated = open_workbook(&bytes, now_serial)?;
+        let workbook = if settled(&calculated) { calculated } else { Workbook::open_for_read(&bytes)? };
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
