@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Exportation des journaux…",
   "rune.exportLogs.failed": "Échec de l’exportation des journaux",
   "rune.exportLogs.noDownloads": "Impossible de trouver un dossier Téléchargements.",
-  "rune.files.root.refused": "Ce dossier est accessible via un lien qui n’a pas pu être vérifié au démarrage. Ses liens vers des fichiers et l’option Révéler sont donc désactivés. Redémarrez OpenCode pour réessayer.",
+  "rune.files.root.refused": "Ce dossier est accessible via un lien qui n’a pas pu être vérifié au démarrage. Ses liens vers des fichiers et l’option Révéler sont donc désactivés.",
   "rune.files.video.unsupported": "Cette vidéo ne peut pas être lue ici",
   "rune.files.video.unsupportedHint": "Ce format ou codec n’est pas pris en charge par le lecteur intégré.",
   "rune.home.noServers.description": "Le serveur local est désactivé. Ajoutez un serveur distant ou activez le serveur local pour commencer.",

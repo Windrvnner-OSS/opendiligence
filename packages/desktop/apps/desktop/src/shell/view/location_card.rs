@@ -619,8 +619,8 @@ pub(crate) fn reveal_label() -> &'static str {
 pub(crate) const MISSING_DIR_ERR: &str = "Path doesn't exist";
 
 /// The folder Reveal shows for workspace `dir`: its root as pinned at start-up (the real folder
-/// behind a symlink or junction). A root that couldn't be pinned then says so, and that its links
-/// are refused until the app restarts; a missing folder still reaches `reveal`'s own message.
+/// behind a symlink or junction). A root that couldn't be pinned says so, and that its links are
+/// refused; it is checked again when next asked for. A missing folder still reaches `reveal`'s own message.
 pub(crate) fn reveal_target(s: &App, dir: &str) -> Result<String, String> {
     if !s.can_reveal_outside() {
         return Ok(dir.to_owned());

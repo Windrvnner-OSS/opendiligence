@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Đang xuất nhật ký…",
   "rune.exportLogs.failed": "Xuất nhật ký thất bại",
   "rune.exportLogs.noDownloads": "Không tìm thấy thư mục Tải xuống.",
-  "rune.files.root.refused": "Thư mục này được truy cập qua một liên kết không thể kiểm tra lúc khởi động, nên các liên kết tệp và tính năng Hiển thị của nó đã bị tắt. Khởi động lại OpenCode để thử lại.",
+  "rune.files.root.refused": "Thư mục này được truy cập qua một liên kết không thể kiểm tra lúc khởi động, nên các liên kết tệp và tính năng Hiển thị của nó đã bị tắt.",
   "rune.files.video.unsupported": "Không thể phát video này tại đây",
   "rune.files.video.unsupportedHint": "Định dạng hoặc codec này không được trình phát tích hợp hỗ trợ.",
   "rune.home.noServers.description": "Máy chủ cục bộ đang tắt. Thêm máy chủ từ xa hoặc bật máy chủ cục bộ để bắt đầu.",

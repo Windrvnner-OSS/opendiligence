@@ -233,7 +233,7 @@
   "rune.files.link.nowhere": "此链接没有指向任何位置",
   "rune.files.link.outside": "无法打开此会话文件夹以外的文件",
   "rune.files.noMatches": "没有匹配的文件",
-  "rune.files.root.refused": "此文件夹通过启动时无法检查的链接访问，因此已停用其文件链接和“显示”功能。请重启 OpenCode 后重试。",
+  "rune.files.root.refused": "此文件夹通过启动时无法检查的链接访问，因此已停用其文件链接和“显示”功能。",
   "rune.files.tree": "工作区文件",
   "rune.files.video.unsupported": "无法在此处播放此视频",
   "rune.files.video.unsupportedHint": "内置播放器不支持此格式或编解码器。",

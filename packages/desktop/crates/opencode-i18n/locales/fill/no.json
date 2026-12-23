@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Eksporterer logger…",
   "rune.exportLogs.failed": "Kunne ikke eksportere loggene",
   "rune.exportLogs.noDownloads": "Fant ikke mappen Nedlastinger.",
-  "rune.files.root.refused": "Mappen nås via en lenke som ikke kunne kontrolleres ved oppstart. Derfor er fillenkene og visning i filmappen deaktivert. Start OpenCode på nytt for å prøve igjen.",
+  "rune.files.root.refused": "Mappen nås via en lenke som ikke kunne kontrolleres ved oppstart. Derfor er fillenkene og visning i filmappen deaktivert.",
   "rune.files.video.unsupported": "Denne videoen kan ikke spilles av her",
   "rune.files.video.unsupportedHint": "Den innebygde spilleren støtter ikke dette formatet eller denne kodeken.",
   "rune.home.noServers.description": "Den lokale serveren er deaktivert. Legg til en ekstern server eller aktiver den lokale serveren for å komme i gang.",

@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Esportazione dei log…",
   "rune.exportLogs.failed": "Impossibile esportare i log",
   "rune.exportLogs.noDownloads": "Impossibile trovare una cartella Download.",
-  "rune.files.root.refused": "Questa cartella è raggiunta tramite un collegamento che non è stato possibile verificare all'avvio, quindi i collegamenti ai suoi file e l'opzione Mostra sono disattivati. Riavvia OpenCode per riprovare.",
+  "rune.files.root.refused": "Questa cartella è raggiunta tramite un collegamento che non è stato possibile verificare all'avvio, quindi i collegamenti ai suoi file e l'opzione Mostra sono disattivati.",
   "rune.files.video.unsupported": "Impossibile riprodurre questo video qui",
   "rune.files.video.unsupportedHint": "Questo formato o codec non è supportato dal lettore integrato.",
   "rune.home.noServers.description": "Il server locale è disattivato. Aggiungi un server remoto o attiva quello locale per iniziare.",

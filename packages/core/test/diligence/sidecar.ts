@@ -243,12 +243,16 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       })
     expect((yield* readInitial(selected.instructions)).text).not.toContain("Room instruction")
     expect((yield* readInitial(selected.instructions)).text).toContain("Plan mode")
+    // Reply due dates and expiry dates mean nothing without it.
+    expect((yield* readInitial(selected.instructions)).text).toContain("Today's date: ")
     expect((yield* readInitial(selected.instructions)).text).not.toContain(".opencode")
     expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
     expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
       "Atlas unique phrase",
     )
+    // OpenCode repairs small argument mistakes, such as a number sent as text, before the tool sees them.
+    expect(JSON.stringify((yield* call("read", { path: "VDR", offset: "1", limit: "1" })).content)).toContain("VDR")
     const listing = yield* call("read", { path: "." })
     expect(JSON.stringify(listing.content)).toContain("VDR")
     expect(JSON.stringify(listing.content)).not.toContain("Private")

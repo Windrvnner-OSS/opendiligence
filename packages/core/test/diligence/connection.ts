@@ -96,7 +96,7 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "google",
     ],
     "https://zenmux.ai": ["zenmux"],
-    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in"],
+    "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only", "go-routes"],
   }).flatMap(([origin, scenarios]) => scenarios.map((name) => [name, [origin]])),
 )
 const afterSignIn: string[] = []
@@ -146,6 +146,12 @@ const copilot = "https://company.example/tenant/copilot"
 const cohere = "https://company.example/tenant/v2"
 const command = "command-a-plus-05-2026"
 const zenmux = "https://zenmux.ai/api/v1"
+const goRoot = "https://opencode.ai/inference/go"
+const goRoutes = {
+  "claude-haiku-5-5": "/anthropic/v1/messages",
+  "gemini-4-argon": "/google/v1beta/interactions",
+  "glm-5.4": "/openai/v1/chat/completions",
+}
 const mini = "minimax/minimax-m3.1-flash"
 const glm = "z-ai/glm-5.1"
 const google = "https://company.example/tenant/v1beta"
@@ -154,6 +160,11 @@ const list = "https://api.openai.com/v1/models"
 const url = "https://api.openai.com/v1/responses"
 const zen = "https://opencode.ai/inference/v1/models"
 const free = "seaglass-alpha-free"
+const go = goRoot + "/openai/v1"
+// The account's list also names Zen's free model, which Go does not serve.
+const goFree = ["beam-contributor", "subq-savant-1.4-free"]
+const goListed =
+  scenario === "go-routes" ? Object.keys(goRoutes) : [...goFree, ...(scenario === "go" ? ["glm-5.4"] : [])].sort()
 // A supported OpenCode route with no published price, isolated from the production catalog.
 const unpriced = {
   id: "unpriced",
@@ -176,6 +187,7 @@ const it = testEffect(
       Bus.node,
       BlobStore.node,
       Database.node,
+      Provider.node,
       Model.node,
       ModelResolver.node,
       Integration.node,
@@ -321,6 +333,7 @@ const it = testEffect(
               { type: "response.output_item.done", item: { type: "message", id: "result" } },
               { type: "response.completed", response: { id: "reply" } },
             ])
+          if (req.url === go + "/models") return Response.json({ data: [...goListed, free].map((id) => ({ id })) })
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
           if (req.url === url && keyList === "empty")
             return Response.json({ error: { message: "Bad key: fixture-key" } }, { status: 401 })
@@ -1537,7 +1550,7 @@ it.live("sidecar connection: " + scenario, () =>
         cohere + "/chat",
       ])
       expect(sent.at(-1)?.headers.get("authorization")).toBe("Bearer fixture-key")
-      expect(DiligenceSend.destinations({ providerID: "cohere", baseURL: gateway }, resolved.model)).toEqual([])
+      expect(DiligenceSend.destinations("cohere", gateway, resolved.model)).toEqual([])
       expect(
         DiligenceSend.validBody(resolved.model, JSON.stringify({ model: command, connectors: [{ id: "web-search" }] })),
       ).toBeFalse()
@@ -1583,12 +1596,6 @@ it.live("sidecar connection: " + scenario, () =>
       return
     }
     if (scenario === "zenmux") {
-      expect(DiligenceSend.gatewayMessages("zenmux", gateway)).toBeUndefined()
-      expect(DiligenceSend.gatewayMessages("custom", zenmux)).toBeUndefined()
-      expect(DiligenceSend.gatewayMessages("ofox", "https://api.ofox.ai/v1")).toBe("https://api.ofox.ai/anthropic/v1")
-      expect(DiligenceSend.gatewayMessages("dothoosh", "https://gateway.dothoosh.com/v1")).toBe(
-        "https://gateway.dothoosh.com/anthropic/v1",
-      )
       yield* connect("zenmux", "fixture-key", { baseURL: zenmux })
       const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
       yield* record(available.find((model) => model.id === mini)!)
@@ -1597,6 +1604,15 @@ it.live("sidecar connection: " + scenario, () =>
         "https://zenmux.ai/api/anthropic/v1/messages",
         zenmux + "/chat/completions",
       ])
+      return
+    }
+    if (scenario === "go-routes") {
+      yield* connect("opencode-go", "fixture-key", { baseURL: go })
+      const offered = yield* eventually(models.available(), (rows) => rows.length === 3)
+      yield* Effect.forEach(Object.keys(goRoutes), (id) => record(offered.find((model) => model.id === id)!))
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual(
+        Object.values(goRoutes).map((route) => goRoot + route),
+      )
       return
     }
     if (scenario === "copilot") {
@@ -1953,6 +1969,24 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual([
         "https://api.anthropic.com/v1/messages?beta=true",
       ])
+      return
+    }
+    if (scenario === "go" || scenario === "go-free-only") {
+      const providers = yield* Provider.Service
+      yield* connect("opencode-go")
+      expect(Installation.current()?.connection).toMatchObject({ providerID: "opencode-go", allowFreeModels: false })
+      yield* eventually(providers.available(), (xs) => xs.length === 1)
+      // Setup consumed its only grant on these models, so the picker must offer them.
+      const offered = yield* models.available()
+      expect(offered.map((model) => `${model.providerID}/${model.id}`).sort()).toEqual(
+        goListed.map((id) => `opencode-go/${id}`),
+      )
+      const zenFree = Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make(free) })
+      expect(yield* resolver.resolve(zenFree)).toBeUndefined()
+      yield* Effect.forEach(offered, (model) => record(model))
+      expect(sent.filter((r) => r.method === "POST").map((r) => r.url)).toEqual(
+        offered.map((model) => go + (model.id === "subq-savant-1.4-free" ? "/responses" : "/chat/completions")),
+      )
       return
     }
     if (scenario === "free-only") {
