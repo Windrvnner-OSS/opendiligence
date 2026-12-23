@@ -238,6 +238,9 @@ def check_chat(api, project, requests, notes, original, office, process):
         require(actual == code, f"{operation} {path.split('?')[0]} returned HTTP {actual}, expected {code}")
         return body
 
+    # The desktop adds a deal folder with this request first.
+    opened = expected("/api/experimental/project/open", 200, {"directory": str(project)})
+    require(Path(opened["directory"]).resolve() == project, "Service opened a different project directory")
     query = "?" + urlencode({"location[directory]": str(project)})
     location = expected("/api/location" + query, 200)
     require(Path(location["directory"]).resolve() == project, "Service resolved a different project directory")

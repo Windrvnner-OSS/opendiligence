@@ -1,6 +1,7 @@
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
 import { and, isNotNull, isNull, ne, notLike, or, sql } from "drizzle-orm"
 import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
+import { Global } from "@opencode/util/global"
 import { comparablePath } from "@opencode/util/path"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
@@ -30,13 +31,14 @@ export const ProjectTable = sqliteTable("project", {
   commands: text({ mode: "json" }).$type<{ start?: string }>(),
 })
 
-/** Scratch folders and the installation profile can back sessions without appearing as projects. */
+/** Scratch folders, the installation profile and the config folder can be loaded without appearing as projects. */
 export function visibleProject() {
   const profile = Installation.profile()
   const managed = notLike(ProjectTable.id, "scratch-%")
   if (!profile) return managed
-  const directory = process.platform === "win32" ? sql`${ProjectTable.worktree} COLLATE NOCASE` : sql`${ProjectTable.worktree}`
-  return and(managed, ne(directory, comparablePath(profile)))
+  const directory =
+    process.platform === "win32" ? sql`${ProjectTable.worktree} COLLATE NOCASE` : sql`${ProjectTable.worktree}`
+  return and(managed, ne(directory, comparablePath(profile)), ne(directory, comparablePath(Global.Path.config)))
 }
 
 /** @deprecated Use WorktreeTable from worktree/sql instead. */

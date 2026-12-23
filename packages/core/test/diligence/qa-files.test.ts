@@ -731,6 +731,23 @@ test("restore allows timestamp changes while approval still requires a fresh com
   expect(fs.readFileSync(dest)).toEqual(original)
 })
 
+test("a save is recognized when Windows gives it the creation time of the workbook it replaced", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, original, save } = workbook(temp.path)
+  // Windows reuses the creation time of a file that lost its name up to 15 seconds ago, as when Excel saves.
+  fs.renameSync(dest, dest + ".old")
+  fs.renameSync(dest + ".old", dest)
+  const before = (await WorkbookFiles.read(scope, scope.qa.file)).pin.stamp
+  const saved = await save("approved")
+  // Not every drive does that, so also record another creation time. Linux keeps it, and still compares it.
+  const birth = process.platform === "linux" ? [] : ["1"]
+  const other = { ...saved, stamp: [...saved.stamp.split("/").slice(0, 7 - birth.length), ...birth].join("/") }
+  for (const record of [saved, other])
+    expect(await WorkbookFiles.outcome(scope, { ...record, file: scope.qa.file, before }, temp.path)).toBe("saved")
+  expect(await WorkbookFiles.restore(scope, other, temp.path)).toBe("restored")
+  expect(fs.readFileSync(dest)).toEqual(original)
+})
+
 // Windows chmod does not expose Unix group or other permission bits.
 test.skipIf(process.platform === "win32")(
   "save and restore retain workbook mode while the backup stays private",

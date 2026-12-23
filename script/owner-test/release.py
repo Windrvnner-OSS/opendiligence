@@ -14,12 +14,16 @@ import tempfile
 from urllib.parse import quote
 from zipfile import ZipFile
 
-from package_metadata import ARCHIVE_CHECK, PACKAGE_SUFFIXES, PACKAGE_VERSION, SERVICE_VERSION, package_name
+from package_metadata import ARCHIVE_CHECK, PACKAGE_SUFFIXES, PACKAGE_VERSION, package_name, service_version
 
 REPO = "Windrvnner-OSS/opendiligence"
 HISTORICAL_TAG = "v0.1.0-beta"
 HISTORICAL_PACKAGE_VERSION = "0.1.0-beta"
 HISTORICAL_SERVICE_VERSION = "2.5.1-od.2"
+LEGACY_SERVICE_VERSIONS = {
+    # This tested commit predates the per-build service-version convention.
+    "67d1a332ceb102dc4de2d375aaa7dc3b118dccc3": "2.5.1-od.2",
+}
 PREFIX = f"repos/{REPO}"
 PDF = "docs/evaluations/aurora/Aurora-Comparison.pdf"
 TARGETS = {
@@ -45,6 +49,12 @@ def api(endpoint):
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def expected_service_version(source, historical):
+    if historical:
+        return HISTORICAL_SERVICE_VERSION
+    return LEGACY_SERVICE_VERSIONS.get(source, service_version(source))
 
 
 def tag_commit(name):
@@ -160,7 +170,7 @@ def collect_packages(run_id, source, workspace, historical):
         for target in TARGETS
     }
     version = HISTORICAL_PACKAGE_VERSION if historical else PACKAGE_VERSION
-    service_version = HISTORICAL_SERVICE_VERSION if historical else SERVICE_VERSION
+    service = expected_service_version(source, historical)
     downloads = workspace / "actions"
     assets = []
     call("gh", "run", "download", run_id, "--repo", REPO, "--dir", str(downloads),
@@ -178,7 +188,7 @@ def collect_packages(run_id, source, workspace, historical):
                 f"Unexpected artifact contents for {target}")
         require(package.is_file() and not package.is_symlink(), f"Missing regular package for {target}")
         digest = sha256(package)
-        common = dict(sha=source, version=version, service_version=service_version,
+        common = dict(sha=source, version=version, service_version=service,
                       arch=arch, package=filename, size=package.stat().st_size, sha256=digest)
         if historical:
             common["candidate"] = "F"
