@@ -116,14 +116,7 @@ def fonts(engines):
         (dest / name).write_bytes(data)
 
 
-def build(work, dest, sha):
-    engines = work / "engines"
-    version = service_version(sha)
-    os.environ.update(OPENCODE_VERSION=version, OPENCODE_CHANNEL="latest",
-                      OPENCODE_CLI_VERSION=version, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
-                      OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
-                      CEF_PATH=str(work / "cef"))
-    os.environ.pop("OPENDILIGENCE_WORKBOOK_SHA256", None)
+def build_engines(work, engines):
     renderer("office", work, engines)
     office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
     engine = ROOT / "packages/core/workbook"
@@ -131,20 +124,32 @@ def build(work, dest, sha):
     run("cargo", "build", "--release", "--locked", cwd=engine)
     helper = "opencode-workbook" + EXT
     shutil.copy2(engine / "target/release" / helper, office / helper)
+    renderer("browser", work, engines)
     # Signing rewrites the binaries, so it comes before the digests the service pins.
     if MAC:
         adhoc_sign(office.parent.parent)
+        adhoc_sign(engines / "browser" / "OpenCode Browser Engine.app")
+    fonts(engines)
+
+
+def build(work, dest, sha):
+    engines = Path(os.environ["OD_ENGINES"])
+    version = service_version(sha)
+    os.environ.update(OPENCODE_VERSION=version, OPENCODE_CHANNEL="latest",
+                      OPENCODE_CLI_VERSION=version, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
+                      OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
+                      CEF_PATH=str(work / "cef"))
+    # The workflow restores finished engines when nothing they are built from has changed.
+    if not engines.exists():
+        build_engines(work, engines)
+    office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
     os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
-    os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / helper)
+    os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / ("opencode-workbook" + EXT))
     cli = ROOT / "packages/cli"
     run("bun", "run", "build", "--single", "--skip-install", "--skip-web-ui", cwd=cli)
     target = "darwin" if MAC else OS
     backend = cli / f"dist/cli-{target}-{ARCH}/bin" / ("opencode" + EXT)
     os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
-    renderer("browser", work, engines)
-    if MAC:
-        adhoc_sign(engines / "browser" / "OpenCode Browser Engine.app")
-    fonts(engines)
     if WIN:
         run("pwsh", "-NoProfile", "-File", "script/owner-test/windows.ps1")
     elif MAC:
