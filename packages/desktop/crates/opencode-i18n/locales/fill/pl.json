@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Eksportowanie dzienników…",
   "rune.exportLogs.failed": "Nie udało się wyeksportować dzienników",
   "rune.exportLogs.noDownloads": "Nie znaleziono folderu Pobrane.",
-  "rune.files.root.refused": "Ten folder jest dostępny przez dowiązanie, którego nie udało się sprawdzić przy uruchamianiu. Łącza do plików w tym folderze i opcja pokazywania ich w menedżerze plików są wyłączone. Uruchom ponownie OpenCode, aby spróbować jeszcze raz.",
+  "rune.files.root.refused": "Ten folder jest dostępny przez dowiązanie, którego nie udało się sprawdzić przy uruchamianiu. Łącza do plików w tym folderze i opcja pokazywania ich w menedżerze plików są wyłączone.",
   "rune.files.video.unsupported": "Nie można tutaj odtworzyć tego filmu",
   "rune.files.video.unsupportedHint": "Wbudowany odtwarzacz nie obsługuje tego formatu lub kodeka.",
   "rune.home.noServers.description": "Serwer lokalny jest wyłączony. Aby rozpocząć, dodaj serwer zdalny lub włącz serwer lokalny.",

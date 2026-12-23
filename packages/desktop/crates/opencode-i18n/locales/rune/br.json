@@ -284,7 +284,7 @@
   "rune.files.link.nowhere": "Este link não aponta para lugar nenhum",
   "rune.files.link.outside": "Não é possível abrir arquivos fora da pasta desta sessão",
   "rune.files.noMatches": "Nenhum arquivo correspondente",
-  "rune.files.root.refused": "Esta pasta é acessada por um link que não pôde ser verificado na inicialização; por isso, os links para arquivos e a opção Revelar estão desativados. Reinicie o OpenCode para tentar novamente.",
+  "rune.files.root.refused": "Esta pasta é acessada por um link que não pôde ser verificado na inicialização; por isso, os links para arquivos e a opção Revelar estão desativados.",
   "rune.files.tree": "Arquivos do workspace",
   "rune.files.video.exitFullscreen": "Sair da tela cheia",
   "rune.files.video.unsupported": "Não é possível reproduzir este vídeo aqui",

@@ -886,7 +886,7 @@
   "rune.exportLogs.exporting": "Jurnallar eksport qilinmoqda…",
   "rune.exportLogs.failed": "Jurnallarni eksport qilib boʻlmadi",
   "rune.exportLogs.noDownloads": "Yuklab olinganlar jildi topilmadi.",
-  "rune.files.root.refused": "Ushbu jildga ishga tushirishda tekshirib boʻlmagan havola orqali kirilgan, shuning uchun uning fayl havolalari va Koʻrsatish funksiyasi oʻchirilgan. Qayta urinish uchun OpenCode dasturini qayta ishga tushiring.",
+  "rune.files.root.refused": "Ushbu jildga ishga tushirishda tekshirib boʻlmagan havola orqali kirilgan, shuning uchun uning fayl havolalari va Koʻrsatish funksiyasi oʻchirilgan.",
   "rune.files.video.unsupported": "Bu videoni bu yerda ijro etib boʻlmaydi",
   "rune.files.video.unsupportedHint": "Ushbu format yoki kodek oʻrnatilgan pleyer tomonidan qoʻllab-quvvatlanmaydi.",
   "rune.home.noServers.description": "Mahalliy server oʻchirilgan. Boshlash uchun masofaviy server qoʻshing yoki mahalliy serverni yoqing.",
