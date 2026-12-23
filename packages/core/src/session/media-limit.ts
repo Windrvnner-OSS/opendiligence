@@ -17,6 +17,8 @@ export interface Window {
 export interface Bounds {
   readonly counts?: Readonly<Partial<Record<MediaKind, Window>>>
   readonly totalBytes?: Window
+  /** Pages of all PDFs in the request together. */
+  readonly pages?: Window
 }
 
 export interface Interface {
@@ -28,6 +30,13 @@ export interface Interface {
     resolved: SessionRunnerModel.Resolved,
     message: string,
     sent: MediaCounts,
+  ) => boolean
+  /** Records a rejection over the pages of the PDFs; returns true when the retry will send fewer pages. */
+  readonly recordPageFailure: (
+    sessionID: SessionSchema.ID,
+    resolved: SessionRunnerModel.Resolved,
+    message: string,
+    sentPages: number,
   ) => boolean
   /** Tightens the session's inline media byte budget for this route after a payload-too-large rejection. */
   readonly recordPayloadFailure: (
@@ -53,10 +62,14 @@ const MAX_COUNT_PATTERNS: ReadonlyArray<RegExp> = [
   /\bat most (\d+) (?:new )?(?:image|pdf|document|video|audio)(?:s|\(s\))?\b/i,
   /\b(?:\d+|images?|pdfs?|documents?|pages?|videos?|audios?)\s*>\s*(\d+)\b/i,
   /\blimit\s*(?:of\s+|\(\s*)(\d+)\b/i,
+  /\b(\d+)-page limit\b/i,
   /\bmay include (one|\d+) (?:images?|pdfs?|documents?|videos?|audios?)\b/i,
 ]
 
 const SCOPED_CAP_PATTERN = /\bper (?:turn|message)\b/i
+
+/** Whether a media-limit error is about the pages of PDFs, not only the number of files. */
+export const isPageLimit = (message: string) => /\b(?:pages?|\d+-page)\b/i.test(message)
 
 /** Extracts which media kind(s) and optional numeric cap a provider media-limit error reported. */
 export const parseMediaCountLimit = (
@@ -69,7 +82,7 @@ export const parseMediaCountLimit = (
 }
 
 // Leaves ~25% headroom below a learned count cap so following turns keep the provider's prompt cache warm.
-const toWindow = (trigger: number): Window => ({
+export const toWindow = (trigger: number): Window => ({
   trigger,
   target: trigger <= 1 ? trigger : Math.max(1, Math.floor(trigger * 0.75)),
 })
@@ -106,6 +119,7 @@ const routeKey = (resolved: SessionRunnerModel.Resolved) =>
 
 export const layer = Layer.sync(Service, () => {
   const routeCounts = new Map<string, Partial<Record<MediaKind, Window>>>()
+  const routePages = new Map<string, Window>()
   const sessions = new Map<SessionSchema.ID, Map<string, Bounds>>()
 
   const setSession = (sessionID: SessionSchema.ID, key: string, patch: Bounds) => {
@@ -119,8 +133,10 @@ export const layer = Layer.sync(Service, () => {
       const key = routeKey(resolved)
       const session = sessions.get(sessionID)?.get(key)
       const counts = mergeCounts(routeCounts.get(key), session?.counts)
-      if (counts === undefined && session?.totalBytes === undefined) return undefined
-      return { counts, totalBytes: session?.totalBytes }
+      const route = routePages.get(key)
+      const pages = route && session?.pages && route.trigger < session.pages.trigger ? route : (session?.pages ?? route)
+      if (counts === undefined && session?.totalBytes === undefined && pages === undefined) return undefined
+      return { counts, totalBytes: session?.totalBytes, ...(pages && { pages }) }
     },
     recordCountFailure: (sessionID, resolved, message, sent) => {
       const parsed = parseMediaCountLimit(message)
@@ -147,6 +163,19 @@ export const layer = Layer.sync(Service, () => {
       if (nextRoute !== currentRoute && nextRoute !== undefined) routeCounts.set(key, nextRoute)
       if (nextSession !== currentSession && nextSession !== undefined)
         setSession(sessionID, key, { counts: nextSession })
+      return true
+    },
+    recordPageFailure: (sessionID, resolved, message, sentPages) => {
+      if (sentPages <= 0) return false
+      const key = routeKey(resolved)
+      const max = parseMediaCountLimit(message).max
+      if (max !== undefined && max < sentPages) {
+        routePages.set(key, toWindow(max))
+        return true
+      }
+      // The provider counts more pages than we do, or named no limit. A quarter each time gets from any request to one
+      // that fits, or to no PDFs, within the few retries a step has.
+      setSession(sessionID, key, { pages: toWindow(Math.floor(sentPages / 4)) })
       return true
     },
     recordPayloadFailure: (sessionID, resolved, sentBytes) => {

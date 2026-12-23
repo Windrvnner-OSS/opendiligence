@@ -437,13 +437,18 @@ const layer = Layer.effect(
                 : Effect.succeed(false),
             ),
             recoverMedia: (failure, request) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 if (mediaRecoveries <= 0) return false
                 const media = SessionModelRequest.measureMedia(request.messages)
                 if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]
                     .filter((v): v is string => Boolean(v))
                     .join("\n")
+                  if (MediaLimit.isPageLimit(detail)) {
+                    const pages = yield* SessionModelRequest.pdfPages(request.messages)
+                    const sent = pages.reduce((sum, count) => sum + count, 0)
+                    if (mediaLimits.recordPageFailure(sessionID, loaded.model, detail, sent)) return true
+                  }
                   return mediaLimits.recordCountFailure(sessionID, loaded.model, detail, media.counts)
                 }
                 return mediaLimits.recordPayloadFailure(sessionID, loaded.model, media.bytes)

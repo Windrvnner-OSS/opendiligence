@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { Media, Message } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { MediaLimit } from "../src/session/media-limit.js"
-import { boundMedia, measureMedia } from "../src/session/model-request.js"
+import { boundMedia, boundPdfPages, measureMedia } from "../src/session/model-request.js"
 import type { SessionRunnerModel } from "../src/session/runner/model.js"
 import { SessionSchema } from "../src/session/schema.js"
+import { pdfOf } from "./fixture/pdf.js"
 
 describe("MediaLimit.parseMediaCountLimit", () => {
   test("extracts media kind and numeric cap across provider wordings", () => {
@@ -103,6 +104,63 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     expect(second[0]?.content[0]).toMatchObject({ type: "text" })
     expect(second[1]).toBe(small)
     expect(measureMedia(second).bytes).toBe(100)
+  })
+
+  test("counts PDF pages across the request and keeps the newest PDFs that fit", async () => {
+    const pdf = (pages: number) =>
+      Message.user({
+        type: "media",
+        media: Media.base64(pdfOf(pages).toString("base64"), "application/pdf"),
+        filename: `${pages}.pdf`,
+      })
+    const kept = async (sizes: number[], window: MediaLimit.Window) => {
+      const bounded = await Effect.runPromise(boundPdfPages(sizes.map(pdf), window))
+      return bounded.flatMap((message, index) => (message.content[0]?.type === "media" ? [sizes[index]] : []))
+    }
+    const limit = { trigger: 100, target: 75 }
+    expect(await kept([40, 60], limit)).toEqual([40, 60])
+    expect(await kept([40, 60, 1], limit)).toEqual([60, 1])
+    // One PDF over the limit never fits, so it makes no other PDF leave.
+    expect(await kept([50, 101, 20], limit)).toEqual([50, 20])
+    // The newest PDF stays even when it is over the target.
+    expect(await kept([20, 90], limit)).toEqual([90])
+    expect(await kept([1], { trigger: 0, target: 0 })).toEqual([])
+
+    const [note] = await Effect.runPromise(boundPdfPages([pdf(101)], limit))
+    expect(note?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("101 pages") })
+  })
+
+  test("learns a page limit from a rejection, and sends fewer pages when it names none that helps", () => {
+    const resolved = {
+      ref: { providerID: "gateway", id: "reader" },
+      model: { api: { baseURL: "https://gateway.test/v1" } },
+    } as unknown as SessionRunnerModel.Resolved
+    const s1 = SessionSchema.ID.make("ses_pages_1")
+    const s2 = SessionSchema.ID.make("ses_pages_2")
+    Effect.runSync(
+      Effect.gen(function* () {
+        const limits = yield* MediaLimit.Service
+        const message = "messages.32.content.2.pdf.source.base64.data: A maximum of 600 PDF pages may be provided."
+        expect(limits.recordPageFailure(s1, resolved, message, 0)).toBe(false)
+        expect(limits.recordPageFailure(s1, resolved, message, 637)).toBe(true)
+        expect(limits.bounds(s2, resolved)?.pages).toEqual({ trigger: 600, target: 450 })
+        // The same limit rejecting fewer pages means the count was off.
+        expect(limits.recordPageFailure(s1, resolved, message, 400)).toBe(true)
+        expect(limits.bounds(s1, resolved)?.pages).toEqual({ trigger: 100, target: 75 })
+        expect(limits.bounds(s2, resolved)?.pages).toEqual({ trigger: 600, target: 450 })
+        expect(limits.recordPageFailure(s1, resolved, "too many PDF pages", 1)).toBe(true)
+        expect(limits.bounds(s1, resolved)?.pages).toEqual({ trigger: 0, target: 0 })
+        limits.clearSession(s1)
+        expect(limits.bounds(s1, resolved)?.pages).toEqual({ trigger: 600, target: 450 })
+        expect(
+          limits.recordPageFailure(s1, resolved, "PDF has 501 pages, which exceeds the 100-page limit.", 501),
+        ).toBe(true)
+        expect(limits.bounds(s1, resolved)?.pages?.trigger).toBe(100)
+        // A looser limit of one session does not replace the route's.
+        expect(limits.recordPageFailure(s2, resolved, "too many PDF pages", 800)).toBe(true)
+        expect(limits.bounds(s2, resolved)?.pages?.trigger).toBe(100)
+      }).pipe(Effect.provide(MediaLimit.layer)),
+    )
   })
 
   test("shares explicit request caps across the route, while keeping unnumbered halving and per-turn caps per session", () => {

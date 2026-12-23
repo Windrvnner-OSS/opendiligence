@@ -137,6 +137,10 @@ describe("provider error classification", () => {
       "Too much media: 0 document pages + 102 images > 100",
       "too many images and documents: 104 + 1 > 100",
       "too much media",
+      "messages.32.content.2.pdf.source.base64.data: A maximum of 600 PDF pages may be provided.",
+      "too many PDF pages: max 100",
+      "PDF has 501 pages, which exceeds the 100-page limit.",
+      "The document contains 1200 pages which exceeds the supported page limit of 1000.",
     ]
     for (const message of mediaFailures) {
       expect(classifyProviderFailure({ message, status: 400 })).toMatchObject({
@@ -145,14 +149,12 @@ describe("provider error classification", () => {
     }
 
     const nonMediaCount = [
-      "PDF has 501 pages, which exceeds the 100-page limit.",
       "Image total pixels exceeds maximum allowed size (5242880px), actual: 5529600px",
       "The image you provided requires 47628 patches after processing, exceeding the limit of 30000.",
       "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
       "Image exceeds the maximum image size of 5MB",
       "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
       "The number of image tokens (9000) exceeds the maximum allowed",
-      "too many PDF pages: max 100",
       "You've reached your image generation limit.",
       "You have reached your daily limit of 10 images.",
       "Model supports at most 8192 output tokens",
@@ -1094,10 +1096,10 @@ describe("AIError reason", () => {
     const preserved = withContext(new AIError.InvalidRequest({ message: "bad", code: "already_set" }), { body })
     expect(preserved._tag === "InvalidRequest" && preserved.code).toBe("already_set")
 
-    const network = withContext(
-      new AIError.Network({ message: "reset", transport: "http", operation: "read" }),
-      { body, http },
-    )
+    const network = withContext(new AIError.Network({ message: "reset", transport: "http", operation: "read" }), {
+      body,
+      http,
+    })
     expect(network._tag === "Network" && network.code).toBeUndefined()
 
     const timeout = withContext(new AIError.Timeout({ message: "timed out" }), { body, http })
