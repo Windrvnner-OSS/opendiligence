@@ -18,7 +18,14 @@ const SIGNED: &str = "Refused: This workbook has a digital signature or macros, 
     Save a copy without them in Excel";
 
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))
+    let mut parts = unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))?;
+    // The XML reader skips a byte order mark without counting it, so the places it gives would be off.
+    for (_, data) in (parts.iter_mut()).filter(|(part, _)| part.ends_with(".xml")) {
+        if data.starts_with("\u{feff}".as_bytes()) {
+            data.drain(.."\u{feff}".len());
+        }
+    }
+    Ok(parts)
 }
 
 // Some apps leave out the addresses of rows and cells that follow one another. The library misreads such a file.
