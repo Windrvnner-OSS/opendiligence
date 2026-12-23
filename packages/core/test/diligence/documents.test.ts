@@ -615,6 +615,54 @@ officeAt("reads a saved workbook again on another day if only a name uses the da
   }),
 )
 
+officeAt("reads a saved workbook again on another day if part of it could not be checked for the date", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    const proc = yield* AppProcess.Service
+    const model = (formula: string) => ["Model", `<row r="1"><c r="A1"><f>${formula}</f></c></row>`] as const
+    const today = '<row r="1"><c r="A1"><f>TODAY()</f></c></row>'
+    const text = `<is><t>${"x".repeat(32_000)}</t></is>`
+    const rows = (length: number, row: (number: number) => string) =>
+      Array.from({ length }, (_, i) => row(i + 2)).join("")
+    const workbooks = {
+      // More text than Core reads from the engine, so the export stops before the sheet with the date.
+      full: workbook([
+        model("Dates!A1-30"),
+        ["Notes", rows(600, (row) => `<row r="${row}"><c r="A${row}" t="inlineStr">${text}</c></row>`)],
+        ["Dates", today],
+      ]),
+      // More hidden rows and defined names than one export lists.
+      sheet: workbook([
+        model("Dates!A300000-30"),
+        [
+          "Dates",
+          '<row r="1"><c r="A1"><v>1</v></c></row>' +
+            rows(100_001, (row) => `<row r="${2 * row}" hidden="1"/>`) +
+            '<row r="300000"><c r="A300000"><f>TODAY()</f></c></row>',
+        ],
+      ]),
+      names: workbook(
+        [model("ReportDate-30")],
+        '<definedName name="ReportDate">TODAY()</definedName>' +
+          rows(100_001, (row) => `<definedName name="old_${row}">#REF!</definedName>`),
+      ),
+    }
+    const open = Effect.forEach(Object.entries(workbooks), ([name, bytes]) =>
+      launch(data, ({ files, store }) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make(`/${name}.xlsx`)
+          yield* files.write(file, bytes)
+          const doc = yield* Documents.extract(proc, files, file, `${name}.xlsx`, { store, deal: "atlas" })
+          return Number.parseInt(shown(doc, "Model!A1")!)
+        }),
+      ),
+    )
+    const first = yield* open
+    yield* TestClock.adjust("1 day")
+    expect(yield* open).toEqual(first.map((value) => value + 1))
+  }),
+)
+
 it.live("says that a file is locked or its share is unavailable, not that it is unreadable", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
