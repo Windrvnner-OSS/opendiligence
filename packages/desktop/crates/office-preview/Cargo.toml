@@ -11,6 +11,7 @@ anyhow = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 office-protocol = { path = "../office-protocol" }
+quick-xml = "0.41"
 rustybuzz = "0.20"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

@@ -53,7 +53,6 @@ test("an incomplete search blocks proposed questions until a narrower inspection
     {
       env: {
         ...process.env,
-        OPENCODE_FLAGS: "document_readers,workbook_editing",
         OPENDILIGENCE_INSTALLATION: file,
       },
       stderr: "pipe",

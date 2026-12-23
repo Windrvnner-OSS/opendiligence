@@ -106,17 +106,14 @@ const deal = Effect.gen(function* () {
   yield* Context.get(local, Plugin.Service).awaitActivation
   const project = yield* projects.resolve(location.directory)
   const select = (files: string[]) =>
-    projects.update(
-      {
-        projectID: project.id,
-        selection: {
-          files,
-          folders: ["Deal"],
-          experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false } },
-        },
+    projects.update({
+      projectID: project.id,
+      selection: {
+        files,
+        folders: ["Deal"],
+        experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false } },
       },
-      { liveAccessExpansion: true },
-    )
+    })
   yield* projects.update({ projectID: project.id, selection: { files: ["Notes.txt"], folders: ["Deal"] } })
   yield* select(["Notes.txt"])
   const { id: sessionID } = yield* sessions.create({

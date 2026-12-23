@@ -22774,25 +22774,7 @@
               "all_flags": {
                 "type": "boolean"
               },
-              "live_access_expansion": {
-                "type": "boolean"
-              },
-              "financial_modeling": {
-                "type": "boolean"
-              },
-              "workbook_editing": {
-                "type": "boolean"
-              },
-              "deal_changes": {
-                "type": "boolean"
-              },
               "network_drives": {
-                "type": "boolean"
-              },
-              "same_deal": {
-                "type": "boolean"
-              },
-              "document_readers": {
                 "type": "boolean"
               },
               "todo": {

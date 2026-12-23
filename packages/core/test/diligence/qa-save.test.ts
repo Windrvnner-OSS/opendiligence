@@ -15,6 +15,14 @@ for (const change of batch?.changes ?? [])
 process.stdout.write(JSON.stringify(sheets))
 `
 
+// Reads those workbooks as text, in place of the Office engine.
+const reader = (bun: string) => `#!${bun}
+const rows = (await Bun.stdin.json()).flatMap((sheet) =>
+  Object.entries(sheet.cells).map(([cell, value]) => [sheet.name + "!" + cell, String(value)]),
+)
+process.stdout.write(JSON.stringify([rows, [], false]))
+`
+
 // Windows runs only a real executable as the workbook component, not a script.
 // One process runs 16 tests, each on a full Core. That is 9 to 11 s of CPU time, and past 30 s on a slow CI runner. A
 // test that hangs still fails after the process's own 25 s.
@@ -54,6 +62,7 @@ async function run(file: string, installed?: Buffer) {
     // Core looks for the component beside the running executable.
     fs.copyFile(process.execPath, bun, fs.constants.COPYFILE_FICLONE),
     fs.writeFile(component, helper, { mode: 0o755 }),
+    fs.writeFile(path.join(dir.path, "reader"), reader(bun), { mode: 0o755 }),
     fs.writeFile(
       installation,
       JSON.stringify({
@@ -86,9 +95,9 @@ async function run(file: string, installed?: Buffer) {
       cwd: path.join(import.meta.dir, "../.."),
       env: {
         ...process.env,
-        OPENCODE_FLAGS: "workbook_editing",
         OPENDILIGENCE_INSTALLATION: installation,
         INSTALLED: installed && "1",
+        OPENDILIGENCE_OFFICE_ENGINE: installed ? office : path.join(dir.path, "reader"),
       },
       stderr: "pipe",
     },
