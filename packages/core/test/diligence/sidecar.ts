@@ -14,6 +14,7 @@ import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Documents } from "@opencode/core/diligence/documents"
 import { Installation } from "@opencode/core/diligence/installation"
+import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -55,7 +56,6 @@ import { testEffect } from "../lib/effect"
 import { readInitial } from "../lib/instructions"
 import { toolIdentity } from "../lib/tool"
 
-const modeling = process.env.OPENCODE_FLAGS?.split(",").includes("financial_modeling")
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
 
@@ -247,12 +247,11 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         })
         .pipe(Effect.result))._tag,
     ).toBe("Failure")
-    const changes = !process.env.OPENCODE_FLAGS?.split(",").includes("-deal_changes")
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
-        ...(changes ? ["deal_changes"] : []),
-        ...(modeling ? ["financial_model"] : []),
+        "deal_changes",
+        "financial_model",
         "glob",
         "grep",
         "question",
@@ -294,10 +293,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
-    if (changes) {
-      const initial = JSON.stringify((yield* call("deal_changes", {})).content)
-      expect(initial).not.toContain("claim.txt")
-    }
+    const initial = JSON.stringify((yield* call("deal_changes", {})).content)
+    expect(initial).not.toContain("claim.txt")
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
@@ -307,15 +304,13 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* prompt(lead.id, "Fees/Fee.txt"))._tag).toBe("Failure")
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR", "Fees"], files: ["Log.txt"] } })
     yield* checkSource("Fees/Fee.txt", "Fee marker")
-    if (changes) {
-      yield* write("VDR/claim.txt", "Atlas unique phrase. Revised source")
-      yield* write("VDR/denied.txt", "Still denied")
-      yield* write("VDR/00 - Archives/past.txt", "Superseded")
-      const report = JSON.stringify((yield* call("deal_changes", {})).content)
-      for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
-      for (const value of ["Private.txt", "outside", "denied.txt", "past.txt", "Revised source", root])
-        expect(report).not.toContain(value)
-    }
+    yield* write("VDR/claim.txt", "Atlas unique phrase. Revised source")
+    yield* write("VDR/denied.txt", "Still denied")
+    yield* write("VDR/00 - Archives/past.txt", "Superseded")
+    const report = JSON.stringify((yield* call("deal_changes", {})).content)
+    for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
+    for (const value of ["Private.txt", "outside", "denied.txt", "past.txt", "Revised source", root])
+      expect(report).not.toContain(value)
     expect((yield* Diligence.check(db, child.id)).folders).toContain("Fees")
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
     const general = yield* sessions.create({ location: scratch })
@@ -569,78 +564,76 @@ it.live(
       expect(conflicting.evidence).toContain("Alpha volume 22 tonnes")
       expect(conflicting.evidence).toContain("Alpha volume 30 tonnes")
       expect(conflicting.appendBlocked).toBeUndefined()
-      if (!process.env.OPENCODE_FLAGS?.includes("-document_readers")) {
-        yield* write("Orders/pricing.xlsm", "Alpha price USD 42 per tonne")
-        const incomplete = yield* review()
-        expect(incomplete.evidence).toContain("Unreviewed Orders/pricing.xlsm")
-        expect(incomplete.evidence).not.toContain("USD 42")
-        expect(incomplete.appendBlocked).toBeUndefined()
-      }
+      yield* write("Orders/pricing.xlsm", "Alpha price USD 42 per tonne")
+      const incomplete = yield* review()
+      expect(incomplete.evidence).toContain("Unreviewed Orders/pricing.xlsm")
+      expect(incomplete.evidence).not.toContain("USD 42")
+      expect(incomplete.appendBlocked).toBeUndefined()
     }),
 )
 
-if (process.env.OPENCODE_FLAGS?.split(",").includes("workbook_editing")) {
-  it.live("capped question evidence cannot authorize a workbook append", () =>
-    Effect.gen(function* () {
-      const projects = yield* Project.Service
-      const sessions = yield* Session.Service
-      const context = yield* SessionContext.Service
-      const location = yield* Location.Service
-      const kv = yield* KV.Service
-      const bus = yield* Bus.Service
-      yield* Plugin.awaitActivation
-      const project = yield* projects.resolve(location.directory)
-      // Seed an accepted Save As binding so inspection can read a blank log without the installed editor.
-      const key = JSON.stringify(["selection", project.id, project.canonical])
-      const qa = { file: "Orders/Working.xlsx", sheet: "Requests", create: true, revision: "bound" }
-      yield* kv.set(key, { folders: ["Orders"], files: [], qa, revision: "selected" })
-      yield* Effect.promise(() =>
-        Bun.write(path.join(location.directory, "Orders/notes.txt"), "The secret word is under review.\n".repeat(13)),
-      )
-      yield* Effect.promise(() =>
-        fs.copyFile(
-          path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"),
-          path.join(location.directory, "Orders/answer.pdf"),
-        ),
-      )
-      const { id: sessionID } = yield* sessions.create({ location })
-      const selected = yield* context.select(sessionID)
-      const inboxID = SessionMessage.ID.create()
-      yield* sessions.prompt({ id: inboxID, sessionID, text: "Check evidence before drafting.", resume: false })
-      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
-      yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
-      yield* bus.publish(SessionEvent.Step.Started, {
-        sessionID,
-        assistantMessageID: toolIdentity.messageID,
-        agent: Agent.defaultID,
-        model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
-        started: 0,
-      })
-      const call = (name: string, input: unknown) =>
-        selected.tools.execute({ ...toolIdentity, sessionID, call: { type: "tool-call", name, id: name, input } })
-      const inspect = Effect.fnUntraced(function* (evidenceInclude?: string) {
-        const { content } = yield* call("qa_inspect", { evidence: "secret word", evidenceInclude })
-        const text = content?.[0]
-        if (text?.type !== "text") throw new Error("Expected an inspection")
-        return JSON.parse(text.text)
-      })
-      const review = yield* inspect()
-      expect(review.evidence).toContain("Results are truncated")
-      // The notes have more matches than fit, but don't push out the only match of the PDF.
-      expect(review.evidence).toContain("PINEAPPLE")
-      expect(review.appendBlocked).toContain("Restart qa_inspect")
-      const blocked = yield* call("qa_propose", {
-        inspection: review.inspection,
-        append: [{ question: "What is the secret word?" }],
-      }).pipe(Effect.flip)
-      expect(blocked.message).toContain(review.appendBlocked)
-      const narrowed = yield* inspect("*.pdf")
-      expect(narrowed.evidence).toContain("Page 1: The secret word is PINEAPPLE")
-      expect(narrowed.appendBlocked).toBeUndefined()
-      expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, qa.file)).exists())).toBe(false)
-    }),
-  )
-}
+// The other tests have no workbook component. qa-guard.test.ts runs this one with it.
+const withWorkbooks = WorkbookEngine.enabled ? it.live : it.live.skip
+withWorkbooks("capped question evidence cannot authorize a workbook append", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const kv = yield* KV.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    // Seed an accepted Save As binding so inspection can read a blank log without the installed editor.
+    const key = JSON.stringify(["selection", project.id, project.canonical])
+    const qa = { file: "Orders/Working.xlsx", sheet: "Requests", create: true, revision: "bound" }
+    yield* kv.set(key, { folders: ["Orders"], files: [], qa, revision: "selected" })
+    yield* Effect.promise(() =>
+      Bun.write(path.join(location.directory, "Orders/notes.txt"), "The secret word is under review.\n".repeat(13)),
+    )
+    yield* Effect.promise(() =>
+      fs.copyFile(
+        path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"),
+        path.join(location.directory, "Orders/answer.pdf"),
+      ),
+    )
+    const { id: sessionID } = yield* sessions.create({ location })
+    const selected = yield* context.select(sessionID)
+    const inboxID = SessionMessage.ID.create()
+    yield* sessions.prompt({ id: inboxID, sessionID, text: "Check evidence before drafting.", resume: false })
+    yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID: toolIdentity.messageID,
+      agent: Agent.defaultID,
+      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+      started: 0,
+    })
+    const call = (name: string, input: unknown) =>
+      selected.tools.execute({ ...toolIdentity, sessionID, call: { type: "tool-call", name, id: name, input } })
+    const inspect = Effect.fnUntraced(function* (evidenceInclude?: string) {
+      const { content } = yield* call("qa_inspect", { evidence: "secret word", evidenceInclude })
+      const text = content?.[0]
+      if (text?.type !== "text") throw new Error("Expected an inspection")
+      return JSON.parse(text.text)
+    })
+    const review = yield* inspect()
+    expect(review.evidence).toContain("Results are truncated")
+    // The notes have more matches than fit, but don't push out the only match of the PDF.
+    expect(review.evidence).toContain("PINEAPPLE")
+    expect(review.appendBlocked).toContain("Restart qa_inspect")
+    const blocked = yield* call("qa_propose", {
+      inspection: review.inspection,
+      append: [{ question: "What is the secret word?" }],
+    }).pipe(Effect.flip)
+    expect(blocked.message).toContain(review.appendBlocked)
+    const narrowed = yield* inspect("*.pdf")
+    expect(narrowed.evidence).toContain("Page 1: The secret word is PINEAPPLE")
+    expect(narrowed.appendBlocked).toBeUndefined()
+    expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, qa.file)).exists())).toBe(false)
+  }),
+)
 
 const running = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Session.node, SessionExecution.node, Project.node]), [
@@ -884,12 +877,6 @@ it.live("selected documents carry source locations through read and grep for lea
       const scan = yield* call("read", { path: "VDR/scan.pdf" })
       expect(scan).toContain("application/pdf")
       expect(scan).toContain("VDR/scan.pdf")
-      if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) {
-        expect(yield* call("read", { path: "VDR/plain.pdf" })).toContain("application/pdf")
-        const excerpt = yield* call("read", { path: "VDR/plain.pdf", limit: 1 }).pipe(Effect.flip)
-        expect(excerpt.message).toContain("PDF excerpt")
-        continue
-      }
       expect(scan).toContain("Partial review of VDR/scan.pdf")
       expect(scan).toMatch(/\d+ bytes, modified \d{4}-/)
       expect(scan).toContain("No readable text on page 1")
@@ -1038,7 +1025,6 @@ it.live("searching and listing say which selected files they could not reach", (
 
 it.live("a search saves the text of text files only on a slow drive, and finds the same in it", () =>
   Effect.gen(function* () {
-    if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) return
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
@@ -1147,7 +1133,6 @@ it.live("a search saves the text of text files only on a slow drive, and finds t
 
 it.live("a search looks at every file, shares the results between them and says what it could not search", () =>
   Effect.gen(function* () {
-    if (process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")) return
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
@@ -1243,18 +1228,16 @@ it.live("a search covers every file of a large deal, whose documents were read w
       for (let i = 0; i < 2_100; i += 100)
         await Promise.all(Array.from({ length: 100 }, (_, n) => fs.writeFile(file(`${i + n}.txt`), `clause ${i + n}.`)))
     })
-    const readers = !process.env.OPENCODE_FLAGS?.split(",").includes("-document_readers")
     const stored = async () => savedFiles(global.data).filter((row) => row.file.startsWith(file("")))
     const texts = Effect.promise(stored).pipe(Effect.map((rows) => rows.map((row) => row.file)))
     // The app creates its text database on first use. Until that is done, there is no table to look at.
-    if (readers) yield* saved.has(pdf, ["none"])
+    yield* saved.has(pdf, ["none"])
     yield* projects.update({ projectID: project.id, selection: { folders: ["Large"], files: [] } })
     // Nothing was asked yet: opening or selecting is enough.
-    if (readers)
-      yield* texts.pipe(
-        Effect.repeat({ until: (files) => files.length === 2, schedule: Schedule.spaced("10 millis") }),
-        Effect.timeout("10 seconds"),
-      )
+    yield* texts.pipe(
+      Effect.repeat({ until: (files) => files.length === 2, schedule: Schedule.spaced("10 millis") }),
+      Effect.timeout("10 seconds"),
+    )
     const reads = documentReads.length
 
     const lead = yield* sessions.create({ location })
@@ -1295,7 +1278,6 @@ it.live("a search covers every file of a large deal, whose documents were read w
     expect(steps.map((step) => Number(step.searched))).toEqual(
       steps.map((step) => Number(step.searched)).toSorted((a, b) => a - b),
     )
-    if (!readers) return
 
     expect(matches(".pdf")).toEqual(
       ["a.pdf", "b.pdf"].map((name) => `Large/${name}:1: Page 1: The secret word is PINEAPPLE`),
@@ -1335,154 +1317,152 @@ it.live("a search covers every file of a large deal, whose documents were read w
   }),
 )
 
-if (modeling)
-  it.live("financial models use full-precision cells and label estimates and incomplete sources", () =>
-    Effect.gen(function* () {
-      const projects = yield* Project.Service
-      const sessions = yield* Session.Service
-      const context = yield* SessionContext.Service
-      const location = yield* Location.Service
-      yield* Plugin.awaitActivation
-      const project = yield* projects.resolve(location.directory)
-      const fixtures = path.join(import.meta.dir, "../fixtures")
-      const directory = path.join(location.directory, "Model")
-      const pdf = yield* Effect.promise(() => Bun.file(path.join(fixtures, "pdf/plain.pdf")).text())
-      yield* Effect.promise(() => Bun.write(path.join(directory, "terms.pdf"), pdf))
-      yield* Effect.promise(() => Bun.write(path.join(directory, "partial.pdf"), sparseTextPdf(pdf)))
-      const scan = pdf.replace(/BT .* ET/, (s) => "BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
-      yield* Effect.promise(() => Bun.write(path.join(directory, "scan.pdf"), scan))
-      yield* Effect.promise(() => Bun.write(path.join(directory, "teaser.txt"), "Sales 125"))
-      yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
-      const lead = yield* sessions.create({ location })
-      const selected = yield* context.select(lead.id)
-      const invoke = (name: string, input: unknown) =>
-        selected.tools.execute({
-          ...toolIdentity,
-          sessionID: lead.id,
-          call: { type: "tool-call", id: name, name, input },
-        })
-      const calculate = (source: string, code: string) =>
-        invoke("financial_model", { source, code }).pipe(
-          Effect.map((result) => {
-            const item = result.content[0]
-            if (item?.type !== "text") throw new Error("Expected a financial result")
-            return JSON.parse(item.text)
-          }),
-        )
-      expect(yield* calculate("Model/terms.pdf", "return input.includes('PINEAPPLE')")).toMatchObject({
-        approximate: true,
-        partial: false,
-        result: true,
+it.live("financial models use full-precision cells and label estimates and incomplete sources", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const fixtures = path.join(import.meta.dir, "../fixtures")
+    const directory = path.join(location.directory, "Model")
+    const pdf = yield* Effect.promise(() => Bun.file(path.join(fixtures, "pdf/plain.pdf")).text())
+    yield* Effect.promise(() => Bun.write(path.join(directory, "terms.pdf"), pdf))
+    yield* Effect.promise(() => Bun.write(path.join(directory, "partial.pdf"), sparseTextPdf(pdf)))
+    const scan = pdf.replace(/BT .* ET/, (s) => "BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
+    yield* Effect.promise(() => Bun.write(path.join(directory, "scan.pdf"), scan))
+    yield* Effect.promise(() => Bun.write(path.join(directory, "teaser.txt"), "Sales 125"))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Model"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const invoke = (name: string, input: unknown) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", id: name, name, input },
       })
-      expect(yield* calculate("Model/partial.pdf", "return input.includes('Page 11')")).toMatchObject({
-        source: "Model/partial.pdf",
-        approximate: true,
-        partial: true,
-        notice: expect.stringContaining("No readable text on pages 1–10, 12"),
-        result: true,
-      })
-      // Without readable text there is nothing to calculate from. An empty input could pass for a zero.
-      expect((yield* calculate("Model/scan.pdf", "return Number(input)").pipe(Effect.flip)).message).toContain(
-        "Choose a complete input",
+    const calculate = (source: string, code: string) =>
+      invoke("financial_model", { source, code }).pipe(
+        Effect.map((result) => {
+          const item = result.content[0]
+          if (item?.type !== "text") throw new Error("Expected a financial result")
+          return JSON.parse(item.text)
+        }),
       )
-      expect(yield* calculate("Model/teaser.txt", "return Number(input.split(' ')[1]) * 2")).toMatchObject({
-        approximate: true,
-        partial: false,
-        result: 250,
-      })
-      if (!process.env.OPENDILIGENCE_OFFICE_ENGINE) return
-      const source = "Model/Forecast.xlsx"
-      const file = path.join(location.directory, source)
-      const bytes = yield* Effect.promise(() => Bun.file(path.join(fixtures, "xlsx/financial-model.xlsx")).bytes())
-      yield* Effect.promise(() => Bun.write(file, bytes))
-      const model = yield* calculate(
-        source,
-        `const rows = input.split("\\n")
+    expect(yield* calculate("Model/terms.pdf", "return input.includes('PINEAPPLE')")).toMatchObject({
+      approximate: true,
+      partial: false,
+      result: true,
+    })
+    expect(yield* calculate("Model/partial.pdf", "return input.includes('Page 11')")).toMatchObject({
+      source: "Model/partial.pdf",
+      approximate: true,
+      partial: true,
+      notice: expect.stringContaining("No readable text on pages 1–10, 12"),
+      result: true,
+    })
+    // Without readable text there is nothing to calculate from. An empty input could pass for a zero.
+    expect((yield* calculate("Model/scan.pdf", "return Number(input)").pipe(Effect.flip)).message).toContain(
+      "Choose a complete input",
+    )
+    expect(yield* calculate("Model/teaser.txt", "return Number(input.split(' ')[1]) * 2")).toMatchObject({
+      approximate: true,
+      partial: false,
+      result: 250,
+    })
+    if (!process.env.OPENDILIGENCE_OFFICE_ENGINE) return
+    const source = "Model/Forecast.xlsx"
+    const file = path.join(location.directory, source)
+    const bytes = yield* Effect.promise(() => Bun.file(path.join(fixtures, "xlsx/financial-model.xlsx")).bytes())
+    yield* Effect.promise(() => Bun.write(file, bytes))
+    const model = yield* calculate(
+      source,
+      `const rows = input.split("\\n")
         const amount = parseFloat(rows[0].split(": ")[1])
         const rate = parseFloat(rows[1].split(": ")[1])
         return { amount, rate, interest: amount * rate, rows }`,
-      )
-      expect(model).toMatchObject({
-        partial: true,
-        notice: expect.stringContaining("Cached formula results are unverified"),
-        result: {
-          amount: 1234.6,
-          rate: 0.123456,
-          interest: 1234.6 * 0.123456,
-          rows: [
-            "Forecast!A1: 1234.6 [display: 1,235]",
-            "Forecast!A2: 0.123456 [display: 12%]",
-            "Forecast!A3: 45292 [display: 1/1/24]",
-            "Forecast!A4: 2469.2 [display: 2,469] [formula =A1*2; verify result]",
-            "[Hidden sheet] [Hidden row] [Hidden column] Supporting!C4: 74",
-          ],
-        },
-      })
-      // A model larger than one read page reaches the program whole.
-      const large = "Model/Large.xlsx"
-      yield* Effect.promise(async () =>
-        Bun.write(
-          path.join(location.directory, large),
-          await Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes(),
-        ),
-      )
-      // Paging it steers the agent to search instead.
-      const paged = JSON.stringify((yield* invoke("read", { path: large })).content)
-      expect(paged).toContain("Continue reading with offset")
-      expect(paged).toContain("grep for their labels instead of reading every page")
-      expect(
-        yield* calculate(
-          large,
-          `const rows = input.split("\\n")
+    )
+    expect(model).toMatchObject({
+      partial: true,
+      notice: expect.stringContaining("Cached formula results are unverified"),
+      result: {
+        amount: 1234.6,
+        rate: 0.123456,
+        interest: 1234.6 * 0.123456,
+        rows: [
+          "Forecast!A1: 1234.6 [display: 1,235]",
+          "Forecast!A2: 0.123456 [display: 12%]",
+          "Forecast!A3: 45292 [display: 1/1/24]",
+          "Forecast!A4: 2469.2 [display: 2,469] [formula =A1*2; verify result]",
+          "[Hidden sheet] [Hidden row] [Hidden column] Supporting!C4: 74",
+        ],
+      },
+    })
+    // A model larger than one read page reaches the program whole.
+    const large = "Model/Large.xlsx"
+    yield* Effect.promise(async () =>
+      Bun.write(
+        path.join(location.directory, large),
+        await Bun.file(path.join(fixtures, "office/large-model.xlsx")).bytes(),
+      ),
+    )
+    // Paging it steers the agent to search instead.
+    const paged = JSON.stringify((yield* invoke("read", { path: large })).content)
+    expect(paged).toContain("Continue reading with offset")
+    expect(paged).toContain("grep for their labels instead of reading every page")
+    expect(
+      yield* calculate(
+        large,
+        `const rows = input.split("\\n")
           const total = rows.filter((row) => row.includes("!B")).reduce((sum, row) => sum + parseFloat(row.split(": ")[1]), 0)
           return { rows: rows.length, last: rows.at(-1), total }`,
-        ),
-      ).toEqual({ rows: 6000, last: "Revenue!B3000: 4500", total: (1.5 * 3000 * 3001) / 2 })
-      expect(JSON.stringify((yield* invoke("read", { path: source })).content)).toContain("Forecast!A1: 1,235")
-      expect(JSON.stringify((yield* invoke("grep", { path: source, pattern: "12%" })).content)).toContain("12%")
-      expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
-    }),
-  )
+      ),
+    ).toEqual({ rows: 6000, last: "Revenue!B3000: 4500", total: (1.5 * 3000 * 3001) / 2 })
+    expect(JSON.stringify((yield* invoke("read", { path: source })).content)).toContain("Forecast!A1: 1,235")
+    expect(JSON.stringify((yield* invoke("grep", { path: source, pattern: "12%" })).content)).toContain("12%")
+    expect(yield* Effect.promise(() => Bun.file(file).bytes())).toEqual(bytes)
+  }),
+)
 
-if (modeling)
-  it.live("financial models receive only selected data and no host tools or bindings from earlier runs", () =>
-    Effect.gen(function* () {
-      const projects = yield* Project.Service
-      const sessions = yield* Session.Service
-      const context = yield* SessionContext.Service
-      const location = yield* Location.Service
-      yield* Plugin.awaitActivation
-      const project = yield* projects.resolve(location.directory)
-      const source = "Inputs/terms.json"
-      const terms = '{"debt":100,"flows":[25,-5,10],"rate":0.1}'
-      const write = (file: string, text: string) =>
-        Effect.promise(() => Bun.write(path.join(location.directory, file), text))
-      yield* write(source, terms)
-      yield* write("Inputs/denied.txt", "Private")
-      yield* write("Inputs/revenue.csv", "10,20,30")
-      yield* write("Inputs/malformed.json", "{")
-      yield* write("Inputs/partial.json", "[1]" + " ".repeat(60_000))
-      yield* write("Private.json", '{"debt":50}')
-      const other = yield* tmpdirScoped()
-      yield* Effect.promise(() => Bun.write(path.join(other.path, "terms.json"), '{"debt":500}'))
-      yield* Effect.promise(() => fs.symlink(other.path, path.join(location.directory, "Inputs/other"), "junction"))
-      yield* projects.update({ projectID: project.id, selection: { folders: ["Inputs"], files: [] } })
-      const lead = yield* sessions.create({ location })
-      const selected = yield* context.select(lead.id)
-      const run = (code: string, source?: string) =>
-        selected.tools.execute({
-          ...toolIdentity,
-          sessionID: lead.id,
-          call: { type: "tool-call", id: "model", name: "financial_model", input: { code, source } },
-        })
-      expect((yield* run("const balance = 10").pipe(Effect.result))._tag).toBe("Failure")
-      for (const code of ["return 1 / 0", "return { ratios: [3, 0 / 0] }", "return [{ loss: -1 / 0 }]"])
-        expect((yield* run(code).pipe(Effect.flip)).message, code).toContain("Non-finite calculation result")
-      expect((yield* run("return { ratios: [3, null] }")).content).toEqual([
-        { type: "text", text: '{"ratios":[3,null]}' },
-      ])
-      const result = yield* run(
-        `
+it.live("financial models receive only selected data and no host tools or bindings from earlier runs", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const source = "Inputs/terms.json"
+    const terms = '{"debt":100,"flows":[25,-5,10],"rate":0.1}'
+    const write = (file: string, text: string) =>
+      Effect.promise(() => Bun.write(path.join(location.directory, file), text))
+    yield* write(source, terms)
+    yield* write("Inputs/denied.txt", "Private")
+    yield* write("Inputs/revenue.csv", "10,20,30")
+    yield* write("Inputs/malformed.json", "{")
+    yield* write("Inputs/partial.json", "[1]" + " ".repeat(60_000))
+    yield* write("Private.json", '{"debt":50}')
+    const other = yield* tmpdirScoped()
+    yield* Effect.promise(() => Bun.write(path.join(other.path, "terms.json"), '{"debt":500}'))
+    yield* Effect.promise(() => fs.symlink(other.path, path.join(location.directory, "Inputs/other"), "junction"))
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Inputs"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const run = (code: string, source?: string) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", id: "model", name: "financial_model", input: { code, source } },
+      })
+    expect((yield* run("const balance = 10").pipe(Effect.result))._tag).toBe("Failure")
+    for (const code of ["return 1 / 0", "return { ratios: [3, 0 / 0] }", "return [{ loss: -1 / 0 }]"])
+      expect((yield* run(code).pipe(Effect.flip)).message, code).toContain("Non-finite calculation result")
+    expect((yield* run("return { ratios: [3, null] }")).content).toEqual([
+      { type: "text", text: '{"ratios":[3,null]}' },
+    ])
+    const result = yield* run(
+      `
         let debt = input.debt
         const path = input.flows.map(flow => {
           const interest = debt * input.rate
@@ -1491,40 +1471,40 @@ if (modeling)
         })
         return { path, peak: Math.max(...path) }
       `,
-        source,
-      )
-      expect(result.content).toEqual([{ type: "text", text: '{"path":[85,98.5,98.35],"peak":98.5}' }])
-      expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, source)).text())).toBe(terms)
-      const total = yield* run(
-        "return input.split(',').reduce((sum, amount) => sum + Number(amount), 0)",
-        "Inputs/revenue.csv",
-      )
-      expect(total.content).toEqual([{ type: "text", text: "60" }])
-      const globals = yield* run(
-        "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
-      )
-      expect(globals.content).toEqual([{ type: "text", text: JSON.stringify([...Array(8).fill("undefined"), []]) }])
-      for (const code of [
-        "return require('node:fs')",
-        "return require('node:child_process')",
-        "return await import('node:http')",
-        "return await tools.read({path: 'Inputs/terms.json'})",
-        "return await tools.shell({})",
-        "return await tools.webfetch({})",
-        "return await tools.qa_write({})",
-        "return 'x'.repeat(60000)",
-      ])
-        expect((yield* run(code).pipe(Effect.result))._tag, code).toBe("Failure")
-      for (const file of [
-        "Private.json",
-        "Inputs/denied.txt",
-        "Inputs/partial.json",
-        "Inputs/malformed.json",
-        "Inputs/other/terms.json",
-        path.join(other.path, "terms.json"),
-      ])
-        expect((yield* run("return input", file).pipe(Effect.result))._tag, file).toBe("Failure")
-      yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
-      expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
-    }),
-  )
+      source,
+    )
+    expect(result.content).toEqual([{ type: "text", text: '{"path":[85,98.5,98.35],"peak":98.5}' }])
+    expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, source)).text())).toBe(terms)
+    const total = yield* run(
+      "return input.split(',').reduce((sum, amount) => sum + Number(amount), 0)",
+      "Inputs/revenue.csv",
+    )
+    expect(total.content).toEqual([{ type: "text", text: "60" }])
+    const globals = yield* run(
+      "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
+    )
+    expect(globals.content).toEqual([{ type: "text", text: JSON.stringify([...Array(8).fill("undefined"), []]) }])
+    for (const code of [
+      "return require('node:fs')",
+      "return require('node:child_process')",
+      "return await import('node:http')",
+      "return await tools.read({path: 'Inputs/terms.json'})",
+      "return await tools.shell({})",
+      "return await tools.webfetch({})",
+      "return await tools.qa_write({})",
+      "return 'x'.repeat(60000)",
+    ])
+      expect((yield* run(code).pipe(Effect.result))._tag, code).toBe("Failure")
+    for (const file of [
+      "Private.json",
+      "Inputs/denied.txt",
+      "Inputs/partial.json",
+      "Inputs/malformed.json",
+      "Inputs/other/terms.json",
+      path.join(other.path, "terms.json"),
+    ])
+      expect((yield* run("return input", file).pipe(Effect.result))._tag, file).toBe("Failure")
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
+    expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
+  }),
+)

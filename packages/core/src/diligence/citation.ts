@@ -7,7 +7,6 @@ import { Agent } from "../agent.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
-import { Flag } from "../flag.js"
 import { Permission } from "../permission.js"
 import { Documents } from "./documents.js"
 import { Installation } from "./installation.js"
@@ -22,8 +21,7 @@ export const make = Effect.gen(function* () {
   const db = (yield* Database.Service).db
   return Effect.fn("Citation.check")(
     function* (sessionID: Session.ID, input: { file: string; location?: string }) {
-      if (!Diligence.desktop || Installation.active()?.state !== "locked" || !(yield* Flag.enabled("document_readers")))
-        return unavailable
+      if (!Diligence.desktop || Installation.active()?.state !== "locked") return unavailable
       if (input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part)))
         return unavailable
       const scope = yield* Diligence.scopeFor(db, sessionID, "chat")

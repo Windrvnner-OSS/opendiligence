@@ -1,5 +1,4 @@
 import { AppProcess } from "@opencode/util/process"
-import { Flag } from "../../flag.js"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { DealSearch } from "../../diligence/search.js"
@@ -106,7 +105,6 @@ export const Plugin = {
     const location = yield* Location.Service
     const scoped = yield* Diligence.access
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
-    const flags = scoped && Option.getOrThrow(yield* Effect.serviceOption(Flag.Service))
     const saved = scoped && Option.getOrThrow(yield* Effect.serviceOption(SavedText.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
@@ -120,7 +118,6 @@ export const Plugin = {
       general: Set<string>,
     ) {
       if (!proc || !scoped || !saved) return []
-      const extract = flags?.current().document_readers.enabled
       const onUnreadable = Effect.sync(() => void general.add(ToolSearch.partial))
       const options = {
         ...input,
@@ -272,7 +269,7 @@ export const Plugin = {
       })
 
       // A slow drive, such as a share over a VPN, would send its text files again for every search.
-      const plain = extract ? files.filter(Documents.plain) : []
+      const plain = files.filter(Documents.plain)
       const sample = new Set([0, 1, 2, 3, 4].map((part) => plain[Math.floor((part * plain.length) / 5)]))
       const sources = yield* Effect.forEach(
         [...sample].filter((file) => file !== undefined),
@@ -288,7 +285,7 @@ export const Plugin = {
         yield* scoped(context.sessionID)
         const batch = files.slice(i, i + 64)
         const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
-        const documents = extract ? batch.filter(saves) : []
+        const documents = batch.filter(saves)
         const direct = batch.filter((file) => !documents.includes(file))
         yield* texts(yield* Effect.filter(direct, searchable, { concurrency: 16 }))
         yield* advance(direct.length)
@@ -344,11 +341,9 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description: flags?.current().document_readers.enabled
+          description: scoped
             ? "Search selected text, CSV, PDF, Word, Excel and PowerPoint contents with ripgrep regex or literal text, one line at a time. All selected files are searched. Use path or include to narrow. Cite the file and source location in each match. Searches PDF text only. To see more of a PDF match, read its page with pages."
-            : scoped
-              ? "Search selected files by regular expression or literal text. Narrow by path or include. Returns matching paths, lines and previews."
-              : "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
+            : "Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with `path` or `include`. Returns matching file paths, line numbers, and line previews.",
           input: Input,
           output: Output,
           execute: (input, context) =>
