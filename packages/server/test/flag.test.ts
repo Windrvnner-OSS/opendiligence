@@ -42,7 +42,6 @@ it.live("reports full_codemode on by default in dev builds", () =>
         env_secrets: false,
         sidebar_multi_select: true,
         no_project: true,
-        live_access_expansion: false,
         network_drives: true,
       },
     })
@@ -58,7 +57,6 @@ it.live("reports full_codemode off by default in releases", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
-      live_access_expansion: false,
       network_drives: false,
     })
   }),
@@ -74,7 +72,6 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
-      live_access_expansion: false,
       network_drives: false,
     })
     expect(off.body.data).toEqual({
@@ -83,7 +80,6 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
-      live_access_expansion: false,
       network_drives: true,
     })
   }),
@@ -103,7 +99,6 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
-      live_access_expansion: false,
       network_drives: false,
     })
     expect(off.body.data).toEqual({
@@ -112,7 +107,6 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
-      live_access_expansion: false,
       network_drives: true,
     })
   }),
@@ -127,27 +121,7 @@ it.live("only reports allowlisted flags", () =>
       "env_secrets",
       "sidebar_multi_select",
       "no_project",
-      "live_access_expansion",
       "network_drives",
-    ])
-  }),
-)
-
-it.live("live access expansion needs an explicit opt-in", () =>
-  Effect.gen(function* () {
-    const config = yield* request({ channel: "latest", project: { experimental: { live_access_expansion: true } } })
-    const override = yield* request({ channel: "latest", overrides: "live_access_expansion" })
-    const wildcard = yield* request({ channel: "dev", overrides: "all" })
-    const disabled = yield* request({
-      channel: "latest",
-      overrides: "-live_access_expansion",
-      project: { experimental: { live_access_expansion: true } },
-    })
-    expect([config, override, wildcard, disabled].map(({ body }) => body.data.live_access_expansion)).toEqual([
-      true,
-      true,
-      false,
-      false,
     ])
   }),
 )

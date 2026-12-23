@@ -121,7 +121,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   const qa = { file: path.posix.join(room, "Log.xlsx"), sheet: "Requests", create: false }
   // Changing the selection pauses this chat instead of ending it, so Restore can be tried afterwards.
   const select = (files: string[], folders: string[]) =>
-    projects.update({ projectID: project.id, selection: { files, folders } }, { liveAccessExpansion: true })
+    projects.update({ projectID: project.id, selection: { files, folders } })
   yield* select([], [])
   yield* select(files, folders)
   // The log is confirmed from a folder that is already selected. Later selections keep it.
