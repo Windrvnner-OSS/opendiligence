@@ -148,7 +148,10 @@ export const AccountModelsPlugin = define({
         })
         editor.method.update({ integrationID: custom, method: Installation.keyMethod(custom) })
       })
-      yield* (yield* Integration.Service).transform((editor) =>
+      const { usable } = catalog
+      const config = yield* Config.Service
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) =>
         editor.account(
           Effect.fnUntraced(function* (provider, value) {
             // Other sign-ins keep details here that aren't account names, such as a ChatGPT user ID.
@@ -178,9 +181,6 @@ export const AccountModelsPlugin = define({
           }),
         ),
       )
-      const { usable } = catalog
-      const config = yield* Config.Service
-      const integrations = yield* Integration.Service
       yield* integrations.transform((editor) =>
         editor.checkSetup(
           Effect.fnUntraced(function* (provider, value, ids, model, candidate) {
