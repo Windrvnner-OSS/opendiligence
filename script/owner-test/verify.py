@@ -381,7 +381,7 @@ def create_workbook(path):
 
 
 def extract_cells(office, data):
-    rows, warnings = json.loads(run("Office workbook extraction", office, "--extract", ".xlsx", "46000", data=data))
+    rows, warnings, _ = json.loads(run("Office workbook extraction", office, "--extract", ".xlsx", "46000", data=data))
     cells = dict(rows)
     require(set(warnings) <= {"Cached formula results are unverified"} and len(cells) == len(rows),
             "Workbook extraction was incomplete or ambiguous")
