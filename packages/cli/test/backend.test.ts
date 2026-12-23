@@ -17,7 +17,6 @@ test("backend keeps the OS session and isolates application state from inherited
     OPENCODE_CONFIG_CONTENT: "{}",
     OPENCODE_FLAGS: "all",
     OPENDILIGENCE_OFFICE_ENGINE: "foreign",
-    OPENDILIGENCE_OFFICE_RESOLVER: "foreign",
     OPENDILIGENCE_OFFICE_SHA256: "foreign",
     OPENDILIGENCE_WORKBOOK_SHA256: "foreign",
     OPENDILIGENCE_INSTALLATION: "foreign",
