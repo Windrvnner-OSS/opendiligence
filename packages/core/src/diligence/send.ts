@@ -198,18 +198,6 @@ export function guarded(
     const token = yield* current
     if (token && (yield* Effect.promise(Installation.verified))) return token
   })
-  // Renewal replaces the installation marker, then the token. A request that lands in between waits for both.
-  const read = <A, E>(check: Effect.Effect<A | undefined, E>, signal: AbortSignal) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        for (let tries = renewable ? 20 : 0; ; tries--) {
-          const value = yield* check
-          if (value || !tries || login.aborted) return value
-          yield* Effect.sleep("50 millis")
-        }
-      }),
-      { signal },
-    )
   const guarded: typeof globalThis.fetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
@@ -223,7 +211,7 @@ export function guarded(
       if (!validBody(model, body)) throw new Error("Choose a model available on the saved connection.")
       const exchange = async (request: Request) => {
         login.throwIfAborted()
-        const token = await read(authorized, request.signal)
+        const token = await Effect.runPromise(authorized, { signal: request.signal })
         login.throwIfAborted()
         const headers = request.headers
         // A renewal can replace the token this request was prepared with.
@@ -243,10 +231,7 @@ export function guarded(
           login.throwIfAborted()
           throw error
         })
-        const verified =
-          !login.aborted &&
-          !request.signal.aborted &&
-          (await read(Effect.promise(Installation.verified), request.signal))
+        const verified = !login.aborted && !request.signal.aborted && (await Installation.verified())
         login.throwIfAborted()
         if (request.signal.aborted || !verified) throw new Error(Installation.restore)
         return { token: token === external ? bearer(headers) : token, response }
