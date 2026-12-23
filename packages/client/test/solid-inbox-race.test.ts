@@ -277,3 +277,98 @@ test("a transcript read clears an accepted prompt whose events were all missed",
     setup.dispose()
   }
 })
+
+type Setup = ReturnType<typeof fixture>
+const location = { directory: "/project" }
+const permission = (id: string) => ({ id, sessionID: item.sessionID, action: "shell", resources: ["ls"] })
+const form = (id: string, sessionID: string) => ({
+  id,
+  sessionID,
+  title: "Question",
+  fields: [{ key: "answer", type: "string" as const }],
+})
+const settledForm = (id: string, sessionID: string): OpenCodeEvent => ({
+  id: `evt_settled_${id}`,
+  created: 2,
+  type: "form.cancelled",
+  location,
+  data: { id, sessionID },
+})
+const requests = [
+  {
+    kind: "permission requests",
+    answer: (ids: string[]) => ({ data: ids.map(permission) }),
+    asked: (id: string): OpenCodeEvent => ({
+      id: `evt_asked_${id}`,
+      created: 1,
+      type: "permission.asked",
+      location,
+      data: permission(id),
+    }),
+    settled: (id: string): OpenCodeEvent => ({
+      id: `evt_settled_${id}`,
+      created: 2,
+      type: "permission.replied",
+      location,
+      data: { sessionID: item.sessionID, requestID: id, reply: "once" },
+    }),
+    sync: (setup: Setup) => setup.data.session.permission.sync(item.sessionID),
+    shown: (setup: Setup) => setup.data.session.permission.list(item.sessionID)?.map((request) => request.id),
+  },
+  {
+    kind: "a session's forms",
+    answer: (ids: string[]) => ({ data: ids.map((id) => form(id, item.sessionID)) }),
+    asked: (id: string): OpenCodeEvent => ({
+      id: `evt_asked_${id}`,
+      created: 1,
+      type: "form.created",
+      location,
+      data: { form: form(id, item.sessionID) },
+    }),
+    settled: (id: string) => settledForm(id, item.sessionID),
+    sync: (setup: Setup) => setup.data.session.form.sync(item.sessionID),
+    shown: (setup: Setup) => setup.data.session.form.list(item.sessionID)?.map((request) => request.id),
+  },
+  {
+    kind: "a location's forms",
+    answer: (ids: string[]) => ({ location, data: ids.map((id) => form(id, "global")) }),
+    asked: (id: string): OpenCodeEvent => ({
+      id: `evt_asked_${id}`,
+      created: 1,
+      type: "form.created",
+      location,
+      data: { form: form(id, "global") },
+    }),
+    settled: (id: string) => settledForm(id, "global"),
+    sync: (setup: Setup) => setup.data.session.form.sync("global", location),
+    shown: (setup: Setup) => setup.data.session.form.list("global", location)?.map((request) => request.id),
+  },
+]
+
+test.each(requests)("a delayed list of $kind keeps one asked and drops one answered meanwhile", async (kind) => {
+  const response = Promise.withResolvers<Response>()
+  const setup = fixture(() => response.promise)
+  try {
+    const reading = kind.sync(setup)
+    setup.emit(kind.asked("ask_new"))
+    setup.emit(kind.settled("ask_answered"))
+    // The server listed what waited before either event.
+    response.resolve(Response.json(kind.answer(["ask_answered", "ask_waiting"])))
+    await reading
+    expect(kind.shown(setup)).toEqual(["ask_waiting", "ask_new"])
+  } finally {
+    response.resolve(Response.json(kind.answer([])))
+    setup.dispose()
+  }
+})
+
+test.each(requests)("a new list of $kind drops one answered while the client was away", async (kind) => {
+  const setup = fixture(async () => Response.json(kind.answer(["ask_waiting"])))
+  try {
+    setup.emit(kind.asked("ask_answered"))
+    await kind.sync(setup)
+    expect(kind.shown(setup)).toEqual(["ask_waiting"])
+  } finally {
+    setup.dispose()
+  }
+})

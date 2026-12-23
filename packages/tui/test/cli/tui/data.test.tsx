@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import type { OpenCodeEvent } from "@opencode/client"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Event } from "@opencode/schema/event"
@@ -26,6 +25,7 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { until } from "../../fixture/turn"
+import { testRender } from "../../fixture/render"
 
 const formFields = [{ key: "authorization", type: "external", url: "https://example.com" }] satisfies [
   {
@@ -2984,6 +2984,11 @@ test("settles pending tools when a live failure arrives", async () => {
       "model-switched",
       "assistant",
     ])
+    // The event carries only the new model; the previous one comes with the message the app then reads.
+    await wait(() => {
+      const switched = sync.session.message.get("session-1", "msg_model_1")
+      return switched?.type === "model-switched" && switched.previous !== undefined
+    })
     expect(sync.session.message.get("session-1", "msg_model_1")).toMatchObject({
       type: "model-switched",
       previous: { id: "model-1", providerID: "provider-1", variant: "medium" },

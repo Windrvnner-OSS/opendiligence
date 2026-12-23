@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable, ScrollBoxRenderable, type Renderable, type RGBA } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -18,6 +17,7 @@ import { stringWidth } from "../../../src/util/string-width"
 import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 async function renderSelect(
   root: string,

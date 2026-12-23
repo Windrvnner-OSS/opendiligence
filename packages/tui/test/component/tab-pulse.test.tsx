@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 /** @jsxImportSource @opentui/solid */
 import { RGBA } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import {
   TabPulse,
@@ -13,6 +12,7 @@ import {
   unreadGlowIntensity,
 } from "../../src/component/tab-pulse"
 import { tint } from "../../src/theme/color"
+import { testRender } from "../fixture/render"
 
 const BACKGROUND = RGBA.fromHex("#101010")
 

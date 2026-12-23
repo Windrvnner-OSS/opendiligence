@@ -7,7 +7,6 @@ import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
-import { Flag } from "../flag.js"
 import { Location } from "../location.js"
 import { Ripgrep } from "../ripgrep.js"
 import { RipgrepBinary } from "../ripgrep/binary.js"
@@ -23,7 +22,7 @@ const turns = Semaphore.makeUnsafe(2)
 export const Plugin = {
   id: "opencode.deal.read_ahead",
   effect: Effect.fn("ReadAhead.Plugin")(function* () {
-    if (!Diligence.desktop || !(yield* Flag.enabled("document_readers"))) return
+    if (!Diligence.desktop) return
     const location = yield* Location.Service
     const environment = yield* Environment.Service
     const deal = location.project.id

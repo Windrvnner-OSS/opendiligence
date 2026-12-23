@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { testRender } from "@opentui/solid"
 import { ConfigProvider } from "../../src/config"
 import { MigrationOverlay } from "../../src/component/migration-overlay"
 import { ClientProvider } from "../../src/context/client"
@@ -11,6 +10,7 @@ import { createApi, createEventStream, createFetch, json } from "../fixture/tui-
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 import { until } from "../fixture/turn"
+import { testRender } from "../fixture/render"
 
 const starting = () => json({ code: "service_starting" }, { status: 503, headers: { "retry-after": "1" } })
 

@@ -1,6 +1,5 @@
 /** @jsxImportSource @opentui/solid */
 import { BoxRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal } from "solid-js"
 import { ConfigProvider } from "../../src/config"
@@ -10,6 +9,7 @@ import { PaneResizeHandle } from "../../src/ui/pane-resize-handle"
 import { emptyThemeSource } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 for (const mode of ["dark", "light"] as const) {
   test(`${mode} pane resize handle renders themed hover and keeps parent-owned dragging and reset`, async () => {

@@ -1,7 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import type { OpenCodeEvent } from "@opencode/client"
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
@@ -19,6 +18,7 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { createApi, createEventStream, createFetch, directory, json } from "../../fixture/tui-client"
+import { testRender } from "../../fixture/render"
 
 async function mountForm(
   root: string,

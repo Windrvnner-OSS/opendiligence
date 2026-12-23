@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
-import { untilFrame } from "./fixture/frame"
 import { json } from "./fixture/tui-client"
 import { until } from "./fixture/turn"
 
@@ -69,7 +68,7 @@ test("the first new session uses the launch session ID and later ones mint their
   await using setup = run.setup
 
   await setup.ready
-  await untilFrame(setup, (frame) => frame.includes("Demo Model"))
+  await setup.waitForFrame((frame) => frame.includes("Demo Model"))
   await setup.mockInput.typeText("hello")
   setup.mockInput.pressEnter()
   await until(() => run.prompts.length === 1)
@@ -91,10 +90,10 @@ test("a failed first create keeps the launch session ID for the retry", async ()
   await using setup = run.setup
 
   await setup.ready
-  await untilFrame(setup, (frame) => frame.includes("Demo Model"))
+  await setup.waitForFrame((frame) => frame.includes("Demo Model"))
   await setup.mockInput.typeText("hello 中文")
   setup.mockInput.pressEnter()
-  await untilFrame(setup, (frame) => frame.includes("Creating a session failed") && frame.includes("hello"))
+  await setup.waitForFrame((frame) => frame.includes("Creating a session failed") && frame.includes("hello"))
   expect(run.attempts).toEqual(["ses_chosen"])
   await setup.mockInput.typeText("!")
   expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hello 中文!")

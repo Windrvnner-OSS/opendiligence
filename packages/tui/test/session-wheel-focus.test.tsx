@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 import { BoxRenderable, EmbeddedTerminalRenderable, type Renderable, ScrollBoxRenderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { createTestRenderer } from "./fixture/render"
 
 test.skipIf(process.platform === "win32")("session wheel scrolling preserves pane focus", async () => {
   await using state = await tmpdir()

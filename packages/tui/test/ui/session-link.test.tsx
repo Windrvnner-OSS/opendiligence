@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { SyntaxStyle, TextAttributes, type MarkdownRenderable } from "@opentui/core"
-import { testRender, useRenderer } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
 import { onCleanup, onMount, type JSX } from "solid-js"
 import { ConfigProvider } from "../../src/config"
 import { ClientProvider } from "../../src/context/client"
@@ -16,9 +16,9 @@ import { useSessionLinks } from "../../src/ui/session-link"
 import { ToastProvider } from "../../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { createApi, createFetch, directory, json } from "../fixture/tui-client"
-import { waitForHighlightedFrame } from "../fixture/frame"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 const session = (id: string, title: string, archived?: number) => ({
   id,
@@ -101,8 +101,7 @@ test("session links in markdown", async () => {
     // The client marks the session missing once it has read the 404.
     await app.waitFor(() => data.session.missing(missing))
     // In top-level mode every block highlights on its own, so the link can land before the list does.
-    await waitForHighlightedFrame(
-      app,
+    await app.waitForFrame(
       (frame) =>
         linked().length > 0 && [current, archived.id, unknown, missing, known.id].every((id) => frame.includes(id)),
     )
@@ -115,11 +114,11 @@ test("session links in markdown", async () => {
     lookup.resolve()
     // Joins the lookup already in flight rather than fetching again.
     await data.session.sync(unknown)
-    await waitForHighlightedFrame(app, () => linked().includes("@Looked up"))
+    await app.waitForFrame(() => linked().includes("@Looked up"))
     // The hook runs on the first frame, so a lookup can start before the client connects, which the client redoes.
     const looked = requested.length
     data.session.remember({ ...known, title: "Renamed" })
-    await waitForHighlightedFrame(app, () => linked() === "@Renamed @Looked up")
+    await app.waitForFrame(() => linked() === "@Renamed @Looked up")
     // Lookups are cached, misses included.
     expect(requested.length).toBe(looked)
     expect([...new Set(requested)].toSorted()).toEqual([missing, unknown])
@@ -151,7 +150,7 @@ test("a wrapped title opens its session from either row, and plain text does not
   const app = await mount(state.path, calls.fetch, () => <Transcript />, 30, 6)
 
   try {
-    await waitForHighlightedFrame(app, (frame) => frame.includes("@Fix"))
+    await app.waitForFrame((frame) => frame.includes("@Fix"))
     const rows = app.captureCharFrame().split("\n")
     const head = rows.findIndex((row) => row.includes("@Fix"))
     const tail = rows.findIndex((row) => row.includes("Windows"))
@@ -193,7 +192,7 @@ test("clicking a session link in a dialog closes it and opens the session", asyn
   const app = await mount(state.path, calls.fetch, () => <Probe />, 80, 12)
 
   try {
-    await waitForHighlightedFrame(app, (frame) => frame.includes("@Fix"))
+    await app.waitForFrame((frame) => frame.includes("@Fix"))
     const rows = app.captureCharFrame().split("\n")
     const y = rows.findIndex((row) => row.includes("@Fix"))
     await app.mockMouse.click(rows[y]!.indexOf("@Fix") + 2, y)
@@ -232,7 +231,7 @@ test.each([true, false])("code spans link only when they are exactly an ID, conc
       .map((span) => span.text.trim())
 
   try {
-    await waitForHighlightedFrame(app, () => linked().length > 0)
+    await app.waitForFrame(() => linked().length > 0)
     expect(linked()).toEqual([conceal ? `@${known.title}` : known.id])
     expect(app.captureCharFrame()).toContain(`opencode --session ${known.id}`)
   } finally {
@@ -270,7 +269,7 @@ test("a label change reruns the hook only on the blocks that mention that sessio
   const app = await mount(state.path, calls.fetch, () => <Transcript />, 80, 6)
 
   try {
-    await waitForHighlightedFrame(app, (frame) => frame.includes("@Fix") && frame.includes("@Other"))
+    await app.waitForFrame((frame) => frame.includes("@Fix") && frame.includes("@Other"))
     // Record the blocks the hook runs on again.
     const hook = markdown.inlineHook!
     const reran: string[] = []
@@ -279,7 +278,7 @@ test("a label change reruns the hook only on the blocks that mention that sessio
     reran.length = 0
 
     data.session.remember({ ...known, title: "Renamed" })
-    await waitForHighlightedFrame(app, (frame) => frame.includes("@Renamed"))
+    await app.waitForFrame((frame) => frame.includes("@Renamed"))
     expect(reran).toEqual([`First ${known.id}`])
   } finally {
     app.renderer.destroy()

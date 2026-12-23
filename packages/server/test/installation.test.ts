@@ -321,7 +321,6 @@ test.each([
       cwd: dir.path,
       env: {
         ...process.env,
-        OPENCODE_FLAGS: "live_access_expansion",
         HOME: dir.path,
         XDG_DATA_HOME: dir.path,
         XDG_CONFIG_HOME: dir.path,

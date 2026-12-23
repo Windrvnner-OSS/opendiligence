@@ -2,7 +2,6 @@
 import { expect, test } from "bun:test"
 import path from "path"
 import { TextareaRenderable } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import { onMount } from "solid-js"
 import { DialogSessionList } from "../../../src/component/dialog-session-list"
 import { ConfigProvider } from "../../../src/config"
@@ -24,6 +23,7 @@ import { createApi, createEventStream, createFetch, directory, json, type FetchH
 import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { testRender } from "../../fixture/render"
 
 function session(id: string, title: string, updated: number) {
   return {

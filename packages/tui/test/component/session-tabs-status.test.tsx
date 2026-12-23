@@ -1,5 +1,4 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { MouseButton } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
 import { expect, test } from "bun:test"
@@ -28,6 +27,7 @@ import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { createApi, createEventStream, createFetch } from "../fixture/tui-client"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { testRender } from "../fixture/render"
 
 for (const orientation of ["horizontal", "vertical"] as const) {
   test(`${orientation} tabs replace ordinals with status without moving titles and keep context menu actions`, async () => {

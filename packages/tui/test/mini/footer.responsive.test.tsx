@@ -1,11 +1,11 @@
 import { expect, spyOn, test } from "bun:test"
 import { RGBA, TextAttributes } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { RunFooter } from "../../src/mini/footer"
 import { resolveMiniSettings } from "../../src/mini/runtime.boot"
 import { RUN_THEME_FALLBACK, RUN_THEME_MONO } from "../../src/mini/theme"
 import type { RunPrompt } from "../../src/mini/types"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { createTestRenderer } from "../fixture/render"
 
 const sizes = [
   [112, 30],

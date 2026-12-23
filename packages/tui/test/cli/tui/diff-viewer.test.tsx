@@ -13,7 +13,6 @@ import {
   type Renderable,
   ScrollBoxRenderable,
 } from "@opentui/core"
-import { testRender } from "@opentui/solid"
 import type {
   Context,
   Destination,
@@ -39,7 +38,7 @@ import { createDialogApi } from "../../../src/plugin/api"
 import { ToastProvider } from "../../../src/ui/toast"
 import { createSignal, Show } from "solid-js"
 import { diffImageFixture } from "../../fixture/diff-image"
-import { untilFrame } from "../../fixture/frame"
+import { testRender } from "../../fixture/render"
 
 const temporary = await tmpdir()
 afterAll(() => temporary[Symbol.asyncDispose]())
@@ -650,9 +649,9 @@ test("the base picker remembers its captured location without refreshing a moved
     viewer.app.mockInput.pressArrow("down")
     viewer.app.mockInput.pressEnter()
     await viewer.app.waitForFrame((frame) => !frame.includes("Base branch"))
+    await viewer.app.waitFor(() => viewer.diffRequests.length === 2)
     expect(viewer.mutationRequests).toHaveLength(0)
     expect(viewer.vcsDiffInput()).toMatchObject({ location: { directory: "/repo/moved" }, base: "refs/heads/v2" })
-    expect(viewer.diffRequests).toHaveLength(2)
     viewer.setSessionLocation(session.location)
     await viewer.app.waitForFrame((frame) => frame.includes("All · vs release") && frame.includes("const first"))
     expect(viewer.vcsDiffInput()).toMatchObject({ location: session.location, base: "release" })
@@ -2165,7 +2164,7 @@ async function renderDiffViewer(
   if (options.open !== false && current().type !== "plugin") commands.get("diff.open")!.run()
   if (options.open !== false) await app.waitFor(() => commands.has("diff.close"))
   await app.flush()
-  if (!options.pending) await untilFrame(app, (frame) => !frame.includes("Loading diff"))
+  if (!options.pending) await app.waitForFrame((frame) => !frame.includes("Loading diff"))
   return {
     app,
     commands,

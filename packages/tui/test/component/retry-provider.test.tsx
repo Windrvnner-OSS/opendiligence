@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test"
 import { BoxRenderable, RGBA, TextAttributes, TextRenderable } from "@opentui/core"
-import { createTestRenderer, ManualClock } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
+import { ManualClock } from "@opentui/core/testing"
 import { createSignal, Show } from "solid-js"
 import { RetryProvider, RetryProviderRenderable } from "../../src/component/retry-provider"
 import { countTickers } from "../fixture/animation-ticks"
+import { createTestRenderer, testRender } from "../fixture/render"
 
 async function fixture() {
   const clock = new ManualClock()

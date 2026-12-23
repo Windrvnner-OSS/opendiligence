@@ -2,7 +2,6 @@ import { expect, test } from "bun:test"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { takeDraft } from "../src/component/prompt/draft-stash"
-import { waitForHighlightedFrame } from "./fixture/frame"
 
 const session = {
   id: "ses_redo_prompt",
@@ -87,7 +86,7 @@ async function redo(input: { beforeRedo?: string; afterRedo?: string }) {
       return undefined
     },
   })
-  await waitForHighlightedFrame(app, (frame) => frame.includes(ask.text) && frame.includes("Answered"))
+  await app.waitForFrame((frame) => frame.includes(ask.text) && frame.includes("Answered"))
 
   // /undo rewinds the message and puts its text back in the composer.
   await app.mockInput.typeText("/undo")
@@ -118,6 +117,7 @@ async function redo(input: { beforeRedo?: string; afterRedo?: string }) {
     data: { sessionID: session.id },
   })
   await app.waitForFrame((frame) => !frame.includes("1 message reverted"))
+  await app.waitFor(() => app.renderer.currentFocusedEditor?.plainText === (input.beforeRedo ?? ""))
 
   if (input.afterRedo) await app.mockInput.typeText(input.afterRedo)
   app.mockInput.pressEnter()

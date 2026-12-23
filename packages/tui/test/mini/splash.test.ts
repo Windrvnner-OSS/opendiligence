@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { RGBA, TextAttributes, type ScrollbackWriter } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { entrySplash, entrySplashLayout, exitSplash } from "../../src/mini/splash"
 import { stringWidth } from "../../src/util/string-width"
+import { createTestRenderer } from "../fixture/render"
 
 const preview = "1.18.4-preview.abcd1234567890"
 const marker = "▪"

@@ -1,10 +1,10 @@
 /** @jsxImportSource @opentui/solid */
-import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { mkdir, rename, symlink } from "node:fs/promises"
 import path from "node:path"
 import { ConfigProvider, resolve, useConfig, type Interface } from "../src/config"
 import { tmpdir } from "./fixture/fixture"
+import { testRender } from "./fixture/render"
 
 // Windows needs elevated rights to create file symlinks.
 test.skipIf(process.platform === "win32")("reloads when the target of a symlinked config file changes", async () => {

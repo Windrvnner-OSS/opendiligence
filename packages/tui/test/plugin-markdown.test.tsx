@@ -6,10 +6,10 @@ import {
   TextRenderable,
   type MarkdownCodeBlockRenderer,
 } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
 import { render } from "@opentui/solid"
 import { createRoot, createSignal } from "solid-js"
 import { createMarkdownRenderer } from "../src/plugin/markdown"
+import { createTestRenderer } from "./fixture/render"
 
 test("unrelated plugin toggles preserve mounted Markdown blocks", async () => {
   const output = await createTestRenderer({ width: 80, height: 12, remote: true })

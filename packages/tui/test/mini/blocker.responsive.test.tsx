@@ -1,8 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { BoxRenderable, RGBA, ScrollBoxRenderable, TextRenderable, type Renderable } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
-import { testRender } from "@opentui/solid"
 import { Keymap } from "../../src/context/keymap"
 import { RunFooter } from "../../src/mini/footer"
 import { RunFormBody } from "../../src/mini/footer.form"
@@ -12,6 +10,7 @@ import { createFormBodyState } from "../../src/mini/form.shared"
 import { RUN_THEME_FALLBACK, RUN_THEME_MONO } from "../../src/mini/theme"
 import type { FormReply, MiniFormRequest, MiniPermissionRequest, PermissionReply } from "../../src/mini/types"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { createTestRenderer, testRender } from "../fixture/render"
 
 const permission: MiniPermissionRequest = {
   id: "per_responsive",

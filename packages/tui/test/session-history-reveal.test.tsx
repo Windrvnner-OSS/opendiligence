@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
-import { createTestRenderer, TestRecorder } from "@opentui/core/testing"
+import { TestRecorder } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
-import { untilFrame } from "./fixture/frame"
+import { createTestRenderer } from "./fixture/render"
 
 // The whole-app fixture needs the package's 30-second budget for its cold app import.
 test.each([
@@ -82,14 +82,16 @@ test.each([
     )
     try {
       await Promise.race([ready.promise, task])
-      await untilFrame(setup, (frame) => frame.includes("Turn 59 answer"))
+      await setup.waitForFrame((frame) => frame.includes("Turn 59 answer"))
       await setup.waitForVisualIdle({ quietFrames: 3 })
       const recorder = new TestRecorder(setup.renderer)
       recorder.rec()
-      for (let step = 0; step < 200 && !setup.captureCharFrame().includes("Turn 39 answer"); step++) {
+      await setup.waitForFrame(async (frame) => {
+        if (frame.includes("Turn 39 answer")) return true
         await setup.mockMouse.scroll(30, 10, "up")
         await setup.renderOnce()
-      }
+        return false
+      })
       await setup.waitForVisualIdle({ quietFrames: 3 })
       recorder.stop()
 
