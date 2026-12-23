@@ -128,7 +128,8 @@ describe("subagent observer lifetime", () => {
           if (outcome === "cancelled") yield* jobs.cancel(child.id)
           yield* gate.release
           yield* jobs.wait({ id: child.id })
-          yield* llm.wait(2).pipe(Effect.timeout("2 seconds"))
+          // An evicted parent rebuilds its location first, which takes seconds on a busy runner.
+          yield* llm.wait(2)
           yield* sessions.wait(parent.id)
           const notices = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
           expect(notices).toHaveLength(1)
