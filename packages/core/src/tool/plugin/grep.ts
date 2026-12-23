@@ -90,7 +90,8 @@ export const toModelContent = (matches: EncodedOutput, truncated = false) => ren
 
 interface Extracted {
   readonly file: RelativePath
-  readonly labels: Buffer
+  /** The copy of a text file has none. Its lines are shown as they are. */
+  readonly labels?: Buffer
   readonly values: Buffer
 }
 
@@ -189,22 +190,25 @@ export const Plugin = {
       })
 
       // Extracted documents are searched together, because starting ripgrep for each takes longer than its search.
+      // So are the copies of text files.
       const extracted = Effect.fnUntraced(function* (documents: Extracted[]) {
         if (!documents.length || hits.length >= options.limit) return
+        const width = documents[0]!.labels ? Ripgrep.DOCUMENT_PREVIEW_CHARS : Ripgrep.MAX_LINE_CHARS
         const matches = yield* ripgrep.grep({
           ...options,
           targets: undefined,
           include: undefined,
           stdin: Buffer.concat(documents.map((document) => document.values)),
+          width,
           limit: options.limit - hits.length,
         })
         if (!matches.length) return
         // ripgrep counts lines and bytes over all documents together.
         const end = { line: 0, offset: 0 }
         const parts = documents.map((document) => {
-          const labels = Documents.lines(document.labels)
+          const labels = document.labels && Documents.lines(document.labels)
           const start = { ...end }
-          end.line += labels.length
+          end.line += labels?.length ?? Documents.lineCount(document.values)
           end.offset += document.values.length
           return { file: document.file, labels, start }
         })
@@ -217,21 +221,41 @@ export const Plugin = {
               entry: FileSystem.Entry.make({ path: part.file, type: "file" }),
               line,
               offset: match.offset - part.start.offset,
-              text: part.labels[line - 1]! + note(match, Ripgrep.DOCUMENT_PREVIEW_CHARS) + ": " + match.text.trimEnd(),
+              text: part.labels
+                ? part.labels[line - 1]! + note(match, width) + ": " + match.text.trimEnd()
+                : match.text,
             }
           }),
         )
       })
 
+      // A slow drive, such as a share over a VPN, would send its text files again for every search.
+      const plain = extract ? files.filter(Documents.plain) : []
+      const sample = new Set([0, 1, 2, 3, 4].map((part) => plain[Math.floor((part * plain.length) / 5)]))
+      const sources = yield* Effect.forEach(
+        [...sample].filter((file) => file !== undefined),
+        check,
+      )
+      const slow = yield* Documents.slow(
+        options.environment.files,
+        sources.flatMap((source) => (source ? [source.absolute] : [])),
+      )
+
       // Search a batch's text files before its documents, which can be slow to read.
       for (let i = 0; i < files.length && hits.length < options.limit; i += 64) {
         yield* scoped(context.sessionID)
         const batch = files.slice(i, i + 64)
-        const documents = extract ? batch.filter(Documents.supports) : []
-        const plain = batch.filter((file) => !documents.includes(file))
-        yield* texts(plain)
-        yield* advance(plain.length)
+        const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
+        const documents = extract ? batch.filter(saves) : []
+        const direct = batch.filter((file) => !documents.includes(file))
+        yield* texts(direct)
+        yield* advance(direct.length)
         const pending: Extracted[] = []
+        const rest: string[] = []
+        const flush = Effect.fnUntraced(function* (pending: Extracted[]) {
+          yield* extracted(pending.filter((document) => !document.labels))
+          yield* extracted(pending.filter((document) => document.labels))
+        })
         // Reading a file that was read before is quick. Documents limits how many are extracted at once.
         yield* Effect.forEach(
           documents,
@@ -240,9 +264,11 @@ export const Plugin = {
             yield* scoped(context.sessionID)
             const source = yield* check(file)
             if (!source) return yield* advance(1)
-            const doc = yield* Documents.text(proc, source.environment.files, source.absolute, file, {
-              store: saved,
-              deal: scope.projectId,
+            const from = { store: saved, deal: scope.projectId }
+            const doc = yield* Effect.gen(function* () {
+              if (Documents.supports(file))
+                return yield* Documents.text(proc, source.environment.files, source.absolute, file, from)
+              return yield* Documents.copy(source.environment.files, source.absolute, from)
             }).pipe(Effect.result)
             const current = yield* unchanged(file)
             yield* advance(1)
@@ -251,17 +277,18 @@ export const Plugin = {
               notices.push(doc.failure.message)
               return
             }
+            if (!doc.success) return void rest.push(file)
             if (doc.success.notice) notices.push(doc.success.notice)
-            const { labels, values } = doc.success
-            if (!values.length) return
-            pending.push({ file, labels, values })
+            if (!doc.success.values.length) return
+            pending.push({ file, ...doc.success })
             // Large workbooks are searched as they come instead of being held together.
             if (pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024)
-              yield* extracted(pending.splice(0))
+              yield* flush(pending.splice(0))
           }),
           { concurrency: 16, discard: true },
         )
-        yield* extracted(pending.toSorted((a, b) => documents.indexOf(a.file) - documents.indexOf(b.file)))
+        yield* flush(pending.toSorted((a, b) => documents.indexOf(a.file) - documents.indexOf(b.file)))
+        if (rest.length && hits.length < options.limit) yield* texts(rest)
       }
       return hits
     })

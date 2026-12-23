@@ -14,6 +14,7 @@ import { Installation } from "./installation.js"
 /**
  * The text of one file, as Documents extracts it. Every line has its source label at the same place in `labels`. Each
  * is one block, because a deal can have millions of spreadsheet cells and a search looks at the values alone.
+ * Copies of text files have no labels.
  */
 export interface Text {
   readonly labels: Buffer
