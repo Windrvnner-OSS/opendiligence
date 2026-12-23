@@ -188,13 +188,14 @@ const liveModelConfig = JSON.stringify({
   },
 })
 
+// Plugins load in the background, which takes seconds on a busy runner. The test's own time limit ends this wait.
 const waitForVoiceModel = (
   handler: (request: Request) => Promise<Response>,
   model: string,
   headers?: Record<string, string>,
 ) =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 30; attempt++) {
+    while (true) {
       const res = yield* Effect.promise(() =>
         handler(new Request("http://opencode.local/api/experimental/voice/models", { headers })),
       )
@@ -215,7 +216,6 @@ const waitForVoiceModel = (
       if (match?.available) return { default: body.data?.default, match }
       yield* Effect.sleep("50 millis")
     }
-    return undefined
   })
 
 const mockConsoleHttp = (consoleConfig: unknown) =>

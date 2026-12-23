@@ -298,12 +298,20 @@ it.live("keeps recent extractions within the memory budget and always the latest
   }),
 )
 
-// Whether everything a caller held is garbage. The collector may need a few turns of the event loop.
+// Whether everything a caller held is garbage. It collects from a timer, where the stack is almost empty: the collector
+// takes a value left on the stack for a reference, and in the test's own calls one could stay there for the whole loop.
 const collected = Effect.fnUntraced(function* (refs: ReadonlyArray<WeakRef<object>>) {
   const deadline = Date.now() + 10_000
   while (Date.now() < deadline) {
-    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
-    Bun.gc(true)
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            Bun.gc(true)
+            resolve()
+          }),
+        ),
+    )
     if (refs.every((ref) => ref.deref() === undefined)) return true
   }
   return false
