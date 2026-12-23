@@ -75,6 +75,10 @@ const mediaLimitPatterns = [
   /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
+  // Limits on the pages of PDFs rather than on their number.
+  /\btoo many (?:pdf|document) pages\b/i,
+  /\bmaximum of \d+ (?:pdf|document) pages\b/i,
+  /\b\d+ pages,? which exceeds the (?:\d+-page|(?:\w+ )?page) limit\b/i,
 ]
 
 const exclusions = [

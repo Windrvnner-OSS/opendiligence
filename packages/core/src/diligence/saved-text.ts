@@ -20,8 +20,8 @@ export interface Text {
   readonly labels: Buffer
   readonly values: Buffer
   readonly warnings: readonly string[]
-  /** Whether the original PDF has content outside its text. */
-  readonly visual: boolean
+  /** Pages of a PDF with content outside their text, the ones that need to be seen most first. */
+  readonly visual: readonly number[]
   /** Whether formulas use the current date, so that the text is only right on the day it was read. */
   readonly dated: boolean
 }
@@ -51,7 +51,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Sa
 
 const decodeNotes = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Struct({ warnings: Schema.Array(Schema.String), visual: Schema.Boolean, dated: Schema.Boolean }),
+    Schema.Struct({ warnings: Schema.Array(Schema.String), visual: Schema.Array(Schema.Int), dated: Schema.Boolean }),
   ),
 )
 

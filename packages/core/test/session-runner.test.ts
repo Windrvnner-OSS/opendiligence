@@ -102,6 +102,7 @@ import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { TestDatabase } from "./lib/database"
 import { testEffect } from "./lib/effect"
 import { promptLocationNode } from "./fixture/prompt-location"
+import { pdfOf } from "./fixture/pdf"
 import { httpFailure } from "./fixture/provider-failure"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Expected } from "./lib/session-message"
@@ -144,8 +145,10 @@ const testLLM = Layer.unwrap(
 type ModelLimit = { readonly context: number; readonly input?: number; readonly output: number }
 const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
-const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
+const pdfModels = new Set<string>()
+const testModel = (id: string, limit: ModelLimit = defaultModelLimit, input?: "pdf"): LanguageModel => {
   modelLimits.set(id, limit)
+  if (input) pdfModels.add(id)
   return languageModel({
     id,
     provider: "fake",
@@ -381,7 +384,11 @@ const layer = Layer.unwrap(
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
-              capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+              capabilities: {
+                tools: true,
+                input: ["text", "image", ...(pdfModels.has(String(selected.id)) ? ["pdf"] : [])],
+                output: ["text"],
+              },
               cost: [],
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
@@ -4266,7 +4273,12 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[2].messages)).toContain("recovered-window")
     expect(JSON.stringify(s.requests[2].messages)).not.toContain('"encrypted":"native-window"')
     expect(yield* s.context).toMatchObject([
-      { type: "compaction", status: "completed", credentialID: s.credentialID, native: { messages: expect.any(Array) } },
+      {
+        type: "compaction",
+        status: "completed",
+        credentialID: s.credentialID,
+        native: { messages: expect.any(Array) },
+      },
       { type: "assistant" },
     ])
   })
@@ -4439,6 +4451,43 @@ describe("SessionRunnerLLM", () => {
       .filter((message) => message.type === "user")
       .reduce((sum, message) => sum + (message.files?.length ?? 0), 0)
     expect(storedFiles).toBe(6)
+  })
+
+  // https://github.com/Windrvnner-OSS/opendiligence/issues/110
+  const pdfNames = (request: LLMRequest) =>
+    request.messages.flatMap((message) =>
+      message.content.flatMap((part) => (part.type === "media" ? [part.filename] : [])),
+    )
+  const attachedPdf = (name: string, pages: number) => ({
+    uri: `data:application/pdf;base64,${pdfOf(pages).toString("base64")}`,
+    name,
+  })
+
+  scenario("keeps the PDF pages of a whole request within Claude's limit before sending", function* (s) {
+    s.currentModel = testModel("claude-pages", { context: 200_000, output: 8_000 }, "pdf")
+    yield* s.llm.push(TestLLM.text("Answer 1", "a1"), TestLLM.text("Answer 2", "a2"), TestLLM.text("Answer 3", "a3"))
+    for (const files of [[attachedPdf("a.pdf", 60)], [attachedPdf("b.pdf", 60)], [attachedPdf("long.pdf", 101)]]) {
+      yield* s.session.prompt({ sessionID, text: "Review", files, resume: false })
+      yield* s.resume
+    }
+    expect(s.requests.map(pdfNames)).toEqual([["a.pdf"], ["b.pdf"], ["b.pdf"]])
+  })
+
+  scenario("recovers a chat whose PDFs a provider rejects over their page count", function* (s) {
+    s.currentModel = testModel("gateway-pages", { context: 200_000, output: 8_000 }, "pdf")
+    yield* s.llm.push(
+      TestLLM.text("Answer 1", "a1"),
+      Stream.fail(
+        new AIError({ reason: new AIError.MediaLimit({ message: "A maximum of 100 PDF pages may be provided." }) }),
+      ),
+      TestLLM.text("Answer 2 recovered", "a2"),
+      TestLLM.text("Answer 3", "a3"),
+    )
+    for (const files of [[attachedPdf("small.pdf", 20)], [attachedPdf("long.pdf", 120)], []]) {
+      yield* s.session.prompt({ sessionID, text: "Review", files, resume: false })
+      yield* s.resume
+    }
+    expect(s.requests.map(pdfNames)).toEqual([["small.pdf"], ["small.pdf", "long.pdf"], ["small.pdf"], ["small.pdf"]])
   })
 
   scenario("does not retry media-limit when the request contains no matching media", function* (s) {
@@ -8792,9 +8841,7 @@ describe("SessionRunnerLLM", () => {
     expect(
       input.some(
         (item) =>
-          item.type === "message" &&
-          item.role === "user" &&
-          JSON.stringify(item.content).includes("web_search_call"),
+          item.type === "message" && item.role === "user" && JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
   })

@@ -32,6 +32,12 @@ const LocationInput = Schema.Struct({
   }),
 })
 export const Input = LocationInput
+const DocumentInput = Schema.Struct({
+  ...LocationInput.fields,
+  pages: Schema.optionalKey(Schema.String).annotate({
+    description: 'PDF pages to read, by their real page numbers: "12" or "12-40". Not with offset or limit',
+  }),
+})
 type Missing = { input: string; requested: FileAccess.Target; context: FileAccess.Invocation }
 
 const description = (codemode: boolean) =>
@@ -72,9 +78,9 @@ export const Plugin = {
             : { codemode: false },
           description:
             scoped && flags.current().document_readers.enabled
-              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. An unrestricted PDF read may attach the entire PDF for visual review. Report unreviewed or ambiguous material."
+              ? "Read selected files and folders. Cite the relative file and displayed page, paragraph, slide, sheet!cell or line number. Use offset and limit for extracted lines. Either option reads PDF text only. Use pages for a range of PDF pages. Without offset or limit, a PDF read also attaches up to 100 pages that have more than text, such as scans and charts, for visual review. Report unreviewed or ambiguous material."
               : description(false),
-          input: Input,
+          input: scoped && flags.current().document_readers.enabled ? DocumentInput : Input,
           output: ReadToolFileSystem.Output,
           execute: (input, context) => {
             return Effect.gen(function* () {

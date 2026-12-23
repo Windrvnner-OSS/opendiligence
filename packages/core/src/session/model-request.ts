@@ -30,6 +30,7 @@ import type {
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
+import { createHash } from "node:crypto"
 import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -352,16 +353,26 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
-const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
+const forEachMedia = (
+  messages: LLMRequest["messages"],
+  visit: (mime: string, size: number, data: string | Uint8Array | undefined) => void,
+) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
-        visit(part.media.mediaType, mediaBytes(part.media))
+        const source = part.media.source
+        visit(
+          part.media.mediaType,
+          mediaBytes(part.media),
+          source.type === "base64" || source.type === "bytes" ? source.data : undefined,
+        )
         continue
       }
       if (part.type !== "tool-result" || part.result.type !== "content") continue
       for (const item of part.result.value) {
-        if (item.type === "file") visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0)
+        if (item.type !== "file") continue
+        const inline = item.uri.startsWith("data:")
+        visit(item.mime, inline ? item.uri.length : 0, inline ? item.uri.slice(item.uri.indexOf(",") + 1) : undefined)
       }
     }
   }
@@ -415,6 +426,68 @@ export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLi
     { bytes: overrides.totalBytes.target },
   )
 }
+
+// Claude takes 600 PDF pages in a request, or 100 when its context window is under 1M tokens:
+// https://platform.claude.com/docs/en/build-with-claude/pdf-support. Other limits are learned from a rejection.
+const pdfPageWindow = (model: SessionRunnerModel.Resolved, learned: MediaLimit.Window | undefined) => {
+  if (!/claude/i.test(`${model.ref.id} ${model.model.id}`)) return learned
+  const limit = MediaLimit.toWindow(model.limit.context > 0 && model.limit.context < 1_000_000 ? 100 : 600)
+  return learned && learned.trigger < limit.trigger ? learned : limit
+}
+
+// Page counts by content hash, because every step sends the same PDFs again.
+const pageCounts = new Map<string, number>()
+
+/** The page count of each PDF in the request, in order. One that cannot be counted here is taken as a single page. */
+export const pdfPages = Effect.fn("SessionModelRequest.pdfPages")(function* (messages: LLMRequest["messages"]) {
+  const pdfs: Array<string | Uint8Array | undefined> = []
+  forEachMedia(messages, (mime, _, data) => {
+    if (mediaKind(mime) === "pdf") pdfs.push(data)
+  })
+  return yield* Effect.forEach(pdfs, (data) =>
+    Effect.promise(async () => {
+      if (data === undefined) return 1
+      const key = createHash("sha256").update(data).digest("base64")
+      const known = pageCounts.get(key)
+      if (known !== undefined) return known
+      const pages = (await Pdf.pageCount(typeof data === "string" ? Buffer.from(data, "base64") : data)) ?? 1
+      pageCounts.set(key, pages)
+      return pages
+    }),
+  )
+})
+
+/** Keeps the newest PDFs whose pages fit the window together, replacing the others with a note. */
+export const boundPdfPages = Effect.fn("SessionModelRequest.boundPdfPages")(function* (
+  messages: LLMRequest["messages"],
+  window: MediaLimit.Window,
+) {
+  const pages = yield* pdfPages(messages)
+  // Replayed in order like `bound`, so that the replaced prefix stays the same between cuts. A PDF that never fits
+  // is left out by itself, and the newest one that does is kept even when it is over the target.
+  const kept: number[] = []
+  let total = 0
+  pages.forEach((count, index) => {
+    if (count > window.trigger) return
+    kept.push(index)
+    total += count
+    if (total <= window.trigger) return
+    while (total > window.target && kept.length > 1) total -= pages[kept.shift()!]!
+  })
+  if (kept.length === pages.length) return messages
+  const keep = new Set(kept)
+  let index = 0
+  return replaceMedia(messages, (media) => {
+    if (mediaKind(media.mime) !== "pdf") return
+    const position = index++
+    if (keep.has(position)) return
+    const name = media.name ?? "the file"
+    const again = Diligence.desktop
+      ? `To see pages of it, read ${name} with the pages option, a range at a time.`
+      : `If needed, read ${name} again or ask the user for fewer pages.`
+    return `[This PDF attachment (${pages[position]} pages) was removed to stay within the ${window.trigger} PDF pages a request can have, and is no longer visible. Text already read from it is still valid. ${again} Tell the user which pages you did not review visually.]`
+  })
+})
 
 type Budget = { readonly bytes: number; readonly count?: number }
 
@@ -554,6 +627,21 @@ export const layer = Layer.effect(
               { preconnect: send.preconnect },
             )
           : send
+      const bounds = mediaLimits?.bounds(session.id, model)
+      const bounded = boundMedia(
+        unsupportedParts(
+          // Strip the stored metadata hooks could read, so it never reaches the provider.
+          (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
+            const { metadata, ...rest } = message
+            return metadata === undefined ? message : Message.make(rest)
+          }),
+          model.capabilities,
+          model.model.provider,
+          model.model.api.name,
+        ),
+        bounds,
+      )
+      const pageWindow = pdfPageWindow(model, bounds?.pages)
       const base = ai.request({
         model: model.model,
         http: {
@@ -574,19 +662,7 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
-        messages: boundMedia(
-          unsupportedParts(
-            // Strip the stored metadata hooks could read, so it never reaches the provider.
-            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-            model.model.api.name,
-          ),
-          mediaLimits?.bounds(session.id, model),
-        ),
+        messages: pageWindow ? yield* boundPdfPages(bounded, pageWindow) : bounded,
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         // North must receive tools: [] on background calls that cannot execute local tools.
         toolChoice: kind !== "primary" && model.ref.providerID === "cohere-north" ? { type: "none" } : input.toolChoice,

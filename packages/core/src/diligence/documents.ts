@@ -16,7 +16,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 1
+const VERSION = 2
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -63,6 +63,8 @@ const officeLimit = 512 * 1024 * 1024
 // Only the text of a PDF over the attachment limit is read. Its pages are never sent to a model.
 const pdfLimit = 100 * 1024 * 1024
 const attachable = (size: number) => size <= ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES
+// One read attaches at most this many pages, the fewest any Claude model takes in a request.
+const attachedPages = 100
 // Reading a 100 MiB PDF takes about half a gigabyte of memory, so PDFs over the attachment limit take turns.
 const largePdfs = Semaphore.makeUnsafe(1)
 
@@ -148,21 +150,6 @@ function pageRanges(numbers: number[]) {
   return `${numbers.length === 1 ? "page" : "pages"} ${ranges.map(([first, last]) => (first === last ? first : `${first}–${last}`)).join(", ")}`
 }
 
-async function openPdf(bytes: Uint8Array) {
-  const { resolvePDFJS } = await import("#pdfjs")
-  const { getDocument, OPS } = await resolvePDFJS()
-  const task = getDocument({
-    data: new Uint8Array(bytes),
-    // Operator inspection can decode embedded images. Bound individual rasters even in small PDFs.
-    maxImageSize: 4096 * 4096,
-    isEvalSupported: false,
-    useWorkerFetch: false,
-    stopAtErrors: true,
-    verbosity: 0,
-  })
-  return { task, OPS }
-}
-
 const available = { status: "available" } as const
 const stale = { status: "stale" } as const
 
@@ -181,7 +168,7 @@ export const locate = Effect.fn("Documents.locate")(
       if (!match) return stale
       const { size } = yield* files.stat(absolute)
       return yield* withPdf(files, absolute, size, async (media) => {
-        const { task } = await openPdf(media.bytes)
+        const { task } = await Pdf.open(media.bytes)
         try {
           const doc = await task.promise
           const page = Number(match[1])
@@ -255,7 +242,7 @@ const withPdf = <A>(
   }).pipe((effect) => (attachable(size) ? effect : largePdfs.withPermit(effect)))
 
 async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
-  const { task, OPS } = await openPdf(media.bytes)
+  const { task, OPS } = await Pdf.open(media.bytes)
   const images = new Set([
     OPS.paintImageXObject,
     OPS.paintImageXObjectRepeat,
@@ -287,12 +274,14 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
     const drawings: number[] = []
     const unverified: number[] = []
     const annotationsOnly: number[] = []
+    const unread: number[] = []
     let limit: string | undefined
     let size = 0
     for (let number = 1; number <= doc.numPages; number++) {
       signal.throwIfAborted()
       if (number > 2000 || size >= 8 * 1024 * 1024) {
         limit = `Extraction limit reached at page ${number}; pages ${number}–${doc.numPages} were not extracted`
+        for (let rest = number; rest <= doc.numPages; rest++) unread.push(rest)
         break
       }
       const page = await doc.getPage(number).catch(() => undefined)
@@ -344,7 +333,10 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         annotationsOnly.length) &&
         "Inspect the original PDF for content outside the extracted text",
     ].filter((warning): warning is string => typeof warning === "string")
-    return { rows, warnings, visual: warnings.length > 0 && attachable(media.bytes.length), dated: false }
+    const visual = attachable(media.bytes.length)
+      ? [...new Set([...failed, ...missing, ...unverified, ...unread, ...imagesOnly, ...drawings, ...annotationsOnly])]
+      : []
+    return { rows, warnings, visual, dated: false }
   } finally {
     await task.destroy()
   }
@@ -396,7 +388,7 @@ const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files
         message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
       })
     const [rows, warnings, dated] = yield* office(proc, ext, bytes, numbers)
-    return { rows, warnings, visual: false, dated }
+    return { rows, warnings, visual: [], dated }
   }).pipe(engines.withPermit)
 })
 
@@ -522,7 +514,7 @@ export const copy = Effect.fn("Documents.copy")(
         deal: saved.deal,
         file: absolute,
         stamp,
-        text: { labels: Buffer.alloc(0), values, warnings: [], visual: false, dated: false },
+        text: { labels: Buffer.alloc(0), values, warnings: [], visual: [], dated: false },
         removals,
       })
       return { values, notice: undefined }
@@ -586,7 +578,7 @@ export const text = Effect.fn("Documents.text")(function* (
         removals,
       })
     const { labels, values, warnings, visual } = text
-    if (!values.length && !visual)
+    if (!values.length && !visual.length)
       return yield* new ToolFailure({
         message:
           ext === ".pdf" && !attachable(info.size)
@@ -613,16 +605,41 @@ function reason(error: unknown) {
   return "Unreadable or unsupported document."
 }
 
+/** Pages of a PDF by their real numbers, as `12` or `12-40`. */
+export interface PageInput extends ReadToolFileSystem.PageInput {
+  readonly pages?: string
+}
+
+// The page in a label such as `Page 12`, or in a line that starts with one.
+const pageNumber = (label: string) => Number(/^Page (\d+)/.exec(label)?.[1])
+
+const pageRange = Effect.fnUntraced(function* (input: PageInput, ext: string) {
+  if (input.pages === undefined) return
+  if (ext !== ".pdf")
+    return yield* new ToolFailure({ message: "The pages option is for PDFs only. Use offset and limit instead." })
+  if (ReadToolFileSystem.isExcerpt(input))
+    return yield* new ToolFailure({ message: "Use either pages or offset and limit, not both." })
+  const match = /^\s*(\d+)(?:\s*[-–]\s*(\d+))?\s*$/.exec(input.pages)
+  const first = Number(match?.[1])
+  const last = Number(match?.[2] ?? match?.[1])
+  if (!match || first < 1 || last < first)
+    return yield* new ToolFailure({ message: 'Give pages as a page or a range, such as "12" or "12-40".' })
+  return { first, last }
+})
+
 export const read = Effect.fn("Documents.read")(function* (
   proc: AppProcess.Interface,
   files: Environment.Files,
   absolute: AbsolutePath,
   resource: string,
-  page: ReadToolFileSystem.PageInput,
+  input: PageInput,
   saved?: Saved,
 ) {
+  const ext = path.extname(absolute).toLowerCase()
+  const range = yield* pageRange(input, ext)
+  const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
   const doc = yield* extract(proc, files, absolute, resource, saved)
-  const excerpt = ReadToolFileSystem.isExcerpt(page)
+  const excerpt = ReadToolFileSystem.isExcerpt(input)
   if (!doc.lines.length && excerpt)
     return yield* new ToolFailure({ message: doc.notice ?? `No readable text in ${resource}.` })
   // Without any text, the original below tells the modeling tool that this is no input for it.
@@ -633,13 +650,35 @@ export const read = Effect.fn("Documents.read")(function* (
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: doc.lines.length }
     return { output, notice: doc.notice }
   }
-  const attachment =
-    doc.visual && !excerpt
-      ? yield* originalPdf(files, absolute).pipe(
-          Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
-        )
-      : undefined
-  if (!doc.lines.length && attachment) return { output: attachment, notice: doc.notice }
+  const visual = excerpt ? [] : doc.visual.filter(inRange)
+  const shown = visual.slice(0, attachedPages).toSorted((a, b) => a - b)
+  const left = visual.slice(attachedPages).toSorted((a, b) => a - b)
+  const original = shown.length
+    ? yield* originalPdf(files, absolute).pipe(
+        Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
+      )
+    : undefined
+  // A PDF that can't be cut is attached whole. The request leaves it out if it has too many pages.
+  const attachment = original && {
+    ...original,
+    bytes: yield* Effect.tryPromise(() => Pdf.selectPages(original.bytes, shown)).pipe(
+      Effect.orElseSucceed(() => original.bytes),
+    ),
+  }
+  const pdfNotice = [
+    doc.notice,
+    attachment &&
+      attachment.bytes !== original.bytes &&
+      `Attached: ${pageRanges(shown)}, in that order. Cite these page numbers, not positions in the attachment.`,
+    left.length &&
+      `Not reviewed visually: ${pageRanges(left)}. Read them with the pages option, up to ${attachedPages} pages at a time, or tell the user they were not reviewed visually.`,
+  ]
+    .filter(Boolean)
+    .join("\n")
+  const selected = doc.lines.some(([label]) => !range || inRange(pageNumber(label)))
+  if (!selected && attachment) return { output: attachment, notice: pdfNotice }
+  if (!selected && range)
+    return yield* new ToolFailure({ message: `${resource} has no pages ${input.pages}, or nothing to read on them.` })
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()
   let scratch: Uint8Array<ArrayBuffer> | undefined
@@ -670,12 +709,26 @@ export const read = Effect.fn("Documents.read")(function* (
   const memory = Environment.makeFiles(Environment.makeMemoryDriver())
   const file = AbsolutePath.make("/document")
   yield* memory.write(file, encoder.encode(lines.join("\n")))
-  const output = yield* ReadToolFileSystem.read(memory, file, resource, page)
+  // A page range becomes the lines it covers, so that line numbers and the next offset are those of the whole PDF.
+  const covered = (line: string) => inRange(pageNumber(line))
+  const start = range ? lines.findIndex(covered) : 0
+  const end = range ? lines.findLastIndex(covered) + 1 : lines.length
+  const found = yield* ReadToolFileSystem.read(
+    memory,
+    file,
+    resource,
+    range ? { offset: start + 1, limit: end - start } : input,
+  )
+  const output = range && found.type === "text" && found.next === end + 1 ? { ...found, next: undefined } : found
   // A large model would cost the agent hundreds of pages. Point it at search instead of the next offset.
   const more =
-    output.type === "text" && output.next !== undefined && workbooks.has(path.extname(absolute).toLowerCase())
-      ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
+    output.type === "text" && output.next !== undefined
+      ? workbooks.has(ext)
+        ? "This workbook continues past this page. To find figures, grep for their labels instead of reading every page."
+        : ext === ".pdf"
+          ? "This PDF continues past these lines. To find specific content, grep for it, then read the pages around it with the pages option."
+          : undefined
       : undefined
-  const notice = [doc.notice, more].filter(Boolean).join("\n") || undefined
+  const notice = [pdfNotice, more].filter(Boolean).join("\n") || undefined
   return { output, notice, attachment }
 })

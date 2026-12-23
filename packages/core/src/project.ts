@@ -132,6 +132,8 @@ export const scratch = Effect.fn("Project.scratch")(function* (fs: FSUtil.Interf
 
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
+/** Where macOS and Linux mount drives. */
+const MOUNTS = /^(\/Volumes|\/mnt|(\/run)?\/media(\/[^/]+)?|\/run\/user\/\d+\/gvfs)$/
 
 export interface Options {
   readonly now?: () => number
@@ -703,7 +705,16 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       const worktrees = yield* db.select().from(WorktreeTable).all().pipe(Effect.orDie)
       // Treat unreadable paths as present so transient filesystem errors never archive a Project.
-      const exists = (directory: AbsolutePath) => fs.exists(directory).pipe(Effect.orElseSucceed(() => true))
+      const exists = (directory: string) => fs.exists(directory).pipe(Effect.orElseSucceed(() => true))
+      // A missing folder was not deleted when its drive is disconnected: the drive is missing too, or
+      // left the empty folder it was mounted on.
+      const disconnected = (directory: string): Effect.Effect<boolean> =>
+        Effect.gen(function* () {
+          const parent = path.dirname(directory)
+          if (parent === directory || MOUNTS.test(parent)) return true
+          if (!(yield* exists(parent))) return yield* disconnected(parent)
+          return !(yield* fs.readDirectory(parent).pipe(Effect.orElseSucceed(() => []))).length
+        })
       yield* Effect.forEach(
         projects,
         Effect.fnUntraced(function* (project) {
@@ -714,7 +725,7 @@ const layer = Layer.effect(
           const surviving = yield* Effect.filter(known, (item) => exists(item.directory))
           // Linked worktrees carry a strategy; only another main checkout can become the canonical directory.
           const main = surviving.find((item) => !item.strategy)
-          if (!main && surviving.length) return
+          if (!main && (surviving.length || (yield* disconnected(project.canonical)))) return
           const row = yield* db
             .update(ProjectTable)
             .set(

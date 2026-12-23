@@ -214,7 +214,7 @@
         "jose": "6.0.11",
         "jsonc-parser": "3.3.1",
         "mime-types": "3.0.2",
-        "pdfjs-serverless": "0.6.0",
+        "pdfjs-serverless": "2.1.2",
         "undici": "8.12.3",
         "which": "6.0.1",
         "zod": "catalog:",
@@ -2928,7 +2928,7 @@
 
     "pathe": ["pathe@2.0.3", "", {}, "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w=="],
 
-    "pdfjs-serverless": ["pdfjs-serverless@0.6.0", "", {}, "sha512-b85QTpbiHEc4A73GPz3kZA7h4gTEfUtw2zETR1weNAIvUzJ5Fd9bSYknuhwE2PtwlbU+jnBTFUrlR86HSRwfbg=="],
+    "pdfjs-serverless": ["pdfjs-serverless@2.1.2", "", {}, "sha512-fvJQpnCxdzqN/t8jKUuogQOMMd7v3c3uAbDU/Lz1u6wkoP7lJWj2bEwNL4SccF8JSPG543UcXVuLBa4iLy1AlA=="],
 
     "picocolors": ["picocolors@1.1.1", "", {}, "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA=="],
 
