@@ -151,13 +151,14 @@ export const AccountModelsPlugin = define({
       yield* (yield* Integration.Service).transform((editor) =>
         editor.account(
           Effect.fnUntraced(function* (provider, value) {
-            const names = yield* Effect.try({
+            // Other sign-ins keep details here that aren't account names, such as a ChatGPT user ID.
+            const names = Effect.try({
               try: () => Installation.accountNames(value),
               catch: (error) => (error instanceof Error ? error : new Error(Installation.restore)),
             })
             if (value.type === "oauth") {
               if (provider !== Provider.ID.githubCopilot) return
-              const { apiEndpoint: _, ...account } = names
+              const { apiEndpoint: _, ...account } = yield* names
               return { baseURL: copilotBaseURL(value.metadata), account }
             }
             const saved = Installation.current()?.connection
@@ -165,7 +166,7 @@ export const AccountModelsPlugin = define({
             // A typed or published address already says where requests go.
             if (!bundled || value.metadata?.baseURL !== undefined || (saved && !saved.account)) return
             if (Installation.defaultBase(provider, bundled.info.settings?.baseURL)) return
-            const account = { ...saved?.account, ...names }
+            const account = { ...saved?.account, ...(yield* names) }
             const item = DiligenceAccount.fill(bundled, { providerID: provider, baseURL: "", account })
             const found = yield* ModelResolver.accountModels(item, value)
             const baseURL = saved?.baseURL ?? found.values().next().value
