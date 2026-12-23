@@ -718,14 +718,14 @@ const layer = Layer.effect(
       yield* Effect.forEach(
         projects,
         Effect.fnUntraced(function* (project) {
-          if ((yield* exists(project.canonical)) || (yield* disconnected(project.canonical))) return
+          if (yield* exists(project.canonical)) return
           const known = worktrees.filter(
             (item) => item.project_id === project.id && item.directory !== project.canonical,
           )
           const surviving = yield* Effect.filter(known, (item) => exists(item.directory))
           // Linked worktrees carry a strategy; only another main checkout can become the canonical directory.
           const main = surviving.find((item) => !item.strategy)
-          if (!main && surviving.length) return
+          if (!main && (surviving.length || (yield* disconnected(project.canonical)))) return
           const row = yield* db
             .update(ProjectTable)
             .set(

@@ -10,6 +10,7 @@ import { Database } from "@opencode/core/database/database"
 import { Project } from "@opencode/core/project"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { ProjectTable } from "@opencode/core/project/sql"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Hash } from "@opencode/util/hash"
 import { initGit } from "./fixture/git"
@@ -237,11 +238,26 @@ describe("Project archiving", () => {
           })),
         )
         .run()
+      // Another copy of the project on a connected drive takes over.
+      const clone = path.join(tmp.path, "clone")
+      yield* Effect.promise(() => fs.mkdir(clone))
+      const moved = path.join(missing[0], "kestrel")
+      const id = Project.ID.make(moved)
+      yield* db
+        .insert(ProjectTable)
+        .values({ id, worktree: abs(moved), sandboxes: [] })
+        .run()
+      yield* db
+        .insert(WorktreeTable)
+        .values({ project_id: id, directory: abs(clone) })
+        .run()
       yield* idle()
 
       yield* project.sweep()
 
-      expect((yield* project.list()).map((item) => String(item.canonical)).toSorted()).toEqual(kept.toSorted())
+      expect((yield* project.list()).map((item) => String(item.canonical)).toSorted()).toEqual(
+        [...kept, clone].toSorted(),
+      )
     }),
   )
 
