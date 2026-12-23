@@ -23,6 +23,9 @@ use xlsx_model::{
 macro_rules! refuse {
     ($($text:tt)*) => { anyhow::bail!("Refused: {}", format!($($text)*)) };
 }
+// The Office engine opens workbooks with the same step.
+#[path = "../../../desktop/crates/office-preview/src/xlsx/addresses.rs"]
+mod addresses;
 mod insert;
 mod package;
 #[cfg(test)]
@@ -245,7 +248,7 @@ fn main() -> Result<()> {
     std::io::stdin().take(24 << 20).read_to_end(&mut input)?;
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let batch: Option<Batch> = serde_json::from_slice(parts.next().context("Missing batch")?)?;
-    let file = package::add_addresses(parts.next().context("Missing workbook")?.to_vec())?;
+    let file = addresses::add(parts.next().context("Missing workbook")?)?;
     let Some(mut batch) = batch else {
         return inspect(&Workbook::open(&file)?);
     };

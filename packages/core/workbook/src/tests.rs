@@ -826,21 +826,25 @@ fn saves_the_files_of_other_apps() {
         expected
     );
 
-    let file = with(&|mut xml| {
-        for row in ["1", "4"] {
-            for col in ["A", "B", "C", "D", "E", "F"] {
-                xml = xml.replace(&format!(" r=\"{col}{row}\""), "");
+    for mark in ["", "\u{feff}"] {
+        let file = with(&|mut xml| {
+            for row in ["1", "4"] {
+                for col in ["A", "B", "C", "D", "E", "F"] {
+                    xml = xml.replace(&format!(" r=\"{col}{row}\""), "");
+                }
             }
-        }
-        ["1", "2", "3", "4"].iter().fold(xml, |xml, row| {
-            xml.replace(&format!("<row r=\"{row}\""), "<row")
-        })
-    });
-    let file = package::add_addresses(file).unwrap();
-    assert_eq!(
-        unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
-        expected
-    );
+            ["1", "2", "3", "4"]
+                .iter()
+                .fold(mark.to_owned() + &xml, |xml, row| {
+                    xml.replace(&format!("<row r=\"{row}\""), "<row")
+                })
+        });
+        let file = crate::addresses::add(&file).unwrap();
+        assert_eq!(
+            unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
+            expected
+        );
+    }
 
     let mut file = with(&|xml| {
         (xml.replace("</", "\n")

@@ -1152,14 +1152,10 @@ export const layer = (options?: Options) =>
           for (const [childSessionID, { agent, description }] of reports) {
             // A removed child may still have a durable Job row.
             if (!(yield* store.get(childSessionID))) yield* jobs.cancelSession(childSessionID, { quiet: true })
-            yield* SubagentCompletion.deliver(
+            yield* SubagentCompletion.stopped(
               { synthetic: (notice) => bus.publish(SessionEvent.Synthetic, notice) },
               jobs,
-              {
-                recovery: { kind: "subagent", parentSessionID: leadID, childSessionID, agent, description },
-                status: "cancelled",
-                output: `Stopped by the banker. ${agent} will not report.`,
-              },
+              { kind: "subagent", parentSessionID: leadID, childSessionID, agent, description },
             )
           }
           yield* SessionInbox.retireWakes(db, leadID)

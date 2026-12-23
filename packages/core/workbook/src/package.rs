@@ -31,70 +31,8 @@ pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(parts)
 }
 
-// Some apps leave out the addresses of rows and cells that follow one another. The library misreads such a file.
-pub fn add_addresses(file: Vec<u8>) -> Result<Vec<u8>> {
-    // A file that is too large to edit can still be read.
-    let Ok(mut parts) = unpack(&file) else {
-        return Ok(file);
-    };
-    let mut added = false;
-    for (part, data) in &mut parts {
-        if !part.starts_with("xl/worksheets/") || !part.ends_with(".xml") {
-            continue;
-        }
-        let mut reader = Reader::from_reader(data.as_slice());
-        let (mut next, mut copied) = (Vec::new(), 0);
-        let (mut row, mut col) = (0, 0);
-        loop {
-            let start = reader.buffer_position() as usize;
-            let node = match reader.read_event()? {
-                Event::Eof => break,
-                // The places of buttons further down have rows too.
-                Event::End(node) if node.local_name().as_ref() == b"sheetData" => break,
-                Event::Start(node) | Event::Empty(node) => node,
-                _ => continue,
-            };
-            let own = node.try_get_attribute("r")?;
-            let own = own.as_ref().map(|own| std::str::from_utf8(&own.value));
-            let at = match (node.local_name().as_ref(), own.transpose()?) {
-                (b"row", Some(own)) => {
-                    (row, col) = (own.parse()?, 0);
-                    continue;
-                }
-                (b"c", Some(own)) => {
-                    let at = CellRef::parse_a1(own).ok().context("Invalid address")?;
-                    col = at.col + 1;
-                    continue;
-                }
-                (b"row", None) => {
-                    (row, col) = (row + 1, 0);
-                    row.to_string()
-                }
-                (b"c", None) => {
-                    col += 1;
-                    CellRef::new(u32::max(row, 1) - 1, col - 1).to_a1()
-                }
-                _ => continue,
-            };
-            let place = start + 1 + node.name().as_ref().len();
-            next.extend_from_slice(&data[copied..place]);
-            next.extend_from_slice(format!(" r=\"{at}\"").as_bytes());
-            copied = place;
-        }
-        if copied > 0 {
-            next.extend_from_slice(&data[copied..]);
-            *data = next;
-            added = true;
-        }
-    }
-    if !added {
-        return Ok(file);
-    }
-    rezip_parts_preserving(&parts, &file).map_err(|e| anyhow!(e))
-}
-
-// Makes room for new questions and formats new dates. Also returns where the formulas of the new rows go. put_back writes
-// them.
+// Makes room for new questions and formats new dates. Also returns where the formulas of the new rows and the totals
+// row go. put_back writes them.
 pub fn prepare(
     file: &[u8],
     batch: &Batch,
