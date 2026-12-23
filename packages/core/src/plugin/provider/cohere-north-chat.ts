@@ -13,7 +13,6 @@ import { Effect, Option, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Installation } from "../../diligence/installation.js"
 import { NorthTools } from "./cohere-north-tools.js"
-import { normalizeNorthURL } from "./cohere-north-url.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
 const TokenCounts = Schema.Struct({
@@ -165,7 +164,7 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
 })
 
 const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Api.Context) {
-  const baseURL = normalizeNorthURL(request.model.api.baseURL)
+  const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
   if (!baseURL || !context.apiKey) return yield* invalid("Restore the North connection before sending.")
   const allowed = yield* NorthTools.Allowed
   const choice = request.toolChoice

@@ -26,7 +26,6 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { DesktopProviders } from "@opencode/core/plugin/provider"
 import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
 import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
-import { normalizeNorthURL } from "@opencode/core/plugin/provider/cohere-north-url"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
 import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
@@ -37,14 +36,21 @@ test("Connect includes Cohere North", () => {
 })
 
 test("North takes an HTTPS deployment prefix without a version, route, credential or query", () => {
-  expect(normalizeNorthURL(" https://NORTH.example:443/a/b/// ")).toBe("https://north.example/a/b/api")
-  expect(normalizeNorthURL("https://alt.example:8443/")).toBe("https://alt.example:8443/api")
+  expect(Installation.base("cohere-north", " https://NORTH.example:443/a/b/// ")).toBe("https://north.example/a/b/api")
+  expect(Installation.base("cohere-north", "https://alt.example:8443/")).toBe("https://alt.example:8443/api")
+  for (const suffix of ["", "/", "/api", "/api/"])
+    expect(Installation.base("cohere-north", "https://other.example/tenant" + suffix)).toBe(
+      "https://other.example/tenant/api",
+    )
   for (const input of [
     undefined,
     "",
     "http://north.test",
+    "http://localhost",
     "https://token@north.test",
+    "https://@north.test",
     "https://api.cohere.com",
+    "https://api.cohere.ai..",
     ...[
       "/v1",
       "/v2/",
@@ -59,9 +65,20 @@ test("North takes an HTTPS deployment prefix without a version, route, credentia
       "/%761/ch%61t",
       "/chat",
       "/%2e./",
+      "/v1/signin",
+      "/v1/users/me",
+      "/api/api/",
+      "/developer",
+      "/developer/api",
+      "/%64eveloper",
+      "/API",
+      "/%61pi",
+      "/x/%ZZ",
+      "/chat/api",
+      "/control\u0001",
     ].map((path) => "https://north.test/deploy" + path),
   ])
-    expect(normalizeNorthURL(input)).toBeUndefined()
+    expect(Installation.base("cohere-north", input)).toBeUndefined()
 })
 
 const listed = {
@@ -107,7 +124,7 @@ it.effect("discovers every North page using the same prefix and bearer and separ
         next_token: null,
       }),
     )
-    const models = yield* discover("https://north.example/prefix/", "synthetic").pipe(Effect.provide(log.http))
+    const models = yield* discover("https://north.example/prefix/api", "synthetic").pipe(Effect.provide(log.http))
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
       ["GET", "https://north.example/prefix/api/v2/models", "Bearer synthetic", "error"],
       ["GET", "https://north.example/prefix/api/v2/models?next_token=next%2B%26", "Bearer synthetic", "error"],
@@ -131,7 +148,10 @@ it.effect("rejects invalid credentials, repeated cursors and ambiguous Chat name
       recording(Response.json(page), Response.json(page)),
       recording(Response.json({ data: [listed, { ...listed, id: "other" }] })),
     ]) {
-      const error = yield* discover("https://north.example", "synthetic").pipe(Effect.provide(log.http), Effect.flip)
+      const error = yield* discover("https://north.example/api", "synthetic").pipe(
+        Effect.provide(log.http),
+        Effect.flip,
+      )
       expect(error.message).not.toContain("synthetic")
       expect(log.sent.length).toBeLessThanOrEqual(2)
     }
@@ -957,7 +977,11 @@ it.effect("an interrupted or missing local result continues the chat as an error
     // A Stop after one of two results, and a crash before the second, each send the unknown outcome as an error.
     for (const [index, results, outcome] of [
       [1, [result], "Tool result missing"],
-      [2, [result, aborted], JSON.stringify({ error: { type: "aborted", message: "Tool execution interrupted: double" } })],
+      [
+        2,
+        [result, aborted],
+        JSON.stringify({ error: { type: "aborted", message: "Tool execution interrupted: double" } }),
+      ],
     ] as const) {
       const reply = yield* run([prompt("one"), first.message, ...results, prompt("two")])
       expect(Message.text(reply.message)).toBe("hello")
