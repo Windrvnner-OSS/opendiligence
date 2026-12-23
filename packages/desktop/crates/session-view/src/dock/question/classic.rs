@@ -93,8 +93,7 @@ pub(super) fn set_modality<S: DockHost>(s: &mut S, f: &Form, m: InputModality) {
 }
 
 pub(super) fn press_option<S: DockHost>(s: &mut S, i: usize, composer_mode: bool, tx: &mut Tx) {
-    let Some(f) = asking(s) else { return };
-    s.dock().note_interacted(&f.id);
+    let Some(f) = pressed(s, tx) else { return };
     let (tab, _) = place(s, &f);
     select(s, &f, tab, i);
     let d = dock(s, &f);
@@ -204,7 +203,7 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usi
 
 fn footer_btn<S: DockHost>(p: &Pal, key: &'static str, label: &'static str, variant: Variant, keys: Vec<String>, live: bool, action: fn(&mut S, &Form, &mut Tx)) -> El {
     let b = button(p, key, label, variant, None, live).help(label).help_keys(keys).help_above();
-    if live { b.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { action(s, &f, tx) }) } else { b }
+    if live { b.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = pressed(s, tx) { action(s, &f, tx) }) } else { b }
 }
 
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
@@ -593,7 +592,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !space && enter_kind.is_none() {
         return false;
     }
-    if enter_kind == Some(Enter::Submit) && !s.dock().allow_submit_key(&f.id, s.clock()) {
+    if enter_kind == Some(Enter::Submit) && !s.dock().allow_answer(&f.id, s.clock()) {
         return true;
     }
     if tx.key_repeat() {

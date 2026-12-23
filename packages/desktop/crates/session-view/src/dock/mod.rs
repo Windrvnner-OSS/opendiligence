@@ -101,6 +101,7 @@ pub trait DockHost: ComposerHost {
 
 /// The composer's face while a request waits: the question's form, else the permission.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    s.dock().arrived(shown(s).as_deref(), s.clock());
     question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p))
 }
 
@@ -115,6 +116,17 @@ pub use opencode_ui::palette::flat;
 /// What stands in the composer's place, by id: the question's form, else a permission.
 pub fn shown<S: DockHost>(s: &S) -> Option<String> {
     question::id(s).or_else(|| secret::id(s)).or_else(|| permission::asked(s).map(|p| p.id().to_owned()))
+}
+
+/// Whether a press answers request `id`: not while it has only just arrived, as the press was aimed at
+/// what stood there before. One that does counts as Send's, whose double-click can't reach the Stop
+/// that takes the dock's place.
+pub(crate) fn press_answers<S: DockHost>(s: &S, id: &str, tx: &Tx) -> bool {
+    let answers = s.dock().allow_answer(id, s.clock());
+    if answers {
+        crate::composer::record_send_click(s, crate::composer::submit_id(s, ""), tx);
+    }
+    answers
 }
 
 /// A dock (a question or a permission) opened or closed: the surface springs to its new face,

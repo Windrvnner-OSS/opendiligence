@@ -69,8 +69,8 @@ impl Dock {
         if let Ok(guard) = self.arrival_guard.try_borrow() {
             match &*guard {
                 ArrivalGuard::Idle => {}
-                ArrivalGuard::Guarding { form, .. } | ArrivalGuard::Ready { form } => {
-                    total = total.saturating_add(form.capacity());
+                ArrivalGuard::Guarding { id, .. } | ArrivalGuard::Ready { id } => {
+                    total = total.saturating_add(id.capacity());
                 }
             }
         }
