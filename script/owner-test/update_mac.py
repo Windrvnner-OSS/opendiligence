@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Temporary: replace an installed 0.1.2 app on a Mac while its service runs, then start the new one."""
-import base64, json, os, shutil, signal, subprocess, sys, tempfile, time
+import base64, hashlib, json, os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 from urllib.request import Request, ProxyHandler, build_opener
 
+import verify
 from verify import runner_keychain
+
+SERVICE = "app.opendiligence.desktop"
+PASSWORD = []
+token = verify.secrets.token_urlsafe
+verify.secrets.token_urlsafe = lambda size: PASSWORD.append(token(size)) or PASSWORD[-1]
 
 work = Path(tempfile.mkdtemp(prefix="od-update-")).resolve()
 subprocess.run(["gh", "release", "download", "v0.1.2-beta", "-R", os.environ["GITHUB_REPOSITORY"],
@@ -50,6 +56,18 @@ def serve(profile, label):
     child.kill()
 
 
+def accounts(items):
+    return [line.split('="', 1)[1].rstrip('"') for line in items.splitlines() if '"acct"<blob>="' in line]
+
+
+def secret_of(account, profile):
+    """The receipt's value, worked out from the file it seals. The service writes its own entry again."""
+    if account.startswith("service-"):
+        return None
+    root = profile.parent
+    return f"{root}\n" + hashlib.sha256((root / "installation.json").read_bytes()).hexdigest()
+
+
 def lock(profile):
     return "lock left" if list(profile.glob("*.lock")) else "no lock"
 
@@ -61,6 +79,34 @@ with runner_keychain(work, "update"):
     old = serve(profile, "released")
     put(new)
     say("old service still running:", old.poll() is None)
+    waiting = subprocess.Popen([str(cli), "serve", "--service"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(8)
+    say("new service with no permission yet, exit:", waiting.poll())
+    stack = subprocess.run(["/usr/bin/sample", str(waiting.pid), "2"], capture_output=True, text=True, timeout=60).stdout
+    print(*sorted({line.strip(" +!:|").split("  (in")[0] for line in stack.splitlines()
+                   if any(word in line for word in ("Sec", "securityd", "ucsp", "mach_msg"))})[:25], sep="\n")
+    print(subprocess.run("ps -axo pid,etime,comm | grep -iE 'SecurityAgent|opencode-cli' | grep -v grep", shell=True,
+                         capture_output=True, text=True).stdout)
+    waiting.kill()
+    waiting.wait()
+    keychain = str(work / "update.keychain-db")
+    items = subprocess.run(["/usr/bin/security", "dump-keychain", "-a", keychain], capture_output=True, text=True).stdout
+    print(*[line.strip() for line in items.splitlines() if any(word in line for word in (
+        '"acct"', '"svce"', "cdhash", "applications", "requirement", "description", "authorizations"))][:60], sep="\n")
+    # What "Always Allow" gives: this app may read the saved records.
+    for account in accounts(items):
+        value = secret_of(account, profile)
+        subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", SERVICE, "-a", account, keychain],
+                       check=True, capture_output=True)
+        if value:
+            subprocess.run(["/usr/bin/security", "add-generic-password", "-A", "-s", SERVICE, "-a", account,
+                            "-w", value, keychain], check=True, capture_output=True)
+            code = subprocess.run(["codesign", "-dvvv", str(cli)], capture_output=True, text=True).stderr
+            hashed = next(line for line in code.splitlines() if line.startswith("CDHash=")).removeprefix("CDHash=")
+            done = subprocess.run(["/usr/bin/security", "set-generic-password-partition-list", "-S",
+                                   "apple-tool:,apple:,cdhash:" + hashed, "-s", SERVICE, "-a", account, "-k",
+                                   PASSWORD[0], keychain], capture_output=True, text=True)
+            say("allowed the new app to read", account, done.returncode)
     beside = subprocess.run([str(cli), "serve", "--service"], capture_output=True, timeout=60)
     say("new beside old exits", beside.returncode, "old still runs", old.poll() is None)
     old.send_signal(signal.SIGTERM)
