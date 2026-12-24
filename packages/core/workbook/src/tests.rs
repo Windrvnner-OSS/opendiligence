@@ -1603,3 +1603,15 @@ fn a_save_with_broken_xml_fails() {
     }
     package::check_xml(BELOW, &change(BELOW, book, "<sheets>", "<sheets >")).unwrap();
 }
+
+// Some apps start each XML file with a byte order mark.
+#[test]
+fn saves_a_log_with_byte_order_marks() {
+    let mut parts = unzip_parts(LOG).unwrap();
+    for (_, xml) in parts.iter_mut().filter(|(part, _)| part.ends_with(".xml")) {
+        xml.splice(..0, "\u{feff}".bytes());
+    }
+    let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 8..=9).unwrap();
+    let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
+    assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
+}
