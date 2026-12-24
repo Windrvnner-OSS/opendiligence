@@ -35,6 +35,7 @@ import { ModelRetry } from "./model-retry.js"
 export interface TextInput {
   readonly prompt: string
   readonly model?: Model.Ref
+  readonly file?: Media.Asset
 }
 
 export interface VideoInput {
@@ -176,7 +177,12 @@ export const layer = Layer.effect(
         .generate(
           ai.request({
             model: resolved.model,
-            prompt: input.prompt,
+            messages: [
+              Message.user([
+                { type: "text", text: input.prompt },
+                ...(input.file ? [{ type: "media" as const, media: input.file }] : []),
+              ]),
+            ],
             // Gateways require session attribution even for a stateless call; no Session is stored.
             http: { headers: { "x-opencode-session": SessionID.create() }, fetch: resolved.fetch },
           }),

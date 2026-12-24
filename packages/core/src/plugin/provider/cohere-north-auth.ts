@@ -24,7 +24,10 @@ export const send = Effect.fnUntraced(
     yield* Installation.authorize("cohere-north", "key", baseURL)
     const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(request)).pipe(
       Effect.mapError((error) =>
-        Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+        // The client for model requests fails on an error status instead of returning it.
+        error.response
+          ? connectionError(reply.operation, error.response.status)
+          : Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
       ),
     )
     if (response.status !== 200) return yield* Effect.fail(connectionError(reply.operation, response.status))

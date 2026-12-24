@@ -87,6 +87,7 @@ const book = (rows: Record<string, string | number>, change = {}) =>
       tables: [],
       merged: [],
       formulas: [],
+      reads: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
       ...change,
     },

@@ -7,24 +7,11 @@ import { configureEnvironment, lockProfile, officeEngine } from "../src/backend"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
-test("backend keeps the OS session and isolates application state from inherited settings", () => {
+test("backend keeps the OS session and gives the application its own state", () => {
   const home = path.resolve("fixture")
   const profile = path.join(home, "profile")
   const env: NodeJS.ProcessEnv = {
     HOME: home,
-    OPENCODE_CLIENT: "cli",
-    OPENCODE_SERVER_URL: "http://127.0.0.1:4096",
-    OPENCODE_DB: "foreign",
-    OPENCODE_CONFIG_CONTENT: "{}",
-    OPENCODE_FLAGS: "all",
-    OPENDILIGENCE_OFFICE_ENGINE: "foreign",
-    OPENDILIGENCE_OFFICE_SHA256: "foreign",
-    OPENDILIGENCE_WORKBOOK_SHA256: "foreign",
-    OPENDILIGENCE_INSTALLATION: "foreign",
-    OPENAI_API_KEY: "unused",
-    OTEL_EXPORTER_OTLP_ENDPOINT: "unused",
-    HTTPS_PROXY: "unused",
-    NODE_TLS_REJECT_UNAUTHORIZED: "0",
     XDG_STATE_HOME: home,
   }
   configureEnvironment(env, profile)

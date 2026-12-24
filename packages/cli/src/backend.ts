@@ -41,16 +41,8 @@ const store = {
 }
 
 export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
-  // Never import the shell's config, access tokens, tracing or service
-  // settings. Derive every OpenCode storage root from the verified profile.
-  for (const name of Object.keys(env)) {
-    if (
-      /^(OPENCODE_|OPENDILIGENCE_|OTEL_|SENTRY_|.*_API_KEY$|.*_PROXY$|NODE_EXTRA_CA_CERTS$|SSL_CERT_|BUN_CONFIG_|NODE_TLS_)/i.test(
-        name,
-      )
-    )
-      delete env[name]
-  }
+  // The desktop starts the service with a fixed list of settings (shell_env.rs), so none come from the shell. Derive
+  // every OpenCode storage root from the verified profile.
   // A Mac app opened from the Dock doesn't get the folders Homebrew installs to, where the Azure CLI is.
   if (process.platform === "darwin")
     env.PATH = [env.PATH, "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(":")

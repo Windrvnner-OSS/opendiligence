@@ -134,17 +134,15 @@ const paths = Effect.gen(function* () {
   const name = filename()
   const legacy = legacyFilename()
   const file = path.join(global.state, name)
-  // Rune gives each installation its own state directory. Never adopt the CLI's remote route or password.
-  const desktop = process.env.OPENCODE_CLIENT === "desktop"
   return {
     fs,
     file,
-    legacyConfigFile: !desktop && legacy ? path.join(global.config, legacy) : undefined,
+    legacyConfigFile: legacy ? path.join(global.config, legacy) : undefined,
     legacyRegistrationFiles: [
       ...(legacy ? [path.join(global.state, legacy)] : []),
       ...(name !== "service.json" && OPENCODE_CHANNEL !== "local" ? [path.join(global.state, "service.json")] : []),
     ],
-    configFile: desktop ? path.join(global.state, "config", name) : path.join(global.config, name),
+    configFile: path.join(global.config, name),
   }
 })
 
@@ -152,7 +150,7 @@ const paths = Effect.gen(function* () {
 // registration away from them, and children of the service (tool shells, a relaunched Desktop) would
 // look for it in the wrong place, so the service keeps the state directory it was launched with.
 export function processEnv(env: Info["env"]) {
-  if (env === undefined || process.env.OPENCODE_CLIENT === "desktop") return undefined
+  if (env === undefined) return undefined
   const { XDG_STATE_HOME: _state, ...rest } = env
   return rest
 }
