@@ -350,7 +350,6 @@ export function Session(props: {
     (id) => {
       if (id === sessionID) setRowsSynced(true)
     },
-    // A scroll-triggered history load joins this boundary load instead of publishing its own page.
     () => pinAbove(),
     (delta) => {
       const window = pendingWindow
@@ -509,15 +508,12 @@ export function Session(props: {
     sessionID: () => route.sessionID,
     more: (id) => data.session.message.more(id),
     loadMore: async (id) => {
-      const beforePublish = () => {
-        if (route.sessionID === id) pinAbove()
-      }
-      await data.session.message.loadMore(id, { beforePublish })
+      await data.session.message.loadMore(id)
       await completeGroupBoundary({
         rows,
         messages: () => data.session.message.list(id).length,
         more: () => data.session.message.more(id),
-        loadMore: () => data.session.message.loadMore(id, { beforePublish }),
+        loadMore: () => data.session.message.loadMore(id),
         active: () => route.sessionID === id,
       })
     },
@@ -1346,9 +1342,7 @@ export function Session(props: {
             sessionID={id}
             onMove={jumpToMessage}
             beforePublish={() => {
-              if (route.sessionID !== id) return
-              pinAbove()
-              if (hiddenRows() === undefined) return
+              if (route.sessionID !== id || hiddenRows() === undefined) return
               const start = hidden()
               const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
               pendingWindow = window

@@ -47,7 +47,7 @@ import { PluginHooks } from "../../plugin/hooks.js"
 const MAX_MEDIA_RECOVERIES = 4
 
 const MAX_STEPS_PROMPT =
-  "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next."
+  "This is your last step: tools won't run. Reply that you reached the step limit, what you did, what's left, and that you can continue if asked."
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -371,13 +371,15 @@ const layer = Layer.effect(
             tools: loaded.tools,
             system: transcript.system,
             toolChoice:
-              stepLimitReached && !endsTurnTool && loaded.model.ref.providerID === "cohere-north"
+              // A model that ignores the message below would otherwise end a deal chat with no reply.
+              stepLimitReached && !endsTurnTool && (Diligence.desktop || loaded.model.ref.providerID === "cohere-north")
                 ? { type: "none" }
                 : undefined,
             messages: stepLimitReached
               ? [
                   ...transcript.messages,
-                  Message.assistant(
+                  // Not an assistant message: Claude 4.6 and later refuse a request that ends with one.
+                  Message.user(
                     endsTurnTool === undefined
                       ? MAX_STEPS_PROMPT
                       : `This is your last step: only ${endsTurnTool} will run. Call ${endsTurnTool} now with your result.`,

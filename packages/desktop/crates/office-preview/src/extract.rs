@@ -10,7 +10,7 @@ use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
 
-use crate::{Kind, xlsx::{self, Results}};
+use crate::{Kind, docx, xlsx::{self, Results}};
 
 /// Rows and coverage notes for Core, up to what Core reads.
 #[derive(Default)]
@@ -127,15 +127,7 @@ fn with_written_changes(bytes: &[u8]) -> Option<Vec<u8>> {
             _ => None,
         }
     }
-    let mut parts = ooxml_opc::unzip_parts(bytes).ok()?;
-    let mut changed = false;
-    for (_, part) in parts.iter_mut().filter(|(name, _)| name.starts_with("word/") && name.ends_with(".xml")) {
-        if let Some(rewritten) = rewrite(part) {
-            changed = true;
-            *part = rewritten;
-        }
-    }
-    changed.then(|| ooxml_opc::rezip_parts(&parts).ok()).flatten()
+    docx::rewritten(bytes, rewrite)
 }
 
 // The drawings of a Word document by story, in the order of the text. Second is the text of text boxes that the
@@ -237,6 +229,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
             options.include_formatting = Some(false);
             options.max_blocks = Some(MAX_BLOCKS_LIMIT);
             options.max_bytes = Some(MAX_BYTES_LIMIT);
+            let bytes = &docx::undirected(bytes);
             let written = with_written_changes(bytes);
             if written.is_some() {
                 text.note("Tracked changes unresolved".into());
