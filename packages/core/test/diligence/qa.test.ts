@@ -181,6 +181,7 @@ if (Diligence.desktop) {
     tables: [],
     merged: [],
     formulas: [],
+    reads: [],
     cells: headings,
   }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }
@@ -293,20 +294,21 @@ if (Diligence.desktop) {
     }),
   )
 
-  it.live(`${checked} is read again without holding the database`, () =>
+  it.live(`${checked} is refused if it changes or loses access before the save`, () =>
     Effect.gen(function* () {
       const { save, file } = yield* setup
-      const first = { ...log, columns }
       const next = { ...log, columns: { ...columns, status: null } }
-      yield* save(first)
-      const edit = Effect.promise(() => fs.writeFile(file, "Changed"))
-      // The first read is for the check itself.
-      for (const [nth, change, message] of [
-        [2, save(null), "The selected files or the Q&A log changed. Choose the workbook again."],
-        [3, edit, "The workbook changed. Choose the workbook again."],
+      yield* save({ ...log, columns })
+      // Access that no longer includes the log.
+      expect(yield* save(next, ["Notes"]).pipe(Effect.flip)).toMatchObject({
+        message: "Choose a local XLSX workbook in the current file selection.",
+      })
+      for (const [change, message] of [
+        [save(null), "The selected files or the Q&A log changed. Choose the workbook again."],
+        [Effect.promise(() => fs.writeFile(file, "Changed")), "The workbook changed. Choose the workbook again."],
       ] as const) {
-        const error = yield* interrupt(file, nth, change).pipe(Effect.andThen(save(next)), Effect.flip, Effect.scoped)
-        expect(error).toMatchObject({ message })
+        during = change
+        expect(yield* save(next).pipe(Effect.flip)).toMatchObject({ message })
       }
       expect(yield* save()).toBeUndefined()
     }),

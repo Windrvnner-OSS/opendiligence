@@ -30,6 +30,7 @@ from verify import (ANSWER, CACHED_NOTE, CALCULATED_NOTE, EXPECTED_CELLS, QUESTI
 
 MODEL = "fixture-manual"
 PREFIX = "/synthetic/api"
+NORTH_TOOL = {"type": "north_tool", "north_tool": {"name": "fixture.prices"}}
 INSTALLATION_SERVICE = "app.opendiligence.desktop"
 WORKBOOK = "synthetic-qa.xlsx"
 NOTES = "synthetic-notes.txt"
@@ -166,6 +167,10 @@ def provider(token, requests, notes):
             elif self.path == PREFIX + "/v2/models":
                 requests.append("empty inventory")
                 self.respond(200, {"data": []})
+            elif self.path == PREFIX + "/v1/conversations/fixture-default":
+                self.respond(200, {"id": "fixture-default", "agent_id": "fixture-agent", "messages": []})
+            elif self.path == PREFIX + "/v1/agents/fixture-agent":
+                self.respond(200, {"id": "fixture-agent", "tools": [NORTH_TOOL]})
             else:
                 self.respond(404, {})
 
@@ -188,7 +193,20 @@ def provider(token, requests, notes):
                     "messages": [{"role": "assistant", "content": "OK"}],
                 })
                 return
+            if body == {
+                "messages": [{"role": "user", "content": "Reply OK"}],
+                "tools": [], "stream": False, "visibility": "hidden",
+            }:
+                requests.append("agent lookup")
+                self.respond(200, {
+                    "conversation_id": "fixture-default",
+                    "finish_reason": "COMPLETE",
+                    "messages": [{"role": "assistant", "content": "OK"}],
+                })
+                return
             requests.append("chat")
+            if NORTH_TOOL in body.get("tools", []):
+                requests.append("North tool")
             reply = conversation_reply(body, notes) if body.get("model") == MODEL else None
             self.respond(200 if reply else 422, reply or {})
 
@@ -441,6 +459,8 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
             return request(opener, origin, authorization, path, payload, method)
 
         check_chat(api, project, requests, notes, original, office, process)
+        require(requests.count("agent lookup") == 1 and "North tool" in requests,
+                "The installed chat did not offer the tools of the account's North agent")
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         logs = [output, *([profile / "data" / "opencode" / "log" / "opencode.log"] if receipt else [])]
         text = "".join(log.read_text(encoding="utf-8", errors="replace")[-2000:] for log in logs if log.is_file())

@@ -193,7 +193,7 @@ pub fn reconnect_with_tokens() -> Result<(Server, (u64, u64)), String> {
     request(true)
 }
 
-/// Only expose the same pinned executable used for startup.
+/// Only expose the same executable used for startup.
 pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) {
     (cli::resolve().ok().and_then(|_| cli::cached()), shell_env::service_env())
 }

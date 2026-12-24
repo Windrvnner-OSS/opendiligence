@@ -42,8 +42,8 @@ const env: Record<string, string | undefined> = {
   ...process.env,
   HOME: home,
   USERPROFILE: home,
-  OPENCODE_DB: path.join(root, "opencode.db"),
-  OPENCODE_TEST_HOME: root,
+  // The installed service takes its own data folder from the installation.
+  ...(!backend && { OPENCODE_DB: path.join(root, "opencode.db"), OPENCODE_TEST_HOME: root }),
   XDG_CACHE_HOME: path.join(root, "cache"),
   XDG_CONFIG_HOME: path.join(root, "config"),
   XDG_DATA_HOME: path.join(root, "data"),

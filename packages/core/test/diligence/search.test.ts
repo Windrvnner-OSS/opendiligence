@@ -130,6 +130,28 @@ test("results stay within the size limit and still name every file", () => {
   expect(least.content).toContain("Matches not shown: b.docx, c.pdf.")
 })
 
+test("long notes leave room for the matches", () => {
+  const all = Array.from({ length: 20 }, (_, index) => found(`${index}.docx`, 1))
+  const pages = Array.from({ length: 1_000 }, (_, index) => index * 2 + 1).join(", ")
+  const notes = DealSearch.notes(
+    Array.from({ length: 40 }, (_, index) => ({
+      kind: "part" as const,
+      file: `scans/${index}.pdf`,
+      text: `No readable text on pages ${pages}`,
+    })),
+  )
+  expect(Buffer.byteLength(notes.join("\n"))).toBeGreaterThan(51_200)
+  const result = DealSearch.render(all, 100, notes, 51_200, show)
+  expect(result).toMatchObject({ truncated: false, matches: { length: 20 } })
+  expect(result.content).toContain("Partial review of scans/0.pdf: No readable text on pages 1, 3, 5")
+  expect(result.content).toContain("… (cut to leave room for matches)\nPartial review of scans/1.pdf: ")
+  const small = DealSearch.render(all, 100, notes, 2_000, show)
+  expect(Buffer.byteLength(small.content)).toBeLessThanOrEqual(2_000)
+  expect(small.matches.length).toBeGreaterThan(0)
+  // Notes that leave enough room stay whole.
+  expect(DealSearch.render(all, 100, ["é".repeat(300)], 2_000, show).content).toStartWith(`${"é".repeat(300)}\n`)
+})
+
 test("a match in a workbook comes with its row", () => {
   const cells = [
     ["P&L!B4", "2023"],

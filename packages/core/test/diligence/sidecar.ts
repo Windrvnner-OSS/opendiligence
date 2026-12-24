@@ -157,6 +157,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       ["general", "General"],
       ["explore", "Research"],
     ])
+    // A model that never stops calling tools must not run until someone presses Stop.
+    expect(new Set(catalog.map((a) => a.steps))).toEqual(new Set([200]))
     const root = location.directory
     const write = (file: string, text: string) => Effect.promise(() => Bun.write(path.join(root, file), text))
     yield* write("VDR/claim.txt", "Atlas unique phrase")
@@ -531,6 +533,7 @@ it.live(
           tables: [],
           merged: [],
           formulas: [],
+          reads: [],
           cells: {
             A1: "Question",
             B1: "Answer",

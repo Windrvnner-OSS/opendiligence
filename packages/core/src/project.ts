@@ -78,6 +78,12 @@ const selectedWorkbook = (project: Info, file: string, create = false, proposed?
           : "Choose a local XLSX workbook in the current file selection.",
       }),
   })
+// Whether the workbook read earlier is still selected and unchanged, without reading it again.
+const sameWorkbook = (project: Info, pin: WorkbookFiles.Pin) =>
+  Effect.tryPromise({
+    try: () => WorkbookFiles.samePin({ ...project.selection!, root: project.canonical, projectId: project.id }, pin),
+    catch: () => workbookChanged,
+  })
 
 const workbookCatalog = Effect.fnUntraced(function* (proc: AppProcess.Interface, bytes: Buffer) {
   const output = yield* WorkbookEngine.run(proc, bytes).pipe(
@@ -379,8 +385,7 @@ const layer = Layer.effect(
       const refreshed = (yield* list()).find((project) => project.id === projectID)
       if (!refreshed || refreshed.canonical !== project.canonical)
         return yield* new WorkbookError({ message: "The project changed. Choose the workbook again." })
-      const current = yield* selectedWorkbook(refreshed, file)
-      if (!isDeepStrictEqual(current.pin, entry.pin)) return yield* workbookChanged
+      yield* sameWorkbook(refreshed, entry.pin)
       return { sheets: sheets.map(Workbook.describe) }
     })
 
@@ -405,7 +410,9 @@ const layer = Layer.effect(
           return yield* new WorkbookError({ message: "A new log takes its columns from the standard template." })
         if (!WorkbookEngine.enabled || Installation.active()?.state !== "locked") return yield* workbookUnavailable
         if (qa.create) yield* WorkbookEngine.checkAvailable().pipe(Effect.mapError(() => workbookUnavailable))
-        const entry = yield* selectedWorkbook(project, qa.file, qa.create)
+        // Also checks the access this save asks for. The transaction below only checks that the file is unchanged, so a
+        // slow share never holds the database lock.
+        const entry = yield* selectedWorkbook(project, qa.file, qa.create, input.selection)
         if (!qa.create) {
           const sheets = yield* workbookCatalog(proc, entry.bytes)
           yield* Effect.try({
@@ -413,10 +420,6 @@ const layer = Layer.effect(
             catch: (error) => new WorkbookError({ message: error instanceof Error ? error.message : String(error) }),
           })
         }
-        // Read the workbook again in full here, so a slow share never holds the database lock.
-        // The transaction below only checks its stat.
-        const current = yield* selectedWorkbook(project, qa.file, qa.create, input.selection)
-        if (!isDeepStrictEqual(current.pin, entry.pin)) return yield* workbookChanged
         return { project, pin: entry.pin }
       })
       const checked = yield* validateBinding
@@ -440,8 +443,7 @@ const layer = Layer.effect(
           const { pin } = checked
           if (pin) {
             if (Installation.active()?.state !== "locked") return yield* workbookUnavailable
-            const scope = { ...now!, root: saved.canonical, projectId: saved.id }
-            yield* Effect.tryPromise({ try: () => WorkbookFiles.samePin(scope, pin), catch: () => workbookChanged })
+            yield* sameWorkbook(saved, pin)
           }
         }
         const row = yield* db
