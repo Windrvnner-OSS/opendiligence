@@ -24,9 +24,6 @@ env:
 
 jobs:
   build:
-    # A verifier-only correction may exercise the exact previous packages.
-    # The installed matrix validates the source run, ancestry and file diff.
-    if: "${{ !startsWith(github.event.head_commit.message, 'test(desktop): recheck installed run ') }}"
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
@@ -100,11 +97,9 @@ jobs:
           compression-level: 0
 
   installed:
-    permissions:
-      actions: read
-      contents: read
     name: Verify installed ${{ matrix.target }}
     needs: build
+    # Check the packages that built even when another one didn't.
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -120,35 +115,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 10
-      - name: Validate source for an installed package recheck
-        if: "${{ startsWith(github.event.head_commit.message, 'test(desktop): recheck installed run ') }}"
-        id: prior
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REQUEST: ${{ github.event.head_commit.message }}
-        run: |
-          set -euo pipefail
-          [[ "$REQUEST" =~ ^test\(desktop\):[[:space:]]recheck[[:space:]]installed[[:space:]]run[[:space:]]([1-9][0-9]*)[[:space:]]*$ ]]
-          prior=${BASH_REMATCH[1]}
-          data=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prior" --jq '[.head_sha,.head_branch,.event,.path] | @tsv' | tr -d '\r')
-          read -r sha branch event workflow <<< "$data"
-          [[ "$sha" =~ ^[a-f0-9]{40}$ && "$branch" == "$GITHUB_REF_NAME" && "$event" == push ]]
-          [[ "$workflow" == .github/workflows/owner-test.yml ]]
-          git merge-base --is-ancestor "$sha" HEAD
-          git diff --exit-code --quiet "$sha" HEAD -- . ':(exclude).github/workflows/owner-test.yml' \
-            ':(exclude)script/owner-test/connection.py' ':(exclude)script/owner-test/verify.py' ':(exclude)script/owner-test/macos-window.m' \
-            ':(exclude)script/owner-test/egress.py' ':(exclude)script/owner-test/egress-engine.ps1' \
-            ':(exclude)packages/cli/script/service-smoke.ts'
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "run=$prior" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: OpenDiligence-${{ matrix.target }}-${{ steps.prior.outputs.sha || github.sha }}
+          name: OpenDiligence-${{ matrix.target }}-${{ github.sha }}
           path: ${{ runner.temp }}/packages
-          github-token: ${{ steps.prior.outputs.run && github.token || '' }}
-          run-id: ${{ steps.prior.outputs.run || github.run_id }}
       - uses: ./.github/actions/setup-bun
       # Issue #51: the checks below talk only to local stand-ins, so an installed process that reaches
       # any other address fails the job.
@@ -158,7 +128,6 @@ jobs:
       - name: Install and verify the exact downloaded package
         env:
           OD_TEST_RUNNER: ${{ runner.environment }}
-          OD_BUILD_SHA: ${{ steps.prior.outputs.sha || github.sha }}
           OD_OUTPUT: ${{ runner.temp }}/packages
           OD_TARGET: ${{ matrix.target }}
         shell: pwsh
