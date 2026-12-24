@@ -194,6 +194,18 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     respond,
     draft,
     propose,
+    // Approves the save after `change`, while the prompt is open.
+    writeAfter: Effect.fnUntraced(function* (proposal: string, change: Effect.Effect<void>) {
+      yield* Effect.forkScoped(
+        permission.forSession(sessionID).pipe(
+          Effect.filterOrFail((requests) => requests.length > 0),
+          Effect.retry(Schedule.spaced("5 millis")),
+          Effect.andThen(change),
+          Effect.andThen(approve),
+        ),
+      )
+      return yield* call("qa_write", { proposal })
+    }),
     // Sets the log up again with the banker's own headings.
     map: (columns: Columns) =>
       projects.update({
@@ -383,6 +395,20 @@ const steps = {
     flags === "wx+" && path.basename(path.dirname(file)) === "Archive",
 }
 type Room = Effect.Success<typeof deal>
+
+// The disk or a permission stops the creation of a file at one step.
+const refuseAt = (matches: (file: string, flags: unknown) => boolean, code: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const open = fs.promises.open
+      return spyOn(fs.promises, "open").mockImplementation(async (file, flags, mode) => {
+        if (matches(String(file), flags)) throw Object.assign(new Error(`${code}: open`), { code })
+        return open(file, flags, mode)
+      })
+    }),
+    (spy) => Effect.sync(() => spy.mockRestore()),
+  )
+const stagingCopy = (file: string, flags: unknown) => staging(file) && flags === "wx+"
 
 // Saves once, then changes something while a second save is at `step`.
 const interfere = Effect.fnUntraced(function* (
@@ -658,6 +684,92 @@ it.live("Stop while the copy is staged leaves nothing behind and saves nothing",
     })
   }),
 )
+
+for (const { fault, matches, code, reasons } of [
+  { fault: "a read-only folder", matches: stagingCopy, code: "EACCES", reasons: ["read-only"] },
+  { fault: "a full disk", matches: stagingCopy, code: "ENOSPC", reasons: ["The disk is full."] },
+  {
+    fault: "no room for the Archive copy",
+    matches: steps["writing the Archive copy"],
+    code: "ENOSPC",
+    reasons: ["Archive copy", "The disk is full."],
+  },
+  {
+    fault: "no room for the private copy",
+    matches: steps["writing the private backup"],
+    code: "ENOSPC",
+    reasons: ["the copy that Restore needs", "The disk is full."],
+  },
+])
+  it.live(`a save stopped by ${fault} says why and changes nothing`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const first = yield* room.save("C2", "First")
+      const before = yield* room.left
+      yield* refuseAt(matches, code)
+      const error = String(yield* Effect.flip(room.save("C3", "Second")))
+      for (const reason of reasons) expect(error).toContain(reason)
+      expect(error).not.toContain("no longer current")
+      expect(yield* room.left).toEqual({ ...before, record: first.restore!.id })
+    }),
+  )
+
+it.live("a log that was moved is named as the reason before, during and after the approval", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const moved = path.join(room.folder, "Moved.xlsx")
+    const move = Effect.sync(() => fs.renameSync(room.workbook, moved))
+    const back = Effect.sync(() => fs.renameSync(moved, room.workbook))
+    const edits = [{ cell: "C3", value: "Second" }]
+    const { inspection } = yield* room.inspect({})
+    yield* move
+    expect(String(yield* Effect.flip(room.prepare({ inspection, edits })))).toContain("moved or deleted")
+    yield* back
+    const { proposal } = yield* room.draft({ edits })
+    expect(String(yield* Effect.flip(room.writeAfter(proposal, move)))).toContain("moved or deleted")
+    yield* back
+    const { second } = yield* interfere(room, "writing the Archive copy", move)
+    expect(String(second)).toContain("moved or deleted")
+  }),
+)
+
+it.live("a read-only log is named as the reason before the approval", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(fs.promises, "access").mockRejectedValue(Object.assign(new Error("EACCES: access"), { code: "EACCES" })),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    const error = yield* Effect.flip(room.draft({ edits: [{ cell: "C2", value: "First" }] }))
+    expect(String(error)).toContain("read-only")
+  }),
+)
+
+for (const { fault, status, cause } of [
+  { fault: "a read-only folder", status: "readonly", cause: () => refuseAt(stagingCopy, "EACCES") },
+  { fault: "a full disk", status: "full", cause: () => refuseAt(stagingCopy, "ENOSPC") },
+  {
+    fault: "a log that was moved",
+    status: "missing",
+    cause: (room: Room) => Effect.sync(() => fs.renameSync(room.workbook, path.join(room.folder, "Moved.xlsx"))),
+  },
+  {
+    fault: "a private copy that is gone",
+    status: "backup",
+    cause: (room: Room) =>
+      Effect.sync(() => fs.readdirSync(room.backups).forEach((name) => fs.unlinkSync(path.join(room.backups, name)))),
+  },
+] as const)
+  it.live(`a Restore stopped by ${fault} says why`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const { restore } = yield* room.save("C2", "First")
+      yield* cause(room)
+      expect(yield* room.restore(restore!.id)).toBe(status)
+    }),
+  )
 
 for (const step of ["reading the original", "writing the private backup", "writing the Archive copy"] as const)
   it.live(`withdrawing the log while ${step} stops the save and leaves no copy of it`, () =>

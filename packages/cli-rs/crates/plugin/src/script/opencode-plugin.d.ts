@@ -5622,7 +5622,7 @@ declare module "opencode:plugin" {
           sessionID: string
           saveID: string
         }) => Promise<{
-          status: "restored" | "changed" | "locked" | "stale" | "unavailable" | "uncertain"
+          status: "restored" | "changed" | "locked" | "stale" | "readonly" | "full" | "missing" | "backup" | "unavailable" | "uncertain"
         }>
         skill: (input: {
           sessionID: string
