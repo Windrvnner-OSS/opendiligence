@@ -479,8 +479,6 @@ export function prepare(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
     if (field === "date") checkDate(edit.value, edit.cell)
-    if ((field === "answer" || field === "date") && w.get(field, row) && w.get(field, row) !== edit.value)
-      throw new Error(`${edit.cell} already records an exchange. Preserve it and append a follow-up.`)
     add(edit.cell, edit.value)
     if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)

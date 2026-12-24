@@ -168,7 +168,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     Effect.filterOrFail((requests) => requests.length > 0),
     Effect.retry(Schedule.spaced("5 millis")),
     Effect.flatMap(([request]) =>
-      permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!.resources)),
+      permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!)),
     ),
   )
   // Waits for the next question to the banker and answers it, or dismisses it.
@@ -187,7 +187,10 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   const propose = Effect.fnUntraced(function* (input: object, roles = {}) {
     const { proposal, notes } = yield* draft(input, roles)
     const prompt = yield* Effect.forkScoped(approve)
-    return { ...(yield* call("qa_write", { proposal })), notes, prompt: yield* Fiber.join(prompt) }
+    const saved = yield* call("qa_write", { proposal })
+    const { resources, metadata } = yield* Fiber.join(prompt)
+    // Auto Accept leaves a required one to the banker.
+    return { ...saved, notes, prompt: resources, manual: metadata?.required === true }
   })
   return {
     select,
@@ -418,16 +421,20 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
   }),
 )
 
+const continued = () => {
+  const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Date of Question" }
+  const cells = {
+    ...{ ...headings, F1: "Days Open", A2: 1, B2: "Provide the schedule.", D2: "Open", E2: "2026-12-04", F2: 18 },
+    ...{ A3: 2, B3: "Provide the ledger.", D3: "Open", E3: "2026-12-14", F3: 8 },
+    ...{ A4: 3, B4: "Provide the leases.", C4: "VDR 2.1", D4: "Closed", E4: "2026-12-15", F4: 7 },
+  }
+  const formulas = [["A2", "A3", "A4"], ["D4"], ["F2", "F3", "F4"]]
+  return dealWith(source("continued.xlsx", { cells, formulas }))
+}
+
 it.live("real log: new questions continue the formulas of the last one, also beside a table", () =>
   Effect.gen(function* () {
-    const headings = { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", E1: "Date of Question" }
-    const cells = {
-      ...{ ...headings, F1: "Days Open", A2: 1, B2: "Provide the schedule.", D2: "Open", E2: "2026-12-04", F2: 18 },
-      ...{ A3: 2, B3: "Provide the ledger.", D3: "Open", E3: "2026-12-14", F3: 8 },
-      ...{ A4: 3, B4: "Provide the leases.", C4: "VDR 2.1", D4: "Closed", E4: "2026-12-15", F4: 7 },
-    }
-    const formulas = [["A2", "A3", "A4"], ["D4"], ["F2", "F3", "F4"]]
-    const room = yield* dealWith(source("continued.xlsx", { cells, formulas }))
+    const room = yield* continued()
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
       const { prompt } = yield* room.propose({ append })
@@ -501,6 +508,29 @@ it.live("a question the banker dictates needs no search, also in a long log and 
       { cell: "D42", value: "Open" },
       { cell: "B42", value: "Is there a parent guarantee?" },
     ])
+  }),
+)
+
+it.live("real log: changing a filled cell needs the banker's own approval, except for a status", () =>
+  Effect.gen(function* () {
+    const room = yield* continued()
+    const change = (cell: string, value: string) =>
+      Effect.map(room.save(cell, value), ({ prompt, manual }) => ({ line: prompt.at(-1), manual }))
+    expect(yield* change("C2", "Frist")).toEqual({ line: 'Requests!C2  "" → "Frist"', manual: false })
+    expect(yield* change("C2", "First")).toEqual({ line: 'Requests!C2  "Frist" → "First"', manual: true })
+    expect(yield* change("B2", "Provide the signed schedule.")).toEqual({
+      line: 'Requests!B2  "Provide the schedule." → "Provide the signed schedule."',
+      manual: true,
+    })
+    expect(yield* change("D2", "Answered")).toEqual({ line: 'Requests!D2  "Open" → "Answered"', manual: false })
+    const mixed = yield* room.propose({
+      edits: [
+        { cell: "C3", value: "Second" },
+        { cell: "C2", value: "Third" },
+      ],
+    })
+    expect(mixed.manual).toBe(true)
+    expect((yield* room.propose({ append: [{ question: "Any audits?" }] })).manual).toBe(false)
   }),
 )
 

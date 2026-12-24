@@ -1198,3 +1198,36 @@ fn saves_a_log_with_byte_order_marks() {
     let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
     assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
 }
+
+// The app names a real date by its text.
+#[test]
+fn corrects_a_cell_with_a_real_date() {
+    let fix = |file: &[u8], cell: &str, before: Value, value: Value| {
+        let mut fixed = batch();
+        fixed.sheet = "Q&A".into();
+        fixed.header = 5;
+        let text_only = before.is_string() && value.is_string();
+        fixed.changes = vec![Change {
+            cell: cell.into(),
+            before,
+            value,
+        }];
+        edit(file, &mut fixed, text_only)
+    };
+    let shown = |file: &[u8], cell: &str| {
+        catalog(&Workbook::open(file).unwrap()).unwrap()[1]["cells"][cell].clone()
+    };
+    let mut from_1904 = Workbook::open(LOG).unwrap().model().clone();
+    from_1904.date_system = DateSystem::V1904;
+    for source in [LOG, &package(from_1904)] {
+        let dated = fix(source, "L8", json!(""), json!({"days":20808})).unwrap();
+        assert_eq!(shown(&dated, "L8"), json!({"days":20808}));
+        let moved = fix(&dated, "L8", json!("2026-12-21"), json!({"days":20809})).unwrap();
+        assert_eq!(shown(&moved, "L8"), json!({"days":20809}));
+        let text = fix(&dated, "L8", json!("2026-12-21"), json!("To follow")).unwrap();
+        assert_eq!(shown(&text, "L8"), "To follow");
+        // Someone changed it since.
+        let error = fix(&moved, "L8", json!("2026-12-21"), json!({"days":20810})).unwrap_err();
+        assert_eq!(error.to_string(), "Changed target");
+    }
+}

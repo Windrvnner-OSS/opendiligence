@@ -48,7 +48,6 @@ test("append uses the mapped headings under a title, takes the next number and p
     { cell: "D5", value: "Open" },
     { cell: "B5", value: "=New question" },
   ])
-  expect(() => prepare({ working }, { edits: [{ cell: "C4", value: "Overwrite" }] })).toThrow()
   expect(() => prepare({ working }, { edits: [{ cell: "J4", value: "Other" }] })).toThrow()
   expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow()
 })
@@ -309,6 +308,25 @@ test.each([
   expect(prepare({ working }, { edits }).changes).toMatchObject(changes)
   const supplied = changes.filter((change) => edits.some((edit) => edit.cell === change.cell))
   expect(prepare({ working }, { edits, undated: true }).changes).toMatchObject(supplied)
+})
+
+test("a filled answer, date or question can be corrected, and only what was asked for changes", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F4: "2026-12-18" } }])
+  const edits = [
+    { cell: "C4", value: "See VDR 1.4." },
+    { cell: "F4", value: "2026-12-19" },
+    { cell: "B4", value: "Please provide the signed schedule." },
+  ]
+  const before = ["Already replied", "2026-12-18", "Please provide the schedule."]
+  expect(prepare({ working }, { edits }).changes).toMatchObject([
+    { ...edits[0], before: before[0] },
+    { cell: "F4", value: { date: "2026-12-19" }, before: before[1] },
+    { ...edits[2], before: before[2] },
+  ])
+  // The date of the first reply stays, also when there is none.
+  expect(prepare({ working }, { edits: edits.slice(0, 1) }).changes).toMatchObject([edits[0]!])
+  const undated = Workbook.log([sheet])
+  expect(prepare({ working: undated }, { edits: edits.slice(0, 1) }).changes).toHaveLength(1)
 })
 
 test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {

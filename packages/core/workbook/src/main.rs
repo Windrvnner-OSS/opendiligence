@@ -102,21 +102,30 @@ fn shows_dates(styles: &Stylesheet, sheet: &Sheet, at: CellRef) -> bool {
     )
 }
 
-// Only a cell that already shows dates gets a real one. Others get the text.
+// Only a cell that already shows dates gets a real one. Others get the text. The app also names a date that was there by
+// its text.
 fn resolve_dates(book: &WorkbookModel, batch: &mut Batch) -> Result<()> {
     let (_, sheet) = book
         .sheet_by_name(&batch.sheet)
         .context("Confirm the sheet name")?;
+    let text =
+        |value| format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text;
     for change in &mut batch.changes {
+        let at = change.at()?;
+        if let Some(&CellValue::Number { value }) = sheet.cell(at).map(|cell| &cell.value)
+            && shows_dates(&book.styles, sheet, at)
+            && change.before == text(value)
+        {
+            change.before = json!(value);
+        }
         let Some(days) = change.value.get("days").and_then(Value::as_i64) else {
             continue;
         };
         let value = serial(book.date_system, days)?;
-        change.value = if shows_dates(&book.styles, sheet, change.at()?) {
+        change.value = if shows_dates(&book.styles, sheet, at) {
             json!(value)
         } else {
-            let value = value as f64;
-            json!(format_value(&CellValue::Number { value }, "yyyy-mm-dd", book.date_system).text)
+            json!(text(value as f64))
         };
     }
     Ok(())
@@ -426,7 +435,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             .version;
     }
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    let staged = if text_only {
+    let staged = if text_only && batch.changes.iter().all(|change| change.before.is_string()) {
         package::replace_text(&bytes, &part(&book, id.0)?, texts)?
     } else {
         package::preserve(&bytes, book.save()?)?
