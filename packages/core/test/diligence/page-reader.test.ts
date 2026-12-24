@@ -9,13 +9,14 @@ import { it } from "../lib/effect"
 
 const model = Model.Ref.make({ providerID: Provider.ID.make("cohere-north"), id: Model.ID.make("chat") })
 const pdf = new TextEncoder().encode("%PDF-scan")
-// Pages 3 and 5 are scans. Page 9 has text of its own.
+// Pages 3 and 5 are scans. Page 9 has text of its own. KEY in an answer is the one the question gives.
 const read = (answer: Effect.Effect<string, Generate.Error>, asked: Generate.TextInput[] = []) =>
   PageReader.make(
     {
       text: (input) => {
         asked.push(input)
-        return answer
+        const key = /<<<(\w+) Page/.exec(input.prompt)?.[1] ?? ""
+        return Effect.map(answer, (text) => text.replaceAll("KEY", key))
       },
     },
     model,
@@ -26,12 +27,12 @@ it.effect("returns what North saw by the document's page numbers", () =>
     const asked: Generate.TextInput[] = []
     const pages = yield* read(
       Effect.succeed(
-        "Here it is.\n<<<Page 3>>>\nPage 5 of 9\nRent: 100\n<<<Page 5>>>\n[unreadable]\n<<<Page 9>>>\n[nothing]\n<<<Page 40>>>\nInvented",
+        "Here it is.\n<<<KEY Page 3>>>\nPage 5 of 9\n<<<Page 9>>>\nRent: 100\n<<<KEY Page 5>>>\n[unreadable]\n<<<KEY Page 9>>>\n[nothing]\n<<<KEY Page 40>>>\nInvented",
       ),
       asked,
     )
     expect(pages).toEqual([
-      [3, "Page 5 of 9\nRent: 100"],
+      [3, "Page 5 of 9\n<<<Page 9>>>\nRent: 100"],
       [9, "[nothing]"],
     ])
     expect(asked[0]!.model).toEqual(model)
@@ -45,14 +46,14 @@ it.effect("returns what North saw by the document's page numbers", () =>
 it.effect("does not keep the page a cut-off answer ends in", () =>
   Effect.gen(function* () {
     expect(
-      yield* read(Effect.succeed("<<<Page 3>>>\nWhole\n<<<Page 5>>>\nHalf a sen\n[North response truncated.]")),
+      yield* read(Effect.succeed("<<<KEY Page 3>>>\nWhole\n<<<KEY Page 5>>>\nHalf a sen\n[North response truncated.]")),
     ).toEqual([[3, "Whole"]])
   }),
 )
 
 it.effect("an answer without any page is a failure that says what North needs", () =>
   Effect.gen(function* () {
-    for (const answer of ["I can't see a document.", "<<<Page 3>>>\n[unreadable]"])
+    for (const answer of ["I can't see a document.", "<<<KEY Page 3>>>\n[unreadable]"])
       expect((yield* read(Effect.succeed(answer)).pipe(Effect.flip)).message).toBe(
         "North could not see them. It reads scans and pictures only if an administrator has set that up.",
       )

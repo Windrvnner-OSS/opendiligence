@@ -1,5 +1,6 @@
 import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
+import fs from "node:fs/promises"
 import path from "node:path"
 import { Documents } from "@opencode/core/diligence/documents"
 import { PageReader } from "@opencode/core/diligence/page-reader"
@@ -1739,12 +1740,22 @@ const readerOf = (
       launch(data, ({ files, store }) =>
         files.write(file, bytes).pipe(Effect.andThen(use(files, { store, deal: "atlas" }))),
       )
+    const together = (inputs: readonly Documents.PageInput[]) =>
+      open((files, saved) =>
+        Effect.forEach(
+          inputs,
+          (input) =>
+            Documents.read(proc, files, file, "deal.pdf", input, saved, reader).pipe(
+              Effect.map((doc) => ({ ...doc, text: doc.output.type === "text" ? doc.output.content : undefined })),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      )
     return {
       asked,
-      read: (input: Parameters<typeof Documents.read>[4]) =>
-        open((files, saved) => Documents.read(proc, files, file, "deal.pdf", input, saved, reader)).pipe(
-          Effect.map((doc) => ({ ...doc, text: doc.output.type === "text" ? doc.output.content : undefined })),
-        ),
+      data,
+      together,
+      read: (input: Documents.PageInput) => together([input]).pipe(Effect.map((docs) => docs[0]!)),
       search: open((files, saved) => Documents.text(proc, files, file, "deal.pdf", saved)),
     }
   })
@@ -1791,6 +1802,36 @@ it.live("shows a reader ten pages at a time and names the pages left out", () =>
       Array.from({ length: 25 }, (_, index) => `Page ${index + 1}`),
     )
     expect(app.asked.map((item) => item.given)).toEqual([10, 5, 10])
+  }),
+)
+
+it.live("keeps what reads at the same time saw, each page once", () =>
+  Effect.gen(function* () {
+    const all = yield* Deferred.make<void>()
+    const app = yield* readerOf(pdfOf(4), (_, pages) =>
+      Effect.gen(function* () {
+        if (app.asked.length === 3) yield* Deferred.succeed(all, undefined)
+        yield* Deferred.await(all)
+        return pages.map((page) => [page, `Seen ${page}`] as const)
+      }),
+    )
+    yield* app.together([{ pages: "1-2" }, { pages: "2-3" }, { pages: "4" }])
+    const found = yield* app.search
+    expect(Documents.lines(found.values)).toEqual([1, 2, 3, 4].map((page) => `${PageReader.mark} Seen ${page}`))
+    expect(found.visual).toEqual([])
+  }),
+)
+
+it.live("gives what a reader saw even if it can't be saved", () =>
+  Effect.gen(function* () {
+    const app = yield* readerOf(pdfOf(1))
+    yield* app.search
+    // A folder in its place keeps the database from opening.
+    const [saved] = [...new Bun.Glob("**/*.db").scanSync(app.data)].map((file) => path.join(app.data, file))
+    yield* Effect.promise(() => fs.rm(saved!).then(() => fs.mkdir(saved!)))
+    const doc = yield* app.read({})
+    expect(doc.text).toBe(`Page 1: ${PageReader.mark} Seen 1`)
+    expect(doc.notice).toBeUndefined()
   }),
 )
 

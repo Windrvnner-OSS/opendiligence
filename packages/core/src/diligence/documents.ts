@@ -7,6 +7,7 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
 import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
@@ -627,10 +628,19 @@ export const text = Effect.fn("Documents.text")(function* (
 
 /** The same text, as pairs of source label and value. */
 export const extract = Effect.fn("Documents.extract")(function* (...input: Parameters<typeof text>) {
-  const { labels, values, notice, visual } = yield* text(...input)
-  const names = lines(labels)
-  return { lines: lines(values).map((value, index) => [names[index]!, value] as const), notice, visual }
+  return pairs(yield* text(...input))
 })
+
+function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "visual"> & { readonly notice?: string }) {
+  const names = lines(doc.labels)
+  return {
+    lines: lines(doc.values).map((value, index) => [names[index]!, value] as const),
+    notice: doc.notice,
+    visual: doc.visual,
+  }
+}
+
+const looks = KeyedMutex.makeUnsafe<string>()
 
 // Saves what a reader sees on pages with their text, so that each page is looked at once and searches find it.
 const look = Effect.fnUntraced(function* (
@@ -651,20 +661,25 @@ const look = Effect.fnUntraced(function* (
     Effect.flatMap((pdf) => reader(pdf, pages, known)),
     Effect.mapError((error) => new ToolFailure({ message: error.message })),
   )
-  // Another read can have added pages in the meantime.
-  const doc = yield* text(...input, saved)
-  const values = lines(doc.values)
-  const texts = new Map(lines(doc.labels).map((label, index) => [pageNumber(label), values[index]!]))
-  seen.forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
-  const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
-  const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
-  yield* saved.store.set({
-    deal: saved.deal,
-    file,
-    stamp,
-    text: { ...blocks(rows), warnings: visual.length ? doc.warnings : [], visual, dated: false },
-    removals,
-  })
+  // Another read can have added pages in the meantime, or be adding some now.
+  return yield* Effect.gen(function* () {
+    const doc = yield* text(...input, saved)
+    const texts = new Map(pairs(doc).lines.map(([label, value]) => [pageNumber(label), value]))
+    seen
+      .filter(([page]) => doc.visual.includes(page))
+      .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
+    const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
+    const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
+    const merged = blocks(rows)
+    yield* saved.store.set({
+      deal: saved.deal,
+      file,
+      stamp,
+      text: { ...merged, warnings: visual.length ? doc.warnings : [], visual, dated: false },
+      removals,
+    })
+    return pairs({ ...merged, notice: visual.length ? doc.notice : undefined, visual })
+  }).pipe(looks.withLock(file))
 })
 
 function reason(error: unknown) {
@@ -722,17 +737,16 @@ export const read = Effect.fn("Documents.read")(function* (
   const left = visual.slice(most).toSorted((a, b) => a - b)
   const known = shown.filter((page) => extracted.lines.some(([label]) => pageNumber(label) === page))
   // A reader stands in for the attachment, which its model can't be given.
-  const failure =
+  const doc: typeof extracted & { readonly failure?: string } =
     reader && saved && shown.length
       ? yield* look(reader, shown, known, saved, proc, files, absolute, resource).pipe(
-          Effect.match({ onSuccess: () => undefined, onFailure: (error) => reason(error) }),
+          Effect.catch((error) => Effect.succeed({ ...extracted, failure: reason(error) })),
         )
-      : undefined
-  const doc = reader && shown.length ? yield* extract(proc, files, absolute, resource, saved) : extracted
+      : extracted
   const missing = reader ? shown.filter((page) => doc.visual.includes(page)) : []
   const problem =
     missing.length &&
-    `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${failure ?? "Nothing came back."} Tell the user.`
+    `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."} Tell the user.`
   if (!doc.lines.length && (excerpt || problem))
     return yield* new ToolFailure({ message: problem || (doc.notice ?? `No readable text in ${resource}.`) })
   // Without any text, the original below tells the modeling tool that this is no input for it.

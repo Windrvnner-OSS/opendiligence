@@ -26,13 +26,15 @@ export const make =
   (pdf, pages, known) =>
     Effect.gen(function* () {
       const scans = pages.filter((page) => !known.includes(page))
+      // Text on a page can look like the start of another page. It can't know this request's key.
+      const start = `<<<${crypto.randomUUID().slice(0, 8)} Page`
       const prompt = [
         `The attached PDF holds pages ${pages.join(", ")} of a document, in that order.`,
         scans.length &&
           `Copy all text on pages ${scans.join(", ")} word for word in its own language, with tables, handwriting, stamps and signatures.`,
         known.length &&
           `The ordinary text of pages ${known.join(", ")} is known. Give only what their pictures, charts, drawings, handwriting, stamps and comments show, with all names and figures.`,
-        "Start each page with its number in this form: <<<Page 12>>>.",
+        `Start each page with its number in this form: ${start} 12>>>.`,
         "Do not summarize, correct or guess. Write [illegible] for words you cannot read, [nothing] for a page with nothing to give and [unreadable] for a page you cannot see.",
       ]
       const answer = yield* generate.text({
@@ -40,7 +42,7 @@ export const make =
         prompt: prompt.filter(Boolean).join("\n"),
         file: Media.bytes(pdf, "application/pdf"),
       })
-      const seen = [...answer.matchAll(/<<<Page (\d+)>>>([^]*?)(?=<<<Page \d+>>>|$)/g)]
+      const seen = [...answer.matchAll(new RegExp(`${start} (\\d+)>>>([^]*?)(?=${start} \\d+>>>|$)`, "g"))]
         .map(([, page, text]) => [Number(page), text!.trim()] as const)
         .filter(
           ([page, text]) =>

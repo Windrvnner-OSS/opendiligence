@@ -2765,7 +2765,8 @@ async function chat(req: Request) {
   const body: NorthRequest = JSON.parse(await req.text())
   if (body.file_ids) {
     uploads.push(...body.file_ids)
-    const content = "tools" in body ? "I can't see a document." : "<<<Page 1>>>\nSigned by Ada"
+    const start = /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
+    const content = "tools" in body ? "I can't see a document." : `${start} 1>>>\nSigned by Ada`
     return Response.json({ conversation_id: "file", finish_reason: "COMPLETE", messages: [{ content }] })
   }
   // The app's lookup of the account's default agent: no agent, no model and nothing from a chat.
