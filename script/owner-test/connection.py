@@ -461,6 +461,14 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         check_chat(api, project, requests, notes, original, office, process)
         require(requests.count("agent lookup") == 1 and "North tool" in requests,
                 "The installed chat did not offer the tools of the account's North agent")
+        # The user can send this log to others (Export logs): it names files, and holds nothing from them.
+        log = (profile / "data/opencode/log/opencode.log").read_text(encoding="utf-8")
+        require("level=INFO" in log, "The installed service kept no log")
+        held = [name for name, value in {
+            "provider key": token, "service password": details["password"], "document text": notes,
+            "prompt": NOTES_PROMPT, "second prompt": WORKBOOK_PROMPT, "third prompt": EDIT_PROMPT,
+        }.items() if value in log]
+        require(not held, f"The service log holds the {', '.join(held)}")
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         logs = [output, *([profile / "data" / "opencode" / "log" / "opencode.log"] if receipt else [])]
         text = "".join(log.read_text(encoding="utf-8", errors="replace")[-2000:] for log in logs if log.is_file())
