@@ -48,8 +48,8 @@ export const Sheet = Schema.Struct({
   formulas: Schema.Array(Schema.Array(Schema.String)),
   // The first and last cell of each range that formulas or names read, and the first 10 of their cells or names.
   reads: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
-  // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers and to
-  // compare questions, and the model never sees them.
+  // The cells with content in a hidden row or column. They help to find free rows, columns and numbers and to compare
+  // questions. The model sees only those in a hidden row of the project's own log (see listed).
   hidden: Cells,
   // The first and last of each run of hidden rows and columns, with or without content.
   hiddenRows: Schema.Array(Schema.Tuple([Schema.Number, Schema.Number])),
@@ -65,6 +65,9 @@ export const isMerged = (sheet: Sheet, cell: string) => {
     return first.row <= row && row <= last.row && covers([first.col, last.col], col)
   })
 }
+// Such as #REF!. The cells of a merged area below or beside its first one have no value either, and are only blank.
+const unreadable = (sheet: Sheet, cell: string) =>
+  sheet.cells[cell] === null && (!isMerged(sheet, cell) || sheet.merged.some(([first]) => first === cell))
 export const isHidden = (sheet: Sheet, row: number) =>
   sheet.hiddenRows.some(([first, last]) => first <= row && row <= last)
 export const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
@@ -202,10 +205,10 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
       (table) => covers(table.columns, columns.question!) && table.rows[0] > header + 1,
     )
     return Object.entries(sheet.cells)
-      .map(([cell, value]) => ({ ...split(cell), value }))
+      .map(([cell, value]) => ({ cell, ...split(cell), value }))
       .filter(({ col, row }) => col === columns[key] && row > header)
       .filter(({ row }) => !others.some(({ rows: [top, bottom] }) => top <= row && row <= bottom))
-      .filter(({ value }) => String(value ?? "").trim())
+      .filter(({ cell, value }) => (value === null ? unreadable(sheet, cell) : `${value}`.trim()))
       .sort((a, b) => a.row - b.row)
   }
   // Only text is a question. A number or date in its column is a count or a note.
@@ -302,6 +305,41 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
     return log(name ? book : visible, name, columns, advice, "Name the sheet with the replies.", ["question", "answer"])
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
+  }
+}
+// Every row with a question or an answer, for the model, and what is unusual about it. Only the project's own log shows
+// what is in its hidden rows: the other side may not have meant to share those of a copy.
+export function listed({ sheet, header, columns }: Log, own: boolean) {
+  const hidden = Object.entries(sheet.hidden).filter(([cell]) => {
+    const { col, row } = split(cell)
+    return isHidden(sheet, row) && !sheet.hiddenColumns.some((span) => covers(span, col))
+  })
+  const all = { ...sheet, cells: { ...sheet.cells, ...Object.fromEntries(hidden) } }
+  const find = (sheet: Sheet) => {
+    const { filled } = access(sheet, columns)
+    const cells = [...filled("question", header), ...filled("answer", header)]
+    return [...new Set(cells.map(({ row }) => row))].sort((a, b) => a - b)
+  }
+  const shown = own ? all : sheet
+  const { at, get, asked } = access(shown, columns)
+  const text = (key: Field, row: number) => (unreadable(shown, at(key, row)) ? "(can't be read)" : get(key, row))
+  const questions = asked(header)
+  return {
+    rows: find(shown).map((row) => {
+      const question = text("question", row)
+      const plain = !questions.includes(row) && !unreadable(shown, at("question", row))
+      const notes = [
+        ...(isHidden(sheet, row) ? ["hidden row"] : []),
+        ...(plain ? [question === "" ? "no question in this row" : "the question is only a number or date"] : []),
+      ]
+      return { row, text: (key: Field) => text(key, row), note: notes.join(", ") }
+    }),
+    hidden: own
+      ? ""
+      : whereHidden(
+          { ...sheet, hiddenColumns: [] },
+          find(all).flatMap((row) => (isHidden(sheet, row) ? [split(at("question", row))] : [])),
+        ),
   }
 }
 export function describe(sheet: Sheet) {

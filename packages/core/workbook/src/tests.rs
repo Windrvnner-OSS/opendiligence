@@ -1031,6 +1031,11 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             assert_eq!(cell(at).value, literal(&json!(serial)).unwrap());
             assert_eq!(cells[at], json!({"days":20808}));
         }
+        // Also in a hidden row, which the chat can show.
+        let mut model = book.model().clone();
+        model.sheets[1].row_heights.insert(7, 0.0);
+        let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+        assert_eq!(sheets[1]["hidden"]["F8"], json!({"days":20808}));
         assert_eq!(cells["G8"], "2026-12-21");
         let styles = &book.model().styles;
         let style = cell("K8").style.unwrap();

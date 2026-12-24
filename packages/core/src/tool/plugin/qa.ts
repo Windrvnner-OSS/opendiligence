@@ -95,9 +95,10 @@ const descriptions = [
   "Keep partial replies open. Ask only for missing evidence. Use the returned copy's number only when unambiguous in a follow-up for the other side.",
 ].join(" ")
 
-export function page(log: Log, file: string, start: number | undefined) {
+export function page(log: Log, file: string, start: number | undefined, own = false) {
   if (start === undefined) return undefined
-  const rowNumbers = log.questions.filter((n) => n >= start)
+  const { rows, hidden } = Workbook.listed(log, own)
+  const left = rows.filter(({ row }) => row >= start)
   return {
     file,
     old: inArchive(file) || undefined,
@@ -107,18 +108,15 @@ export function page(log: Log, file: string, start: number | undefined) {
     header: log.header,
     headings: Object.fromEntries(log.headings.map((cell) => [cell.col, cell.value])),
     columns: log.columns,
-    rows: rowNumbers
+    hidden: hidden || undefined,
+    rows: left
       .slice(0, 35)
-      .map((n) => [
-        n,
-        log.get("number", n),
-        log.get("question", n),
-        log.get("reference", n),
-        log.get("answer", n),
-        log.get("date", n),
-        log.get("status", n),
+      .map(({ row, text, note }) => [
+        row,
+        ...(["number", "question", "reference", "answer", "date", "status"] as const).map(text),
+        ...(note ? [note] : []),
       ]),
-    next: rowNumbers[35],
+    next: left[35]?.row,
   }
 }
 
@@ -131,7 +129,7 @@ export const review = Effect.fn("WorkbookTools.review")(function* (
   pattern?: string,
   include?: string,
 ) {
-  const working = page(log, file, start)
+  const working = page(log, file, start, true)
   if (!pattern || start !== 1) return { working, evidence: undefined }
   const { content } = yield* tools.call("grep", {
     pattern,
@@ -383,7 +381,7 @@ export const Plugin = {
           input: Inspect,
           description:
             descriptions +
-            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date and status. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
+            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Tell the banker about hidden rows, cells that can't be read and rows without a text question, and count them separately. For returned and sent workbooks, hidden only names the hidden rows. Tell the banker to unhide them in Excel to see them. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
