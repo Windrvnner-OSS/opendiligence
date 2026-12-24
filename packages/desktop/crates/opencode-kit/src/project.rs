@@ -361,6 +361,9 @@ pub struct ProjectSelection {
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct ProjectSelectionExperimental {
     pub qa: Option<Box<SelectedSheet>>,
+    /// Web search and page reading.
+    #[serde(default)]
+    pub web: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]

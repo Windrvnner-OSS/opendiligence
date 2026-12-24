@@ -32,6 +32,8 @@ import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -50,6 +52,8 @@ import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { Bus } from "@opencode/core/bus"
+import { Form } from "@opencode/core/form"
+import { Integration } from "@opencode/core/integration"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -73,6 +77,23 @@ const savedFiles = (data: string) => {
 }
 // Every document read, and a file that disappears once it was read whole.
 const documentReads: string[] = []
+// The web as these tests see it: one search service and one page.
+const requests: string[] = []
+const web = HttpClient.make((request) =>
+  Effect.sync(() => {
+    requests.push(request.url)
+    if (new URL(request.url).host !== "mcp.exa.ai")
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response("Page marker", { headers: { "content-type": "text/plain" } }),
+      )
+    const text = "Title: Example filing\nURL: https://example.com/filing\nText: Search marker"
+    return HttpClientResponse.fromWeb(
+      request,
+      Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } }),
+    )
+  }),
+)
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -93,6 +114,8 @@ const it = testEffect(
       Plugin.node,
       Location.node,
       SavedText.node,
+      Form.node,
+      Integration.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
@@ -129,6 +152,7 @@ const it = testEffect(
         ]),
       ),
       offlineModels,
+      httpClient.replace(Layer.succeed(HttpClient.HttpClient, web)),
     ],
   ),
 )
@@ -1544,5 +1568,55 @@ it.live("financial models receive only selected data and no host tools or bindin
     expect(yield* recalculate("Inputs/old.xls")).toContain("Save it as .xlsx in Excel first")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
+  }),
+)
+
+it.live("web search and page reading follow the project's web access setting", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const forms = yield* Form.Service
+    const integrations = yield* Integration.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const set = (web?: boolean) =>
+      projects.update({
+        projectID: project.id,
+        selection: { folders: ["VDR"], files: [], ...(web !== undefined && { experimental: { web } }) },
+      })
+    yield* set()
+    const lead = yield* sessions.create({ location })
+    const child = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    const offered = (id: Session.ID) =>
+      context
+        .select(id)
+        .pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name).filter((name) => name.startsWith("web"))))
+    for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
+    yield* set(true)
+    for (const session of [lead, child]) {
+      expect(yield* offered(session.id)).toEqual(["webfetch", "websearch"])
+      const selected = yield* context.select(session.id)
+      const call = (name: string, input: unknown) =>
+        selected.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: session.id,
+            agent: selected.agent.id,
+            call: { type: "tool-call", name, id: name, input },
+          })
+          .pipe(Effect.map((result) => JSON.stringify(result.content)))
+      requests.length = 0
+      expect(yield* call("websearch", { query: "example filing" })).toContain("Search marker")
+      expect(yield* call("webfetch", { url: "https://example.com/filing", format: "text" })).toContain("Page marker")
+      expect(requests.map((url) => new URL(url).host)).toEqual(["mcp.exa.ai", "example.com"])
+      // The project setting is the choice, so the chat never asks for a search service.
+      expect(yield* forms.list({ sessionID: session.id })).toEqual([])
+    }
+    // Connect lists AI providers only.
+    expect((yield* integrations.list()).map((item) => String(item.id))).not.toContain(Installation.webSearch)
+    yield* set(false)
+    for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
   }),
 )

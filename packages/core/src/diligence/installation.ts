@@ -301,8 +301,12 @@ export const active = () => {
 }
 export const free = () => marker?.connection?.providerID === "opencode" && marker.connection.allowFreeModels === true
 
+/** The search service for projects with web access. It needs no login, so Connect never offers it. */
+export const webSearch = "exa"
+
 export function permits(action: ConfigPolicy.Action, resource: string) {
   if (!desktop) return true
+  if (resource === webSearch && action.startsWith("integration.")) return action === "integration.use"
   if (!marker) return false
   const saved = marker?.connection
   if (action === "integration.connect") return saved ? saved.providerID === resource : providerID.test(resource)

@@ -49,8 +49,11 @@ const storedSelection = (value: KV.Value | undefined) => (value === undefined ? 
 
 function selected(project: Project.Info, value: StoredSelection | undefined): Project.Info {
   if (value === undefined) return project
-  const { qa, ...selection } = value
-  return { ...project, selection: { ...selection, ...(qa && { experimental: { qa } }) } }
+  const { qa, web, ...selection } = value
+  return {
+    ...project,
+    selection: { ...selection, ...((qa || web) && { experimental: { ...(qa && { qa }), ...(web && { web }) } }) },
+  }
 }
 
 export const selections = Effect.fn("Scope.selections")(function* (kv: KV.Interface, projects: Project.Info[]) {
@@ -80,12 +83,19 @@ export const update = Effect.fn("Scope.update")(function* (
     log && Workbook.allowedName(log.sheet) && WorkbookFiles.inAccess(input, log.file, log.create)
       ? revised(old?.qa, log)
       : undefined
-  if (same && isDeepStrictEqual(qa, old?.qa)) return { project: saved }
-  // A log-only change does not change read access.
+  const web = input.experimental?.web ?? old?.web ?? false
+  if (same && isDeepStrictEqual(qa, old?.qa) && web === (old?.web ?? false)) return { project: saved }
+  // A change to only the log or web access does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
-  const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
+  const value = {
+    folders: [...input.folders],
+    files: [...input.files],
+    revision,
+    ...(qa && { qa }),
+    ...(web && { web }),
+  }
   yield* kv.set(key, value)
   // A withdrawn grant invalidates every old execution immediately, including
   // orphaned restart claims. Only the banker's next prompt can reopen a lead.
@@ -293,6 +303,8 @@ export const toolNames = [
   "qa_write",
   "financial_model",
   "recalculate_workbook",
+  "websearch",
+  "webfetch",
 ] as const
 
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
@@ -300,6 +312,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
+      if (name === "websearch" || name === "webfetch") return scope.web === true
       if (["subagent", "deal_changes", "financial_model", "recalculate_workbook"].includes(name))
         return selected && !reviewer
       if (name === "qa_select") return selected && !reviewer && workbook && !scope.qa

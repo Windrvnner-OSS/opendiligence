@@ -66,17 +66,18 @@ const selectionSources = {
 const SavedLog = Schema.Struct({ ...Log.fields, revision: Schema.String })
 const Selection = Schema.Struct({
   ...selectionSources,
-  experimental: optional(Schema.Struct({ qa: optional(Schema.NullOr(Log)) })),
+  experimental: optional(Schema.Struct({ qa: optional(Schema.NullOr(Log)), web: optional(Schema.Boolean) })),
 })
 // Keep the persisted selection format independent of its public projection.
 export const StoredSelection = Schema.Struct({
   ...selectionSources,
   qa: optional(SavedLog),
+  web: optional(Schema.Boolean),
   revision: Schema.String,
 })
 export const SavedSelection = Schema.Struct({
   ...selectionSources,
-  experimental: optional(Schema.Struct({ qa: SavedLog })),
+  experimental: optional(Schema.Struct({ qa: optional(SavedLog), web: optional(Schema.Boolean) })),
   revision: Schema.String,
 }).annotate({
   identifier: "Project.SavedSelection",

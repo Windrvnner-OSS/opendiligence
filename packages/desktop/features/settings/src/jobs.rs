@@ -641,11 +641,11 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
         }
         SettingsReply::ProjectPatched { field, result, id } => {
-            if matches!(field, ProjectField::Access | ProjectField::Workbook(_)) {
+            if matches!(field, ProjectField::Access | ProjectField::Web | ProjectField::Workbook(_)) {
                 let st = &host.settings_pages().project;
                 if st.server.as_ref() == Some(&host.active_server_key()) && host.project_at(&st.dir).is_some_and(|p| p.id == id) {
                     host.settings_pages_mut().project.access.step(access::Event::Saved);
-                } else if field == ProjectField::Access {
+                } else if !matches!(field, ProjectField::Workbook(_)) {
                     return;
                 }
             }

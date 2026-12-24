@@ -2108,6 +2108,7 @@ export type ProjectUpdateInput = {
                   }
                 | null
                 | undefined
+              readonly web?: boolean | undefined
             }
           | undefined
       }

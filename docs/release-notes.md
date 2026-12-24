@@ -1,12 +1,13 @@
 OpenDiligence 0.1.3 searches **every file of a large deal**, reads **Word contracts** with their clause numbers and tracked changes, and matches **replies in a returned Q&A log** itself.
 
-OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them.
+OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them. If you turn on web access, search terms also go to the search service Exa.
 
 **Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved. It calculates a workbook itself only if a formula has no saved result or the file asks to be calculated when it opens, as files from some other programs do. The same goes for a Q&A log with formulas that this app has saved, until you save it again in Excel. The AI is then told that the figures are not Excel's. The preview doesn't show this.
 
 ## What's new
 
 - **Recalculate a model.** Ask what happens when inputs of an Excel model change. The app recalculates the model in memory with the model's own formulas, after comparing its results with the ones Excel saved. Your file isn't changed. This is new and has not been tried in a chat with a live AI provider yet.
+- **Web access.** The assistant can search the web and open web pages, if you turn this on for a project in **Project Settings → Web access**. It is off by default. Search terms go to Exa, which may use them to train its models, and can contain details from your documents.
 - **Large deals.** A search covers every selected file and shows how far it is. The app reads documents in the background and keeps their text on your computer, so later searches are faster. Removing the deal deletes that text.
 - **Better matches.** A search ignores capitals and treats straight and curly quotes, dashes and spaces alike. A match in a workbook shows its whole row.
 - **Word files.** Clause numbers, cross-references, table rows, text boxes and tracked changes are now read.
