@@ -1,31 +1,32 @@
-name: OpenDiligence beta assets
+name: Publish OpenDiligence
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Stage draft assets or verify published downloads
+        description: check changes nothing, publish makes the release public, verify rechecks public downloads
         type: choice
-        options: [stage, verify]
+        options: [check, publish, verify]
+        default: check
         required: true
       run_id:
-        description: Successful owner test Actions run ID
+        description: Successful owner test run on dev (the number at the end of its address)
         type: string
         required: true
       tag:
-        description: Existing release tag (v0.1.0-beta is verify-only)
+        description: Only for verify, to recheck another release
         type: string
-        required: true
+        required: false
 
 permissions: {}
 
 concurrency:
-  group: beta-assets-${{ inputs.tag }}
+  group: beta-assets
   cancel-in-progress: false
 
 jobs:
-  stage:
-    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode == 'stage'
+  publish:
+    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode == 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -36,16 +37,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: script/owner-test
-      - name: Validate and stage assets on the existing draft
+          sparse-checkout: |
+            docs
+            script/owner-test
+      - name: Check the tested packages, then publish them
         env:
           GH_TOKEN: ${{ github.token }}
           OD_RELEASE_RUN: ${{ inputs.run_id }}
           OD_RELEASE_TAG: ${{ inputs.tag }}
-        run: python3 script/owner-test/release.py stage
+        run: python3 script/owner-test/release.py publish
 
-  verify:
-    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode == 'verify'
+  # The same checks, without permission to change anything.
+  check:
+    if: github.repository == 'Windrvnner-OSS/opendiligence' && github.ref == 'refs/heads/dev' && inputs.mode != 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -56,10 +60,13 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: script/owner-test
-      - name: Verify public downloads against the tested packages
+          sparse-checkout: |
+            docs
+            script/owner-test
+      - name: Check the tested packages or the public downloads
         env:
           GH_TOKEN: ${{ github.token }}
+          OD_RELEASE_MODE: ${{ inputs.mode }}
           OD_RELEASE_RUN: ${{ inputs.run_id }}
           OD_RELEASE_TAG: ${{ inputs.tag }}
-        run: python3 script/owner-test/release.py verify
+        run: python3 script/owner-test/release.py "$OD_RELEASE_MODE"
