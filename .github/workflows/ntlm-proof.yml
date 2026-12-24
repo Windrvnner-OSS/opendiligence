@@ -1,0 +1,94 @@
+name: Windows sign-in proof
+on:
+  push:
+    branches: [claude/zealous-brahmagupta-50c0r1]
+    paths: [.github/ntlm-proof/**]
+permissions:
+  contents: read
+jobs:
+  settings:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ./.github/actions/setup-bun
+      - name: Proxy tests
+        working-directory: packages/cli
+        run: bun test --timeout 30000 test/system-proxy.test.ts test/socks-relay.test.ts test/proxy-login.test.ts
+      - name: Real Windows settings
+        if: runner.os == 'Windows'
+        run: |
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+          bun .github/ntlm-proof/read.ts untouched
+          Set-ItemProperty $key ProxyEnable 1 -Type DWord
+          Set-ItemProperty $key ProxyServer 'proxy.example.test:8080' -Type String
+          Set-ItemProperty $key ProxyOverride '*.corp.test;<local>' -Type String
+          bun .github/ntlm-proof/read.ts fixed-proxy
+          Set-ItemProperty $key AutoConfigURL 'http://pac.example.test/proxy.pac' -Type String
+          bun .github/ntlm-proof/read.ts setup-script
+          Remove-ItemProperty $key AutoConfigURL
+          Remove-ItemProperty $key ProxyServer
+          Set-ItemProperty $key ProxyServer 7 -Type DWord
+          bun .github/ntlm-proof/read.ts wrong-type
+      - name: Real Mac settings
+        if: runner.os == 'macOS'
+        run: |
+          $service = (networksetup -listallnetworkservices | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^\*' })[0]
+          bun .github/ntlm-proof/read.ts untouched
+          sudo networksetup -setsecurewebproxy $service proxy.example.test 8080
+          bun .github/ntlm-proof/read.ts fixed-proxy
+          sudo networksetup -setsecurewebproxystate $service off
+          sudo networksetup -setautoproxyurl $service http://pac.example.test/proxy.pac
+          bun .github/ntlm-proof/read.ts setup-script
+  proof:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: .github/ntlm-proof
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ./.github/actions/setup-bun
+      - name: Windows checks the sign-in of the runner's own user
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          foreach ($package in 'Negotiate', 'NTLM') {
+            $port = $package -eq 'NTLM' ? 18081 : 18082
+            Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$PWD\windows-server.ps1", '-Port', $port, '-Package', $package -RedirectStandardError "$env:RUNNER_TEMP\$package.txt" -NoNewWindow
+            Start-Sleep 5
+            "== $package"
+            bun sspi.ts $package 127.0.0.1 $port
+            "exit $LASTEXITCODE"
+            Get-Content "$env:RUNNER_TEMP\$package.txt"
+          }
+          exit 0
+      - name: A local account with a known password, checked by the test proxy itself
+        run: |
+          $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(18)) + 'aA1!'
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser proxytest -Password $secure | Out-Null
+          Add-LocalGroupMember -Group Users -Member proxytest -ErrorAction SilentlyContinue
+          $folder = 'C:\ntlm-proof'
+          New-Item -ItemType Directory $folder | Out-Null
+          Copy-Item sspi.ts, (Get-Command bun).Source $folder
+          icacls $folder /grant 'proxytest:(OI)(CI)F' | Out-Null
+          foreach ($case in 'right', 'wrong') {
+            $port = $case -eq 'right' ? 18083 : 18084
+            $env:PROXY_TEST_PASSWORD = $case -eq 'right' ? $password : 'something else'
+            Start-Process bun -ArgumentList 'ntlm-server.ts', $port -NoNewWindow
+            $env:PROXY_TEST_PASSWORD = $null
+            Start-Sleep 3
+            "== $case password on the proxy's side"
+            $client = Start-Process "$folder\bun.exe" -ArgumentList 'sspi.ts', 'NTLM', '127.0.0.1', $port -WorkingDirectory $folder -Credential ([pscredential]::new('proxytest', $secure)) -RedirectStandardOutput "$folder\$case.txt" -RedirectStandardError "$folder\$case-error.txt" -PassThru -Wait
+            "exit $($client.ExitCode)"
+            Get-Content "$folder\$case.txt", "$folder\$case-error.txt"
+          }
+          exit 0
