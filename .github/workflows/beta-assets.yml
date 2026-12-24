@@ -10,11 +10,11 @@ on:
         default: check
         required: true
       run_id:
-        description: Successful owner test run on dev (the number at the end of its address)
+        description: Successful owner test run on dev, at most 7 days old (the number at the end of its address)
         type: string
         required: true
       tag:
-        description: Only for verify. Leave empty for the version on dev, or give v0.1.0-beta
+        description: Only for verify. Leave empty for the version on dev
         type: string
         required: false
 

@@ -122,7 +122,7 @@ async function main(args: string[]) {
   if (
     !reinstall &&
     !(args.length === 2 && args[0] === "serve" && args[1] === "--service") &&
-    !(args.length === 1 && ["--installation", "--install", "--registration", "--reset"].includes(command))
+    !(args.length === 1 && ["--installation", "--install", "--reset"].includes(command))
   ) {
     process.exitCode = 1
     return console.error("Only the OpenDiligence local service is available.")
@@ -178,12 +178,6 @@ async function main(args: string[]) {
   }
   if (command === "--installation" || command === "--install")
     return console.log(JSON.stringify({ id: marker.id, profile }))
-  const registration = { ...key, name: "service-" + marker.id }
-  if (command === "--registration") {
-    const hash = await secret(Bun.secrets.get(registration))
-    if (!hash) throw new Error(Installation.restore)
-    return console.log(hash)
-  }
 
   process.chdir(profile)
   configureEnvironment(process.env, profile)
@@ -220,7 +214,6 @@ async function main(args: string[]) {
             id: randomUUID(),
             shutdown,
             file: path.join(profile, "opencode", "service.json"),
-            seal: (text) => Bun.secrets.set({ ...registration, value: Hash.sha256(text) }),
           }),
       },
     )
