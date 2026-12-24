@@ -55,36 +55,6 @@ describe("Ripgrep", () => {
     )
   })
 
-  it.live("lists the same files when it works outside the folder", () =>
-    Effect.gen(function* () {
-      const tmp = yield* tmpdirScoped()
-      yield* Effect.promise(() =>
-        Promise.all(
-          ["VDR/Lease.pdf", "VDR/Legal/.Notice.txt", "VDR/Archive/Old.pdf", "VDR/.git/config", "Other/Memo.txt"].map(
-            (file) => Bun.write(path.join(tmp.path, file), ""),
-          ),
-        ),
-      )
-      const environment = yield* Environment.Service
-      const ripgrep = yield* Ripgrep.Service
-      const list = (outside: boolean) =>
-        ripgrep
-          .glob({
-            environment,
-            cwd: tmp.path,
-            outside,
-            targets: ["VDR"],
-            exclude: (file) => file.startsWith("VDR/Archive/"),
-            hidden: true,
-            pattern: "**/*",
-            limit: 10,
-          })
-          .pipe(Effect.map((files) => files.map((file) => String(file.path)).toSorted()))
-      expect(yield* list(true)).toEqual(["VDR/Lease.pdf", "VDR/Legal/.Notice.txt"])
-      expect(yield* list(false)).toEqual(yield* list(true))
-    }),
-  )
-
   for (const hidden of [undefined, false, true]) {
     for (const limit of hidden ? [10] : [1]) {
       it.live(`glob honors hidden=${hidden} before limit=${limit}`, () =>

@@ -43,7 +43,6 @@ export const Plugin = {
       const files = yield* ripgrep.glob({
         environment,
         cwd: scope.root,
-        outside: true,
         targets: yield* Effect.promise(() => Diligence.searchTargets(scope, ".")),
         exclude: ignored,
         hidden: true,

@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [settled-before, settled-after, vcs1, vcs2, vcs3, vcs4, vcs5, vcs6]
+        kind: [stress1, stress2, stress3, stress4, tests, tests-before]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - if: matrix.kind != 'dialog'
@@ -52,7 +52,7 @@ jobs:
           echo "STRESS runs $(ls "$RUNNER_TEMP"/s-*.txt | wc -l)"
           echo "STRESS EBUSY $(grep -l EBUSY "$RUNNER_TEMP"/s-*.txt | wc -l) EPERM $(grep -l EPERM "$RUNNER_TEMP"/s-*.txt | wc -l) failed $(grep -lE '^\(fail\)' "$RUNNER_TEMP"/s-*.txt | wc -l)"
           grep -hE "EBUSY|EPERM|timed out|^\(fail\)" "$RUNNER_TEMP"/s-*.txt | head -40 || true
-      - if: matrix.kind == 'tests'
+      - if: startsWith(matrix.kind, 'tests')
         run: |
           cd packages/core
           for i in 1 2 3; do bun run script/test.ts test/filesystem/watcher.test.ts test/filesystem/file-watch.test.ts test/ripgrep.test.ts test/diligence/changes.test.ts 2>&1 | grep -vE "^\(pass\)" | tail -60; done
