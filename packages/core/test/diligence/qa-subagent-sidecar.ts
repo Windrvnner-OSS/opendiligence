@@ -175,6 +175,8 @@ const deal = Effect.gen(function* () {
   const call = (name: string, input: unknown) => TestLLM.toolCall(id(), name, input)
   return {
     db,
+    agents: Context.get(local, Agent.Service),
+    requests: Context.get(ai, TestLLM.Test).requests(),
     sessions,
     sessionID,
     select,
@@ -429,5 +431,28 @@ it.live("after a report, a declined save changes nothing and a replaced proposal
     expect(calls.at(-1)).toMatchObject({ name: "qa_write", error: expect.any(String) })
     expect(room.approved).toEqual(["qa_write"])
     expect(yield* room.answer).toBeUndefined()
+  }),
+)
+
+it.live("a lead at its step limit replies without tools and continues when asked", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.agents.transform((editor) => editor.update(Agent.defaultID, (agent) => void (agent.steps = 2)))
+    yield* room.ask("Review the documents.", room.inspect, room.say("I reached the step limit."))
+    yield* room.settled(1)
+    yield* room.ask("Continue.", room.inspect, room.say("Done."))
+    yield* room.settled(2)
+    const lead = (yield* room.requests).filter((request) => request.model.id === "build")
+    expect(lead.map((request) => request.toolChoice)).toEqual([
+      undefined,
+      { type: "none" },
+      undefined,
+      { type: "none" },
+    ])
+    // Current Claude models refuse a request that ends with an assistant message.
+    expect(lead.map((request) => request.messages.at(-1)?.role)).toEqual(["user", "user", "user", "user"])
+    expect(JSON.stringify(lead[1]!.messages.at(-1))).toContain("step limit")
+    expect(JSON.stringify(lead[2]!.messages)).not.toContain("your last step")
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual(["qa_inspect", "qa_inspect"])
   }),
 )
