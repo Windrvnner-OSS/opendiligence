@@ -21,6 +21,10 @@ def say(*parts):
     print(f"[{time.monotonic() - start:6.1f}s]", *parts, flush=True)
 
 
+def version():
+    say("installed", subprocess.run([str(cli), "--version"], capture_output=True).stdout, "sha256 of setup", hashlib.sha256(new.read_bytes()).hexdigest())
+
+
 def setup(package):
     begun = time.monotonic()
     subprocess.run([str(package), "--silent", "--dir", str(app)], check=True, timeout=300)
@@ -70,6 +74,7 @@ else:
     if FIXED:
         shutil.copy2(FIXED, cli)
     say("old service exit", old.poll(), lock(profile))
+version()
 again = serve(profile, "updated")
 if again:
     second = subprocess.run([str(cli), "serve", "--service"], env=env, capture_output=True, timeout=30)
@@ -79,7 +84,8 @@ if again:
     pair = [subprocess.Popen([str(cli), "serve", "--service"], env=env, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL) for _ in range(2)]
     time.sleep(12)
-    say("two at once after a kill, still running:", sum(child.poll() is None for child in pair))
+    left = sum(child.poll() is None for child in pair)
+    say("two at once after a kill, still running:", left)
     for child in pair:
         child.kill()
-sys.exit(0 if again else 1)
+sys.exit(0 if again and left == 1 and second.returncode == 1 else 1)
