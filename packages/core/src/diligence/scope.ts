@@ -303,7 +303,6 @@ export const toolNames = [
   "qa_write",
   "financial_model",
   "recalculate_workbook",
-  "websearch",
   "webfetch",
 ] as const
 
@@ -312,7 +311,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
-      if (name === "websearch" || name === "webfetch") return scope.web === true
+      if (name === "webfetch") return scope.web === true
       if (["subagent", "deal_changes", "financial_model", "recalculate_workbook"].includes(name))
         return selected && !reviewer
       if (name === "qa_select") return selected && !reviewer && workbook && !scope.qa

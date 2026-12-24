@@ -118,6 +118,7 @@ fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut Hash
 }
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
+static WEB_VERSION: AtomicU64 = AtomicU64::new(0);
 
 static SANDBOX_STORE: OnceLock<Mutex<ScopedMap<crate::path::Directories>>> = OnceLock::new();
 static GIT_STORE: OnceLock<Mutex<ScopedMap<bool>>> = OnceLock::new();
@@ -361,7 +362,7 @@ pub struct ProjectSelection {
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct ProjectSelectionExperimental {
     pub qa: Option<Box<SelectedSheet>>,
-    /// Web search and page reading.
+    /// Page reading and web pictures in replies.
     #[serde(default)]
     pub web: bool,
 }
@@ -407,6 +408,19 @@ pub struct ProjectMeta {
 
 fn meta_store() -> &'static Mutex<ScopedMap<ProjectMeta>> {
     META_STORE.get_or_init(Default::default)
+}
+
+/// Changes whenever a project's web access does, so a drawn reply shows or leaves out its web pictures.
+pub fn project_web_version() -> u64 {
+    WEB_VERSION.load(Ordering::Acquire)
+}
+
+fn store_meta(store: &mut HashMap<String, ProjectMeta>, id: String, meta: ProjectMeta) {
+    let web = |m: &ProjectMeta| m.selection.as_ref().is_some_and(|s| s.experimental.web);
+    let on = web(&meta);
+    if store.insert(id, meta).is_some_and(|old| web(&old)) != on {
+        WEB_VERSION.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Project settings as the active server last reported them.
@@ -530,7 +544,7 @@ pub fn parse_project(p: &Value) -> Option<Project> {
             if p.get("selection").is_none() {
                 meta.selection = store.get(&id).and_then(|old| old.selection.clone());
             }
-            store.insert(id.clone(), meta);
+            store_meta(store, id.clone(), meta);
         });
     }
     let fallback = Some(crate::path::basename(&dir)).filter(|n| !n.is_empty()).unwrap_or(&dir);
@@ -597,7 +611,7 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                 let store = scoped_entry(&mut outer, scope);
                 for w in &mut raw {
                     if !w.project.id.is_empty() {
-                        store.insert(w.project.id.clone(), std::mem::take(&mut w.meta));
+                        store_meta(store, w.project.id.clone(), std::mem::take(&mut w.meta));
                     }
                 }
             }

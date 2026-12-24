@@ -4,15 +4,15 @@ OpenDiligence is a beta desktop app. This page says what it protects, what it do
 
 ## What the app protects
 
-- **One AI provider.** The provider and endpoint you choose during setup are locked for the installation. Prompts and document content go only there, apart from what the assistant puts in a web search or address if you turn on web access. The app sends no telemetry or crash reports.
+- **One AI provider.** The provider and endpoint you choose during setup are locked for the installation. Prompts and document content go only there, apart from what the assistant puts in a web address if you turn on web access. The app sends no telemetry or crash reports.
 - **Selected files.** In each project, the assistant can read only the files and folders you select. A chat can't read another project's chats, or files selected only there.
-- **Few tools.** The assistant can read and search the selected files, calculate, and create or update the Q&A log you confirm. It can't run commands or change your other files. It can search the web and open web pages only in projects where you turn on **Web access**, which is off by default. It asks before it saves the log, unless you turn on Auto Accept. On North, it can also use the tools set up in your North account. North runs those.
+- **Few tools.** The assistant can read and search the selected files, calculate, and create or update the Q&A log you confirm. It can't run commands or change your other files. It can open web pages, and show web pictures in its replies, only in projects where you turn on **Web access**, which is off by default. It asks before it saves the log, unless you turn on Auto Accept. On North, it can also use the tools set up in your North account. North runs those.
 - **Local service.** The app's background service accepts connections from your computer only and needs a password that changes at each start.
 
 ## What the app doesn't protect
 
 - **Data at your provider.** Your provider's policies and the terms of your account decide how it processes and keeps what you send.
-- **Web access.** If you turn it on, search terms go to [Exa](https://exa.ai/privacy-policy), which may use them to train its models, and pages are opened from your computer, including addresses on your own network. The assistant writes the terms and addresses, without asking you first, so they can contain details from your documents. Each one is shown in the chat.
+- **Web access.** If you turn it on, pages and pictures load from your computer without asking you first. Pages can include addresses on your own network. Loading a page or picture tells that site its full address, and a misleading document could get the assistant to put deal text in one.
 - **Your computer account.** The limits above apply to the assistant. Anyone who can use your computer account can open its files, including the app's chats and the document text it keeps for searches.
 - **Wrong or misleading content.** A document can contain text written to mislead an AI. The limits above still apply, but an answer can be wrong. Check it against the sources.
 

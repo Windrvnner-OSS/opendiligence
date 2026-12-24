@@ -310,7 +310,7 @@ fn web<H: SettingsHost + 'static>(s: &H, p: &Pal, on: bool, enabled: bool) -> El
         .child(row().w_full().center_y().gap(8.0)
             .child(text("Web access").font(TITLE).color(p.text).grow(1.0))
             .child(control))
-        .child(text("Let the agent search the web and open web pages in this project. The agent writes the search terms and page addresses itself, so they can contain details from your documents. Search terms go to Exa, an outside search service that may use them to train its models. Pages are opened from this computer. Each search and page is shown in the chat, without asking you first.").font(COPY).color(p.muted).wrap())
+        .child(text("Let the agent open web pages, and show web pictures in its replies, in this project. Both load from this computer without asking you first, and each site sees the full address. The agent writes the addresses, so they can contain details from your documents. Each page it opens is listed in the chat.").font(COPY).color(p.muted).wrap())
         .children(failed.then(|| text("Could not save web access. Try again.").font(COPY).color(p.danger)))
 }
 

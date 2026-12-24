@@ -3,7 +3,6 @@ export * as PluginInternal from "./internal.js"
 import { ReadAhead } from "../diligence/read-ahead.js"
 import { SavedText } from "../diligence/saved-text.js"
 import { Diligence } from "../diligence/scope.js"
-import { Installation } from "../diligence/installation.js"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { Generation } from "./service.js"
@@ -137,7 +136,6 @@ import { GatewayDiscoveryPlugin } from "./provider/discovery.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { WebSearchPlugins } from "./websearch/index.js"
-import { WebSearchExa } from "./websearch/exa.js"
 import { SkillPlugin } from "./skill.js"
 import { McpSkillPlugin } from "./mcp-skill.js"
 import { VcsHgPlugin } from "./vcs/hg.js"
@@ -310,12 +308,6 @@ const post = [
   ConfigPolicyPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
-// Project Settings names the search service, so a chat never asks which one to use.
-const DiligenceWebSearch = {
-  id: "opendiligence.websearch",
-  effect: (ctx) => ctx.websearch.transform((editor) => editor.default.set(Installation.webSearch)),
-} satisfies InternalPlugin
-
 // Repository config must not switch off policy enforcement or the Console connection that delivers
 // organization statements, so plugin remove operations skip these IDs.
 export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id])
@@ -360,9 +352,6 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             GrepTool.Plugin,
             ReadAhead.Plugin,
             SubagentTool.Plugin,
-            WebSearchExa.Plugin,
-            DiligenceWebSearch,
-            WebSearchTool.Plugin,
             WebFetchTool.Plugin,
           ]
         : pre,

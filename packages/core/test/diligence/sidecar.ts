@@ -52,8 +52,6 @@ import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { Bus } from "@opencode/core/bus"
-import { Form } from "@opencode/core/form"
-import { Integration } from "@opencode/core/integration"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -77,20 +75,14 @@ const savedFiles = (data: string) => {
 }
 // Every document read, and a file that disappears once it was read whole.
 const documentReads: string[] = []
-// The web as these tests see it: one search service and one page.
+// The web as these tests see it.
 const requests: string[] = []
 const web = HttpClient.make((request) =>
   Effect.sync(() => {
     requests.push(request.url)
-    if (new URL(request.url).host !== "mcp.exa.ai")
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response("Page marker", { headers: { "content-type": "text/plain" } }),
-      )
-    const text = "Title: Example filing\nURL: https://example.com/filing\nText: Search marker"
     return HttpClientResponse.fromWeb(
       request,
-      Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } }),
+      new Response("Page marker", { headers: { "content-type": "text/plain" } }),
     )
   }),
 )
@@ -114,8 +106,6 @@ const it = testEffect(
       Plugin.node,
       Location.node,
       SavedText.node,
-      Form.node,
-      Integration.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
@@ -1571,13 +1561,11 @@ it.live("financial models receive only selected data and no host tools or bindin
   }),
 )
 
-it.live("web search and page reading follow the project's web access setting", () =>
+it.live("page reading follows the project's web access setting", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const sessions = yield* Session.Service
     const context = yield* SessionContext.Service
-    const forms = yield* Form.Service
-    const integrations = yield* Integration.Service
     const location = yield* Location.Service
     yield* Plugin.awaitActivation
     const project = yield* projects.resolve(location.directory)
@@ -1596,26 +1584,23 @@ it.live("web search and page reading follow the project's web access setting", (
     for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
     yield* set(true)
     for (const session of [lead, child]) {
-      expect(yield* offered(session.id)).toEqual(["webfetch", "websearch"])
+      expect(yield* offered(session.id)).toEqual(["webfetch"])
       const selected = yield* context.select(session.id)
-      const call = (name: string, input: unknown) =>
-        selected.tools
-          .execute({
-            ...toolIdentity,
-            sessionID: session.id,
-            agent: selected.agent.id,
-            call: { type: "tool-call", name, id: name, input },
-          })
-          .pipe(Effect.map((result) => JSON.stringify(result.content)))
       requests.length = 0
-      expect(yield* call("websearch", { query: "example filing" })).toContain("Search marker")
-      expect(yield* call("webfetch", { url: "https://example.com/filing", format: "text" })).toContain("Page marker")
-      expect(requests.map((url) => new URL(url).host)).toEqual(["mcp.exa.ai", "example.com"])
-      // The project setting is the choice, so the chat never asks for a search service.
-      expect(yield* forms.list({ sessionID: session.id })).toEqual([])
+      const page = yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID: session.id,
+        agent: selected.agent.id,
+        call: {
+          type: "tool-call",
+          name: "webfetch",
+          id: "webfetch",
+          input: { url: "https://example.com/filing", format: "text" },
+        },
+      })
+      expect(JSON.stringify(page.content)).toContain("Page marker")
+      expect(requests).toEqual(["https://example.com/filing"])
     }
-    // Connect lists AI providers only.
-    expect((yield* integrations.list()).map((item) => String(item.id))).not.toContain(Installation.webSearch)
     yield* set(false)
     for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
   }),
