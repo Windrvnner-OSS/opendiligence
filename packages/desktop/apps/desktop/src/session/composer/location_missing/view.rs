@@ -34,6 +34,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
     // `light-dark(yellow-800, yellow-700)`.
     let yellow = opencode_ui::palette::token(p.dark, if p.dark { "yellow-700" } else { "yellow-800" }).unwrap_or(p.warning);
     let (title, description) = match subject.kind {
+        Kind::Session if crate::dirs::installed() => (t!("session.location.unavailable"), t!("rune.location.away").to_owned()),
         Kind::Session => (t!("session.location.unavailable"), t!("session.location.description").to_owned()),
         Kind::Draft => {
             let project = subject.project.as_deref().and_then(|id| s.project(id));
@@ -80,8 +81,9 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         .border_layout()
         .paint_order(-1);
     let footer = match subject.kind {
-        Kind::Session => session_actions(s, p, &subject, &card, footer),
-        Kind::Draft => draft_actions(s, p, footer),
+        // The installed service refuses a move: a chat keeps the file access it was started with.
+        Kind::Session if !crate::dirs::installed() => session_actions(s, p, &subject, &card, footer),
+        Kind::Session | Kind::Draft => draft_actions(s, p, footer),
     };
     let key = match subject.kind {
         Kind::Session => "session-location-missing",
@@ -129,7 +131,7 @@ fn session_actions(s: &App, p: &Pal, subject: &Subject, card: &Card, footer: El)
     footer.children(worktree).child(choose).children(back)
 }
 
-/// Draft recovery actions: keep "Choose project" enabled even while a retry runs so the user can
+/// What a draft, or a chat in the installed app, can do: keep "Choose project" enabled even while a retry runs so the user can
 /// always switch away from a stalled location, and offer "Try again" once connected.
 fn draft_actions(s: &App, p: &Pal, footer: El) -> El {
     let choose = button(p, PROJECT, t!("session.new.project.trigger.tooltip"), Variant::Neutral, None, true)

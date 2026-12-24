@@ -50,6 +50,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Google and AWS sign-ins:** Application Default Credentials logins and AWS SSO and role profiles send their requests through the global `fetch`, so an app that replaces it, for example to use a proxy, covers them too.
 - **PDF page limits:** a rejection over the number of PDF pages, such as Anthropic's "A maximum of 600 PDF pages may be provided.", is now a `MediaLimit` error instead of `InvalidRequest`.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.

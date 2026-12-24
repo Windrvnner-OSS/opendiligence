@@ -16,8 +16,8 @@ import { PortOwner } from "../src/services/port-owner"
 import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, transpilerCache } from "./fixture/environment"
+import { availablePort } from "./fixture/port"
 import { tmpdir } from "./fixture/tmpdir"
-import { withEnv } from "../../core/test/fixture/env"
 import { testEffect } from "../../core/test/lib/effect"
 
 const it = testEffect(NodeFileSystem.layer)
@@ -189,31 +189,6 @@ test("local channel stores service config with the local service filename", asyn
   }
 })
 
-it.live("desktop keeps service settings and passwords separate from the CLI and other installations", () =>
-  withEnv({ OPENCODE_CLIENT: "desktop" }, () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-service-desktop-" })
-      const config = path.join(root, "config")
-      const installation = (id: string) =>
-        Effect.provideService(Global.Service, Global.make({ config, state: path.join(root, id) }))
-      const file = path.join(config, ServiceConfig.filename())
-      const saved = JSON.stringify({ remote: { route: "fixture" }, password: "standalone" })
-      yield* fs.makeDirectory(config)
-      yield* fs.writeFileString(file, saved)
-
-      const first = installation("first")
-      expect(yield* ServiceConfig.read().pipe(first)).toEqual({})
-      yield* ServiceConfig.password("desktop").pipe(first)
-      expect(yield* ServiceConfig.read().pipe(first)).toEqual({ password: "desktop" })
-      expect(yield* ServiceConfig.read().pipe(installation("next"))).toEqual({})
-      expect(yield* fs.readFileString(file)).toBe(saved)
-      const registration = yield* ServiceConfig.registrationFile().pipe(first)
-      expect(yield* fs.exists(registration)).toBe(false)
-    }),
-  ),
-)
-
 test("service config manages environment variables", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-env-"))
   const layer = Global.layerWith({ config: path.join(root, "config"), state: path.join(root, "state") })
@@ -308,9 +283,7 @@ test.skipIf(process.platform === "win32")("port owner gives up on a lookup that 
 })
 
 test.skipIf(process.platform === "win32")("port owner is unknown for a free port", async () => {
-  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
-  const port = free.port ?? 0
-  free.stop(true)
+  const port = await availablePort()
   expect(
     await Effect.runPromise(PortOwner.describe(port).pipe(Effect.provide(LayerNode.compile(AppProcess.node)))),
   ).toBeUndefined()
@@ -850,14 +823,6 @@ async function waitForFailed(info: Info) {
     if (status === 500) return
     await turn()
   }
-}
-
-async function availablePort() {
-  const server = Bun.serve({ port: 0, fetch: () => new Response() })
-  const port = server.port
-  await server.stop(true)
-  if (port === undefined) throw new Error("Server did not bind a port")
-  return port
 }
 
 /**

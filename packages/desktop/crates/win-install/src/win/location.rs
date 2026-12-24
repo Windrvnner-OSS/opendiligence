@@ -196,7 +196,7 @@ fn validate_location(
     let allow_legacy_rune = matches!(mode, InstallMode::AdoptLegacyRune { .. });
     if owned_by_other_channel(p, root, allow_legacy_rune) {
         return Err(format!(
-            "{} belongs to another OpenCode install.",
+            "{} belongs to another OpenDiligence install.",
             root.display()
         ));
     }

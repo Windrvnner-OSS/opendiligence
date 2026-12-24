@@ -1,123 +1,56 @@
-# Contributing to OpenCode
+# Contributing to OpenDiligence
 
-The changes most likely to be accepted are:
+OpenDiligence is a desktop app for reviewing deals, built on [OpenCode](https://github.com/anomalyco/opencode). Most of the code here is OpenCode's. If a change isn't specific to OpenDiligence, it usually belongs in OpenCode.
 
-- Bug fixes
-- Additional LSPs and formatters
-- LLM performance improvements
-- Environment-specific fixes
-- Missing standard behavior
-- Documentation improvements
+## Issues
 
-UI and core product features require design review before implementation. If you are unsure whether a change fits, ask a maintainer or choose an issue labeled [`help wanted`](https://github.com/anomalyco/opencode/issues?q=is%3Aissue%20state%3Aopen%20label%3Ahelp-wanted), [`good first issue`](https://github.com/anomalyco/opencode/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22), [`bug`](https://github.com/anomalyco/opencode/issues?q=is%3Aissue%20state%3Aopen%20label%3Abug), or [`perf`](https://github.com/anomalyco/opencode/issues?q=is%3Aopen%20is%3Aissue%20label%3A%22perf%22).
+Use the [issue forms](https://github.com/Windrvnner-OSS/opendiligence/issues/new/choose) for bugs, ideas and questions. Never include deal data, API keys or private logs. For a security problem, follow the [security policy](./SECURITY.md).
 
-Want to take on an issue? Leave a comment and a maintainer may assign it unless it is already being worked on.
+For a larger change, open an issue first, so that we can agree on the approach before you build it.
 
-> [!NOTE]
-> PRs that ignore these guardrails will likely be closed.
+## Set up
 
-## Adding Providers
-
-New providers should rarely require OpenCode changes. Add the provider to [models.dev](https://github.com/anomalyco/models.dev) first.
-
-## Development
-
-OpenCode requires the Bun version in the `packageManager` field of [`package.json`](./package.json) or newer. From the repository root:
+You need Git and the Bun version in the `packageManager` field of [`package.json`](./package.json). The desktop app also needs Rust. From the repository root:
 
 ```bash
 bun install
-bun dev [directory]
 ```
 
-`bun dev` runs the V2 CLI and TUI. Pass a directory to open another project, or `.` to open this repository.
+The code that makes OpenDiligence different from OpenCode is mostly here:
 
-To test a development TUI against your installed OpenCode V2 background service and live sessions:
+- `packages/core/src/diligence`: file access, document reading, search, the Q&A log and the rules for provider requests
+- `packages/cli/src/backend.ts`: the app's background service
+- `packages/desktop`: the desktop app (Rust). Read its [`AGENTS.md`](./packages/desktop/AGENTS.md) first and run its commands from that folder.
+- `script/owner-test`: building, testing and publishing the installers
+
+To build an installer, follow "Build the desktop app from source" in the notes of the [latest release](https://github.com/Windrvnner-OSS/opendiligence/releases). OpenCode's own development commands, such as `bun dev`, start OpenCode, not OpenDiligence.
+
+## Check your change
+
+Run lint and type checks from the repository root:
 
 ```bash
-bun run dev:live [directory]
+bun run check
 ```
 
-Other interfaces have root scripts (run the backend alongside the client in separate terminals when developing against a local server):
-
-```bash
-bun dev serve --port 4096
-bun run dev:desktop
-bun run dev:site
-```
-
-For **OpenCode (Rune)** in `packages/desktop`, always run Cargo and `scripts/*` commands with `packages/desktop` as the working directory — never pass `--manifest-path packages/desktop/Cargo.toml` from the monorepo root:
-
-```bash
-# Fast native desktop iteration (macOS / Linux)
-cd packages/desktop && scripts/dev-fast.sh
-# Fast native desktop iteration (Windows PowerShell)
-cd packages/desktop && pwsh scripts/dev-fast.ps1
-# WebGPU browser app (wasm32)
-cd packages/desktop && pwsh scripts/web.ps1
-```
-
-When compiling `packages/cli` (`cd packages/cli && bun run build` or `bun run build:node`), the build embeds the Rune Web bundle from `packages/desktop/target/web` (`index.html`, `boot.js`, `app.js`, `app_bg.wasm`). Build it first with `cd packages/desktop && pwsh scripts/web.ps1 -NoServe` (or point `OPENCODE_WEB_DIR` at a prebuilt bundle), or pass `--skip-web-ui` (`bun run script/build.ts --single --skip-web-ui`) for a headless CLI binary without embedded web UI assets.
-
-### Packages
-
-- `packages/schema`: shared wire and storage contracts
-- `packages/core`: domain behavior and persistence
-- `packages/protocol`: public API definitions
-- `packages/server`: HTTP server and runtime composition
-- `packages/client`: generated TypeScript clients
-- `packages/cli`: command-line entrypoint and service lifecycle
-- `packages/tui`: terminal interface
-- `packages/desktop`: OpenCode (Rune) native desktop and WebGPU browser workspace (Rust)
-- `packages/plugin`: plugin API
-
-### Verification
-
-Run typechecks, and tests where defined, from the affected package rather than the repository root:
+Run tests from the package you changed, not from the root:
 
 ```bash
 cd packages/core
 bun run test
-bun typecheck
 ```
 
-Follow package-specific instructions in nearby `AGENTS.md` files. Note that `packages/desktop` (OpenCode Rune) has no automated tests by policy; verify changes there by running the app and `cd packages/desktop && scripts/guardrails.sh` (or `pwsh scripts/guardrails.ps1` on Windows) — see [`packages/desktop/AGENTS.md`](./packages/desktop/AGENTS.md). After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`; never edit generated client files directly.
+`packages/desktop` has no automated tests. Run the app and `scripts/guardrails.sh` (`pwsh scripts/guardrails.ps1` on Windows) there. After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`. Never edit generated files.
 
-Follow the repository [style guide](./AGENTS.md).
+Follow the [style guide](./AGENTS.md) and any `AGENTS.md` near the code you change.
 
-## Pull Requests
+## Pull requests
 
-### Link Issues When Required
+- Base your branch on `dev` and target `dev`.
+- Fill in the pull request template. Say what was wrong, why the change fixes it, and what you tested. Also say what you couldn't test.
+- Link an issue for a `fix`, `chore` or `test`, for example `Closes #123`.
+- Use a title such as `fix(core): read merged cells`. The types are `feat`, `fix`, `docs`, `chore`, `refactor` and `test`.
+- Keep it to one change, and keep changes to OpenCode's files small so that its updates still merge.
+- For a change on screen, add screenshots.
 
-Bug fixes, chores, and tests must reference an existing issue. Documentation, refactor, and feature PRs are exempt from the automated linked-issue check. When required, use `Fixes #123` or `Closes #123` in the PR description.
-
-Before implementing new functionality, open a feature request describing the problem, why it belongs in OpenCode, and your proposed approach if you have one. Wait for design approval before opening the implementation PR.
-
-Base branches on `dev` and complete the provided pull request template.
-
-### Keep It Focused
-
-- Keep PRs small and focused.
-- Explain the problem and why the change fixes it.
-- Check whether the functionality already exists.
-- For UI changes, include before-and-after screenshots or video.
-- For logic changes, explain what you tested and how a reviewer can verify it.
-
-### Keep It Brief
-
-Long, AI-generated PR descriptions and issues may be ignored. Write a short explanation in your own words. If the change cannot be explained briefly, the PR may be too large.
-
-### Use Conventional Titles
-
-Use `type(scope): summary`. Supported types are `feat`, `fix`, `docs`, `chore`, `refactor`, and `test`. The scope is optional.
-
-Examples:
-
-- `docs: update contributing guide`
-- `fix(tui): restore scroll position`
-- `feat(desktop): add workspace search`
-
-## Issues
-
-Bug reports and feature requests must use their issue templates. Blank issues are not allowed; ask support and how-to questions in the [Discord community](https://discord.gg/opencode).
-
-Automated checks flag missing templates, placeholder text, AI-generated walls of text, and missing meaningful content. You have two hours to correct a flagged issue before it closes automatically. Ask a maintainer if an issue was flagged incorrectly.
+A pull request is merged once it is reviewed and its checks pass.

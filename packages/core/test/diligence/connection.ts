@@ -18,7 +18,7 @@ import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@opencode/schema/config"
-import { AI, ai, Message, ToolDefinition } from "@opencode/ai/effect"
+import { AI, ai, Media, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
@@ -48,6 +48,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { organizationPolicy } from "../fixture/policy"
 import { tempLocationLayer } from "../fixture/location"
+import { pdfOf } from "../fixture/pdf"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
@@ -273,8 +274,17 @@ const it = testEffect(
             return new Response(null, { status: 403 })
           }
           if (req.url === base + "/v1/chat" && stateful) return chat(req)
+          if (req.url === base + "/v1/conversations/default-chat")
+            return Response.json({ id: "default-chat", agent_id: "default-agent", messages: [] })
+          if (req.url === base + "/v1/agents/default-agent")
+            return Response.json({ id: "default-agent", tools: [prices] })
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
+          if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
+            const file = req.method === "POST" && (await req.clone().formData()).get("file")
+            uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
+            return Response.json({ id: "file-1", status: "processed" })
+          }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
@@ -677,7 +687,7 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
-        expect((yield* ask(empty.id, "Empty opening")).turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(["question"])
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -687,8 +697,27 @@ it.live("sidecar connection: " + scenario, () =>
         expect(opening.made).toHaveLength(1)
         expect(opening.turn.model).toBe("chat")
         expect(opening.turn.messages[0].role).toBe("system")
-        expect(opening.turn.tools.map((t) => t.function.name)).toContain("read")
+        expect(names(opening.turn)).toContain("read")
         expect(opening.last).toEqual([user("Remember Atlas-17.")])
+
+        // Every question offers the default agent's own tools beside the app's. The agent is looked up only once.
+        const market = yield* sessions.create({ location, model, title: "Market" })
+        const quote = yield* ask(market.id, "Use prices")
+        expect(quote.made).toHaveLength(1)
+        expect(quote.turn.tools).toContainEqual(prices)
+        expect(names(quote.turn)).toContain("read")
+        const later = yield* ask(market.id, "And now?")
+        expect(later.last).toEqual([
+          user("Use prices"),
+          { role: "assistant", calls: ["price-1"] },
+          { role: "tool", id: "price-1", content: expect.stringContaining('"price":42') },
+          assistant("Atlas trades at 42."),
+          user("And now?"),
+        ])
+        expect(later.turn.messages.find((message) => message.tool_calls)?.tool_calls).toMatchObject([
+          { tool_id: prices.north_tool.name, function: { name: "prices" } },
+        ])
+        expect(lookups).toEqual([{ messages: [user("Reply OK")], tools: [], stream: false, visibility: "hidden" }])
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt", "b.txt"], folders: [] } })
 
         // Identical text is two inputs. Nothing deduplicates by content.
@@ -780,7 +809,7 @@ it.live("sidecar connection: " + scenario, () =>
           checkDiligence((yield* ask(parent.id, "Parent opening")).turn, "Analyze")
           const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make(agent) })
           const review = yield* ask(child.id, "Read pair")
-          expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
+          expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
           expect(review.last).toEqual([user("Read pair"), ...pair])
           expect(reads(child.id)).toEqual(once)
           yield* sessions.wait(parent.id)
@@ -835,7 +864,7 @@ it.live("sidecar connection: " + scenario, () =>
           )
         }
         const review = yield* ask(child.id, "Child read")
-        expect(review.made[0].tools.map((t) => t.function.name)).toEqual(["glob", "grep", "read"])
+        expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
         expect(review.last).toEqual([user("Child read"), ...pair])
         expect(reads(child.id)).toEqual({ "Fees/a.txt": 1, "b.txt": 1 })
         yield* sessions.wait(parent.id)
@@ -852,7 +881,7 @@ it.live("sidecar connection: " + scenario, () =>
         const capped = yield* sessions.create({ location, model, title: "Step limit", agent: Agent.ID.make("capped") })
         const limited = yield* ask(capped.id, "Read pair")
         expect(limited.made).toHaveLength(2)
-        expect(limited.made[0].tools.map((t) => t.function.name)).toContain("read")
+        expect(names(limited.made[0])).toContain("read")
         expect(limited.made[1].tools).toEqual([])
         expect(limited.last.slice(0, 4)).toEqual([user("Read pair"), ...pair])
         expect(reads(capped.id)).toEqual(once)
@@ -1292,7 +1321,7 @@ it.live("sidecar connection: " + scenario, () =>
         ])
         expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
-        expect(parallel.turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        expect(names(parallel.turn)).toEqual(["question"])
         expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
         start = turns.length
         yield* ask(beacon.id, "Beacon follow-up")
@@ -1330,7 +1359,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
         const narrowed = yield* ask(scoped.id, "New Atlas")
-        expect(narrowed.turn.tools.map((t) => t.function.name)).toEqual(["question"])
+        expect(names(narrowed.turn)).toEqual(["question"])
         expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
         expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
         expect(narrowed.last).not.toContainEqual(user("Queued"))
@@ -1348,6 +1377,20 @@ it.live("sidecar connection: " + scenario, () =>
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
         expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
+
+        // The chat can't carry a scan. Its read uploads it, asks for the text and deletes it again.
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), pdfOf(1)))
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["a.txt", "b.txt", "scan.pdf"], folders: ["Fees", "VDR"] },
+        })
+        const scan = yield* sessions.create({ location, model, title: "Scan" })
+        for (const text of ["Read scan", "Read scan"])
+          expect((yield* ask(scan.id, text)).last.at(-1)).toMatchObject({
+            role: "tool",
+            content: expect.stringMatching(/1: Page 1: \[Read from the page's image by AI] Signed by Ada$/),
+          })
+        expect(uploads).toEqual(["%PDF-", "file-1", "DELETE"])
         held.release()
         yield* sessions.prompt({ sessionID: id, text: "Fresh input", resume: false })
         expect((yield* Fiber.await(generation))._tag).toBe("Failure")
@@ -1367,12 +1410,14 @@ it.live("sidecar connection: " + scenario, () =>
         // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
-        expect(body.tools.every((t) => t.type === "function")).toBe(true)
+        expect(body.tools.filter((t) => t.type !== "function")).toEqual(body.tools.length ? [prices] : [])
         for (const key of ["agent", "file_ids"]) expect(body).not.toHaveProperty(key)
       }
-      expect(sent.every((r) => ["/v1/users/me", "/v2/models", "/v1/chat"].some((path) => r.url === base + path))).toBe(
-        true,
+      const lookup = ["/v1/conversations/default-chat", "/v1/agents/default-agent"]
+      const routes = ["/v1/users/me", "/v2/models", "/v1/chat", "/v1/files", "/v1/files/file-1", ...lookup].map(
+        (path) => base + path,
       )
+      expect(sent.every((r) => routes.includes(r.url))).toBe(true)
       return
     }
     if (scenario === "incomplete-north") {
@@ -2079,7 +2124,10 @@ it.live("sidecar connection: " + scenario, () =>
       expect(Model.isFree((yield* resolver.fallback())!)).toBe(false)
       const ref = Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make(free) })
       expect(Boolean(yield* resolver.resolve(ref))).toBe(opted)
-      expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe("Failure")
+      // Reviewers can use any model on offer.
+      expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe(
+        opted ? "Success" : "Failure",
+      )
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
         manualModels: true,
@@ -2199,6 +2247,28 @@ it.live("sidecar connection: " + scenario, () =>
       release.resolve()
       expect(yield* Fiber.join(running)).toBe("done")
       expect(login.aborted).toBeFalse()
+
+      // A scan's upload meets the expired token first. It is sent once more, with the file.
+      expire("scan")
+      const [reader] = yield* models.available()
+      const scanned = yield* resolver.resolveModel(reader)
+      const media = Media.bytes(pdfOf(1), "application/pdf")
+      const copying = yield* ai
+        .generate({
+          model: scanned.model,
+          http: { fetch: scanned.fetch },
+          messages: [
+            Message.user([
+              { type: "text", text: "synthetic" },
+              { type: "media", media },
+            ]),
+          ],
+        })
+        .pipe(Effect.provide(AI.layer), Effect.forkChild({ startImmediately: true }))
+      yield* asked
+      yield* browser("scan")
+      expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
+      expect(uploads).toEqual(["%PDF-", "DELETE"])
 
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()
@@ -2648,8 +2718,9 @@ it.live("sidecar connection: " + scenario, () =>
 )
 
 interface NorthRequest {
-  model: string
-  tools: { type: string; function: { name: string } }[]
+  model?: string
+  file_ids?: string[]
+  tools: { type: string; function?: { name: string } }[]
   messages: {
     role: string
     content?: string | { type: string; text?: string }[]
@@ -2669,6 +2740,12 @@ function checkDiligence(request: NorthRequest, agent: string) {
 }
 
 const turns: NorthRequest[] = []
+// What happened to an uploaded file, in order: how it starts, its ID when a question names it, and other calls on it.
+const uploads: string[] = []
+const lookups: unknown[] = []
+// A tool that North runs for the account's default agent.
+const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
+const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>
   typeof content === "string" ? content : (content ?? []).map((part) => part.text ?? "").join("")
@@ -2689,6 +2766,21 @@ function window(turn: NorthRequest) {
 // request, and can answer only from the messages in the request it is given.
 async function chat(req: Request) {
   const body: NorthRequest = JSON.parse(await req.text())
+  if (body.file_ids) {
+    uploads.push(...body.file_ids)
+    const start = /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
+    const content = "tools" in body ? "I can't see a document." : `${start} 1>>>\nSigned by Ada`
+    return Response.json({ conversation_id: "file", finish_reason: "COMPLETE", messages: [{ content }] })
+  }
+  // The app's lookup of the account's default agent: no agent, no model and nothing from a chat.
+  if (body.model === undefined) {
+    lookups.push(body)
+    return Response.json({
+      conversation_id: "default-chat",
+      finish_reason: "COMPLETE",
+      messages: [{ role: "assistant", content: "OK" }],
+    })
+  }
   turns.push(body)
   await onReply?.(body)
   const references = ["conversation", "conversation_id", "stateless"].filter((key) => key in body)
@@ -2797,7 +2889,7 @@ async function chat(req: Request) {
       },
       "TOOL_CALL",
     )
-  if (text === "Read again" || text === "Reuse call" || text === "Read arrival")
+  if (["Read again", "Reuse call", "Read arrival", "Read scan"].includes(text))
     return reply(
       {
         tool_calls: [
@@ -2807,13 +2899,36 @@ async function chat(req: Request) {
             state: "pending",
             function: {
               name: "read",
-              arguments: JSON.stringify({ path: text === "Read arrival" ? "Fees/new.txt" : "a.txt" }),
+              arguments: JSON.stringify({
+                path: text === "Read scan" ? "scan.pdf" : text === "Read arrival" ? "Fees/new.txt" : "a.txt",
+              }),
             },
           },
         ],
       },
       "TOOL_CALL",
     )
+  if (text === "Use prices")
+    return Response.json({
+      conversation_id,
+      finish_reason: "COMPLETE",
+      messages: [
+        {
+          role: "assistant",
+          tool_calls: [
+            {
+              id: "database-price",
+              tool_call_id: "price-1",
+              tool_id: prices.north_tool.name,
+              function: { name: "prices", arguments: '{"ticker":"ATLS"}' },
+              state: "result",
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "price-1", content: [{ type: "document", document: { data: { price: 42 } } }] },
+        { role: "assistant", content: "Atlas trades at 42." },
+      ],
+    })
   const marker = /^Remember (.+)\.$/.exec(text)?.[1]
   if (marker) return reply({ content: "I will remember " + marker + "." })
   if (text === "Which marker?")

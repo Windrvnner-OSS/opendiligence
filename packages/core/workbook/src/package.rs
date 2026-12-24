@@ -1,15 +1,16 @@
 //! Grow the exact containing table/filter before the edit. BetterOffice writes
 //! new cells outside the original range but leaves both references unchanged.
-use crate::{Batch, serial, shows_dates};
+use crate::{Batch, formulas, serial, shows_dates};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use betteroffice_xlsx::{
     Cell, CellRange, CellRef, CellValue, DefinedName, SheetId, Workbook, WorkbookModel,
     translate_formula,
 };
-use ooxml_opc::{rezip_parts_preserving, unzip_parts_with_limits};
+use ooxml_opc::{rezip_parts_preserving, unzip_parts};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
+    name::LocalName,
 };
 use std::collections::BTreeMap;
 use xlsx_calc::{parse_formula, references};
@@ -18,7 +19,7 @@ const SIGNED: &str = "Refused: This workbook has a digital signature or macros, 
     Save a copy without them in Excel";
 
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut parts = unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))?;
+    let mut parts = unzip_parts(bytes).map_err(|e| anyhow!(e))?;
     // The XML reader skips a byte order mark without counting it, so the places it gives would be off.
     for (_, data) in (parts.iter_mut()).filter(|(part, _)| part.ends_with(".xml")) {
         if data.starts_with("\u{feff}".as_bytes()) {
@@ -122,15 +123,8 @@ pub fn prepare(
                 );
             }
             // Excel follows the names of the table's columns, but an address would still mean the old cell.
-            let formulas = book.model().sheets.iter().flat_map(|owner| {
-                (owner.iter_cells())
-                    .filter_map(|(at, cell)| Some((&owner.name, Some(at), cell.formula.as_ref()?)))
-            });
-            let names = (book.model().defined_names.iter())
-                .filter(|name| !name.name.starts_with("_xlnm."))
-                .map(|name| (&name.name, None, &name.formula));
-            for (owner, at, formula) in formulas.chain(names) {
-                let own = *owner == batch.sheet && at.is_some_and(|at| totals.contains(at));
+            for (owner, place, formula) in formulas(book.model()) {
+                let own = place.is_some_and(|(sheet, at)| sheet == id && totals.contains(at));
                 let stale = |(name, range): &(Option<String>, CellRange)| {
                     (name.as_ref().unwrap_or(owner)).eq_ignore_ascii_case(&batch.sheet)
                         && if own {
@@ -143,7 +137,9 @@ pub fn prepare(
                     refuse!(
                         "{owner}{} uses an address in {}!{}, a table whose totals row has to move down. \
                          Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design",
-                        at.map(|at| format!("!{}", at.to_a1())).unwrap_or_default(),
+                        place
+                            .map(|(_, at)| format!("!{}", at.to_a1()))
+                            .unwrap_or_default(),
                         batch.sheet,
                         table.range.to_a1()
                     );
@@ -301,6 +297,35 @@ pub fn prepare(
         let (a1, value) = (at.to_a1(), serial(expected.date_system, days)?);
         let xml = format!("<c r=\"{a1}\" s=\"{style}\"><v>{value}</v></c>");
         taken.insert(a1, xml);
+    }
+    if batch.append > 0 {
+        let asked = (batch.asked.iter().map(|row| row - 1)).filter(|&row| row <= prior);
+        let asked = asked.collect::<Vec<_>>();
+        let above = asked.iter().rev().nth(1).copied();
+        let end = asked.last().copied().unwrap_or(prior + 1);
+        // The log's columns: from the first to the last heading that the app knows, and the headings next to them.
+        let headed = |&col: &u32| {
+            (sheet.cell(CellRef::new(batch.header - 1, col))).is_some_and(|cell| !blank(cell))
+        };
+        let own = (batch.own.iter()).filter_map(|cell| Some(CellRef::parse_a1(cell).ok()?.col));
+        let from = own.clone().min().context("Missing headings")?;
+        let to = own.max().unwrap_or(from);
+        let new = CellRange::new(
+            CellRef::new(
+                prior + 1,
+                (0..from).rev().take_while(headed).last().unwrap_or(from),
+            ),
+            CellRef::new(last, (to + 1..).take_while(headed).last().unwrap_or(to)),
+        );
+        let longer =
+            |areas: &str, others: &[CellRange]| lengthen_areas(areas, (above, end), new, others);
+        let (_, xml) = (parts.iter_mut())
+            .find(|(key, _)| *key == part)
+            .context("Missing worksheet")?;
+        *xml = lengthen_rules(std::str::from_utf8(xml)?, longer)?.into_bytes();
+        for rule in &mut cells.conditional_formats {
+            rule.sqref = longer(&rule.sqref, &[]);
+        }
     }
     if let Some(filter) = &mut cells.auto_filter
         && let by @ 1.. = missing(filter.range, filter.range.end.row)
@@ -492,6 +517,108 @@ fn lengthen_name(
         xml.splice(place..place + before.len(), range.to_a1().into_bytes());
     }
     Ok(())
+}
+
+// Changes the areas of the dropdowns and colour rules in a sheet's XML. For a dropdown, longer also gets the areas of
+// all of them, since a cell can have only one. The kinds that Excel added later list their areas in an element.
+fn lengthen_rules(xml: &str, longer: impl Fn(&str, &[CellRange]) -> String) -> Result<String> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    let kind = |name: LocalName| match name.as_ref() {
+        b"dataValidation" => Some(true),
+        b"conditionalFormatting" => Some(false),
+        _ => None,
+    };
+    let mut lists = Vec::new();
+    let mut inside = None;
+    loop {
+        match reader.read_event()? {
+            Event::Eof => break,
+            Event::End(node) if kind(node.local_name()).is_some() => inside = None,
+            Event::Start(node) => {
+                if let Some(dropdown) = kind(node.local_name()) {
+                    inside = Some(dropdown);
+                    if let Some(areas) = node.try_get_attribute("sqref")? {
+                        // The reader gives the piece of this XML itself.
+                        let from = areas.value.as_ptr() as usize - xml.as_ptr() as usize;
+                        lists.push((dropdown, from..from + areas.value.len()));
+                    }
+                }
+                if let Some(dropdown) = inside.filter(|_| node.local_name().as_ref() == b"sqref") {
+                    let from = reader.buffer_position() as usize;
+                    let to = from + reader.read_text(node.name())?.len();
+                    lists.push((dropdown, from..to));
+                }
+            }
+            _ => {}
+        }
+    }
+    let dropdowns = (lists.iter().filter(|(dropdown, _)| *dropdown))
+        .flat_map(|(_, place)| xml[place.clone()].split(' '))
+        .filter_map(|area| CellRange::parse_a1(area).ok())
+        .collect::<Vec<_>>();
+    let mut next = String::new();
+    let mut copied = 0;
+    for (dropdown, place) in lists {
+        let others = if dropdown { &dropdowns[..] } else { &[] };
+        next += &xml[copied..place.start];
+        next += &longer(&xml[place.clone()], others);
+        copied = place.end;
+    }
+    Ok(next + &xml[copied..])
+}
+
+// Areas that end at the last question, or between it and the last new row, go on to that row, except where they or these
+// others are already. One that starts at the last question is only for that question, unless the one above has it too or
+// there is none.
+pub fn lengthen_areas(
+    sqref: &str,
+    (above, last): (Option<u32>, u32),
+    new: CellRange,
+    others: &[CellRange],
+) -> String {
+    let areas = (sqref.split(' '))
+        .map(|area| (area, CellRange::parse_a1(area).ok()))
+        .collect::<Vec<_>>();
+    let ranges = (areas.iter().filter_map(|&(_, range)| range)).collect::<Vec<_>>();
+    let goes_on = |range: &CellRange| {
+        let shared = |row| {
+            let [from, to] = [row, last - 1].map(|row| CellRef::new(row, range.start.col));
+            (ranges.iter()).any(|range| range.overlaps(&CellRange::new(from, to)))
+        };
+        range.start.row <= last
+            && (last..new.end.row).contains(&range.end.row)
+            && above.is_none_or(shared)
+            && range.start.col <= new.end.col
+            && new.start.col <= range.end.col
+    };
+    (areas.iter())
+        .map(|&(area, range)| {
+            let Some(range) = range.filter(goes_on) else {
+                return area.into();
+            };
+            let mut next = vec![range];
+            for row in new.start.row.max(range.end.row + 1)..=new.end.row {
+                let cells = (range.start.col..=range.end.col)
+                    .map(|col| CellRef::new(row, col))
+                    .filter(|&at| !(ranges.iter().chain(others)).any(|range| range.contains(at)))
+                    .collect::<Vec<_>>();
+                for cells in cells.chunk_by(|left, right| left.col + 1 == right.col) {
+                    let (from, to) = (cells[0], cells[cells.len() - 1]);
+                    let own = (row, from.col, to.col);
+                    let mut above = next.iter_mut();
+                    match above.find(|area| (area.end.row + 1, area.start.col, area.end.col) == own)
+                    {
+                        Some(area) => area.end = to,
+                        None => next.push(CellRange::new(from, to)),
+                    }
+                }
+            }
+            let next = next.iter().map(CellRange::to_a1).collect::<Vec<_>>();
+            next.join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // Lengthens the table or filter in this XML, and the filter inside a table.

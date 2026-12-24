@@ -16,6 +16,7 @@ fn batch() -> Batch {
         header: 1,
         append: 0,
         own: Vec::new(),
+        asked: Vec::new(),
         changes: vec![Change {
             cell: "A1".into(),
             before: json!(1),
@@ -228,9 +229,26 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
         );
     }
+}
+
+#[test]
+fn reads_a_log_beside_a_large_sheet() {
+    let model = Workbook::open(LOG).unwrap().model().clone();
+    let mut beside = model.clone();
+    let value = CellValue::Number { value: 1.5 };
+    let cell = Cell {
+        value,
+        ..Cell::default()
+    };
+    for at in (0..4_000).flat_map(|row| (0..10).map(move |col| CellRef::new(row, col))) {
+        beside.sheets[2].set_cell(at, cell.clone());
+    }
+    let [alone, beside] = [model, beside]
+        .map(|model| catalog(&Workbook::open(&package(model)).unwrap()).unwrap()[1].clone());
+    assert_eq!(beside, alone);
 }
 
 #[test]
@@ -310,6 +328,45 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
     let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true});
     let shown = json!([{}, [], [table], [], [], [true, false, true, true, true]]);
     assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
+}
+
+#[test]
+fn lists_the_ranges_that_formulas_and_names_read() {
+    let mut model = Workbook::open(LOG).unwrap().model().clone();
+    let summary = "COUNTA('Q&A'!$K$6:$K$7)+COUNTA('Q&A'!K:K)+COUNTA(Questions)";
+    let same = (9..=30).map(|row| (0, format!("A{row}"), summary));
+    let own = [
+        ("T1", "COUNTIF(E6:K7,\"Open\")+K7+SUM(E6:F6)"),
+        // Filled down.
+        ("T7", "COUNTA(K$6:K7)"),
+        ("T8", "COUNTA(K$6:K7)"),
+    ];
+    for (sheet, cell, formula) in same.chain(own.map(|(cell, text)| (1, cell.into(), text))) {
+        let value = Cell {
+            formula: Some(formula.into()),
+            ..Cell::default()
+        };
+        model.sheets[sheet].set_cell(CellRef::parse_a1(&cell).unwrap(), value);
+    }
+    for name in ["Questions", "Z_1_.wvu.FilterData", "_xlnm.Print_Titles"] {
+        model.defined_names.push(xlsx_model::DefinedName {
+            name: name.into(),
+            formula: "'Q&A'!$L$6:$L$7".into(),
+            local_sheet: None,
+            hidden: false,
+        });
+    }
+    let first = model.sheets[0].name.clone();
+    let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+    // The app only needs a few of the cells.
+    let places = (9..19).map(|row| format!("{first}!A{row}"));
+    let reads = json!([
+        ["E6", "K7", ["Q&A!T1"]],
+        ["K6", "K7", places.collect::<Vec<_>>()],
+        ["L6", "L7", ["the name Questions"]]
+    ]);
+    assert_eq!(sheets[1]["reads"], reads);
+    assert_eq!(sheets[0]["reads"], json!([]));
 }
 
 #[test]
@@ -459,7 +516,8 @@ fn ask(
         sheet: sheet.into(),
         header,
         append: rows.clone().count() as u32,
-        own: Vec::new(),
+        own: vec!["A1".into(), "C1".into(), "E1".into()],
+        asked: (header + 1..*rows.start()).collect(),
         changes: (rows.flat_map(cells))
             .map(|(cell, value)| Change {
                 cell,
@@ -603,6 +661,89 @@ fn new_questions_extend_tables_and_filters() {
     ask(&log, "Log", 1, 2..=2).unwrap();
 }
 
+#[test]
+fn new_questions_get_the_dropdowns_and_colour_rules_of_the_ones_above() {
+    // Colour rules, dropdowns, and the elements in which Excel keeps the newer kinds and small charts.
+    let xml = |rules: &[&str], lists: &[&str], [rule, list, chart]: [&str; 3]| {
+        let rule_xml = |cells: &&str| {
+            format!(
+                r#"<conditionalFormatting sqref="{cells}"><cfRule type="expression" priority="1"><formula>$E2="Open"</formula></cfRule></conditionalFormatting>"#
+            )
+        };
+        let list_xml = |cells: &&str| {
+            format!(
+                r#"<dataValidation type="list" sqref="{cells}"><formula1>"Open,Closed"</formula1></dataValidation>"#
+            )
+        };
+        let rules = rules.iter().map(rule_xml).collect::<String>();
+        let lists = lists.iter().map(list_xml).collect::<String>();
+        format!(
+            r#"</sheetData>{rules}<dataValidations>{lists}</dataValidations><extLst><ext xmlns:x="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" uri="test"><x:conditionalFormattings><x:conditionalFormatting><x:cfRule type="expression"><xm:f>$E2="Open"</xm:f></x:cfRule><xm:sqref>{rule}</xm:sqref></x:conditionalFormatting></x:conditionalFormattings><x:dataValidations><x:dataValidation type="list"><xm:sqref>{list}</xm:sqref></x:dataValidation></x:dataValidations><x:sparklineGroups><x:sparklineGroup><x:sparklines><x:sparkline><xm:sqref>{chart}</xm:sqref></x:sparkline></x:sparklines></x:sparklineGroup></x:sparklineGroups></ext></extLst>"#
+        )
+    };
+    let sheet = |file: &[u8]| {
+        let parts = unzip_parts(file).unwrap();
+        let mut sheets = parts.into_iter();
+        let (_, sheet) = sheets
+            .find(|(part, _)| part.ends_with("sheet1.xml"))
+            .unwrap();
+        String::from_utf8(sheet).unwrap()
+    };
+    // Two new questions below these.
+    let add = |questions: u32, rules: String| {
+        let mut log = Sheet::new("Log");
+        for at in (0..=questions).flat_map(|row| [0, 2, 4].map(|col| CellRef::new(row, col))) {
+            log.set_calculated_value(at, literal(&json!("Text")).unwrap());
+        }
+        let sheets = vec![log];
+        let mut parts = unzip_parts(&package(WorkbookModel {
+            sheets,
+            ..Default::default()
+        }))
+        .unwrap();
+        let (_, xml) = (parts.iter_mut())
+            .find(|(part, _)| part.ends_with("sheet1.xml"))
+            .unwrap();
+        *xml = String::from_utf8_lossy(xml)
+            .replace("</sheetData>", &rules)
+            .into_bytes();
+        let rows = questions + 2..=questions + 3;
+        sheet(&ask(&rezip_parts(&parts).unwrap(), "Log", 1, rows).unwrap())
+    };
+    // The third rule is only for the last question, and columns A and C have another dropdown below.
+    let saved = add(
+        3,
+        xml(
+            &["A2:E4", "C2:C3 C4", "A4:E4", "A1:E3", "A2:E99", "A2:E5"],
+            &["E2:E4", "C2:C4", "C5:C9", "A2:A4", "A6"],
+            ["B2:E4", "D2:D4", "F4"],
+        ),
+    );
+    let expected = xml(
+        &["A2:E6", "C2:C3 C4:C6", "A4:E4", "A1:E3", "A2:E99", "A2:E6"],
+        &["E2:E6", "C2:C4", "C5:C9", "A2:A5", "A6"],
+        ["B2:E6", "D2:D6", "F4"],
+    );
+    assert!(saved.contains(&expected), "{saved}");
+    // A log with one question.
+    let saved = add(1, xml(&["A2:E2"], &["E2"], ["B2:E2", "D2", "F2"]));
+    let expected = xml(&["A2:E4"], &["E2:E4"], ["B2:E4", "D2:D4", "F2"]);
+    assert!(saved.contains(&expected), "{saved}");
+    // Questions in rows 3 and 5, with a blank row between them. A rule for the last one can start there, and E7 has
+    // another dropdown.
+    let [new, other] = ["A6:E8", "E7"].map(|area| CellRange::parse_a1(area).unwrap());
+    for (areas, next) in [
+        ("C3 C5", "C3 C5:C8"),
+        ("C4:C5", "C4:C8"),
+        ("C2 C5", "C2 C5"),
+        ("C5", "C5"),
+        ("C3:E5", "C3:E6 C7:D7 C8:E8"),
+    ] {
+        let saved = package::lengthen_areas(areas, (Some(2), 4), new, &[other]);
+        assert_eq!(saved, next, "{areas}");
+    }
+}
+
 // The numbers are a table's formula column. Status and the dates are beside the table and formatted cell by cell.
 #[test]
 fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
@@ -617,7 +758,8 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             sheet: "Requests".into(),
             header: 1,
             append,
-            own: Vec::new(),
+            own: vec!["A1".into()],
+            asked: Vec::new(),
             changes: (cells.into_iter())
                 .map(|(cell, value)| Change {
                     cell,
@@ -862,7 +1004,8 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        own: Vec::new(),
+        own: vec!["E5".into()],
+        asked: Vec::new(),
         changes: [
             ("F8", json!({"days":days})),
             ("L8", json!({"days":days})),
@@ -913,7 +1056,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"
@@ -923,7 +1066,8 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        own: Vec::new(),
+        own: vec!["E5".into()],
+        asked: Vec::new(),
         changes: [
             ("E3", "Project []", json!("Project Alder")),
             ("E6", "", json!(1)),

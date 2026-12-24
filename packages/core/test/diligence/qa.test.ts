@@ -35,6 +35,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionStore } from "@opencode/core/session/store"
+import { installation, runInstalled } from "../fixture/installed"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
@@ -181,6 +182,7 @@ if (Diligence.desktop) {
     tables: [],
     merged: [],
     formulas: [],
+    reads: [],
     cells: headings,
   }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }
@@ -293,20 +295,21 @@ if (Diligence.desktop) {
     }),
   )
 
-  it.live(`${checked} is read again without holding the database`, () =>
+  it.live(`${checked} is refused if it changes or loses access before the save`, () =>
     Effect.gen(function* () {
       const { save, file } = yield* setup
-      const first = { ...log, columns }
       const next = { ...log, columns: { ...columns, status: null } }
-      yield* save(first)
-      const edit = Effect.promise(() => fs.writeFile(file, "Changed"))
-      // The first read is for the check itself.
-      for (const [nth, change, message] of [
-        [2, save(null), "The selected files or the Q&A log changed. Choose the workbook again."],
-        [3, edit, "The workbook changed. Choose the workbook again."],
+      yield* save({ ...log, columns })
+      // Access that no longer includes the log.
+      expect(yield* save(next, ["Notes"]).pipe(Effect.flip)).toMatchObject({
+        message: "Choose a local XLSX workbook in the current file selection.",
+      })
+      for (const [change, message] of [
+        [save(null), "The selected files or the Q&A log changed. Choose the workbook again."],
+        [Effect.promise(() => fs.writeFile(file, "Changed")), "The workbook changed. Choose the workbook again."],
       ] as const) {
-        const error = yield* interrupt(file, nth, change).pipe(Effect.andThen(save(next)), Effect.flip, Effect.scoped)
-        expect(error).toMatchObject({ message })
+        during = change
+        expect(yield* save(next).pipe(Effect.flip)).toMatchObject({ message })
       }
       expect(yield* save()).toBeUndefined()
     }),
@@ -636,46 +639,19 @@ if (Diligence.desktop) {
   )
 } else
   test(`${checked} is saved only when it can be read`, async () => {
-    await using dir = await tmpdir()
-    const file = path.join(dir.path, "installation.json")
-    const connection = {
-      providerID: "openai",
-      method: "key",
-      baseURL: "https://api.openai.com/v1",
-      credentialID: "crd_qa_check",
-      identity: "synthetic-workbook-test",
-    }
+    await using dir = await installation({ credentialID: "crd_qa_check" })
     const office = path.join(dir.path, "engines", "office")
     await Promise.all([
-      Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "locked", connection })),
       Bun.write(path.join(dir.path, "bun"), "stand-in"),
       Bun.write(path.join(office, "OpenCode Office Engine", "opencode-workbook"), "stand-in"),
       Bun.write(path.join(office, "OpenCode Office Engine", "opencode-workbook.exe"), "stand-in"),
       Bun.write(path.join(office, "OpenCode Office Engine.app/Contents/MacOS", "opencode-workbook"), "stand-in"),
     ])
-    // Core selects its runtime profile at startup.
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "test",
-        "--define",
-        `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify(Hash.sha256("stand-in"))}`,
-        "--preload",
-        "./test/diligence/preload.ts",
-        "--timeout",
-        "25000",
-        "-t",
-        checked,
-        import.meta.path,
-      ],
-      {
-        env: {
-          ...process.env,
-          OPENDILIGENCE_INSTALLATION: file,
-        },
-        stderr: "pipe",
-      },
-    )
-    const output = await new Response(child.stderr).text()
-    expect(await child.exited, output).toBe(0)
+    await runInstalled(dir.file, [
+      "--define",
+      `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify(Hash.sha256("stand-in"))}`,
+      "-t",
+      checked,
+      import.meta.path,
+    ])
   })

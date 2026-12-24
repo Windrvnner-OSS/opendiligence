@@ -46,6 +46,8 @@ export const Sheet = Schema.Struct({
   merged: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
   // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
   formulas: Schema.Array(Schema.Array(Schema.String)),
+  // The first and last cell of each range that formulas or names read, and the first 10 of their cells or names.
+  reads: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
   // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers and to
   // compare questions, and the model never sees them.
   hidden: Cells,
@@ -95,6 +97,7 @@ export function blank() {
     tables: [],
     merged: [],
     formulas: [],
+    reads: [],
     hidden: {},
     hiddenRows: [],
     hiddenColumns: [],
@@ -485,6 +488,7 @@ export function prepare(
     if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
   }
   const questions = w.asked(header)
+  const numbered = questions.filter((row) => w.get("number", row))
   if (input.append?.length) {
     // The log's own table, unless visible questions are below it already.
     const visible = questions.findLast((row) => !(w.at("question", row) in sheet.hidden)) ?? header
@@ -492,7 +496,35 @@ export function prepare(
       ({ columns, rows: [top, bottom] }) =>
         covers(columns, w.columns.question!) && top <= header + 1 && visible <= bottom,
     )
-    const last = questions.findLast((row) => !table || row <= table.rows[1]) ?? header
+    const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
+    // The questions of a log without numbers get theirs below.
+    const used = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
+    const inUse = (number: unknown) => used.some((n) => normalize(`${n}`) === normalize(`${number}`))
+    const rows = Object.entries(cells)
+      .map(([cell, value]) => ({ cell, value, ...split(cell) }))
+      .filter(({ row }) => row > header)
+      .sort((a, b) => a.row - b.row)
+    // The numbers below the last numbered question that have no question. A formula is a count.
+    const spare = rows
+      .filter(
+        ({ cell, col, row }) => col === w.columns.number && row > (numbered.at(-1) ?? header) && !formulas.has(cell),
+      )
+      .filter(({ row, value }) => /\d\s*$/.test(`${value}`) && !questions.includes(row))
+    // In an empty log, the first two alike show how it is numbered, or one directly below the headings. One with a space
+    // can be a title, such as Section 1.
+    const plain = spare.filter(({ value }) => !normalize(`${value}`).includes(" "))
+    const kind = (number: unknown) => normalize(`${number}`).replace(/\d+/g, "1")
+    const shown = plain.length
+      ? plain.find(
+          ({ cell, row, value }, i) =>
+            row === header + 1 || (!(cell in sheet.hidden) && kind(value) === kind(plain[i + 1]?.value)),
+        )
+      : spare.find(({ row, value }) => row === header + 1 && kind(value) === kind(spare[1]?.value))
+    const latest = used.at(-1) ?? shown?.value ?? 1
+    const alike = spare.filter(({ value }) => kind(value) === kind(latest))
+    // Below such a number, a question without one is the title of a later section.
+    const last =
+      questions.findLast((row) => row < (alike[0]?.row ?? Infinity) && (!table || row <= table.rows[1])) ?? header
     // In an empty log, the row below the headings can hold prepared formulas.
     const first = new Set(questions.length ? questions : [header + 1])
     // Two equal formulas below typed numbers are numbers too. A count stands alone.
@@ -502,53 +534,69 @@ export function prepare(
       sheet.formulas.filter((same) => same.some((cell) => first.has(split(cell).row)) || numbering(same)).flat(),
     )
     // A formula filled down from a question isn't content, nor is a status beside a number that is one.
-    const content = Object.entries(cells)
-      .map(([cell, value]) => ({ cell, value, ...split(cell) }))
+    const content = rows
       .filter(({ cell, row }) => row > last && !filledDown.has(cell))
       .filter(({ col, row }) => col !== w.columns.status || !filledDown.has(w.at("number", row)))
       .filter(({ value }) => value === null || String(value).trim())
-      .sort((a, b) => a.row - b.row)
-    const numbered = questions.filter((row) => w.get("number", row))
-    const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
-    // The questions of a log without numbers get theirs below.
-    const used = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
-    const inUse = (number: unknown) => used.some((n) => normalize(`${n}`) === normalize(`${number}`))
-    // A row with only an unused number like the log's, and maybe a status, was prepared. A formula is a count.
-    const kind = (number: unknown) => normalize(`${number}`).replace(/\d+$/, "")
-    const candidates = content
-      .filter(({ cell, col }) => col === w.columns.number && !formulas.has(cell))
-      .filter(({ value }) => /\d\s*$/.test(`${value}`))
-    // In a log without questions, a number directly below the headings shows the kind.
-    const current = kind(used.at(-1) ?? candidates.find(({ row }) => row === header + 1)?.value ?? "")
-    const prepared = candidates.filter(({ value }) => kind(value) === current && !inUse(value)).map(({ row }) => row)
+    // A row with only an unused number like the log's, and maybe a status, was prepared. A hidden one of another section
+    // is not for this question.
+    const section = (number: unknown) => normalize(`${number}`).replace(/\d+$/, "")
+    const prepared = alike
+      .filter(({ cell, value }) => !inUse(value) && (!(cell in sheet.hidden) || section(value) === section(latest)))
+      .map(({ row }) => row)
     const below = content.filter(
       ({ col, row }) => !prepared.includes(row) || (col !== w.columns.number && col !== w.columns.status),
     )
-    const blocked = below.find(({ cell }) => !(cell in sheet.hidden))
+    // New questions go into the first prepared rows if all fit there: a title or total can be below them. If not, they go
+    // below everything else.
+    const next = prepared[0] ?? 0
+    const open = next > 0 && !isHidden(sheet, next) && below.every(({ row }) => row !== next)
+    const ready =
+      open &&
+      input.append.every((_, i) => {
+        const row = next + i
+        return below.every((other) => (prepared.includes(row) ? other.row !== row : other.row < row))
+      })
+    const free = (below.at(-1)?.row ?? last) + 1
+    const start = prepared.find((row) => ready || row >= free) ?? free
+    const end = start + input.append.length - 1
+    // It would keep the new questions out of the table, a total would be continued as their formula, or another table
+    // would take them in. A number that is in use would be there twice.
+    const under = below.filter(
+      ({ cell, col, row, value }) =>
+        (alike.some((number) => number.cell === cell) && inUse(value) && !(cell in sheet.hidden)) ||
+        (row <= end &&
+          ((table && covers(table.columns, col) && (row > table.rows[1] || formulas.has(cell))) ||
+            sheet.tables.some(
+              ({ columns, rows: [top, bottom] }) =>
+                covers(columns, w.columns.question!) && last < top && top <= row && row <= bottom,
+            ))),
+    )
+    const stops = (ready ? under : below).filter(({ cell }) => !(cell in sheet.hidden))
+    const fewer = open && !ready
+    const blocked = (fewer && stops.find(({ row }) => next < row)) || stops[0]
     if (blocked)
       throw new Error(
-        `${sheet.name}!${blocked.cell} has content below the last question. Move or delete it in Excel first.`,
+        `${sheet.name}!${blocked.cell} has content below the last question. ${fewer ? "Add fewer questions at a time, or move" : "Move"} or delete it in Excel first.`,
       )
-    // It would keep the new questions out of the table, a total would be continued as their formula, or another table
-    // would take them in.
-    const under = below.find(
-      ({ cell, col, row }) =>
-        (table && covers(table.columns, col) && (row > table.rows[1] || formulas.has(cell))) ||
-        sheet.tables.some(
-          ({ columns, rows: [top, bottom] }) =>
-            covers(columns, w.columns.question!) && last < top && top <= row && row <= bottom,
-        ),
-    )?.row
-    if (under)
+    if (under[0])
       throw new Error(
-        `${isHidden(sheet, under) ? `Hidden row ${under} has` : `Row ${under} has hidden`} content ${table ? "directly below the table" : "below the last question"}. Move or delete it in Excel first.`,
+        `${isHidden(sheet, under[0].row) ? `Hidden row ${under[0].row} has` : `Row ${under[0].row} has hidden`} content ${table ? "directly below the table" : "below the last question"}. Move or delete it in Excel first.`,
       )
-    const free = (below.at(-1)?.row ?? last) + 1
-    const start = prepared.find((row) => row >= free) ?? free
-    const end = start + input.append.length - 1
     // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
     const moved = table?.totals && start <= table.rows[1] && table.rows[1] <= end && table.rows[1]
     if (moved) notes.push(`The totals row moves down to row ${end + 1}`)
+    // A formula or name with a fixed range, such as a count in a summary, doesn't take in rows below it.
+    const readers = sheet.reads
+      .map(([from, to, readers]) => ({ from: split(from), to: split(to), readers }))
+      .filter(({ from, to }) => Object.values(w.columns).some((col) => covers([from.col, to.col], col)))
+      .filter(({ from, to }) => from.row <= start && Math.max(last, header + 1) <= to.row && to.row < end)
+      .flatMap(({ readers }) => readers)
+    const named = [...new Set(readers)]
+    if (named.length)
+      notes.push(
+        `Formulas that will miss new questions: ${named.slice(0, 9).join(", ")}${named.length > 9 ? " and others" : ""}`,
+      )
     used.unshift(...numbers(prepared))
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {
@@ -588,10 +636,11 @@ export function prepare(
           continue
         }
         if (key === "number" && value === undefined) {
-          const source = numbered.at(-1) ?? 0
-          const secret = isHidden(sheet, source) && used.at(-1) === numbers([source])[0]
+          const secret = [...numbered, ...prepared].find(
+            (row) => isHidden(sheet, row) && used.at(-1) === numbers([row])[0],
+          )
           throw new Error(
-            `The last question number is ${secret ? `in hidden row ${source}` : used.at(-1)}, so the app can't tell the next one. Ask the banker, then supply number.`,
+            `The last question number is ${secret ? `in hidden row ${secret}` : used.at(-1)}, so the app can't tell the next one. Ask the banker, then supply number.`,
           )
         }
         if (value !== undefined) add(cell, value, key === "question" ? keeps : undefined)
@@ -620,5 +669,13 @@ export function prepare(
       [change.source, same.length && `Same question as ${same.join(", ")}`].filter(Boolean).join(" · ") || undefined
   }
   const own = Object.values(working.columns).map((col) => col + header)
-  return { changes, header, own, append: input.append?.length ?? 0, notes }
+  return {
+    changes,
+    header,
+    own,
+    // The helper continues the dropdowns and colour rules of the last one. One without a number can be a title.
+    asked: numbered.length ? numbered : questions,
+    append: input.append?.length ?? 0,
+    notes,
+  }
 }

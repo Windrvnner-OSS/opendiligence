@@ -1,6 +1,5 @@
 import { Agent } from "@opencode/core/agent"
 import { expect, test } from "bun:test"
-import path from "node:path"
 import { DateTime, Effect, Layer } from "effect"
 import { Credential } from "@opencode/core/credential"
 import { Installation } from "@opencode/core/diligence/installation"
@@ -18,8 +17,8 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Money } from "@opencode/schema/money"
 import { Hash } from "@opencode/util/hash"
 import { withEnv } from "./fixture/env"
+import { installation, runInstalled } from "./fixture/installed"
 import { location } from "./fixture/location"
-import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
 const ref = location({ directory: AbsolutePath.make("test") })
@@ -145,47 +144,20 @@ if (!installed)
     ["opencode", true, "1", [free, paid]],
   ] as const)
     test(`installed ${providerID} with allowFreeModels=${allowFreeModels} OPENCODE_DISABLE_FREE_MODELS=${flag}`, async () => {
-      await using dir = await tmpdir()
-      const file = path.join(dir.path, "installation.json")
-      await Bun.write(
-        file,
-        JSON.stringify({
-          id: crypto.randomUUID(),
-          state: "locked",
-          connection: {
-            providerID,
-            credentialID: "cred_fixture",
-            method: "key",
-            baseURL: "https://opencode.ai/inference",
-            identity: Hash.sha256("fixture-key"),
-            allowFreeModels,
-          },
-        }),
-      )
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          "test",
-          "--preload",
-          "./test/diligence/preload.ts",
-          "--test-name-pattern",
-          "installed catalog",
-          import.meta.path,
-        ],
-        {
-          cwd: path.join(import.meta.dir, ".."),
-          env: {
-            ...process.env,
-            OPENDILIGENCE_FREE_MODELS_TEST: JSON.stringify(expected),
-            OPENDILIGENCE_INSTALLATION: file,
-            OPENCODE_DISABLE_FREE_MODELS: flag,
-          },
-          stdout: "ignore",
-          stderr: "pipe",
+      await using app = await installation({
+        providerID,
+        credentialID: "cred_fixture",
+        baseURL: "https://opencode.ai/inference",
+        identity: Hash.sha256("fixture-key"),
+        allowFreeModels,
+      })
+      await runInstalled(app.file, ["-t", "installed catalog", import.meta.path], {
+        env: {
+          ...process.env,
+          OPENDILIGENCE_FREE_MODELS_TEST: JSON.stringify(expected),
+          OPENCODE_DISABLE_FREE_MODELS: flag,
         },
-      )
-      const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
-      expect(status, stderr).toBe(0)
+      })
     })
 
 if (installed)

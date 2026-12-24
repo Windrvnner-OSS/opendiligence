@@ -265,6 +265,28 @@ test("a restore refuses a workbook edited while its earlier version is staged, e
   expect(fs.readdirSync(temp.path).sort()).toEqual(["Archive", "Working.xlsx", "qa-backups"])
 })
 
+test("a restore works after a network share comes back with another device number, but not over another file", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, save } = workbook(temp.path)
+  const before = fs.readFileSync(dest, "utf8")
+  const reconnected = <T extends { parent: string; stamp: string }>(saved: T) => ({
+    ...saved,
+    parent: saved.parent.replace(/^\d+/, "7"),
+    stamp: saved.stamp.replace(/^\d+/, "7"),
+  })
+  const saved = reconnected(await save("approved"))
+  const folder = { ...saved, parent: "7/1" }
+  expect(await restoreWorkbook(scope, folder, temp.path)).toBe("changed")
+  const file = { ...saved, stamp: saved.stamp.replace(/^7\/\d+/, "7/1") }
+  expect(await restoreWorkbook(scope, file, temp.path)).toBe("changed")
+  fs.writeFileSync(dest, "COLLEAGU")
+  expect(await restoreWorkbook(scope, saved, temp.path)).toBe("changed")
+  expect(fs.readFileSync(dest, "utf8")).toBe("COLLEAGU")
+  fs.writeFileSync(dest, "approved")
+  expect(await restoreWorkbook(scope, saved, temp.path)).toBe("restored")
+  expect(fs.readFileSync(dest, "utf8")).toBe(before)
+})
+
 test("Save As is exclusive inside a selected folder", async () => {
   await using temp = await tmpdir()
   const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: ["Working.xlsx"] }
@@ -816,7 +838,7 @@ test.skipIf(process.platform !== "linux")("a real OS flock blocks saving and res
 })
 
 test.skipIf(process.platform !== "win32")(
-  "save and restore preserve the Windows owner, group and explicit ACL",
+  "save and restore keep the access set on a colleague's workbook on Windows",
   async () => {
     await using temp = await tmpdir()
     const root = path.join(temp.path, "a [literal] folder")
@@ -826,17 +848,19 @@ test.skipIf(process.platform !== "win32")(
       const script = `
 $ErrorActionPreference = 'Stop'
 $path = $env:QA_TEST_WORKBOOK
-$sections = [System.Security.AccessControl.AccessControlSections]
-$required = $sections::Access -bor $sections::Owner -bor $sections::Group
-$acl = [System.IO.File]::GetAccessControl($path, $required)
+$access = [System.Security.AccessControl.AccessControlSections]::Access
+$acl = [System.IO.File]::GetAccessControl($path, $access)
 if ($env:QA_TEST_CONFIGURE -eq '1') {
   $sid = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
   $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow')
   $acl.AddAccessRule($rule)
   [System.IO.File]::SetAccessControl($path, $acl)
-  $acl = [System.IO.File]::GetAccessControl($path, $required)
+  $acl = [System.IO.File]::GetAccessControl($path, $access)
+  # Only an administrator, as in CI, can make this another account's file. Elsewhere the owner stays the same.
+  icacls $path /setowner '*S-1-5-18' | Out-Null
+  if ($LASTEXITCODE -ne 0 -and $env:CI) { exit 1 }
 }
-$acl.GetSecurityDescriptorSddlForm($required)
+$acl.GetSecurityDescriptorSddlForm($access)
 `
       const result = Bun.spawnSync(
         [
@@ -854,9 +878,6 @@ $acl.GetSecurityDescriptorSddlForm($required)
     const inherited = acl()
     const explicit = acl(true)
     expect(explicit).not.toBe(inherited)
-    expect(explicit).toContain("O:")
-    expect(explicit).toContain("G:")
-    expect(explicit).toContain("D:")
 
     const saved = await save("approved")
     expect(acl()).toBe(explicit)

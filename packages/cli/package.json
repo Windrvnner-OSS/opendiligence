@@ -46,7 +46,10 @@
     "effect": "catalog:",
     "immer": "11.1.4",
     "jsonc-parser": "3.3.1",
+    "pac-resolver": "9.0.2",
     "picocolors": "1.1.1",
+    "quickjs-wasi": "3.10.0",
+    "socks": "2.8.9",
     "solid-js": "catalog:",
     "web-tree-sitter": "0.25.10",
     "ws": "8.21.0"
