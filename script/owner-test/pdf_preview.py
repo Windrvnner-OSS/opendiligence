@@ -121,7 +121,7 @@ def check(engine, directory, seconds=95):
                         elif stage == 2 and root + "/link" in raw.decode() and kind in ("popup_open", "tab_state", "tab_update", "open_url"):
                             state["link"] = True
         except (OSError, ValueError, KeyError) as error:
-            state["diagnostic"] = type(error).__name__
+            state["diagnostic"] = repr(error)
         finally:
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
