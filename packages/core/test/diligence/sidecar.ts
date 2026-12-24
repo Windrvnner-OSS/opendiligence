@@ -1417,6 +1417,16 @@ it.live("financial models use full-precision cells and label estimates and incom
       outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
       scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
     })
+    // Results for the unchanged inputs are compared with the saved ones. The figures come back either way.
+    expect(yield* calculate(source, "return { unchanged: { 'Forecast!A4': 1234.6 } }")).toMatchObject({
+      warnings: [expect.stringContaining("Forecast!A4 (saved 2469.2, calculated 1234.6)")],
+      result: { unchanged: { "Forecast!A4": 1234.6 } },
+    })
+    expect(yield* calculate(source, "return { unchanged: { 'Forecast!A4': 2469.2 } }")).not.toHaveProperty("warnings")
+    expect(yield* calculate(source, "return 1")).toMatchObject({
+      warnings: ["Not compared with the results saved in the workbook."],
+      result: 1,
+    })
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
     yield* Effect.promise(async () =>
