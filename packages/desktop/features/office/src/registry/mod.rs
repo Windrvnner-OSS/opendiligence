@@ -241,6 +241,8 @@ pub struct Snapshot {
     pub read: Option<std::rc::Rc<Read>>,
     pub view: super::sheet::state::View,
     pub reach: [f32; 2],
+    /// It has Chinese, Japanese or Korean text and was opened without the app's fonts for it.
+    pub missing_fonts: bool,
 }
 
 /// The local time as a 1900-system serial (days since 1899-12-30) for Excel NOW()/TODAY().
@@ -339,6 +341,7 @@ pub fn snapshot(id: u64) -> Option<Snapshot> {
                 snap.read = open.sheet.grid.read().cloned();
                 snap.view = open.sheet.grid.view;
                 snap.reach = open.sheet.grid.reach;
+                snap.missing_fonts = cfg!(not(target_arch = "wasm32")) && doc.wants_cjk && !doc.opened_with_cjk;
             }
             State::WaitingForEngine { .. } | State::Opening { .. } => snap.engine_status = Some(engine::status()),
             State::RenderFailed(reason) => snap.render_error = Some(reason.clone()),

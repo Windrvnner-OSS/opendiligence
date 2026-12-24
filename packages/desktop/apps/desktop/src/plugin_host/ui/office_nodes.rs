@@ -18,7 +18,9 @@ fn pages(a: &mut NodeArgs) -> Result<El, String> {
     let id = document(a)?;
     cx::read(Dep::Office(id));
     let p = &pal(a.dark());
-    if let Some(snap) = office::registry::snapshot(id) {
+    let snap = office::registry::snapshot(id);
+    let missing_fonts = snap.as_ref().is_some_and(|snap| snap.missing_fonts);
+    if let Some(snap) = snap {
         if let Some(status) = snap.engine_status {
             return Ok(office::status::view::<crate::App>(p, &status, crate::updater::shared_enabled()));
         }
@@ -41,14 +43,16 @@ fn pages(a: &mut NodeArgs) -> Result<El, String> {
         fit: opencode_i18n::t!("ui.preview.fit").to_owned(),
         controls: opencode_i18n::t!("ui.preview.controls").to_owned(),
     };
-    Ok(office::pages::view::<crate::App>(p, id, &labels))
+    Ok(office::status::with_missing_fonts(p, missing_fonts, office::pages::view::<crate::App>(p, id, &labels)))
 }
 
 fn sheet(a: &mut NodeArgs) -> Result<El, String> {
     let id = document(a)?;
     cx::read(Dep::Office(id));
     let p = &pal(a.dark());
-    if let Some(snap) = office::registry::snapshot(id) {
+    let snap = office::registry::snapshot(id);
+    let missing_fonts = snap.as_ref().is_some_and(|snap| snap.missing_fonts);
+    if let Some(snap) = snap {
         if let Some(status) = snap.engine_status {
             return Ok(office::status::view::<crate::App>(p, &status, crate::updater::shared_enabled()));
         }
@@ -62,7 +66,7 @@ fn sheet(a: &mut NodeArgs) -> Result<El, String> {
         _ => String::new(),
     };
     let labels = office::sheet::Labels { name: field("name"), too_large: field("copyTooLarge"), failed: field("copyFailed") };
-    Ok(office::sheet::view::<crate::App>(p, id, labels))
+    Ok(office::status::with_missing_fonts(p, missing_fonts, office::sheet::view::<crate::App>(p, id, labels)))
 }
 
 fn render_failed(p: &Pal, reason: &str) -> El {

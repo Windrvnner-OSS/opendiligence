@@ -10,6 +10,17 @@ const TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(20.0);
 const SUBTITLE: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0);
 const BUTTON: TextStyle = TextStyle::new(12.0, 500.0).lh(18.0);
 
+/// `document` under a line that text may be missing, when the app's Asian fonts are. The engine
+/// may still have found the computer's own fonts, which the app isn't told.
+pub fn with_missing_fonts(p: &Pal, missing: bool, document: El) -> El {
+    if !missing {
+        return document;
+    }
+    let line = text("Some Chinese, Japanese or Korean text may be missing here. Reinstall OpenDiligence to show it.").font(SUBTITLE).color(p.text).wrap().w_full();
+    let bar = row().key("office-missing-fonts").role("status").w_full().px(12.0).py(6.0).fill(p.layer2).child(line);
+    col().w_full().grow(1.0).min_h(0.0).child(bar).child(document)
+}
+
 /// Renders the lazy office engine status (download progress bar, verifying, starting, or fault + actions).
 pub fn view<H: crate::OfficeHost + 'static>(p: &Pal, status: &EngineStatus, can_update: bool) -> El {
     let mut body = col().key("office-engine-status").role("status").w_full().grow(1.0).min_h(0.0).padding(24.0).gap(12.0).center().fill(p.layer1);
