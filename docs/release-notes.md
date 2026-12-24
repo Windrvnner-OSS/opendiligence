@@ -19,7 +19,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.
 - **Approvals.** A quick second click can no longer approve something before you have read it, and an answered request no longer comes back.
 - **More providers.** Amazon Bedrock, Azure, Google Vertex, Databricks and GitHub Copilot can be connected. They have not been tested with real accounts yet. OpenCode Go can be chosen in Connect.
-- **Proxies.** The app uses your computer's own proxy settings, including setup scripts (PAC) and automatic detection. SOCKS and proxies that need a sign-in are not supported yet.
+- **Proxies.** The app uses your computer's own proxy settings, including setup scripts (PAC), automatic detection and SOCKS. Proxies that need a sign-in are not supported yet.
 - **Updates.** Installing a new version replaces the background service of the old one. On Windows, the app no longer fails to start for up to a minute after an update.
 
 ## Download
