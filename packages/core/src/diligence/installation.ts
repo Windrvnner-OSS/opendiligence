@@ -543,7 +543,8 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
           type: "boolean",
           key: "allowFreeModels",
           title: "Allow OpenCode free models",
-          description: "Free models require manual selection. Changing this choice requires a reinstall.",
+          description:
+            "Free models are never the default. You can pick one for a chat, and the assistant can use one for a helper agent. Changing this choice requires a reinstall.",
           default: false,
         },
         ...(method.form ?? []),
