@@ -372,7 +372,9 @@ const layer = Layer.effect(
             system: transcript.system,
             toolChoice:
               // A model that ignores the message below would otherwise end a deal chat with no reply.
-              stepLimitReached && !endsTurnTool && Diligence.desktop ? { type: "none" } : undefined,
+              stepLimitReached && !endsTurnTool && (Diligence.desktop || loaded.model.ref.providerID === "cohere-north")
+                ? { type: "none" }
+                : undefined,
             messages: stepLimitReached
               ? [
                   ...transcript.messages,

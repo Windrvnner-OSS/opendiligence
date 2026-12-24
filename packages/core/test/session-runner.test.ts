@@ -6797,6 +6797,20 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("turns North's tools off on the final step", function* (s) {
+    const agents = yield* Agent.Service
+    yield* agents.transform((editor) =>
+      editor.update(Agent.ID.make("build"), (agent) => {
+        agent.steps = 1
+      }),
+    )
+    s.currentModel = languageModel({ ...s.currentModel, provider: "cohere-north" })
+    yield* s.admit("Finish at the limit")
+    yield* s.llm.push(TestLLM.text("Done", "text-north-limit"))
+    yield* s.resume
+    expect(s.requests.map((request) => request.toolChoice)).toMatchObject([{ type: "none" }])
+  })
+
   scenario("forces a text response on an agent's configured final step", function* (s) {
     const agents = yield* Agent.Service
     yield* agents.transform((editor) =>
