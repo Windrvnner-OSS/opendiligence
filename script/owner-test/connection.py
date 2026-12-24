@@ -24,7 +24,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import modeling
-from verify import ANSWER, EXPECTED_CELLS, QUESTION, SHEET, create_workbook, extract_cells
+from verify import (ANSWER, CACHED_NOTE, CALCULATED_NOTE, EXPECTED_CELLS, QUESTION, SHEET, create_workbook,
+                    extract_cells)
 
 
 MODEL = "fixture-manual"
@@ -331,7 +332,8 @@ def check_chat(api, project, requests, notes, original, office, process):
     require(len(copies) == 1 and copies[0].suffix == ".xlsx" and copies[0].read_bytes() == original,
             "The approved save did not archive the exact original workbook")
     changed = workbook.read_bytes()
-    require(changed != original and extract_cells(office, changed) == {**EXPECTED_CELLS, f"{SHEET}!B2": EDITED_QUESTION},
+    cells = extract_cells(office, changed, (CALCULATED_NOTE, CACHED_NOTE))
+    require(changed != original and cells == {**EXPECTED_CELLS, f"{SHEET}!B2": EDITED_QUESTION},
             "Installed Office did not reopen the saved edit with the other cells intact")
 
     before = requests.count("chat")
