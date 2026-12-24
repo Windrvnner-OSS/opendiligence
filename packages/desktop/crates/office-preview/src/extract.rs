@@ -366,14 +366,14 @@ fn unrounded(value: f64, display_text: String, format: &str) -> String {
     let exact = display_text.parse().is_ok_and(same) || display_text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').any(|digits| {
         digits.replace(',', "").parse().is_ok_and(|number: f64| same(number) || display_text.contains('%') && same(number / 100.0))
     });
-    let text = |format, dates| format_value(&CellValue::Number { value }, format, dates).text;
-    // Only a date depends on the year that a workbook counts from.
-    let date = || text(format, DateSystem::V1900) != text(format, DateSystem::V1904);
+    let text = |value, format| format_value(&CellValue::Number { value }, format, DateSystem::V1900).text;
+    // A date or time can't be negative, so its format shows only hashes for -1. Positive numbers use the first section.
+    let date = || value > 0.0 && text(-1.0, format.split(';').next().unwrap_or(format)) == "#######";
     if value == 0.0 || exact && (value > 0.0 || display_text.contains(['-', '('])) || date() {
         return display_text;
     }
     // General keeps about 10 digits, which says enough by itself, but only 6 where it writes an exponent.
-    if display_text == text("General", DateSystem::V1900) && !display_text.contains('E') {
+    if display_text == text(value, "General") && !display_text.contains('E') {
         return display_text;
     }
     let stored: f64 = format!("{value:.14e}").parse().unwrap_or(value);
