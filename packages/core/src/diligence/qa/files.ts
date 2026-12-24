@@ -244,65 +244,51 @@ function run(command: string, args: string[], options: SpawnOptions) {
 }
 
 async function preserveAccess(original: string, file: string) {
-  const status =
-    process.platform === "win32"
-      ? await run(
-          path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            Buffer.from(
-              `
-$ErrorActionPreference = 'Stop'
-$phase = 2
-# The folder supplies inherited rules, and only an administrator could name a colleague as owner,
-# so the rules set on the workbook itself are what a save has to carry over.
-function Rules($acl) {
-  $acl.AreAccessRulesProtected
-  $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) |
-    ForEach-Object { "$($_.IdentityReference) $($_.AccessControlType) $([int]$_.FileSystemRights)" }
+  if (process.platform === "win32") return copyWindowsAccess(original, file)
+  const status = await run(
+    "/bin/cp",
+    [...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]), original, file],
+    {},
+  )
+  if (status !== 0) throw new Error("Could not preserve workbook permissions.")
 }
-try {
-  $access = [System.Security.AccessControl.AccessControlSections]::Access
-  $from = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_ORIGINAL, $access)
-  $to = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_TEMP, $access)
-  $expected = (Rules $from) -join ';'
-  if (((Rules $to) -join ';') -ceq $expected) { exit 0 }
 
-  $phase = 3
-  $to.SetSecurityDescriptorSddlForm($from.GetSecurityDescriptorSddlForm($access), $access)
-  [System.IO.File]::SetAccessControl($env:OPENCODE_QA_TEMP, $to)
-
-  $phase = 4
-  $actual = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_TEMP, $access)
-  if (((Rules $actual) -join ';') -cne $expected) { exit $phase }
-  exit 0
-} catch { exit $phase }
-`,
-              "utf16le",
-            ).toString("base64"),
-          ],
-          { env: { ...process.env, OPENCODE_QA_ORIGINAL: original, OPENCODE_QA_TEMP: file }, windowsHide: true },
-        )
-      : await run(
-          "/bin/cp",
-          [
-            ...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]),
-            original,
-            file,
-          ],
-          {},
-        )
-  if (status === 0) return
-  const reason =
-    process.platform === "win32"
-      ? ({ 2: "Could not read permissions.", 3: "Could not apply permissions.", 4: "Permissions did not verify." }[
-          status as 2 | 3 | 4
-        ] ?? "Windows permission check did not complete.")
-      : undefined
-  throw new Error(["Could not preserve workbook permissions.", reason].filter(Boolean).join(" "))
+// Copies the access rules exactly as they are, so a workbook moved out of a stricter folder keeps that folder's rules.
+// SetFileSecurityW is the call that doesn't replace them with the current folder's. The owner isn't copied: only an
+// administrator may make a colleague the owner.
+async function copyWindowsAccess(original: string, file: string) {
+  const { dlopen } = await import("bun:ffi")
+  const advapi32 = dlopen("advapi32.dll", {
+    GetFileSecurityW: { args: ["ptr", "u32", "ptr", "u32", "ptr"], returns: "i32" },
+    SetFileSecurityW: { args: ["ptr", "u32", "ptr"], returns: "i32" },
+  })
+  const wide = (name: string) => Buffer.from(path.toNamespacedPath(name) + "\0", "utf16le")
+  const read = (name: string) => {
+    const size = new Uint32Array(1)
+    advapi32.symbols.GetFileSecurityW(wide(name), DACL_SECURITY_INFORMATION, null, 0, size)
+    const rules = Buffer.alloc(size[0]!)
+    if (!advapi32.symbols.GetFileSecurityW(wide(name), DACL_SECURITY_INFORMATION, rules, rules.length, size))
+      throw new Error("Could not preserve workbook permissions. Could not read permissions.")
+    return rules
+  }
+  try {
+    const expected = read(original)
+    if (read(file).equals(expected)) return
+    const rules = Buffer.from(expected)
+    // Windows keeps the mark that rules were inherited only when the request bit comes with it.
+    const control = rules.readUInt16LE(2)
+    if (control & SE_DACL_AUTO_INHERITED) rules.writeUInt16LE(control | SE_DACL_AUTO_INHERIT_REQ, 2)
+    if (!advapi32.symbols.SetFileSecurityW(wide(file), DACL_SECURITY_INFORMATION, rules))
+      throw new Error("Could not preserve workbook permissions. Could not apply permissions.")
+    if (!read(file).equals(expected))
+      throw new Error("Could not preserve workbook permissions. Permissions did not verify.")
+  } finally {
+    advapi32.close()
+  }
 }
+const DACL_SECURITY_INFORMATION = 0x4
+const SE_DACL_AUTO_INHERIT_REQ = 0x100
+const SE_DACL_AUTO_INHERITED = 0x400
 
 async function lockTarget(target: Pin) {
   // Windows refuses replacement of a workbook opened without delete sharing.
