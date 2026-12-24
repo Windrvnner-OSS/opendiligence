@@ -7,12 +7,14 @@ mod images;
 mod paint;
 mod scene;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use docx_edit::{EngineSession, seed_from_docx};
 use docx_layout::display_list::{DisplayList, Primitive};
 use docx_parse::{S9PackageWire, S9ParseOptions, parse_docx_s9_wire};
+use quick_xml::{Reader, Writer, events::Event};
 use serde_json::{Value, json};
 
 use crate::fonts::FontPacks;
@@ -29,6 +31,7 @@ pub struct Docx {
 
 impl Docx {
     pub fn open(bytes: &[u8], packs: &FontPacks) -> Result<Docx> {
+        let bytes = &undirected(bytes);
         let package = parse_docx_s9_wire(bytes, S9ParseOptions::default())?.document.package;
         let engine = EngineSession::new(0x0056_454c_4c4f);
         seed_from_docx(engine.doc(), bytes).map_err(anyhow::Error::msg)?;
@@ -86,6 +89,40 @@ impl Docx {
         let page = self.display_list.pages.get(page).context("page out of range")?;
         scene::translate_page(page, &self.fonts, &self.images)
     }
+}
+
+/// `bytes` without the marks that force the direction of characters (`w:bdo` and `w:dir`). BetterOffice skips the text
+/// inside them. Hebrew and Arabic text is read and shown right without them.
+pub(crate) fn undirected(bytes: &[u8]) -> Cow<'_, [u8]> {
+    fn unmark(part: &[u8]) -> Option<Vec<u8>> {
+        let mark = |name: &[u8]| matches!(name, b"w:bdo" | b"w:dir");
+        let mut reader = Reader::from_reader(part);
+        reader.config_mut().allow_dangling_amp = true;
+        let mut writer = Writer::new(Vec::with_capacity(part.len()));
+        let mut changed = false;
+        loop {
+            match reader.read_event().ok()? {
+                Event::Eof => return changed.then(|| writer.into_inner()),
+                Event::Start(tag) | Event::Empty(tag) if mark(tag.name().as_ref()) => changed = true,
+                Event::End(tag) if mark(tag.name().as_ref()) => {}
+                event => writer.write_event(event).ok()?,
+            }
+        }
+    }
+    rewritten(bytes, unmark).map_or(Cow::Borrowed(bytes), Cow::Owned)
+}
+
+/// The file with `rewrite` applied to the parts with its text, or None if that changes nothing.
+pub(crate) fn rewritten(bytes: &[u8], rewrite: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let mut parts = ooxml_opc::unzip_parts(bytes).ok()?;
+    let mut changed = false;
+    for (_, part) in parts.iter_mut().filter(|(name, _)| name.starts_with("word/") && name.ends_with(".xml")) {
+        if let Some(rewritten) = rewrite(part) {
+            changed = true;
+            *part = rewritten;
+        }
+    }
+    changed.then(|| ooxml_opc::rezip_parts(&parts).ok()).flatten()
 }
 
 /// The region layout's request (`buildResidentRegionLayoutRequest`): the document's sections and
