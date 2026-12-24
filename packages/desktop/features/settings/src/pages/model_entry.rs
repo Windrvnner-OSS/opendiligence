@@ -131,7 +131,7 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         out = out.child(text(e).role("alert").font(BODY).color(p.danger).wrap());
     }
 
-    let hint = test.then(|| text("Rune may send a short message to verify model access.").font(BODY).color(p.muted).wrap().shrink());
+    let hint = test.then(|| text("OpenDiligence may send a short message to verify model access.").font(BODY).color(p.muted).wrap().shrink());
     let content = out.child(row().w_full().center_y().gap(8.0).children(hint).child(spacer()).child(action));
     Some(section(p, "settings-model-entry", Some(&integration.name), catalog(p, "settings-model-form", vec![content])))
 }

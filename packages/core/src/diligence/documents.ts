@@ -97,8 +97,7 @@ const largePdfs = Semaphore.makeUnsafe(1)
 const damaged =
   "The file may be damaged or incomplete. Open it in the program it was made with, save a new copy and retry."
 
-const unavailable =
-  "Office engine unavailable. Open the file in Rune to check its preview, then retry or update the app."
+const unavailable = "The Office engine is missing. Reinstall OpenDiligence, then retry."
 
 const engine = Effect.suspend(() => {
   const installed = process.env.OPENDILIGENCE_OFFICE_ENGINE
@@ -140,12 +139,14 @@ const office = Effect.fn("Documents.office")(function* (
             message:
               mode === "--recalculate"
                 ? "The recalculation did not start or took over 5 minutes. Retry with fewer scenarios."
-                : "Office extraction failed to start or timed out. Retry or update Rune.",
+                : "The Office engine did not start or took too long. Retry. If this keeps happening, reinstall OpenDiligence.",
           }),
       ),
     )
   if (result.exitCode === 2)
-    return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
+    return yield* new ToolFailure({
+      message: "The Office engine is from another version of the app. Reinstall OpenDiligence, then retry.",
+    })
   if (result.exitCode || result.stdoutTruncated)
     return yield* new ToolFailure({ message: result.stdoutTruncated ? "Too much text to read at once." : damaged })
   return result.stdout.toString("utf8")

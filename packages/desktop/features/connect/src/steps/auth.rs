@@ -345,7 +345,7 @@ pub(super) fn model<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         .child(step_text(p, summary).key("connect-model-summary"))
         .children(secret)
         .child(build_entry_form_layout(p, "Model ID".into(), field, error, None, action))
-        .children(keyed.then(|| step_text(p, "Rune may send a short message to verify model access.".into())))
+        .children(keyed.then(|| step_text(p, "OpenDiligence may send a short message to verify model access.".into())))
 
 }
 fn north_browser<H: ConnectHost + 'static>(s: &H, p: &Pal, deployment: &str) -> El {
