@@ -573,6 +573,26 @@ export const converted = Effect.fn("Documents.converted")(
   Effect.orElseSucceed(() => undefined),
 )
 
+/** Whether a search can miss letters in this text file, because it is too large to convert. */
+export const unconverted = Effect.fn("Documents.unconverted")(
+  function* (files: Environment.Files, absolute: AbsolutePath) {
+    const { size } = yield* files.stat(absolute)
+    if (size <= copyLimit) return false
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const length = 4 * 1024 * 1024
+    for (let offset = 0; offset < size; offset += length) {
+      const { bytes } = yield* files.read(absolute, { offset, length })
+      if (!offset && utf16(Buffer.from(bytes))) return false
+      const valid = yield* Effect.try(() => decoder.decode(bytes, { stream: offset + length < size })).pipe(
+        Effect.option,
+      )
+      if (valid._tag === "None") return true
+    }
+    return false
+  },
+  Effect.orElseSucceed(() => false),
+)
+
 const terminated = (text?: Buffer) =>
   !text?.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
 

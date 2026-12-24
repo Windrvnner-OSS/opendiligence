@@ -1545,6 +1545,26 @@ it.live("financial models receive only selected data and no host tools or bindin
         expect(text).toContain(line)
       expect(text).toContain("Found 3 matches")
     }
+    // One that is too large to convert is searched as it is, and named if letters can be missed in it.
+    const row = "Trade receivables;1.5\n"
+    const large = row.repeat(Math.ceil((32 * 1024 * 1024) / row.length)) + "Müller\n"
+    yield* write("Inputs/large.csv", large)
+    yield* Effect.promise(() =>
+      Bun.write(path.join(location.directory, "Inputs/large-windows.csv"), Buffer.from(large, "latin1")),
+    )
+    for (const slow of [Number.POSITIVE_INFINITY, 0]) {
+      const found = yield* selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Müller", include: "large*" } },
+        })
+        .pipe(Effect.provideService(Documents.SlowStart, slow))
+      const text = JSON.stringify(found.content)
+      expect(text).toContain("Found 1 match")
+      expect(text).toContain("Partial review of Inputs/large-windows.csv: It is too large to convert to UTF-8")
+      expect(text).not.toContain("Partial review of Inputs/large.csv")
+    }
     const names = "return input.split('\\r\\n').map((row) => row.split('\\t')[0]).slice(0, 2)"
     for (const file of ["Inputs/unicode.txt", "Inputs/windows.csv"])
       expect(JSON.stringify((yield* run(names, file)).content)).toContain("Forderung für Müller")

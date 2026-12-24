@@ -189,9 +189,20 @@ export const Plugin = {
       })
 
       const texts = Effect.fnUntraced(function* (batch: string[]) {
-        const readable = yield* Effect.filter(batch, (file) => check(file).pipe(Effect.map((source) => !!source)), {
-          concurrency: 16,
-        })
+        const readable = yield* Effect.filter(
+          batch,
+          Effect.fnUntraced(function* (file) {
+            const source = yield* check(file)
+            if (source && (yield* Documents.unconverted(options.environment.files, source.absolute)))
+              notes.push({
+                kind: "part",
+                file,
+                text: "It is too large to convert to UTF-8, so words with umlauts or accents can be missed.",
+              })
+            return !!source
+          }),
+          { concurrency: 16 },
+        )
         const matches = yield* ripgrep.grep({
           ...options,
           include: undefined,
