@@ -26,6 +26,8 @@ pub struct Text {
     drawings: Option<VecDeque<Drawing>>,
     bytes: usize,
     stopped: Option<String>,
+    /// The formulas to show in place of the ones the engine calculated.
+    originals: xlsx::Originals,
     /// A formula or defined name uses the current date, or not all of them were read, so the text can be different on
     /// another day.
     dated: bool,
@@ -212,7 +214,8 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     match kind {
         Kind::Spreadsheet => {
             let bytes = &xlsx::addressed(bytes);
-            let (workbook, results) = xlsx::open_workbook(bytes, now)?;
+            let (workbook, results, originals) = xlsx::open_workbook(bytes, now)?;
+            text.originals = originals;
             match results {
                 Results::Saved => {}
                 Results::Calculated => text.note("Formulas show the app's own calculation, not Excel's saved results: the file has none for some of them, or asks to be calculated when it opens".into()),
@@ -492,8 +495,9 @@ impl Text {
                 let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
                 let missing = cell.formula_result == Some(XlsxFormulaResult::Missing) || matches!(cell.value, XlsxExportValue::Empty);
                 let mut value = shown(numbers, cell.value, cell.display_text);
-                if let Some(formula) = &cell.formula {
-                    self.dated |= uses_date(formula);
+                if let Some(formula) = cell.formula {
+                    let formula = self.originals.remove(&(sheet.index, a1.clone())).unwrap_or(formula);
+                    self.dated |= uses_date(&formula);
                     if missing {
                         self.note("Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them".into());
                         value = UNRESOLVED.into();

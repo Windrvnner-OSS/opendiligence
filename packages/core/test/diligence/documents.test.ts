@@ -1568,6 +1568,160 @@ office("names what the engine cannot calculate and gives no figures for it", () 
   }),
 )
 
+// Formulas that the engine reads differently from Excel. The app writes them out before it calculates.
+const label = (cell: string, text: string) => `<c r="${cell}" t="inlineStr"><is><t>${text}</t></is></c>`
+const names = ["apple", "banana", "cherry", "date", "elder"]
+const columns = ["A", "B", "C", "D", "E"]
+const tables = [
+  row(
+    1,
+    ...columns.map((at, i) => number(`${at}1`, (i + 1) * 10)),
+    number("I1", 10),
+    number("J1", 1.5),
+    label("K1", "apple"),
+    number("L1", 50),
+  ),
+  row(
+    2,
+    ...columns.map((at, i) => number(`${at}2`, i + 1.5)),
+    number("I2", 20),
+    number("J2", 2.5),
+    label("K2", "banana"),
+    number("L2", 40),
+  ),
+  row(
+    3,
+    ...columns.map((at, i) => number(`${at}3`, 50 - i * 10)),
+    number("I3", 30),
+    number("J3", 3.5),
+    label("K3", "cherry"),
+    number("L3", 30),
+  ),
+  row(
+    4,
+    ...columns.map((at, i) => label(`${at}4`, names[i]!)),
+    number("I4", 40),
+    number("J4", 4.5),
+    label("K4", "date"),
+    number("L4", 20),
+  ),
+  row(
+    5,
+    ...columns.map((at, i) => number(`${at}5`, [20, 20, 30, 30, 20][i]!)),
+    number("I5", 50),
+    number("J5", 5.5),
+    label("K5", "elder"),
+    number("L5", 10),
+  ),
+  row(20, number("B20", 20), label("C20", "banana"), number("D20", 3), number("E20", 1)),
+].join("")
+const escaped = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+// Each formula, what Excel saved at B20 = 20 and C20 = "banana", and its results after a change to 25, 5, "c*" and "?a*".
+const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]> = [
+  ["XLOOKUP(B20,A1:E1,A2:E2,)", 2.5, "#N/A", "#N/A", 2.5, 2.5],
+  ["XLOOKUP(B20,A1:E1,A2:E2,,-1)", 2.5, 2.5, "#N/A", 2.5, 2.5],
+  ["XLOOKUP(B20,A1:E1,A2:E2,,1)", 2.5, 3.5, 1.5, 2.5, 2.5],
+  ["B20*_xlfn.XLOOKUP(B20,I1:I9,J1:J9,,-1)", 50, 62.5, "#N/A", 50, 50],
+  ['XLOOKUP(B20,A1:E1,A2:E2,"none",-1,-1)', 2.5, 2.5, "none", 2.5, 2.5],
+  ["XLOOKUP(B20,A1:E1,A2:E2,0,E20)", 2.5, 3.5, 1.5, 2.5, 2.5],
+  ["XLOOKUP(B20,A3:E3,A2:E2,0,1,-2)", 4.5, 3.5, 5.5, 4.5, 4.5],
+  ["XLOOKUP(20,A5:E5,A1:E1,0,0,-1)", 50, 50, 50, 50, 50],
+  ['XLOOKUP(C20,A4:E4,A1:E1,"none",2)', 20, 20, 20, 30, 20],
+  ["MATCH(C20,A4:E4,0)", 2, 2, 2, 3, 2],
+  ['MATCH("*",A1:A9,0)', 4, 4, 4, 4, 4],
+  ["XMATCH(C20,K:K,2)", 2, 2, 2, 3, 2],
+  ["VLOOKUP(C20,K1:L5,2,FALSE)", 40, 40, 40, 30, 40],
+  ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["HLOOKUP(C20,A4:E5,2,0)", 20, 20, 20, 30, 20],
+  ['IF(B20*1.1=27.5,"OK","Error")', "Error", "OK", "Error", "Error", "Error"],
+  ["B20*1.1>27.5", false, false, false, false, false],
+  ["SUMPRODUCT((I1:I5/10*1.1=3.3)*J1:J5)", 3.5, 3.5, 3.5, 3.5, 3.5],
+  ["AVERAGE(B20,,20)", 40 / 3, 15, 25 / 3, 40 / 3, 40 / 3],
+  ["MIN(B20,)", 0, 0, 0, 0, 0],
+  ["INDEX(A1:E1,0,D20)+INDEX(I1:I5,D20,0)", 60, 60, 60, 60, 60],
+  ["SUM(CHOOSE({1,2},A1,B20))", 30, 35, 15, 30, 30],
+  ["SUM(CHOOSE(IF(B20>20,2,1),A1:E1,A2:E2))", 150, 17.5, 150, 150, 150],
+  ["INDEX(SORTBY(A4:E4,A3:E3),1)", "elder", "elder", "elder", "elder", "elder"],
+  ['VALUE("1,520")+B20', 1540, 1545, 1525, 1540, 1540],
+  ['TEXT(B20*1000000,"$#,##0.0,,")&"m"', "$20.0m", "$25.0m", "$5.0m", "$20.0m", "$20.0m"],
+  // A formula that reads its own column of a row, here B.
+  ["IF(XLOOKUP(B20,A1:E1,A2:E2,,1)>3,A1:E1,0)", 0, 20, 0, 0, 0],
+]
+const value = (cell: string, text: string, saved: number | string | boolean) =>
+  typeof saved === "string" && saved.startsWith("#")
+    ? `<c r="${cell}" t="e"><f>${escaped(text)}</f><v>${saved}</v></c>`
+    : typeof saved === "boolean"
+      ? `<c r="${cell}" t="b"><f>${escaped(text)}</f><v>${Number(saved)}</v></c>`
+      : formula(cell, escaped(text), saved)
+const misreadAt = (index: number) => `B${index + 30}`
+
+office("calculates scenarios of formulas that the engine reads differently from Excel", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      [["Data", tables + misread.map(([text, saved], i) => row(i + 30, value(misreadAt(i), text, saved!))).join("")]],
+      [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
+      misread.map((_, i) => `Data!${misreadAt(i)}`),
+    )
+    expect(result.different.cells).toEqual([])
+    expect(result.notCalculated.count).toBe(0)
+    result.scenarios.forEach((scenario: { results: Record<string, unknown> }, index: number) =>
+      misread.forEach(([text, ...expected], i) => {
+        const want = expected[index + 1]!
+        const got = scenario.results[`Data!${misreadAt(i)}`]
+        expect([
+          text,
+          index,
+          typeof got === "number" && typeof want === "number" ? Math.abs(got - want) < 1e-9 || got : got,
+        ]).toEqual([text, index, typeof want === "number" ? true : want])
+      }),
+    )
+  }),
+)
+
+office("gives 0 for a formula that ends by subtracting nearly the same amount, as Excel does", () =>
+  Effect.gen(function* () {
+    // The third is Microsoft's example, and brackets turn this off: https://learn.microsoft.com/en-us/troubleshoot/microsoft-365-apps/excel/floating-point-arithmetic-inaccurate-result
+    const formulas = [
+      ["B1*1.1-27.5", -5.5, 0],
+      ['IF(B2=0,"OK","Error")', "Error", "OK"],
+      ["1.333+1.225-1.333-1.225", 0, 0],
+      ["(1.333+1.225-1.333-1.225)", -2.220446049250313e-16, -2.220446049250313e-16],
+      // Not near enough.
+      ["(28.552-27.399)-(27.399-26.246)", -3.552713678800501e-15, -3.552713678800501e-15],
+    ] as const
+    const result = yield* recalculate(
+      [
+        [
+          "Data",
+          row(1, number("B1", 20)) +
+            formulas.map(([text, saved], i) => row(i + 2, value(`B${i + 2}`, text, saved))).join(""),
+        ],
+      ],
+      [[["Data!B1", 25]]],
+      ["Data!B2:B6"],
+    )
+    expect(Object.values(result.scenarios[0].results)).toEqual(formulas.map(([, , expected]) => expected))
+  }),
+)
+
+office("shows what Excel would calculate, with the formula from the file, in a workbook without results", () =>
+  Effect.gen(function* () {
+    // As openpyxl writes it: no formula has a result.
+    const rows = misread.map(([text], i) => row(i + 30, `<c r="${misreadAt(i)}"><f>${escaped(text)}</f></c>`))
+    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]]).pipe(
+      Effect.provideService(Documents.WorkbookNumbers, "full"),
+    )
+    expect(doc.notice).toContain(calculated)
+    misread.forEach(([text, saved], i) => {
+      const result = shown(doc, `Data!${misreadAt(i)}`)!
+      expect(result).toEndWith(` [formula =${text.replace("_xlfn.", "")}; verify result]`)
+      const got = result.slice(0, result.indexOf(" ["))
+      if (typeof saved === "number") return expect(Number(got)).toBeCloseTo(saved, 9)
+      expect(got).toBe(String(saved).replace(/^(true|false)$/, (value) => value.toUpperCase()))
+    })
+  }),
+)
+
 office("refuses what it cannot do and says why", () =>
   Effect.gen(function* () {
     const refused = (change: readonly [string, string | number | boolean], output = "Model!B1", sheets = debtModel) =>

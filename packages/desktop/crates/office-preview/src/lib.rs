@@ -16,6 +16,7 @@ pub mod fonts;
 mod media;
 mod pptx;
 pub mod recalculate;
+mod rewrite;
 mod shared;
 mod system_cjk;
 pub mod xlsx;
