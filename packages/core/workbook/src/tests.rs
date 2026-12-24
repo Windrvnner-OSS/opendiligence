@@ -1589,6 +1589,8 @@ fn a_save_with_broken_xml_fails() {
         ("</sheets>", ""),
         ("</workbook>", ""),
         ("</workbook>", "</workbook"),
+        ("</workbook>", "</workbook>k>"),
+        ("</workbook>", "</workbook><workbook/>"),
         ("<calcPr ", "<definedName<calcPr "),
         ("<sheet ", "<sheet name=\"x\" "),
         ("</sheets>", "a & b</sheets>"),

@@ -743,8 +743,12 @@ export function prepare(
       }
       if (number !== undefined) used.push(number)
     }
-    const blank = (["party", "category", "priority"] as const).filter(
-      (key) => w.columns[key] && input.append!.some((entry, i) => !entry[key] && !isFilled(key, start + i)),
+    // A merged cell can't be written, so a date or a status can also be missing.
+    const blank = (["raised", "party", "category", "status", "priority"] as const).filter((key) =>
+      input.append!.some((_, i) => {
+        const cell = w.at(key, start + i)
+        return cell && !targets.has(cell) && !formulas.has(cell) && !w.get(key, start + i)
+      }),
     )
     const names = blank.map((key) => cells[w.at(key, header)] ?? Template.columns[key])
     if (names.length) notes.push(`Left blank in new questions: ${names.join(", ")}`)

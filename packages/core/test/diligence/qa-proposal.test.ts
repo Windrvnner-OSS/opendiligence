@@ -670,6 +670,12 @@ test("new questions follow the last one, whatever is between the others, and con
   expect(joint(["A7", "A8"], ["A9", "A10"])).toMatchObject({ row: 9, count: 1 })
   for (const [from, to] of ["CD", "EF"])
     expect(joint([from + "7", to + "7"], [from + "8", to + "8"])).toMatchObject({ row: 8, count: 1 })
+  // In a row with a number, the approval says what is left out.
+  expect(row({ merged: [["D8", "E8"]] }, { A8: 3, D8: null, E8: null })).toMatchObject({
+    insert: undefined,
+    changes: [{ cell: "B8" }],
+    notes: ["Left blank in new questions: Status"],
+  })
   // A merged note can start left of the log and its margin.
   const inset = { D2: "Question", E2: "Answer", D3: "One" }
   const outer = Workbook.log([{ ...sheet, cells: { ...inset, A4: "Notes" }, merged: [["A4", "H4"]] }])
