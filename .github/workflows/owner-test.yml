@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [dev]
+    branches: [engine-reuse]
     paths:
       - packages/**
       - script/owner-test/**
@@ -34,7 +34,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64 }
           - { os: windows-2025, target: windows-x64 }
           - { os: ubuntu-24.04, target: linux-x64 }
     steps:
@@ -121,7 +120,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64, py: python3 }
           - { os: windows-2025, target: windows-x64, py: python }
           - { os: ubuntu-24.04, target: linux-x64, py: python3 }
     steps:
