@@ -10,7 +10,7 @@ on:
         default: check
         required: true
       run_id:
-        description: Successful owner test run on dev, at most 7 days old (the number at the end of its address)
+        description: Successful manual owner test run on dev, at most 7 days old (the number at the end of its address)
         type: string
         required: true
       tag:

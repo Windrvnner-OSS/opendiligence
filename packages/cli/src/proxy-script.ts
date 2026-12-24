@@ -109,11 +109,12 @@ const ownAddress = (host: string) =>
     socket.connect(80, host, () => done(socket.address().address))
   })
 
+// As in browsers, SOCKS without a version means version 4.
 const schemes = new Map([
   ["proxy", "http"],
   ["http", "http"],
   ["https", "https"],
-  ["socks", "socks5"],
+  ["socks", "socks4"],
   ["socks4", "socks4"],
   ["socks5", "socks5"],
 ])
@@ -127,16 +128,13 @@ async function pick(answer: string) {
       const scheme = schemes.get(kind.toLowerCase())
       return scheme && server ? [`${scheme}://${server}`] : kind.toUpperCase() === "DIRECT" ? [undefined] : []
     })
-  // Requests can't use SOCKS, so it counts only when the script offers nothing else.
-  const usable = routes.filter((route) => !route?.startsWith("socks"))
-  const choices = usable.length ? usable : routes
-  for (const route of choices.slice(0, -1)) if (!route || (await answers(new URL(route)))) return route
-  return choices.at(-1)
+  for (const route of routes.slice(0, -1)) if (!route || (await answers(new URL(route)))) return route
+  return routes.at(-1)
 }
 
 const answers = (proxy: URL) =>
   new Promise<boolean>((resolve) => {
-    const port = Number(proxy.port) || (proxy.protocol === "https:" ? 443 : 80)
+    const port = Number(proxy.port) || { "http:": 80, "https:": 443 }[proxy.protocol] || 1080
     const socket = connect({ host: proxy.hostname.replace(/^\[|\]$/g, ""), port, timeout: 3_000 })
     const done = (up: boolean) => {
       socket.destroy()
