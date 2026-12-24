@@ -65,10 +65,12 @@ def authorized_source(mode, run_id, dispatch_sha, tag):
     require(re.fullmatch(r"[1-9][0-9]*", run_id), "Expected a numeric owner test run ID")
     require(re.fullmatch(r"[0-9a-f]{40}", dispatch_sha), "Invalid dispatch commit")
     run = api(f"actions/runs/{run_id}")
+    # A manual run tests everything. A push tests only what changed.
+    event = "push" if tag == HISTORICAL_TAG else "workflow_dispatch"
     require(run["status"] == "completed" and run["conclusion"] == "success"
-            and run["event"] == "push" and run["path"] == ".github/workflows/owner-test.yml"
+            and run["event"] == event and run["path"] == ".github/workflows/owner-test.yml"
             and (run["head_repository"] or {}).get("full_name") == REPO,
-            "Run must be a successful push using this repository's owner-test workflow")
+            f"Run must be a successful {event} of this repository's owner-test workflow")
     source = run["head_sha"]
     require(re.fullmatch(r"[0-9a-f]{40}", source), "Invalid owner test commit")
     existing = tag_commit(tag)
@@ -88,7 +90,7 @@ def authorized_source(mode, run_id, dispatch_sha, tag):
                 "Run does not match the historical beta source")
     else:
         require(run["head_branch"] == "dev" and source == tagged_sha,
-                "Run must be a dev push at the exact tagged commit")
+                "Run must be on dev at the exact tagged commit")
     # GitHub lets a workflow tag a commit only if its workflow files are the ones on dev.
     require(existing or workflow_files(source) == workflow_files(dispatch_sha),
             f"Workflow files changed on dev after this build. Use a newer build, or create the tag {tag} at {source} first")
