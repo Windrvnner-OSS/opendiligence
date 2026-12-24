@@ -37,10 +37,16 @@ export const ProjectHandler = HttpApiBuilder.group(Api, "server.project", (handl
           const opened = yield* deals.open(payload.directory, payload.answer)
           // Text is kept by address, so the text of a deal that moved here is of no more use.
           if (opened.status === "moved" || opened.status === "combined")
-            yield* Effect.forEach(opened.previous, (deal) => texts.remove(deal.projectID), { discard: true })
+            yield* Effect.forEach(opened.previous, (deal) => texts.remove(deal.projectID), { discard: true }).pipe(
+              // The deal opens all the same.
+              Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)),
+            )
           return opened
         }),
       )
-      .handle("project.removeText", ({ params }) => (Diligence.desktop ? texts.remove(params.projectID) : Effect.void))
+      .handle("project.removeText", ({ params }) =>
+        // The defect response says why, such as that storage is in use.
+        Diligence.desktop ? texts.remove(params.projectID).pipe(Effect.orDie) : Effect.void,
+      )
   }),
 )
