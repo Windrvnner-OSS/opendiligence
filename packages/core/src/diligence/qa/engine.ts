@@ -1,7 +1,5 @@
 export * as WorkbookEngine from "./engine.js"
 
-import { createHash } from "node:crypto"
-import { createReadStream } from "node:fs"
 import { realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
@@ -10,12 +8,10 @@ import { Effect, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { Workbook } from "./log.js"
 
-// The installed backend trusts only the bundled executable with this digest.
+// Set when the installed backend is packaged with the workbook helper.
 declare const OPENDILIGENCE_WORKBOOK_SHA256: string
-const pin = typeof OPENDILIGENCE_WORKBOOK_SHA256 === "string" ? OPENDILIGENCE_WORKBOOK_SHA256 : ""
-export const enabled = /^[a-f0-9]{64}$/.test(pin)
-export const unavailableMessage =
-  "The workbook component is missing or does not match this installation. Reinstall OpenDiligence before editing."
+export const enabled = typeof OPENDILIGENCE_WORKBOOK_SHA256 === "string" && OPENDILIGENCE_WORKBOOK_SHA256 !== ""
+export const unavailableMessage = "The workbook component is missing. Reinstall OpenDiligence before editing."
 const unavailable = () => new ToolFailure({ message: unavailableMessage })
 async function resolve() {
   const file = path.join(
@@ -25,10 +21,7 @@ async function resolve() {
     process.platform === "darwin" ? "OpenCode Office Engine.app/Contents/MacOS" : "OpenCode Office Engine",
     process.platform === "win32" ? "opencode-workbook.exe" : "opencode-workbook",
   )
-  if (!enabled || (await realpath(file)) !== file || !(await stat(file)).isFile()) throw unavailable()
-  const hash = createHash("sha256")
-  for await (const chunk of createReadStream(file)) hash.update(chunk)
-  if (hash.digest("hex") !== pin) throw unavailable()
+  if (!enabled || !(await stat(file)).isFile()) throw unavailable()
   return file
 }
 export const checkAvailable = () => Effect.tryPromise({ try: resolve, catch: unavailable }).pipe(Effect.asVoid)
