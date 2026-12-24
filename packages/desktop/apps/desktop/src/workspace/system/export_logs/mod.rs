@@ -334,7 +334,7 @@ mod native {
         if harness_log::record("reveal", &[("path", &path_str)]) {
             return;
         }
-        if crate::headless() || crate::dirs::rooted() {
+        if crate::headless() {
             eprintln!("export logs: wrote {}", file.display());
             return;
         }

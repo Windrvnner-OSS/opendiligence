@@ -224,8 +224,9 @@ fn open_artifact_menu(
                     else {
                         return;
                     };
-                    if let Err(e) = opencode_kit::client::save_download(&name, &text) {
-                        h.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), plain_error(&e));
+                    match opencode_kit::client::save_download(&name, &text) {
+                        Ok(saved) => h.toast_saved(saved),
+                        Err(e) => h.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), plain_error(&e)),
                     }
                 }
                 Some("mode") => markdown::toggle_rendered(h, &sid, &at, tx),

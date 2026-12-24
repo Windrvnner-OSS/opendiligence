@@ -76,18 +76,35 @@ fn safe_download_filename(name: &str) -> Result<&str, String> {
 }
 
 /// Writes `json` as `name` in the Downloads folder [`set_download_dir`] named; returns its path.
+/// A file that is already there stays: the new one gets a number, `name (1).ext`, as in a browser.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     let safe_name = safe_download_filename(name)?;
     let dir = DOWNLOADS.get().and_then(Option::as_deref).ok_or("No Downloads folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut comps = std::path::Path::new(safe_name).components();
     if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
         return Err("Refusing unsafe download filename".to_owned());
     }
-    let path = dir.join(safe_name);
-    std::fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path.display().to_string())
+    let (stem, ext) = match safe_name.rfind('.') {
+        Some(dot) if dot > 0 => safe_name.split_at(dot),
+        _ => (safe_name, ""),
+    };
+    for n in 0u32..1000 {
+        let path = dir.join(if n == 0 { safe_name.to_owned() } else { format!("{stem} ({n}){ext}") });
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if let Err(e) = std::io::Write::write_all(&mut file, json.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("{}: {e}", path.display()));
+        }
+        return Ok(path.display().to_string());
+    }
+    Err(format!("{}: too many files named {safe_name}", dir.display()))
 }
 
 #[cfg(target_arch = "wasm32")]

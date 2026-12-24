@@ -127,6 +127,9 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// Marks files pane state dirty when interior-mutable state (reply link answers) changed.
     fn touch_files(&self) {}
 
+    /// Says where a download was saved, with a button that shows it in the file manager.
+    fn toast_saved(&mut self, _path: String) {}
+
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter

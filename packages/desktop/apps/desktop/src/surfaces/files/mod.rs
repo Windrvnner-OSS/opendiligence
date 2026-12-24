@@ -66,6 +66,25 @@ impl FilesHost for App {
     );
     crate::kernel::impl_app_spawn_reply_job!(FilesJob, execute_job, apply_reply);
 
+    /// In a browser the page's own downloads list shows the file, so there is no button.
+    fn toast_saved(&mut self, path: String) {
+        use crate::status_toast;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (title, description) =
+                status_toast::noted(self, opencode_i18n::t!("rune.mediaTool.saved").to_owned(), path.clone());
+            let label = crate::view::location_card::reveal_label().to_owned();
+            let entry = status_toast::Entry {
+                icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+                action: Some(status_toast::ToastAction::Reveal(label, path.into())),
+                ..status_toast::Entry::new(title, description, false)
+            };
+            status_toast::show(self, entry, Some(status_toast::DURATION));
+        }
+        #[cfg(target_arch = "wasm32")]
+        status_toast::succeed(self, opencode_i18n::t!("rune.mediaTool.saved"), path);
+    }
+
     fn session_physical_directory(&self, sid: &str) -> Option<String> {
         let dir = self.session_directory(sid).filter(|d| !d.is_empty()).unwrap_or_else(|| self.draft_dir());
         if dir.is_empty() {
