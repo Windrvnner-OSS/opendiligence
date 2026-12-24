@@ -277,7 +277,7 @@ fn fill(expr: &mut Expr) {
 }
 
 /// The filled cells of `Sheet!A1` or `Sheet!A1:C3`.
-fn cells(book: &WorkbookModel, address: &str) -> Result<Vec<At>> {
+pub(crate) fn cells(book: &WorkbookModel, address: &str) -> Result<Vec<At>> {
     let (sheet, range) = address.rsplit_once('!').with_context(|| format!("Write {address} as Sheet!A1."))?;
     let sheet = sheet.strip_prefix('\'').and_then(|sheet| sheet.strip_suffix('\'')).map_or(sheet.to_owned(), |sheet| sheet.replace("''", "'"));
     let (id, found) = book.sheet_by_name(&sheet).with_context(|| format!("No sheet \"{sheet}\" in this workbook."))?;

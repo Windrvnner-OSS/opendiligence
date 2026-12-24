@@ -3,6 +3,7 @@
 //! drawn as a scene.
 
 mod addresses;
+mod charts;
 pub mod copy;
 mod links;
 mod scene;
@@ -137,7 +138,11 @@ impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
         let bytes = addressed(bytes);
-        let (workbook, _) = open_workbook(&geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes)), now_serial)?;
+        let bytes = geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes));
+        let (mut workbook, _) = open_workbook(&bytes, now_serial)?;
+        if let Ok(Cow::Owned(bytes)) = charts::complete(&bytes, &workbook) {
+            (workbook, _) = open_workbook(&bytes, now_serial)?;
+        }
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
