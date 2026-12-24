@@ -16,9 +16,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: OpenDiligence-macos-arm64-48bdd98627d137bc693c540c50d71b75bf5a8a59
+          name: OpenDiligence-macos-arm64-112a6b7c41cac25a8451335b4910d31a479a2d10
           path: ${{ runner.temp }}/packages
-          run-id: 51473100805
+          run-id: 51499510697
           github-token: ${{ github.token }}
       - name: Update
         env:

@@ -131,19 +131,19 @@ with runner_keychain(work, "update"):
     say("new beside old exits", beside.returncode, "old still runs", old.poll() is None)
     old.send_signal(signal.SIGTERM)
     say("old stops the app's way, exit", old.wait(timeout=60), lock(profile))
-    registration = profile / "opencode" / "service.json"
-    log = (work / "updated.txt").open("wb")
-    first = subprocess.Popen([str(cli), "serve", "--service"], stdout=log, stderr=log, start_new_session=True)
-    time.sleep(12)
-    say("updated service exit:", first.poll(), "registered:", registration.exists()
-        and json.loads(registration.read_text())["pid"] == first.pid, (work / "updated.txt").read_text()[-600:])
-    asked("updated service", first.pid)
-    # The desktop reads the entry through this command before it trusts a service.
-    reader = subprocess.Popen([str(cli), "--registration"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    time.sleep(10)
-    say("--registration exit:", reader.poll())
-    asked("--registration", reader.pid)
-    print(acl("after the new service wrote it"))
-    time.sleep(110)
-    say("two minutes on: service exit", first.poll(), "--registration exit", reader.poll())
-sys.exit(0)
+    first = serve(profile, "updated")
+    again = None
+    asked("updated service", first.pid if first else 0)
+    # Before this build, the desktop read the second entry through this command, and that read waited for an answer.
+    reader = subprocess.run([str(cli), "--registration"], capture_output=True, text=True, timeout=30)
+    say("--registration exits", reader.returncode, reader.stderr.strip()[:120])
+    if first:
+        first.kill()
+        first.wait()
+        say("new service killed,", lock(profile))
+        again = serve(profile, "after-kill")
+        if again:
+            again.terminate()
+            say("clean stop, exit", again.wait(timeout=60), lock(profile))
+    print(acl("the entries afterwards"))
+sys.exit(0 if first and again and reader.returncode else 1)
