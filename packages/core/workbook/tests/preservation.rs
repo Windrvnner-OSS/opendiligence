@@ -39,7 +39,7 @@ fn edit(source: &[u8], cell: &str, before: &str, value: &str) -> Output {
         input,
         "{}",
         json!({
-            "sheet": "Example", "header": 0, "append": 0, "own": [],
+            "sheet": "Example", "header": 0, "append": 0, "own": [], "asked": [],
             "changes": [{"cell": cell, "before": before, "value": value}]
         })
     )
