@@ -1,5 +1,6 @@
 export * as Ripgrep from "./ripgrep.js"
 
+import path from "node:path"
 import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import { Entry, Match } from "@opencode/schema/filesystem"
@@ -99,6 +100,11 @@ export interface GlobInput {
   readonly cwd: string
   /** Explicit paths relative to cwd. An empty selection must never fall back to ".". */
   readonly targets?: readonly string[]
+  /**
+   * Runs the process outside cwd, since Windows won't rename a folder that a process works in. Local only. A pattern
+   * can't name folders below cwd then.
+   */
+  readonly outside?: boolean
   readonly pattern: string
   /** Skip paths before counting results or passing them on to a content search. */
   readonly exclude?: (relative: string) => boolean
@@ -164,6 +170,7 @@ const layer = Layer.effect(
     const run = <A>(input: {
       readonly environment: Environment.Interface
       readonly cwd: string
+      readonly outside?: boolean
       readonly args: string[]
       readonly stdin?: Uint8Array
       readonly targets?: readonly string[]
@@ -186,7 +193,7 @@ const layer = Layer.effect(
                 )
           const handle = yield* input.environment.spawner.spawn(
             ChildProcess.make(command, input.args, {
-              cwd: input.cwd,
+              cwd: input.outside ? path.dirname(command) : input.cwd,
               extendEnv: true,
               stdin: input.stdin ? Stream.make(input.stdin) : "ignore",
             }),
@@ -250,6 +257,7 @@ const layer = Layer.effect(
           targets: input.targets,
           environment: input.environment,
           cwd: input.cwd,
+          outside: input.outside,
           limit: input.limit,
           signal: input.signal,
           onUnreadable: input.onUnreadable,
@@ -263,10 +271,10 @@ const layer = Layer.effect(
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
             "--",
-            ...(input.targets ?? ["."]),
+            ...(input.targets ?? ["."]).map((target) => (input.outside ? path.resolve(input.cwd, target) : target)),
           ],
           parse: (line) => {
-            const relative = normalizePath(line, input.environment)
+            const relative = normalizePath(input.outside ? path.relative(input.cwd, line) : line, input.environment)
             return Effect.succeed(input.exclude?.(relative) ? undefined : relative)
           },
         }).pipe(

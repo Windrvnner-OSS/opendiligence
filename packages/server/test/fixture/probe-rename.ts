@@ -15,7 +15,7 @@ const noted = () => {
     return JSON.stringify(db.query("select value from kv where key like '[\"deal_changes\"%'").all()).includes("Notice")
   } catch { return false }
 }
-for (const [filewatcher, files] of [[true, 2], [false, 2], [true, 2000], [false, 2000]] as const)
+for (const [filewatcher, files] of [[true, 2], [true, 1000]] as const)
   it.live(`probe watcher=${filewatcher} files=${files}`, () =>
     Effect.gen(function* () {
       const base = (yield* tmpdirScoped()).path
@@ -39,6 +39,15 @@ for (const [filewatcher, files] of [[true, 2], [false, 2], [true, 2000], [false,
       const { project } = yield* request("GET", `/api/location?${new URLSearchParams({ "location[directory]": old })}`)
       yield* request("PATCH", `/api/project/${project.id}`, { selection: { folders: ["VDR"], files: [] } })
       yield* Effect.promise(async () => {
+        await Bun.sleep(3000)
+        const once = async (when: string) => {
+          const result = await fs.rename(old, next).then(() => fs.rename(next, old)).then(() => "ok", (e) => e.code as string)
+          await Bun.write(process.env.PROBE_OUT! + `/once-${files}-${Date.now()}.txt`, `PROBE settled 3s, files=${files}, ${when}: ${result}\n`)
+        }
+        await once("deal open")
+        const watched = await handler(new Request(`http://opencode.local/api/fs/watch?${new URLSearchParams({ "location[directory]": old })}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: "VDR/Notice.txt" }) }))
+        await once("file open in viewer, watch status " + watched.status)
+        if (files) return
         const start = performance.now(), log: string[] = []
         let last = "", tries = 0
         while (performance.now() - start < 8000) {
