@@ -25,7 +25,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 import modeling
 from verify import (ANSWER, CACHED_NOTE, CALCULATED_NOTE, EXPECTED_CELLS, QUESTION, SHEET, create_workbook,
-                    extract_cells)
+                    extract_cells, redact)
 
 
 MODEL = "fixture-manual"
@@ -40,6 +40,8 @@ REVOKED_PROMPT = "Read the remaining workbook again and cite its answer."
 EDITED_QUESTION = "Is the blue widget included in the base kit?"
 EDIT_PROMPT = f'Change {SHEET}!B2 to "{EDITED_QUESTION}" and save the workbook.'
 EDIT_RESULT = "The approved question was saved."
+# Blanked in any error this prints. Add an API key here before using it.
+SECRETS = []
 
 
 def tool_call(body, name, call, arguments):
@@ -253,7 +255,8 @@ def check_chat(api, project, requests, notes, original, office, process):
     def expected(path, code, payload=None, method=None):
         actual, body = api(path, payload, method)
         operation = method or ("POST" if payload is not None else "GET")
-        require(actual == code, f"{operation} {path.split('?')[0]} returned HTTP {actual}, expected {code}")
+        require(actual == code, f"{operation} {path.split('?')[0]} returned HTTP {actual}, expected {code}: "
+                                f"{json.dumps(body)[:1000]}")
         return body
 
     # The desktop adds a deal folder with this request first.
@@ -292,7 +295,9 @@ def check_chat(api, project, requests, notes, original, office, process):
                    if item["type"] == "assistant"
                    and item["model"]["providerID"] == "cohere-north" and item["model"]["id"] == MODEL
                    for part in item["content"] if part["type"] == "text")
-        require(text in replies, "Expected cited assistant reply was missing from the transcript")
+        # Newest first.
+        require(text in replies, "Expected cited assistant reply was missing from the transcript: "
+                                 f"{json.dumps(history[:3])[:3000]}")
 
     first = ask(WORKBOOK_PROMPT)
     workbook_reply = f"{ANSWER} [{WORKBOOK} Q&A!C2]"
@@ -381,37 +386,6 @@ def wait_for(action, message, process, timeout=15):
     raise ValueError(message)
 
 
-def mac_install(cli, env, root):
-    # Diagnose only this test's blocked child. Neither a process sample nor
-    # subprocess output belongs in a published log or artifact.
-    child = subprocess.Popen([cli, "--install"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        stdout, _ = child.communicate(timeout=30)
-    except subprocess.TimeoutExpired:
-        trace = root / "install.sample"
-        stage = "unresolved"
-        try:
-            subprocess.run(["/usr/bin/sample", str(child.pid), "1", "-file", str(trace)],
-                           capture_output=True, timeout=10)
-            if trace.is_file():
-                stack = trace.read_text(errors="replace")
-                for symbol in ("SecItemAdd", "SecItemUpdate", "SecItemCopyMatching", "SecKeychainAddGenericPassword",
-                               "SecKeychainFindGenericPassword", "SecKeychainItemCopyContent"):
-                    if symbol in stack:
-                        stage = symbol
-                        break
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        finally:
-            child.kill()
-            child.wait()
-            trace.unlink(missing_ok=True)
-        marker = (Path(env["HOME"]) / ".opendiligence" / "installation.json").is_file()
-        raise ValueError(f"Mac install timed out, marker={marker}, operation={stage}") from None
-    require(child.returncode == 0, "Installed backend --install failed")
-    return stdout.decode().strip()
-
-
 def check_connection(cli, office, root, server, token, requests, cert, project, notes, original):
     # Use the fresh hosted Mac user's own home with its selected test Keychain.
     # Project data, TLS material and any diagnostics stay in the scratch directory.
@@ -424,27 +398,29 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
     service_env.pop("OPENCODE_FLAGS", None)
 
     def backend(flag):
-        if flag == "--install" and hosted_mac:
-            return mac_install(cli, env, root)
-        result = subprocess.run([cli, flag], env=env, capture_output=True, timeout=15)
-        require(result.returncode == 0, f"Installed backend {flag} failed")
+        # The first write to a Mac's Keychain is slow.
+        result = subprocess.run([cli, flag], env=env, capture_output=True, timeout=30)
+        require(result.returncode == 0, f"Installed backend {flag} failed: {result.stderr.decode(errors='replace')}")
         return result.stdout.decode().strip()
 
     require(backend("--installation") == "new", "Connection smoke requires a fresh credential store")
     receipt = None
     process = None
+    output = root / "service.txt"
     try:
         installation = json.loads(backend("--install"))
         identity = str(UUID(installation["id"]))
         profile = home / ".opendiligence" / identity
         require(profile == Path(installation["profile"]).resolve(), "Installation escaped the isolated home")
         receipt = installation
-        process = subprocess.Popen([cli, "serve", "--service"], env=service_env,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with output.open("wb") as stream:
+            process = subprocess.Popen([cli, "serve", "--service"], env=service_env,
+                                       stdout=stream, stderr=subprocess.STDOUT)
         registration = profile / "opencode" / "service.json"
         raw = wait_for(lambda: registration.read_bytes() if registration.is_file() else None,
                        "Installed service did not register", process)
         details = json.loads(raw)
+        SECRETS.append(details["password"])
         require(details["pid"] == process.pid, "Registration named an unexpected service process")
         address = urlsplit(details["url"])
         require(address.scheme == "http" and address.hostname == "127.0.0.1" and address.port
@@ -485,6 +461,10 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         check_chat(api, project, requests, notes, original, office, process)
         require(requests.count("agent lookup") == 1 and "North tool" in requests,
                 "The installed chat did not offer the tools of the account's North agent")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        logs = [output, *([profile / "data" / "opencode" / "log" / "opencode.log"] if receipt else [])]
+        text = "".join(log.read_text(encoding="utf-8", errors="replace")[-2000:] for log in logs if log.is_file())
+        raise ValueError(f"{error}\nService log:\n{text}") from None
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
@@ -505,7 +485,8 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
                  "name: 'installation'})"],
                 env=env, capture_output=True, timeout=15,
             )
-            require(cleanup.returncode == 0, "Could not clean disposable installation receipts")
+            require(cleanup.returncode == 0, "Could not clean disposable installation receipts: "
+                                             f"{cleanup.stderr.decode(errors='replace')}")
 
 
 def main():
@@ -521,6 +502,7 @@ def main():
         root = Path(directory).resolve()
         cert, key = certificate(root)
         token = secrets.token_urlsafe(24)
+        SECRETS.append(token)
         requests = []
         project = root / "synthetic-review"
         project.mkdir()
@@ -546,4 +528,4 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        sys.exit(str(error))
+        sys.exit(redact(str(error), *SECRETS))
