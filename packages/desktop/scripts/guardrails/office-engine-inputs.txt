@@ -32,7 +32,7 @@ d1e96324e9afec60c18b10c995f488f99d5a574d crates/office-preview/src/pptx/mod.rs
 9bda4d8447d0cc4e9ff5231e7703786c0aa3484e crates/office-preview/src/pptx/paint.rs
 59d9f607d7652e848586765711ecf13e3ff0b9b8 crates/office-preview/src/pptx/scene.rs
 3f40601dbc2722129a41b825ebe59090b3cbefd4 crates/office-preview/src/recalculate.rs
-23a1cfd1a92de76bf9adf3a5d2ab1d0d1b41bba7 crates/office-preview/src/rewrite.rs
+4a3d881231e7bd537ed5fd39bb5a4813e9628240 crates/office-preview/src/rewrite.rs
 56789121523531e02da40ebb26b56b7484b15593 crates/office-preview/src/shared.rs
 fb44b0054ea3883d35846c1375a8ada1fa44e82b crates/office-preview/src/system_cjk.rs
 c774d01bb14d64aefb24b3869acd39f59f27194d crates/office-preview/src/xlsx/addresses.rs

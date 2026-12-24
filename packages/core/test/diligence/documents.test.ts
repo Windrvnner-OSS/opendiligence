@@ -1505,12 +1505,13 @@ const recalculate = (
   sheets: Parameters<typeof workbook>[0],
   scenarios: ReadonlyArray<ReadonlyArray<readonly [string, string | number | boolean]>>,
   outputs: ReadonlyArray<string>,
+  names?: string,
 ) =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make("/Model.xlsx")
-    const bytes = workbook(sheets)
+    const bytes = workbook(sheets, names)
     yield* files.write(file, bytes)
     const { output } = yield* Documents.read(proc, files, file, "Model.xlsx", {}).pipe(
       Effect.provideService(Documents.Recalculation, [scenarios, outputs]),
@@ -1684,8 +1685,18 @@ const tables = [
     label("K5", "elder"),
     number("L5", 10),
   ),
-  row(20, number("B20", 20), label("C20", "banana"), number("D20", 3), number("E20", 1)),
+  row(
+    20,
+    number("B20", 20),
+    label("C20", "banana"),
+    number("D20", 3),
+    number("E20", 1),
+    label("F20", "$1,520.50"),
+    label("G20", "one, two"),
+  ),
 ].join("")
+const definitions =
+  '<definedName name="PICK">INDEX(Data!$A$1:$E$1,0,Data!$D$20)</definedName><definedName name="FIND_B">MATCH("b*",Data!$K$1:$K$5,0)</definedName><definedName name="Odd?">INDEX(Data!$A$1:$E$1,0,2)</definedName>'
 const escaped = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 // Each formula, what Excel saved at B20 = 20 and C20 = "banana", and its results after a change to 25, 5, "c*" and "?a*".
 const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]> = [
@@ -1716,6 +1727,22 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ["SUM(CHOOSE(IF(B20>20,2,1),A1:E1,A2:E2))", 150, 17.5, 150, 150, 150],
   ["INDEX(SORTBY(A4:E4,A3:E3),1)", "elder", "elder", "elder", "elder", "elder"],
   ['VALUE("1,520")+B20', 1540, 1545, 1525, 1540, 1540],
+  // Microsoft's example: https://support.microsoft.com/en-us/office/value-function-257d0108-07dc-437d-ae1c-bc2d3953d8c2
+  ['VALUE("$1,000")', 1000, 1000, 1000, 1000, 1000],
+  // F20 holds the text $1,520.50, and G20 one, two.
+  ['F20*2+"1,000"', 4041, 4041, 4041, 4041, 4041],
+  ["-F20", -1520.5, -1520.5, -1520.5, -1520.5, -1520.5],
+  ["G20*2", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SEARCH("n*n",A4&B4)', 8, 8, 8, 8, 8],
+  ['IF(ISNUMBER(SEARCH("b*n",B4)),"yes","no")', "yes", "yes", "yes", "yes", "yes"],
+  ['SEARCH("b*x",B4)', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SEARCH("*"&B4&"*","a banana")', 1, 1, 1, 1, 1],
+  ['SEARCH("a*n",B4,3)', 4, 4, 4, 4, 4],
+  ['SEARCH("~*","2*3")', 2, 2, 2, 2, 2],
+  ['SUMPRODUCT(ISNUMBER(SEARCH("a*e",K1:K5))*L1:L5)', 70, 70, 70, 70, 70],
+  // PICK is INDEX(Data!$A$1:$E$1,0,Data!$D$20) and FIND_B is MATCH("b*",Data!$K$1:$K$5,0).
+  ["PICK+B20", 50, 55, 35, 50, 50],
+  ["FIND_B", 2, 2, 2, 2, 2],
   ['TEXT(B20*1000000,"$#,##0.0,,")&"m"', "$20.0m", "$25.0m", "$5.0m", "$20.0m", "$20.0m"],
   // A formula that reads its own column of a row, here B.
   ["IF(XLOOKUP(B20,A1:E1,A2:E2,,1)>3,A1:E1,0)", 0, 20, 0, 0, 0],
@@ -1734,6 +1761,7 @@ office("calculates scenarios of formulas that the engine reads differently from 
       [["Data", tables + misread.map(([text, saved], i) => row(i + 30, value(misreadAt(i), text, saved!))).join("")]],
       [[["Data!B20", 25]], [["Data!B20", 5]], [["Data!C20", "c*"]], [["Data!C20", "?a*"]]],
       misread.map((_, i) => `Data!${misreadAt(i)}`),
+      definitions,
     )
     expect(result.different.cells).toEqual([])
     expect(result.notCalculated.count).toBe(0)
@@ -1781,7 +1809,7 @@ office("shows what Excel would calculate, with the formula from the file, in a w
   Effect.gen(function* () {
     // As openpyxl writes it: no formula has a result.
     const rows = misread.map(([text], i) => row(i + 30, `<c r="${misreadAt(i)}"><f>${escaped(text)}</f></c>`))
-    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]]).pipe(
+    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]], definitions).pipe(
       Effect.provideService(Documents.WorkbookNumbers, "full"),
     )
     expect(doc.notice).toContain(calculated)
