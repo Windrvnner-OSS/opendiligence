@@ -1,12 +1,10 @@
-import { Installation } from "../../diligence/installation.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClientRequest } from "effect/http"
 import { Reply } from "./cohere-north-chat.js"
-import { connectionError } from "./cohere-north-auth.js"
-import { normalizeNorthURL } from "./cohere-north-url.js"
+import { send } from "./cohere-north-auth.js"
 
 export const northModelsKey = (baseURL: string, id: string, key: string) =>
   `cohere-north:${baseURL}:${id}:${SharedCache.fingerprint(key)}`
@@ -24,11 +22,8 @@ const Summary = Schema.Struct({
 const Page = Schema.Struct({ data: Schema.Array(Summary), next_token: Schema.optional(Schema.NullOr(Schema.String)) })
 
 export const discover = Effect.fn("North.discover")(
-  function* (input: string, key: string) {
-    const baseURL = normalizeNorthURL(input)
-    if (!baseURL || !key) return yield* Effect.fail(new Error("Enter the North HTTPS deployment base and API token."))
+  function* (baseURL: string, key: string) {
     const request = HttpClientRequest.get(`${baseURL}/v2/models`).pipe(
-      HttpClientRequest.acceptJson,
       HttpClientRequest.setHeader("Content-Type", "application/json"),
       HttpClientRequest.bearerToken(key),
     )
@@ -36,19 +31,12 @@ export const discover = Effect.fn("North.discover")(
     const all: (typeof Summary.Type)[] = []
     let cursor: string | null | undefined
     do {
-      yield* Installation.authorize(providerID, "key", baseURL)
-      const response = yield* HttpClient.execute(
-        cursor ? HttpClientRequest.setUrlParam(request, "next_token", cursor) : request,
-      ).pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError((error) =>
-          Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
-        ),
-      )
-      if (response.status !== 200) return yield* Effect.fail(connectionError("model discovery", response.status))
-      const page = yield* HttpClientResponse.schemaBodyJson(Page)(response).pipe(
-        Effect.mapError(() => new Error("Invalid North model list.")),
-      )
+      const next = cursor ? HttpClientRequest.setUrlParam(request, "next_token", cursor) : request
+      const page: typeof Page.Type = yield* send(baseURL, next, {
+        operation: "model discovery",
+        schema: Page,
+        invalid: "Invalid North model list.",
+      })
       all.push(...page.data)
       cursor = page.next_token
       if (cursor && seen.has(cursor)) return yield* Effect.fail(new Error("North repeated a model list page."))
@@ -89,9 +77,7 @@ export const discover = Effect.fn("North.discover")(
  */
 export const probe = Effect.fn("North.probe")(
   function* (baseURL: string, key: string, model: string) {
-    yield* Installation.authorize(providerID, "key", baseURL)
-    const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
-      HttpClientRequest.acceptJson,
+    const request = HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
       HttpClientRequest.bearerToken(key),
       HttpClientRequest.bodyJsonUnsafe({
         model,
@@ -101,16 +87,12 @@ export const probe = Effect.fn("North.probe")(
         visibility: "hidden",
         max_tokens: 1024,
       }),
-      HttpClient.execute,
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-      Effect.mapError((error) =>
-        Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
-      ),
     )
-    if (response.status !== 200) return yield* Effect.fail(connectionError("test message", response.status))
-    const reply = yield* HttpClientResponse.schemaBodyJson(Reply)(response).pipe(
-      Effect.mapError(() => new Error("Invalid North test reply.")),
-    )
+    const reply = yield* send(baseURL, request, {
+      operation: "test message",
+      schema: Reply,
+      invalid: "Invalid North test reply.",
+    })
     const text = reply.messages
       .filter((message) => message.role === "assistant")
       .flatMap(({ content }) =>

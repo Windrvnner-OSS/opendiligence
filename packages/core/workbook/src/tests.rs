@@ -741,21 +741,25 @@ fn saves_the_files_of_other_apps() {
         expected
     );
 
-    let file = with(&|mut xml| {
-        for row in ["1", "4"] {
-            for col in ["A", "B", "C", "D", "E", "F"] {
-                xml = xml.replace(&format!(" r=\"{col}{row}\""), "");
+    for mark in ["", "\u{feff}"] {
+        let file = with(&|mut xml| {
+            for row in ["1", "4"] {
+                for col in ["A", "B", "C", "D", "E", "F"] {
+                    xml = xml.replace(&format!(" r=\"{col}{row}\""), "");
+                }
             }
-        }
-        ["1", "2", "3", "4"].iter().fold(xml, |xml, row| {
-            xml.replace(&format!("<row r=\"{row}\""), "<row")
-        })
-    });
-    let file = package::add_addresses(file).unwrap();
-    assert_eq!(
-        unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
-        expected
-    );
+            ["1", "2", "3", "4"]
+                .iter()
+                .fold(mark.to_owned() + &xml, |xml, row| {
+                    xml.replace(&format!("<row r=\"{row}\""), "<row")
+                })
+        });
+        let file = crate::addresses::add(&file).unwrap();
+        assert_eq!(
+            unzip_parts(&answer(&file, "C2", "", "VDR 1")).unwrap(),
+            expected
+        );
+    }
 
     let mut file = with(&|xml| {
         (xml.replace("</", "\n")
@@ -1004,4 +1008,16 @@ fn numbers_many_questions_in_one_save() {
     }
     // Separate cells.
     number((1..=1000).map(|i| i * 2).collect()).unwrap();
+}
+
+// Some apps start each XML file with a byte order mark.
+#[test]
+fn saves_a_log_with_byte_order_marks() {
+    let mut parts = unzip_parts(LOG).unwrap();
+    for (_, xml) in parts.iter_mut().filter(|(part, _)| part.ends_with(".xml")) {
+        xml.splice(..0, "\u{feff}".bytes());
+    }
+    let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 8..=9).unwrap();
+    let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
+    assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
 }

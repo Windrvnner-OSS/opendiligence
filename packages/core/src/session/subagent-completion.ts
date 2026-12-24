@@ -73,6 +73,18 @@ export function line(item: RunningBackgroundItem, owner: SessionSchema.ID) {
   return `- subagent (${item.agent}, sessionID: ${item.childSessionID}): ${clean(item.description)}`
 }
 
+/** Reports a reviewer the banker stopped. */
+export const stopped = <E>(
+  sessions: SyntheticSession<E>,
+  jobs: Parameters<typeof deliver>[1],
+  recovery: Extract<Job.Recovery, { kind: "subagent" }>,
+) =>
+  deliver(sessions, jobs, {
+    recovery,
+    status: "cancelled",
+    output: `Stopped by the banker. ${recovery.agent} will not report.`,
+  })
+
 export const deliver = Effect.fnUntraced(function* <E>(
   sessions: SyntheticSession<E>,
   jobs: Pick<Job.Interface, "completeBackground">,

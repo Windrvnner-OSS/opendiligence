@@ -72,18 +72,20 @@ export async function read(scope: Diligence.Scope, file: string, create = false,
   return { pin: { ...base, stamp }, bytes }
 }
 
+/** Whether file access covers this log. A selected root file grants no rights to create a sibling. */
+export function inAccess(access: Pick<Diligence.Scope, "folders" | "files">, file: string, create?: boolean) {
+  const parts = file.split("/")
+  if (!/\.xlsx$/i.test(file) || parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)))
+    return false
+  return parts.length > 1 ? access.folders.includes(parts[0]!) : !create && access.files.includes(file)
+}
+
 // Re-check the grant at the final commit point as well as using
 // resolveRead and FileAccess for the initial banker-selected sources.
 async function locate(scope: Diligence.Scope, file: string, create: boolean) {
-  const parts = file.split("/")
   if (create && (!/\.xlsx$/i.test(file) || /[\\:\x00-\x1f]/.test(file)))
     throw new Error("The name of a new log must end in .xlsx and can't contain : or \\.")
-  if (
-    !/\.xlsx$/i.test(file) ||
-    parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)) ||
-    (parts.length > 1 ? !scope.folders.includes(parts[0]!) : create || !scope.files.includes(file))
-  )
-    throw new Error("Choose an XLSX workbook in the current selection.")
+  if (!inAccess(scope, file, create)) throw new Error("Choose an XLSX workbook in the current selection.")
   const absolute = path.join(scope.root, file)
   const dir = path.dirname(absolute)
   const parent = await fs.promises.lstat(dir, { bigint: true })
@@ -551,27 +553,6 @@ export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved
   await replace(pins[0]!, saved)
 }
 
-// Standalone replacement, including undo (which must not create an undo of the undo).
-export async function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer, data?: string) {
-  const target = pins[0]!
-  const prepared = await prepare(scope, pins, staged)
-  let archived: Copy | undefined
-  try {
-    if (data !== undefined && !target.create) {
-      const original = await verify(scope, pins)
-      await backup(data, prepared, original)
-      archived = await archive(scope, target, prepared, original)
-    }
-    const lock = await settle(scope, pins, prepared)
-    await commit(scope, pins, prepared).finally(() => lock?.close())
-    return target.create ? undefined : prepared
-  } catch (error) {
-    await unstage(target.absolute, prepared)
-    if (data) await forget(data, prepared, archived)
-    throw error
-  }
-}
-
 export async function outcome(
   scope: Diligence.Scope,
   saved: Prepared,
@@ -657,14 +638,4 @@ export async function finishRestore(scope: Diligence.Scope, staged: StagedRestor
 export async function releaseRestore(staged: StagedRestore) {
   await staged.lock?.close().catch(() => undefined)
   await unstage(staged.pins[0]!.absolute, staged.prepared).catch(() => undefined)
-}
-
-export async function restore(
-  scope: Diligence.Scope,
-  saved: Saved,
-  data: string,
-): Promise<"changed" | "locked" | "restored" | "unavailable"> {
-  const staged = await stageRestore(scope, saved, data)
-  if (staged.status !== "staged") return staged.status
-  return finishRestore(scope, staged).finally(() => releaseRestore(staged))
 }

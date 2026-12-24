@@ -2,8 +2,8 @@
 // Do not import the application graph before verifying the installation.
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { realpath, stat } from "node:fs/promises"
-import { homedir } from "node:os"
+import { realpath, stat, utimes } from "node:fs/promises"
+import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
 import { Flock } from "@opencode/util/flock"
@@ -51,6 +51,9 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     )
       delete env[name]
   }
+  // A Mac app opened from the Dock doesn't get the folders Homebrew installs to, where the Azure CLI is.
+  if (process.platform === "darwin")
+    env.PATH = [env.PATH, "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(":")
   Object.assign(env, {
     XDG_DATA_HOME: path.join(profile, "data"),
     XDG_CACHE_HOME: path.join(profile, "cache"),
@@ -59,6 +62,36 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
     OPENCODE_CLIENT: "desktop",
     OPENCODE_FLAGS: "network_drives",
   })
+}
+
+// One service at a time may use a profile. One that crashed, or that the Windows installer ended, leaves its lock behind,
+// and Flock takes that for a running owner for another minute. The desktop gives up on the first refusal, so date the lock
+// of an owner that is gone back: Flock then replaces it at once. New services do this in turn, so that none dates back the
+// lock another has just taken over.
+export function lockProfile(profile: string) {
+  return Flock.withLock(
+    "backend-start",
+    async () => {
+      const lock = path.join(profile, Hash.fast("backend") + ".lock")
+      const owner = await Bun.file(path.join(lock, "meta.json"))
+        .json()
+        .catch(() => undefined)
+      if (owner?.hostname === hostname() && Number.isInteger(owner.pid) && gone(owner.pid))
+        await utimes(path.join(lock, "heartbeat"), 0, 0).catch(() => undefined)
+      return Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+    },
+    { dir: profile, staleMs: 3000, timeoutMs: 5000 },
+  )
+}
+
+// Windows reuses process IDs, so one in use may not be the owner's. Then the lock runs out as before.
+function gone(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (cause) {
+    return cause instanceof Error && "code" in cause && cause.code === "ESRCH"
+  }
 }
 
 // Resolve relative to the actual service executable on every launch, including
@@ -136,7 +169,7 @@ async function main(args: string[]) {
     // A deliberate reset names the installation it replaces. Never transfer
     // its database, credentials, selections or pending work to the new UUID.
     if (args[1] !== marker.id) throw new Error(Installation.restore)
-    const lease = await Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+    const lease = await lockProfile(profile)
     try {
       return await Installation.reinstall(marker.id)
     } finally {
@@ -165,7 +198,7 @@ async function main(args: string[]) {
   const password = randomBytes(32).toString("base64url")
   const service = Effect.gen(function* () {
     yield* Effect.acquireRelease(
-      Effect.tryPromise(() => Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })),
+      Effect.tryPromise(() => lockProfile(profile)),
       (lease) => Effect.promise(() => lease.release()),
     )
     const server = yield* start(
@@ -193,6 +226,8 @@ async function main(args: string[]) {
     )
     return yield* server.shutdown
   })
+  // How the desktop stops the service on Windows. Without a listener it ends at once, without closing anything.
+  process.on("SIGBREAK", () => process.emit("SIGTERM"))
   NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 }
 
