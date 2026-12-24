@@ -1220,19 +1220,6 @@ fn only_addresses_in_the_moved_rows_change() {
             "<a14:cameraTool cellRange=\"$A$9:$B$12\"/><a:picLocks",
             "$A$11:$B$14",
         ),
-        // Our sheet is between the first and the last one, but has nothing there.
-        (
-            summary,
-            "<f>'Q&amp;A log'!B9<",
-            "<f>SUM('Q&amp;A log:Summary'!B20:C21)<",
-            "!B20:C21)",
-        ),
-        (
-            summary,
-            "<f>'Q&amp;A log'!B9<",
-            "<f>SUM('Q&amp;A log:Summary'!B5:H8)<",
-            "!B5:H8)",
-        ),
         // A list of formulas beside the questions, and one below them.
         (
             sheet,
@@ -1406,14 +1393,7 @@ fn names_what_cannot_move_down() {
             summary,
             total,
             "<f>SUM('Q&amp;A log:Summary'!B9)<",
-            "a formula names them in all sheets from Q&A log to Summary at once. Change it in Excel first",
-        ),
-        // The row where the content will be.
-        (
-            summary,
-            total,
-            "<f>SUM(Summary:'Q&amp;A log'!A13:C13)<",
-            "a formula names them in all sheets from Q&A log to Summary at once. Change it in Excel first",
+            "a formula names cells in all sheets from Q&A log to Summary at once. Change it in Excel first",
         ),
     ] {
         let error = insert_after(&[(part, from, to)]).err().unwrap();

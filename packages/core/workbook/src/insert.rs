@@ -36,8 +36,6 @@ struct Shift {
     count: u32,
     // The column and format of each cell in the row above the new ones, which look the same.
     above: Vec<(u32, u32)>,
-    // The cells with content that move down.
-    moving: Vec<CellRef>,
 }
 
 // A row in a formula, with its column.
@@ -100,13 +98,9 @@ pub fn insert(
             .filter(|(cell, _)| cell.row + 1 == at)
             .filter_map(|(cell, own)| Some((cell.col, own.style?)))
             .collect(),
-        moving: (sheet.iter_cells())
-            .filter(|(cell, own)| cell.row >= at && filled(own))
-            .map(|(cell, _)| cell)
-            .collect(),
     };
     let last = MAX_ROWS.checked_sub(count).context("Too many rows")?;
-    if shift.moving.iter().any(|cell| cell.row >= last) {
+    if (sheet.iter_cells()).any(|(cell, own)| cell.row >= last && filled(own)) {
         refuse!(
             "The rows below the last question can't move down, because the last rows of the sheet have content. \
              Move or delete it in Excel first"
@@ -554,32 +548,22 @@ impl Shift {
     // Moves the rows in a formula or a list of addresses. Everything else in it stays as it is.
     fn follow(&self, text: &str, own: bool, grows: Grows) -> Result<String> {
         readdress(text, &self.sheets, own.then_some(self.sheet), |address| {
-            let &Address { col, row, .. } = address;
+            let row = address.row;
             let ours =
                 (address.sheets).is_some_and(|(first, last)| (first..=last).contains(&self.sheet));
             if !ours {
                 return Ok(address.text.to_owned());
             }
-            if address.sheets != Some((self.sheet, self.sheet)) {
-                // Excel can't change the rows of one sheet only. That matters if content moves out or in.
-                let (left, top, _) = address.top.unwrap_or((col, row, false));
-                let covers = |cell: &CellRef| {
-                    (col == 0 || (left..=col).contains(&(cell.col + 1)))
-                        && [cell.row, cell.row + self.count]
-                            .iter()
-                            .any(|at| (top..=row).contains(at))
-                };
-                if !address.starts && self.moving.iter().any(covers) {
-                    // The formula can have what is hidden.
-                    let (first, last) = address.sheets.unwrap_or_default();
-                    refuse!(
-                        "The rows below the last question can't move down, because a formula names them in all sheets \
-                         from {} to {} at once. Change it in Excel first",
-                        self.sheets[first],
-                        self.sheets[last]
-                    );
-                }
-                return Ok(address.text.to_owned());
+            if let Some((first, last)) = address.sheets
+                && first != last
+            {
+                // Such a formula can't change the rows of one sheet only.
+                refuse!(
+                    "The rows below the last question can't move down, because a formula names cells in all sheets from \
+                     {} to {} at once. Change it in Excel first",
+                    self.sheets[first],
+                    self.sheets[last]
+                );
             }
             let letters = address.text.trim_end_matches(|c: char| c.is_ascii_digit());
             let last = row + 1 == self.at;

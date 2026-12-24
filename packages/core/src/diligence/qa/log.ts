@@ -503,9 +503,10 @@ export function prepare(
   // table end at its totals row, unless there are more numbers below it.
   const rows = w.asked(header)
   const list = sheet.tables.find(
-    ({ columns, rows: [top], totals }) => totals && top <= header + 1 && covers(columns, w.columns.question ?? ""),
+    ({ columns, rows: [top, bottom] }) =>
+      covers(columns, w.columns.question ?? "") && top <= header + 1 && header < bottom,
   )
-  const below = list ? list.rows[1] + 1 : Infinity
+  const below = list?.totals ? list.rows[1] + 1 : Infinity
   const goOn = rows.some((row) => row >= below && w.get("number", row))
   const notesRow = Math.min(input.notesRow ?? Infinity, goOn ? Infinity : below)
   if (notesRow <= header) throw new Error(`The headings are in row ${header}, and notesRow is below the last question.`)
@@ -513,10 +514,7 @@ export function prepare(
   if (input.append?.length) {
     // The log's own table, unless visible questions are below it already.
     const visible = questions.findLast((row) => !(w.at("question", row) in sheet.hidden)) ?? header
-    const table = sheet.tables.find(
-      ({ columns, rows: [top, bottom] }) =>
-        covers(columns, w.columns.question!) && top <= header + 1 && visible <= bottom,
-    )
+    const table = list && visible <= list.rows[1] ? list : undefined
     const last = questions.findLast((row) => !table || row <= table.rows[1]) ?? header
     // In an empty log, the row below the headings can hold prepared formulas.
     const first = new Set(questions.length ? questions : [header + 1])
@@ -554,12 +552,12 @@ export function prepare(
         (["number", "question", "answer"] as const).some((key) => covers([from.col, to.col], w.columns[key] ?? "")),
       )
       .reduce((row, [, to]) => Math.max(row, to.row), last)
-    // A merged area that the questions have too, such as a wide answer, is ready for a new one. The app can't write a
-    // merged question.
+    // A merged area that the questions have too, such as a wide answer, is ready for a new one. The app can't write in it.
+    const fills = (["number", "raised", "status", "question"] as const).map((key) => w.columns[key] ?? "")
     const merges = sheet.merged
       .filter(([from]) => first.has(split(from).row))
       .map(([from, to]) => [split(from).col, split(to).col] as const)
-      .filter((columns) => !covers(columns, w.columns.question!))
+      .filter((columns) => !fills.some((col) => covers(columns, col)))
     const wide = sheet.merged
       .filter(([from, to]) => covers([split(from).col, split(to).col], span[0]))
       .map(([from]) => span[0] + split(from).row)
@@ -649,11 +647,11 @@ export function prepare(
     // The rest of the batch then has the row numbers of the file with the new rows.
     if (!insert && stop !== Infinity && end >= room && end > empty) {
       // The numbers would go on without the new questions.
-      if (!w.columns.number && content.some(({ col, value }) => col === untitled?.col && whole(Number(value))))
-        throw new Error(noHeading)
+      const unnamed = content.filter((cell) => cell.col === untitled?.col && inLog(cell))
+      if (!w.columns.number && unnamed.some(({ value }) => whole(Number(value)))) throw new Error(noHeading)
       if (room === header + 1)
         throw new Error(
-          `Row ${room}, right below the headings, isn't empty. Insert an empty row above it in Excel, so the questions can go there.`,
+          `Row ${room}, right below the headings, isn't empty. Move its content further down in Excel, or type the first question yourself.`,
         )
       const rows = { row: room, count: end - room + 1, columns: span }
       const moved = moveDown(working, input, rows)
@@ -745,16 +743,6 @@ export function prepare(
       }
       if (number !== undefined) used.push(number)
     }
-    // A formula of the log that is filled down on both sides of the inserted rows goes on in them.
-    if (insert)
-      for (const col of logColumns) {
-        const above = col + (insert.row - 1)
-        const goesOn = sheet.formulas.some(
-          (same) => same.includes(above) && same.includes(col + (insert.row + insert.count)),
-        )
-        for (const row of Array.from({ length: insert.count }, (_, i) => insert.row + i))
-          if (goesOn && !targets.has(col + row)) add(col + row, { formulaRow: insert.row - 1 })
-      }
     const blank = (["party", "category", "priority"] as const).filter(
       (key) => w.columns[key] && input.append!.some((entry, i) => !entry[key] && !isFilled(key, start + i)),
     )

@@ -599,41 +599,6 @@ test("new questions follow the last one, whatever is between the others, and con
     insert: undefined,
     notes: [],
   })
-  // A formula of the log goes on in the new rows if it is filled down past them. One beside the log doesn't.
-  const past = row(
-    {
-      formulas: [
-        ["G4", "G7", "G8", "G9"],
-        ["F7", "F8", "F9"],
-        ["D4", "D7", "D8", "D9"],
-        ["H7", "H8"],
-        ["I7", "I8", "I9"],
-      ],
-    },
-    {
-      ...days,
-      G9: 11,
-      F7: 1,
-      F8: 1,
-      F9: 1,
-      H2: "Category",
-      H7: 1,
-      H8: 1,
-      D8: "Open",
-      D9: "Open",
-      H9: "Note",
-      I7: 1,
-      I8: 1,
-      I9: 1,
-    },
-    two,
-  )
-  expect(past).toMatchObject({ insert: { row: 9, count: 1 } })
-  expect(past.changes.filter(({ value }) => typeof value === "object")).toEqual([
-    { cell: "D9", value: { formulaRow: 7 }, before: "", source: undefined },
-    { cell: "F9", value: { formulaRow: 8 }, before: "", source: undefined },
-    { cell: "G9", value: { formulaRow: 8 }, before: "", source: undefined },
-  ])
   const summary = ["I4", "I7", "I8", "I9"]
   const counted = { formulas: [summary], totals: summary.map((cell) => [cell, 7] as const) }
   const aside = row(counted, { B4: "Supply it.", I2: "Count", I4: 1, I7: 1, I8: 1, I9: 1 })
@@ -665,6 +630,12 @@ test("new questions follow the last one, whatever is between the others, and con
     notes: ['Rows 8–11 move down to rows 9–12: "Total", "Open questions", "Contact: Alex Example"'],
   })
   expect(row(closed, { ...under, A11: 3 }).changes[0]).toMatchObject({ cell: "A12", value: 4 })
+  // Another table can be above a log without numbers.
+  const team = { tables: [{ columns: ["A", "C"], rows: [1, 3], totals: true }] as const }
+  const lower = { A1: "Firm", B1: "Contact", B2: "Alex", B5: "Question", C5: "Answer", B6: "One", B7: "Two" }
+  const beneath = Workbook.log([{ ...sheet, ...team, cells: lower }])
+  const saved = prepare({ working: beneath }, { edits: [{ cell: "C6", value: "Yes." }], append: two })
+  expect(saved.changes.map(({ cell }) => cell)).toEqual(["C6", "B8", "B9"])
   // A question is never left out for a formula in its cell that is blank now, or for a merged area. The file can leave out
   // the cells of that area.
   for (const formulas of [[["B8"]], [["B7", "B8"]]])
@@ -694,6 +665,11 @@ test("new questions follow the last one, whatever is between the others, and con
     changes: { 1: { source: "keeps No. 3" } },
   })
   expect(broad({}, 8, 9)).toMatchObject({ insert: { row: 8, count: 2 } })
+  // The app would leave out a number, a date or a status there.
+  const joint = (...merged: [string, string][]) => row({ merged }, { E2: "Date raised" }).insert
+  expect(joint(["A7", "A8"], ["A9", "A10"])).toMatchObject({ row: 9, count: 1 })
+  for (const [from, to] of ["CD", "EF"])
+    expect(joint([from + "7", to + "7"], [from + "8", to + "8"])).toMatchObject({ row: 8, count: 1 })
   // A merged note can start left of the log and its margin.
   const inset = { D2: "Question", E2: "Answer", D3: "One" }
   const outer = Workbook.log([{ ...sheet, cells: { ...inset, A4: "Notes" }, merged: [["A4", "H4"]] }])
@@ -703,6 +679,10 @@ test("new questions follow the last one, whatever is between the others, and con
   expect(() => row({}, { A2: "", A8: 3 })).toThrow(
     "Column A has numbers but no heading in row 2. Give it one in Excel.",
   )
+  // Numbers in another column are a summary or a count.
+  const bare = { A2: "", A3: "", A7: "" }
+  expect(row({}, { ...bare, G7: 1, G8: 2, B9: "Note" }, two, 9).insert).toMatchObject({ row: 8 })
+  expect(row({}, { ...bare, B8: "Total", C8: 7 }, two, 8).insert).toMatchObject({ row: 8 })
   // A number below a label is a phone number or a count, unless it goes on from the last question.
   for (const A9 of [442071234567, 250])
     expect(row({}, { A8: "Contact: Jane", A9 })).toMatchObject({
@@ -719,7 +699,7 @@ test("new questions follow the last one, whatever is between the others, and con
     notes: ['Row 4 moves down to row 5: "Notes"'],
   })
   // Without that row, the app can't tell which ranges are for the questions.
-  expect(() => headed({ A3: "Notes" })).toThrow("Row 3, right below the headings, isn't empty. Insert an empty row")
+  expect(() => headed({ A3: "Notes" })).toThrow("Row 3, right below the headings, isn't empty. Move its content")
   expect(headed({ G2: "Open", H2: 0, G3: "All", H3: 0 }).insert).toBeUndefined()
   // Another list beside the log stays in one piece, and its ranges have nothing to do with the questions.
   const list = { H2: "List", H7: "Open", H8: "Closed", H9: "On hold" }
