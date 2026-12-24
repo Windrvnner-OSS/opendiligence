@@ -1,5 +1,6 @@
 import { App } from "../../app.js"
 import { Installation, keyBases } from "../../diligence/installation.js"
+import { Network } from "../../diligence/network.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -54,13 +55,13 @@ export const accountModels = Effect.fn("AccountModels.list")(
           : base + (router ? "/models/user?output_modalities=all" : "/models"),
       }
       const listed = yield* fetchModels(
-        yield* HttpClient.HttpClient,
+        Network.client(yield* HttpClient.HttpClient),
         target,
         { authorization: "Bearer " + key },
         app,
         Installation.authorize(providerID, "key", base, key, candidate),
       ).pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
         Effect.mapError((error) =>
           error instanceof Rejected
             ? Object.assign(
@@ -88,14 +89,14 @@ export const accountModels = Effect.fn("AccountModels.list")(
     let cursor: string | undefined
     do {
       yield* Installation.authorize(providerID, "key", base, key, candidate)
-      const response = yield* HttpClient.execute(
-        cursor ? HttpClientRequest.setUrlParam(request, parameter, cursor) : request,
-      ).pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.mapError((error) =>
-          Installation.unreachable(error, "Could not reach this provider. Check the connection and try again."),
-        ),
-      )
+      const response = yield* Network.client(yield* HttpClient.HttpClient)
+        .execute(cursor ? HttpClientRequest.setUrlParam(request, parameter, cursor) : request)
+        .pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+          Effect.mapError((error) =>
+            Installation.unreachable(error, "Could not reach this provider. Check the connection and try again."),
+          ),
+        )
       if (response.status !== 200)
         return yield* Effect.fail(
           Object.assign(

@@ -49,7 +49,7 @@ export const isUnreachable = (error: AIError) =>
   error.reason._tag === "Network" && error.reason.code !== undefined && UNREACHABLE_CODES.has(error.reason.code)
 
 // A certificate failure is permanent until the trust store changes, so another attempt cannot fix it.
-const CERTIFICATE_FAILURE =
+export const CERTIFICATE_FAILURE =
   /(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate)/i
 
 /** Whether the failure is certificate validation that another attempt cannot fix. */

@@ -1,4 +1,5 @@
 import { Installation } from "../../diligence/installation.js"
+import { Network } from "../../diligence/network.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 
@@ -10,7 +11,6 @@ function connectionError(operation: string, status: number) {
   const error = (text: string) => Object.assign(new Error(text), { status })
   if (status === 401) return error(`${message} Check your credentials or renew your token.`)
   if (status === 403) return error(`${message} Your account lacks permission for this operation.`)
-  if (status === 511) return error(`${message} ${Installation.networkPage}`)
   if (status === 404) return error(`${message} Check the deployment URL and prefix.`)
   return error(message)
 }
@@ -23,20 +23,22 @@ export const send = Effect.fnUntraced(
     reply: { operation: string; schema: S; invalid: string },
   ) {
     yield* Installation.authorize("cohere-north", "key", baseURL)
-    const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(request)).pipe(
-      Effect.mapError((error) =>
-        // The client for model requests fails on an error status instead of returning it.
-        error.response
-          ? connectionError(reply.operation, error.response.status)
-          : Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
-      ),
-    )
+    const response = yield* Network.client(yield* HttpClient.HttpClient)
+      .execute(HttpClientRequest.acceptJson(request))
+      .pipe(
+        Effect.mapError((error) =>
+          // The client for model requests fails on an error status instead of returning it.
+          error.response
+            ? connectionError(reply.operation, error.response.status)
+            : Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
+        ),
+      )
     if (response.status !== 200) return yield* Effect.fail(connectionError(reply.operation, response.status))
     return yield* HttpClientResponse.schemaBodyJson(reply.schema)(response).pipe(
       Effect.mapError(() => new Error(reply.invalid)),
     )
   },
-  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
 )
 
 const reply = { operation: "authentication", invalid: "Invalid North authentication response." }

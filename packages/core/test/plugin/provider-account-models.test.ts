@@ -107,7 +107,7 @@ it.effect("discovery follows only Anthropic's cursor and cannot redirect credent
       "https://api.anthropic.com/v1/models?after_id=a%2Bb",
       "https://opencode.ai/inference/v1/models",
     ])
-    expect(requests.every((request) => request.redirect === "error")).toBe(true)
+    expect(requests.every((request) => request.redirect === "manual")).toBe(true)
     expect(requests[0]?.headers["x-api-key"]).toBe("synthetic")
     expect(requests[0]?.headers["anthropic-version"]).toBe("2023-06-01")
     expect(requests[2]?.headers.authorization).toBe("Bearer synthetic")
