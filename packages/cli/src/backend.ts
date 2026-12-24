@@ -80,7 +80,7 @@ export function lockProfile(profile: string) {
         await utimes(path.join(lock, "heartbeat"), 0, 0).catch(() => undefined)
       return Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
     },
-    { dir: profile, timeoutMs: 5000 },
+    { dir: profile, staleMs: 3000, timeoutMs: 5000 },
   )
 }
 
