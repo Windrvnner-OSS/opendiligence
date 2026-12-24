@@ -65,8 +65,6 @@ export const Plugin = {
                   continue
                 changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
               }
-              const current = yield* Diligence.check(db, call.sessionID)
-              if (current.revision !== scope.revision) return yield* Effect.interrupt
               const next = offset + page.length
               return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined }) }
             }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),

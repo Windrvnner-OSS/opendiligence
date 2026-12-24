@@ -85,7 +85,6 @@ export const Plugin = {
       if (call.automation || call.codemode || (!scope.files.length && !scope.folders.length))
         return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling." })
       yield* permission.assert({ action, resources: [source], ...Permission.invocation(call) })
-      return scope
     })
     yield* ctx.tool
       .transform((editor) => {
@@ -104,9 +103,8 @@ export const Plugin = {
           ].join(" "),
           execute: (args, call) =>
             Effect.gen(function* () {
-              const scope = yield* start(name, args.source ?? "inline", call)
+              yield* start(name, args.source ?? "inline", call)
               const source = args.source ? yield* data(call, args.source) : undefined
-              if (!(yield* Diligence.isCurrent(db, scope))) return yield* Effect.interrupt
               // Never use the coding agent's tool catalog, extensions or persistent REPL for a deal.
               const result = yield* CodeMode.execute({
                 code: checkedCalculation(args.code),
@@ -115,7 +113,6 @@ export const Plugin = {
                 extensions: [],
                 limits: { timeoutMs: 10_000, maxOutputBytes: ToolOutput.MAX_BYTES, maxToolCalls: 0 },
               })
-              if (!(yield* Diligence.isCurrent(db, scope))) return yield* Effect.interrupt
               if (!result.ok) return yield* new ToolFailure({ message: result.error.message.slice(0, 1000) })
               if (result.value === null)
                 return yield* new ToolFailure({
@@ -149,7 +146,7 @@ export const Plugin = {
                   message:
                     "Only .xlsx, .xlsm, .xltx and .xltm workbooks can be recalculated. Save it as .xlsx in Excel first.",
                 })
-              const scope = yield* start(recalculate, args.source, call)
+              yield* start(recalculate, args.source, call)
               const file = yield* call.tool
                 .call("read", { path: args.source })
                 .pipe(
@@ -159,7 +156,6 @@ export const Plugin = {
                   ]),
                 )
               const result = yield* text(file.output).pipe(Effect.flatMap((page) => recalculated(page.content)))
-              if (!(yield* Diligence.isCurrent(db, scope))) return yield* Effect.interrupt
               const notice = [
                 "Recalculated by the app in memory, not by Excel. The file was not changed.",
                 /m$/i.test(args.source) && "Macros were not run, so cells they fill keep their saved values.",

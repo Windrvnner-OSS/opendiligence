@@ -181,6 +181,7 @@ if (Diligence.desktop) {
     tables: [],
     merged: [],
     formulas: [],
+    reads: [],
     cells: headings,
   }
   const known = { A1: "Number", B1: "Question", A3: "Number", B3: "Question" }

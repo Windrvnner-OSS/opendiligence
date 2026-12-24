@@ -4,8 +4,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
     CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
-    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxExportOptions, XlsxExportScope,
-    XlsxSheetVisibility, translate_formula,
+    RangeTarget, ReadRequest, Sheet, SheetId, Workbook, WorkbookModel, XlsxExportOptions,
+    XlsxExportScope, XlsxSheetVisibility, translate_formula,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Read, Write},
 };
+use xlsx_calc::{parse_formula, references};
 use xlsx_model::{
     FormatCode, MAX_COLS, MAX_ROWS, Stylesheet,
     addr::col_to_letters,
@@ -124,6 +125,25 @@ fn inspect(book: &Workbook) -> Result<()> {
     Ok(())
 }
 
+// The formulas of cells and names, except for the names that Excel keeps for print areas, filters and custom views.
+fn formulas(
+    model: &WorkbookModel,
+) -> impl Iterator<Item = (&String, Option<(SheetId, CellRef)>, &String)> {
+    let cells = (model.sheets.iter().zip(0..)).flat_map(|(sheet, index)| {
+        (sheet.iter_cells()).filter_map(move |(at, cell)| {
+            Some((
+                &sheet.name,
+                Some((SheetId(index), at)),
+                cell.formula.as_ref()?,
+            ))
+        })
+    });
+    let names = (model.defined_names.iter())
+        .filter(|name| !name.name.starts_with("_xlnm.") && !name.name.contains(".wvu."))
+        .map(|name| (&name.name, None, &name.formula));
+    cells.chain(names)
+}
+
 fn catalog(book: &Workbook) -> Result<Value> {
     let read = book
         .read_cells(&ReadRequest::default())?
@@ -131,10 +151,43 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .context("Cannot read catalog")?;
     let hides = |visibility| visibility != XlsxSheetVisibility::Visible;
     let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
+    // Each range in a formula or name, by sheet, and the cells or names that read it.
+    let mut reads = vec![BTreeMap::<_, Vec<_>>::new(); book.model().sheets.len()];
+    for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| text.contains(':')) {
+        for (sheet, range) in parse_formula(formula)
+            .map(|formula| references(&formula))
+            .unwrap_or_default()
+        {
+            let sheet = match sheet {
+                Some(name) => book.model().sheet_by_name(&name).map(|(id, _)| id),
+                None => cell.map(|(sheet, _)| sheet),
+            };
+            // One that ends in its own row or the one above is filled down, such as a running count.
+            let running = cell.is_some_and(|(own, at)| {
+                Some(own) == sheet && (range.end.row..=range.end.row + 1).contains(&at.row)
+            });
+            let column = range.end.row + 1 == MAX_ROWS;
+            let Some(sheet) =
+                sheet.filter(|_| range.start.row < range.end.row && !column && !running)
+            else {
+                continue;
+            };
+            let places = (reads[sheet.0 as usize])
+                .entry([range.start, range.end].map(|at| at.to_a1()))
+                .or_default();
+            // The app names at most 9.
+            if places.len() < 10 {
+                places.push(match cell {
+                    Some((_, at)) => format!("{owner}!{}", at.to_a1()),
+                    None => format!("the name {owner}"),
+                });
+            }
+        }
+    }
     let mut sheets = Vec::new();
     for (entry, (index, model)) in read.sheets.iter().zip((0..).zip(&book.model().sheets)) {
         if hides(entry.visibility) {
-            sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
+            sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
             continue;
         }
         // Each cell in a merged area, and whether it is the first.
@@ -208,7 +261,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .next()
                 .is_some()
         });
-        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], places)| json!([from, to, places])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     Ok(sheets.into())
 }

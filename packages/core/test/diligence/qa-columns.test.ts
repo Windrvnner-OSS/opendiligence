@@ -13,6 +13,7 @@ const sheet = {
   tables: [],
   merged: [],
   formulas: [],
+  reads: [],
   cells: {
     A1: "Project Alder",
     A3: "Q #",
