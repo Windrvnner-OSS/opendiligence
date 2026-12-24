@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { realpath } from "node:fs/promises"
+import { pathToFileURL } from "node:url"
 import { Hash } from "@opencode/util/hash"
-import { configureEnvironment, officeEngine } from "../src/backend"
+import { configureEnvironment, lockProfile, officeEngine } from "../src/backend"
 import { isolatedEnv } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
@@ -17,7 +18,6 @@ test("backend keeps the OS session and isolates application state from inherited
     OPENCODE_CONFIG_CONTENT: "{}",
     OPENCODE_FLAGS: "all",
     OPENDILIGENCE_OFFICE_ENGINE: "foreign",
-    OPENDILIGENCE_OFFICE_RESOLVER: "foreign",
     OPENDILIGENCE_OFFICE_SHA256: "foreign",
     OPENDILIGENCE_WORKBOOK_SHA256: "foreign",
     OPENDILIGENCE_INSTALLATION: "foreign",
@@ -40,7 +40,7 @@ test("backend keeps the OS session and isolates application state from inherited
   })
 })
 
-test("finds the Office engine packaged beside the service", async () => {
+test("only the matching bundled Office engine is trusted before a preview", async () => {
   await using dir = await tmpdir()
   const service = path.join(dir.path, "service")
   const engine = path.join(
@@ -51,10 +51,36 @@ test("finds the Office engine packaged beside the service", async () => {
     process.platform === "win32" ? "opencode-office-engine.exe" : "opencode-office-engine",
   )
   await Bun.write(service, "service")
-  expect(await officeEngine(service)).toBeUndefined()
   await Bun.write(engine, "engine")
-  expect(await officeEngine(service)).toBe(await realpath(engine))
+  expect(await officeEngine(service, "")).toBeUndefined()
+  expect(await officeEngine(service, Hash.sha256("engine"))).toBe(await realpath(engine))
+  await Bun.write(engine, "other")
+  expect(await officeEngine(service, Hash.sha256("engine"))).toBeUndefined()
 })
+
+test("only one new service takes over at once from one that was killed, and none from one that runs", async () => {
+  await using dir = await tmpdir()
+  const backend = pathToFileURL(path.join(import.meta.dir, "../src/backend.ts")).href
+  await using owner = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      `const { lockProfile } = await import(${JSON.stringify(backend)})
+       await lockProfile(${JSON.stringify(dir.path)})
+       console.log("locked")
+       setInterval(() => {}, 1000)`,
+    ],
+    { env: isolatedEnv(dir.path), stdout: "pipe" },
+  )
+  for await (const _ of owner.stdout) break
+  await expect(lockProfile(dir.path)).rejects.toThrow("Timed out waiting for lock: backend")
+  owner.kill("SIGKILL")
+  await owner.exited
+  const results = await Promise.allSettled([lockProfile(dir.path), lockProfile(dir.path)])
+  const leases = results.filter((result) => result.status === "fulfilled")
+  expect(leases).toHaveLength(1)
+  await leases[0].value.release()
+}, 20_000)
 
 test("the packaged backend reports its pin even when loaded through a bundle entry chunk", async () => {
   await using dir = await tmpdir()

@@ -1,9 +1,9 @@
 // The native package has one entry, distinct from the upstream OpenCode CLI.
 // Do not import the application graph before verifying the installation.
-import { randomBytes, randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { realpath } from "node:fs/promises"
-import { homedir } from "node:os"
+import { realpath, stat, utimes } from "node:fs/promises"
+import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
 import { Flock } from "@opencode/util/flock"
@@ -64,8 +64,33 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
   })
 }
 
-// Packaged beside the service. A development build has none.
-export async function officeEngine(executable: string) {
+// One service at a time may use a profile. One that crashed, or that the Windows installer ended, leaves its lock behind,
+// and Flock takes that for a running owner for another minute. The desktop gives up on the first refusal, so date the lock
+// of an owner that is gone back: Flock then replaces it at once, for only one new service.
+export async function lockProfile(profile: string) {
+  const lock = path.join(profile, Hash.fast("backend") + ".lock")
+  const owner = await Bun.file(path.join(lock, "meta.json"))
+    .json()
+    .catch(() => undefined)
+  if (owner?.hostname === hostname() && Number.isInteger(owner.pid) && gone(owner.pid))
+    await utimes(path.join(lock, "heartbeat"), 0, 0).catch(() => undefined)
+  return Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+}
+
+// Windows reuses process IDs, so one in use may not be the owner's. Then the lock runs out as before.
+function gone(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (cause) {
+    return cause instanceof Error && "code" in cause && cause.code === "ESRCH"
+  }
+}
+
+// Resolve relative to the actual service executable on every launch, including
+// independent starts. A relocated service must not trust a substitute renderer.
+export async function officeEngine(executable: string, pin: string) {
+  if (!/^[0-9a-f]{64}$/.test(pin)) return
   const file = path.join(
     path.dirname(await realpath(executable)),
     "engines",
@@ -73,7 +98,10 @@ export async function officeEngine(executable: string) {
     process.platform === "darwin" ? "OpenCode Office Engine.app/Contents/MacOS" : "OpenCode Office Engine",
     process.platform === "win32" ? "opencode-office-engine.exe" : "opencode-office-engine",
   )
-  if (await Bun.file(file).exists()) return file
+  if ((await realpath(file)) !== file || !(await stat(file)).isFile()) return
+  const hash = createHash("sha256")
+  for await (const chunk of Bun.file(file).stream()) hash.update(chunk)
+  if (hash.digest("hex") === pin) return file
 }
 
 async function main(args: string[]) {
@@ -87,7 +115,7 @@ async function main(args: string[]) {
   if (
     !reinstall &&
     !(args.length === 2 && args[0] === "serve" && args[1] === "--service") &&
-    !(args.length === 1 && ["--installation", "--install", "--reset"].includes(command))
+    !(args.length === 1 && ["--installation", "--install", "--registration", "--reset"].includes(command))
   ) {
     process.exitCode = 1
     return console.error("Only the OpenDiligence local service is available.")
@@ -134,7 +162,7 @@ async function main(args: string[]) {
     // A deliberate reset names the installation it replaces. Never transfer
     // its database, credentials, selections or pending work to the new UUID.
     if (args[1] !== marker.id) throw new Error(Installation.restore)
-    const lease = await Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+    const lease = await lockProfile(profile)
     try {
       return await Installation.reinstall(marker.id)
     } finally {
@@ -143,12 +171,18 @@ async function main(args: string[]) {
   }
   if (command === "--installation" || command === "--install")
     return console.log(JSON.stringify({ id: marker.id, profile }))
+  const registration = { ...key, name: "service-" + marker.id }
+  if (command === "--registration") {
+    const hash = await secret(Bun.secrets.get(registration))
+    if (!hash) throw new Error(Installation.restore)
+    return console.log(hash)
+  }
 
   process.chdir(profile)
   configureEnvironment(process.env, profile)
   // Every request to a provider goes through this, and none can take its proxy from the environment.
   globalThis.fetch = SystemProxy.wrap(globalThis.fetch, SystemProxy.read)
-  const engine = await officeEngine(process.execPath)
+  const engine = await officeEngine(process.execPath, officePin).catch(() => undefined)
   if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
   const { start } = await import("@opencode/server/process")
   const { ServiceRegistration } = await import("./services/service-registration")
@@ -157,7 +191,7 @@ async function main(args: string[]) {
   const password = randomBytes(32).toString("base64url")
   const service = Effect.gen(function* () {
     yield* Effect.acquireRelease(
-      Effect.tryPromise(() => Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })),
+      Effect.tryPromise(() => lockProfile(profile)),
       (lease) => Effect.promise(() => lease.release()),
     )
     const server = yield* start(
@@ -179,11 +213,14 @@ async function main(args: string[]) {
             id: randomUUID(),
             shutdown,
             file: path.join(profile, "opencode", "service.json"),
+            seal: (text) => Bun.secrets.set({ ...registration, value: Hash.sha256(text) }),
           }),
       },
     )
     return yield* server.shutdown
   })
+  // How the desktop stops the service on Windows. Without a listener it ends at once, without closing anything.
+  process.on("SIGBREAK", () => process.emit("SIGTERM"))
   NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
 }
 
