@@ -11,6 +11,7 @@ import { authenticate } from "./plugin/provider/cohere-north-auth.js"
 import { discover, northModelsKey, probe } from "./plugin/provider/cohere-north-discovery.js"
 import { ManualModels } from "./diligence/manual-models.js"
 import { Renewal } from "./diligence/renewal.js"
+import { SaveFailure } from "./diligence/save-failure.js"
 import { KV } from "./kv.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
@@ -500,6 +501,7 @@ const layer = Layer.effect(
             : input.value.type === "external"
               ? Credential.External.make({ ...input.value, metadata: connection.account })
               : input.value
+        let unchanged = Installation.current()?.connection !== undefined
         // Keep the installation pin and its credential together. A later login or sign-out
         // can win while authentication and discovery are in flight.
         return yield* authorize(
@@ -508,6 +510,7 @@ const layer = Layer.effect(
             const prior = Installation.current()?.connection
             const previous = yield* credentials.get(id)
             const active = previous && (yield* credentials.list(input.integrationID)).at(-1)
+            unchanged = false
             yield* Effect.tryPromise(() => Installation.lock(connection))
             if (!previous) {
               if (model !== undefined) yield* ManualModels.add(kv, model)
@@ -519,6 +522,8 @@ const layer = Layer.effect(
                 label: input.integrationID,
               })
             }
+            // The transaction undoes itself and restores the locked identity when it fails.
+            unchanged = true
             yield* database.db
               .transaction(() =>
                 Effect.gen(function* () {
@@ -530,6 +535,7 @@ const layer = Layer.effect(
                 // On storage failure restore only the previous locked identity. Never reopen setup.
                 Effect.onError(() => (prior ? Effect.promise(() => Installation.lock(prior)) : Effect.void)),
               )
+            unchanged = false
             // `prepare` accepts only the same North account, so a browser renewal lets running requests finish.
             if (!Installation.renewable(previous.value) || !Installation.renewable(value))
               Installation.resetLogin(
@@ -550,7 +556,10 @@ const layer = Layer.effect(
           }).pipe(
             Effect.uninterruptible,
             flock.withLock("diligence-installation"),
-            Effect.mapError(() => new Error(Installation.restore)),
+            Effect.tapError((error) =>
+              Effect.logError("could not save the login", { reason: SaveFailure.reason(error).message }),
+            ),
+            Effect.mapError((error) => SaveFailure.explain(error, unchanged)),
           ),
         )
       }
