@@ -15,6 +15,7 @@
 use opencode_feature_updater::StateView;
 use opencode_feature_updater::machine::View;
 use opencode_feature_updater::platform::StagePhase;
+use opencode_i18n::t;
 use rune::Tx;
 
 use super::{MenuItem, UPDATER, UpdateButton, msg};
