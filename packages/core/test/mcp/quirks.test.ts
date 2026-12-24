@@ -401,6 +401,26 @@ describe("MCP protocol quirks", () => {
     }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
+  // The probe can't be answered in time, so OpenCode tries the legacy handshake, which these servers refuse.
+  it.live("a stdio server that starts slower than the version probe waits still speaks 2026-07-28", () =>
+    Effect.gen(function* () {
+      const place = yield* (yield* world).open({ servers: { fixture: stdio({ era: "modern" }) } })
+      expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+    }).pipe(Effect.provideService(McpClient.ProbeTimeout, 1)),
+  )
+
+  it.live("a remote server that answers slower than the version probe waits still speaks 2026-07-28", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      server.intercept((_, body) =>
+        body?.method === "server/discover" && server.seen.initializations === 0 ? hold() : undefined,
+      )
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+      expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+      expect([server.seen.discovers, server.seen.initializations]).toEqual([2, 1])
+    }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
+  )
+
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>
     Effect.gen(function* () {
       const directory = (yield* tmpdirScoped()).path
