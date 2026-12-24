@@ -272,7 +272,6 @@ export const Plugin = {
         .select({
           id: SessionMessageTable.id,
           seq: SessionMessageTable.seq,
-          type: SessionMessageTable.type,
           created: SessionMessageTable.time_created,
         })
         .from(SessionMessageTable)
@@ -306,7 +305,7 @@ export const Plugin = {
         !(yield* stillAnswering(call.sessionID, user.seq))
       )
         return yield* onlyLead()
-      return { scope, banker: user.id, scheduled: user.type === "synthetic" }
+      return { scope, banker: user.id }
     })
     const authorize = Effect.fnUntraced(function* (
       scope: Diligence.Scope,
@@ -616,7 +615,7 @@ export const Plugin = {
               const { scope, pins, sheet, staged } = state
               const target = pins[0]!
               return yield* Effect.gen(function* () {
-                const { banker, scheduled } = yield* active(call, scope)
+                const { banker } = yield* active(call, scope)
                 yield* attempt(() => WorkbookFiles.verify(scope, pins))
                 const shown = (value: (typeof state.changes)[number]["value"]) => {
                   if (typeof value !== "object") return JSON.stringify(value)
@@ -629,8 +628,7 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
-                  // Auto-accept can't answer for the banker: a scheduled run may start with nobody there.
-                  ...((target.create || scheduled) && { metadata: { required: true } }),
+                  ...(target.create && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template · Use as the Q&A log" : ""}`,

@@ -555,8 +555,10 @@ it.live("a scheduled run drafts log changes and its save waits for the banker", 
     const automation = yield* schedule(room)
     yield* room.then(room.inspect, room.propose, room.write)
     yield* room.automations.runNow(automation.id)
-    // Nobody may be there, so Auto Accept can't answer this card.
-    expect(yield* room.card).toMatchObject({ action: "qa_write", metadata: { required: true } })
+    const card = yield* room.card
+    expect(card.action).toBe("qa_write")
+    // As in any chat, Auto Accept may answer this card.
+    expect(card.metadata?.required).toBeUndefined()
     expect(yield* room.answer).toBeUndefined()
     room.banker.reply = "once"
     yield* room.settled(1)
