@@ -193,6 +193,36 @@ it.live("names selected files and folders that it could not check", () =>
   }),
 )
 
+it.live("names links without following them, also before the first check and after the selection changed", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const beacon = yield* room
+    yield* beacon.write("Secret.pdf")
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("Fees/Archive/Old.pdf")
+    const link = (name: string) =>
+      Effect.promise(() => fs.symlink(beacon.root, path.join(atlas.root, name), "junction"))
+    yield* Effect.forEach(["VDR/Legal", "Fees/Tax", "Fees/Archive/Older", "Linked"], link)
+    const scope = {
+      projectId: atlas.project.id,
+      root: atlas.root,
+      folders: ["VDR", "Linked"],
+      files: [],
+      revision: "1",
+    }
+    expect(yield* DealChanges.links(scope, ".")).toEqual(["Linked", "VDR/Legal"])
+    yield* atlas.select(["VDR", "Linked"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    expect(yield* refresh).toMatchObject({ links: ["Linked", "VDR/Legal"], unread: [] })
+    yield* link("VDR/HR")
+    // A search uses what the last check found.
+    expect(yield* DealChanges.links(scope, ".")).toEqual(["Linked", "VDR/Legal"])
+    yield* refresh
+    expect(yield* DealChanges.links(scope, "VDR")).toEqual(["VDR/HR", "VDR/Legal"])
+    expect(yield* DealChanges.links({ ...scope, folders: ["Fees"] }, ".")).toEqual(["Fees/Tax"])
+  }),
+)
+
 itWithPermissions("names a folder that it could not list", () =>
   Effect.gen(function* () {
     const atlas = yield* room

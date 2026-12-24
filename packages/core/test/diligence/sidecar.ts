@@ -318,7 +318,30 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     // Reply due dates and expiry dates mean nothing without it.
     expect((yield* readInitial(selected.instructions)).text).toContain("Today's date: ")
     expect((yield* readInitial(selected.instructions)).text).not.toContain(".opencode")
-    expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
+    // A link is named wherever its files are left out, and never followed.
+    const linked = "Not included, because links to files and folders are not followed: VDR/outside."
+    const folder = yield* call("read", { path: "VDR" })
+    expect(folder.output).toMatchObject({ entries: ["claim.txt", "denied.txt"] })
+    for (const result of [
+      folder,
+      yield* call("glob", { pattern: "**/*.txt" }),
+      yield* call("glob", { pattern: "**/*.txt", path: "VDR/outside" }),
+      yield* call("grep", { pattern: "Excluded" }),
+      yield* call("deal_changes", {}),
+    ]) {
+      const content = JSON.stringify(result.content)
+      expect(content).toContain(linked)
+      // The user sees it too, not only the assistant.
+      expect(result.metadata).toMatchObject({ warning: { details: expect.arrayContaining([linked]) } })
+      expect(content).not.toContain("Private.txt")
+    }
+    expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", path: "VDR/claim.txt" })).content)).not.toContain(
+      "outside",
+    )
+    expect((yield* call("read", { path: "VDR/outside" }).pipe(Effect.flip)).message).toBe(linked)
+    expect((yield* call("read", { path: "VDR/outside/Private.txt" }).pipe(Effect.flip)).message).toBe(
+      linked.replace("outside", "outside/Private.txt"),
+    )
     expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
       "Atlas unique phrase",
@@ -366,7 +389,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("VDR/00 - Archives/past.txt", "Superseded")
     const report = JSON.stringify((yield* call("deal_changes", {})).content)
     for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
-    for (const value of ["Private.txt", "outside", "denied.txt", "past.txt", "Revised source", root])
+    for (const value of ["Private.txt", "denied.txt", "past.txt", "Revised source", root])
       expect(report).not.toContain(value)
     expect((yield* Diligence.check(db, child.id)).folders).toContain("Fees")
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)

@@ -3,6 +3,7 @@ import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { DealSearch } from "../../diligence/search.js"
 import { leftOut, skipping } from "../../diligence/archive.js"
+import { DealChanges } from "../../diligence/changes.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -415,9 +416,10 @@ export const Plugin = {
               const root = target.absolute
               if (scope) {
                 const missing: string[] = []
+                const links: string[] = []
                 const latest = yield* scoped(context.sessionID)
                 const targets = yield* Effect.promise(() =>
-                  Diligence.searchTargets(latest, input.path ?? ".", input.include, true, missing),
+                  Diligence.searchTargets(latest, input.path ?? ".", input.include, true, missing, links),
                 )
                 const notes: DealSearch.Note[] = missing.map(DealSearch.unavailable)
                 const general = new Set<string>()
@@ -431,16 +433,18 @@ export const Plugin = {
                   general,
                   skipped.exclude,
                 )
+                links.push(...(yield* DealChanges.links(latest, input.path ?? ".")))
+                const linked = ToolSearch.linked([...new Set(links)].toSorted())
                 const archives = leftOut(skipped.folders)
                 return {
                   ...DealSearch.render(
                     found,
                     maximum,
-                    [...general, ...DealSearch.notes(notes), ...archives],
+                    [...general, ...linked, ...DealSearch.notes(notes), ...archives],
                     maxBytes ?? ToolOutput.MAX_BYTES,
                     (match) => show({ ...match, text: match.text.trimEnd() }),
                   ),
-                  warning: DealSearch.warning(notes, [...general], archives),
+                  warning: DealSearch.warning(notes, [...general, ...linked], archives),
                 }
               }
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")

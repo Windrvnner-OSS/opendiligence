@@ -49,7 +49,10 @@ export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.In
 })
 
 // Folder contents from the last scan, keyed by selected path, with the folder's own times.
-type Listings = Map<string, { stamp: string; names: readonly string[]; archives: readonly string[] }>
+type Listings = Map<
+  string,
+  { stamp: string; names: readonly string[]; archives: readonly string[]; links: readonly string[] }
+>
 
 // Only metadata goes into the deal's local inventory. Directory traversal never follows links.
 // With `reuse`, a folder whose own times are unchanged since the last scan is not listed again,
@@ -58,13 +61,19 @@ async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listi
   const seen = new Map<string, string>()
   const visited = new Set<string>()
   const unread: string[] = []
+  const links: string[] = []
   // Selected names are checked against the grant. Their contents come from listing them, which
   // never follows a link: links are neither files nor folders to lstat.
   const pending: { file: string; absolute?: string }[] = [...scope.folders, ...scope.files].map((file) => ({ file }))
   while (pending.length && !signal.aborted) {
     await Promise.all(
       pending.splice(-16).map(async (item) => {
-        const absolute = item.absolute ?? (await Diligence.resolveRead(scope, item.file).catch(() => undefined))
+        const absolute =
+          item.absolute ??
+          (await Diligence.resolveRead(scope, item.file).catch((error: unknown) => {
+            if (error instanceof Diligence.LinkError) return error
+          }))
+        if (absolute instanceof Diligence.LinkError) return void links.push(item.file)
         const stat = absolute && (await fs.lstat(absolute, { bigint: true }).catch(() => undefined))
         if (!absolute || !stat) return void unread.push(item.file)
         if (stat.isFile()) seen.set(item.file, Environment.stampOf(stat))
@@ -75,13 +84,14 @@ async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listi
         const listing = reuse && cached?.stamp === stamp ? cached : await list(absolute)
         if (!listing) return void unread.push(item.file)
         listings.set(item.file, { ...listing, stamp })
+        links.push(...listing.links.map((name) => item.file + "/" + name))
         for (const name of listing.names)
           pending.push({ file: item.file + "/" + name, absolute: path.join(absolute, name) })
       }),
     )
   }
   for (const folder of listings.keys()) if (!visited.has(folder)) listings.delete(folder)
-  return { seen, unread: unread.sort() }
+  return { seen, unread: unread.sort(), links: links.sort() }
 }
 
 async function list(absolute: string) {
@@ -93,6 +103,7 @@ async function list(absolute: string) {
       child.isDirectory() ? !isArchiveFolder(child.name) : child.isFile() && !isScratchFile(child.name),
     ),
     archives: names((child) => child.isDirectory() && isArchiveFolder(child.name)),
+    links: names((child) => child.isSymbolicLink() && !isScratchFile(child.name)),
   }
 }
 
@@ -118,6 +129,25 @@ export async function count(scope: Diligence.Scope, archives: readonly string[],
   // An empty folder has nothing that was left out.
   return new Map(archives.map((folder, index) => [folder, counts[index]] as const).filter(([, count]) => count !== 0))
 }
+
+const withoutArchives = (scope: Diligence.Scope) => ({
+  ...scope,
+  folders: scope.folders.filter((name) => !isArchiveFolder(name)),
+})
+
+// The links that the last check of each open deal found, so that a search doesn't list every folder again.
+const found = new Map<string, { readonly scope: Diligence.Scope; readonly links: readonly string[] }>()
+
+/** The links in this file or folder of a deal. Links are not followed, so a search leaves out what they lead to. */
+export const links = Effect.fn("DealChanges.links")(function* (scope: Diligence.Scope, input: string) {
+  const last = found.get(Diligence.selectionKey(scope.projectId, scope.root))
+  const all =
+    last && isDeepStrictEqual([last.scope.files, last.scope.folders], [scope.files, scope.folders])
+      ? last.links
+      : (yield* Effect.promise((signal) => scan(withoutArchives(scope), signal, new Map(), false))).links
+  const folder = path.relative(scope.root, path.resolve(scope.root, input)).replaceAll(path.sep, "/")
+  return all.filter((link) => !folder || link === folder || link.startsWith(folder + "/"))
+})
 
 function selected(selection: Pick<Diligence.Scope, "files" | "folders">, file: string) {
   const separator = file.indexOf("/")
@@ -177,6 +207,8 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
   const updates = yield* Queue.sliding<void>(1)
   const lock = yield* Semaphore.make(1)
   const listings: Listings = new Map()
+  const id = Diligence.selectionKey(project.id, project.directory)
+  yield* Effect.addFinalizer(() => Effect.sync(() => found.delete(id)))
 
   const subscribe = Effect.fnUntraced(function* (scope: Diligence.Scope) {
     const names = [...scope.files, ...scope.folders]
@@ -214,15 +246,15 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
     lock.withPermit(
       Effect.gen(function* () {
         const current = yield* Diligence.current(db, project.id, project.directory)
-        const folders = current.folders.filter((name) => !isArchiveFolder(name))
+        const scope = withoutArchives(current)
+        const { folders } = scope
         const files = [...current.files]
-        const scope = { ...current, folders }
         yield* subscribe(scope)
         const old = yield* inventory(kv, project)
         const skipped = current.folders.filter(isArchiveFolder)
         if (!old && !files.length && !folders.length)
-          return { entries: [], since: undefined, unread: [], archives: skipped }
-        const { seen, unread } = yield* Effect.promise((signal) => scan(scope, signal, listings, reuse))
+          return { entries: [], since: undefined, unread: [], links: [], archives: skipped }
+        const { seen, unread, links } = yield* Effect.promise((signal) => scan(scope, signal, listings, reuse))
         const now = yield* Clock.currentTimeMillis
         const entries = compare(old, scope, seen, now)
         // An older inventory's earliest observation is from its first check.
@@ -230,8 +262,9 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
         const next = { files, folders, entries, since, unread }
         if (!isDeepStrictEqual(current, yield* Diligence.current(db, project.id, project.directory))) return
         if (!isDeepStrictEqual(old, next)) yield* kv.set(key(project), next)
+        found.set(id, { scope: current, links })
         const inside = [...listings].flatMap(([folder, { archives }]) => archives.map((name) => folder + "/" + name))
-        return { entries, since, unread, archives: [...skipped, ...inside] }
+        return { entries, since, unread, links, archives: [...skipped, ...inside] }
       }),
     )
 
