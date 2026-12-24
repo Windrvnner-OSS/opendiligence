@@ -75,8 +75,10 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
         return;
     }
     let size = meta.len() as usize;
-    // Keep local paths so Core can check them against the session's current selection.
-    if host.live_server().is_some_and(|s| !s.is_local()) && native_mime_for(path, host.attachment_input()).is_some() && size <= MAX_BYTES {
+    let local = host.live_server().is_none_or(|s| s.is_local());
+    // An image is sent as it is, like a pasted one. Other local files keep their path, so Core can check it
+    // against the session's current selection and the read tool can cite it.
+    if native_mime_for(path, host.attachment_input()).is_some_and(|mime| !local || mime.starts_with("image/")) && size <= MAX_BYTES {
         match from_path(path) {
             // A mislabeled recording is still a file, not audio input for the model.
             Ok(a) if a.mime.starts_with("audio/") && !audio::has_magic(&a.mime, &a.bytes) => {}
