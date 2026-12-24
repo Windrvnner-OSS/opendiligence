@@ -1,5 +1,12 @@
-/** A PDF of `count` pages. Each page has the text `text` gives it, or a filled rectangle and no text, as a scan would. */
-export function pdfOf(count: number, text: (page: number) => string | undefined = () => undefined) {
+/**
+ * A PDF of `count` pages. Each page has the text `text` gives it, or a filled rectangle and no text, as a scan would.
+ * Pages for which `drawn` is true have both.
+ */
+export function pdfOf(
+  count: number,
+  text: (page: number) => string | undefined = () => undefined,
+  drawn: (page: number) => boolean = () => false,
+) {
   const numbers = Array.from({ length: count }, (_, index) => index + 1)
   const kids = numbers.map((page) => `${2 + page * 2} 0 R`).join(" ")
   const objects = [
@@ -8,7 +15,10 @@ export function pdfOf(count: number, text: (page: number) => string | undefined 
     "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
     ...numbers.flatMap((page) => {
       const words = text(page)
-      const content = words === undefined ? `${page} 10 100 100 re f` : `BT /F1 12 Tf 40 700 Td (${words}) Tj ET`
+      const content = [
+        ...(words === undefined || drawn(page) ? [`${page} 10 100 100 re f`] : []),
+        ...(words === undefined ? [] : [`BT /F1 12 Tf 40 700 Td (${words}) Tj ET`]),
+      ].join(" ")
       return [
         `<</Type/Page/Parent 2 0 R/Contents ${3 + page * 2} 0 R>>`,
         `<</Length ${content.length}>>\nstream\n${content}\nendstream`,

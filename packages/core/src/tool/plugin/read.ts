@@ -3,6 +3,7 @@ export * as ReadTool from "./read.js"
 import { AppProcess } from "@opencode/util/process"
 import { inArchive } from "../../diligence/archive.js"
 import { Documents } from "../../diligence/documents.js"
+import { PageReader } from "../../diligence/page-reader.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { Diligence } from "../../diligence/scope.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
@@ -11,10 +12,12 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Option, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Flag } from "../../flag.js"
+import { Generate } from "../../generate.js"
 import { FileAccess } from "../../file-access.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Permission } from "../../permission.js"
 import { SessionInstructions } from "../../session/instructions.js"
+import { SessionStore } from "../../session/store.js"
 import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
@@ -60,6 +63,8 @@ export const Plugin = {
     const scoped = yield* Diligence.access
     const proc = scoped && Option.getOrThrow(yield* Effect.serviceOption(AppProcess.Service))
     const store = scoped && Option.getOrThrow(yield* Effect.serviceOption(SavedText.Service))
+    const sessions = scoped && Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
+    const generate = scoped && Option.getOrThrow(yield* Effect.serviceOption(Generate.Service))
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
@@ -105,7 +110,7 @@ export const Plugin = {
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
-                yield* scoped(context.sessionID)
+                // The file can be replaced while an approval waits, or by a link while it is read.
                 yield* validate
                 const info = root ? undefined : yield* target.environment.files.stat(target.absolute)
                 const metadata =
@@ -113,6 +118,7 @@ export const Plugin = {
                     ? `${info.size} bytes, modified ${new Date(info.mtimeMs).toISOString()}`
                     : undefined
                 if (proc && info?.type === "file" && Documents.supports(resource)) {
+                  const model = sessions && (yield* sessions.lastModel(context.sessionID))
                   const doc = yield* Documents.read(
                     proc,
                     target.environment.files,
@@ -120,8 +126,8 @@ export const Plugin = {
                     resource,
                     input,
                     store && { store, deal: scope.projectId },
+                    generate && model?.providerID === "cohere-north" ? PageReader.make(generate, model) : undefined,
                   )
-                  yield* scoped(context.sessionID)
                   yield* validate
                   return { ...doc, path: resource, metadata }
                 }
@@ -135,7 +141,6 @@ export const Plugin = {
                       input,
                     )
                   : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
-                yield* scoped(context.sessionID)
                 yield* validate
                 return {
                   output,

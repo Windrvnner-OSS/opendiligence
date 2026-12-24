@@ -30,7 +30,7 @@ function sheet(rows: Row[], { hide = [], title = "Project Alder", headings = [],
     )
   return {
     ...{ name: "Q&A", visibility: "visible" as const, editable: true, internal: false },
-    ...{ tables: [], merged: [], formulas: [] },
+    ...{ tables: [], merged: [], formulas: [], reads: [] },
     hiddenRows: hide.flatMap((place) => (typeof place === "number" ? [[place, place] as const] : [])),
     hiddenColumns: hide.flatMap((place) =>
       typeof place === "string" ? [[column(place), column(place)] as const] : [],

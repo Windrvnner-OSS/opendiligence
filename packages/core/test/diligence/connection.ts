@@ -18,7 +18,7 @@ import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@opencode/schema/config"
-import { AI, ai, Message, ToolDefinition } from "@opencode/ai/effect"
+import { AI, ai, Media, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
@@ -48,6 +48,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { organizationPolicy } from "../fixture/policy"
 import { tempLocationLayer } from "../fixture/location"
+import { pdfOf } from "../fixture/pdf"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
@@ -279,6 +280,11 @@ const it = testEffect(
             return Response.json({ id: "default-agent", tools: [prices] })
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
             return new Response(null, { status: 401 })
+          if (req.url.startsWith(base + "/v1/files") && (stateful || accepted)) {
+            const file = req.method === "POST" && (await req.clone().formData()).get("file")
+            uploads.push(file instanceof Blob ? (await file.text()).slice(0, 5) : req.method)
+            return Response.json({ id: "file-1", status: "processed" })
+          }
           if (req.method === "POST") await onReply?.()
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
@@ -1371,6 +1377,20 @@ it.live("sidecar connection: " + scenario, () =>
         expect(regranted.last).toContainEqual(assistant("Answer to New Atlas"))
         expect(reads(scoped.id)).toEqual({ "a.txt": 1 })
         expect(JSON.stringify(regranted.made)).not.toMatch(/Queued|Answer to Late Atlas/)
+
+        // The chat can't carry a scan. Its read uploads it, asks for the text and deletes it again.
+        yield* Effect.promise(() => Bun.write(path.join(location.directory, "scan.pdf"), pdfOf(1)))
+        yield* projects.update({
+          projectID: atlas.id,
+          selection: { files: ["a.txt", "b.txt", "scan.pdf"], folders: ["Fees", "VDR"] },
+        })
+        const scan = yield* sessions.create({ location, model, title: "Scan" })
+        for (const text of ["Read scan", "Read scan"])
+          expect((yield* ask(scan.id, text)).last.at(-1)).toMatchObject({
+            role: "tool",
+            content: expect.stringMatching(/1: Page 1: \[Read from the page's image by AI] Signed by Ada$/),
+          })
+        expect(uploads).toEqual(["%PDF-", "file-1", "DELETE"])
         held.release()
         yield* sessions.prompt({ sessionID: id, text: "Fresh input", resume: false })
         expect((yield* Fiber.await(generation))._tag).toBe("Failure")
@@ -1394,7 +1414,9 @@ it.live("sidecar connection: " + scenario, () =>
         for (const key of ["agent", "file_ids"]) expect(body).not.toHaveProperty(key)
       }
       const lookup = ["/v1/conversations/default-chat", "/v1/agents/default-agent"]
-      const routes = ["/v1/users/me", "/v2/models", "/v1/chat", ...lookup].map((path) => base + path)
+      const routes = ["/v1/users/me", "/v2/models", "/v1/chat", "/v1/files", "/v1/files/file-1", ...lookup].map(
+        (path) => base + path,
+      )
       expect(sent.every((r) => routes.includes(r.url))).toBe(true)
       return
     }
@@ -2223,6 +2245,28 @@ it.live("sidecar connection: " + scenario, () =>
       expect(yield* Fiber.join(running)).toBe("done")
       expect(login.aborted).toBeFalse()
 
+      // A scan's upload meets the expired token first. It is sent once more, with the file.
+      expire("scan")
+      const [reader] = yield* models.available()
+      const scanned = yield* resolver.resolveModel(reader)
+      const media = Media.bytes(pdfOf(1), "application/pdf")
+      const copying = yield* ai
+        .generate({
+          model: scanned.model,
+          http: { fetch: scanned.fetch },
+          messages: [
+            Message.user([
+              { type: "text", text: "synthetic" },
+              { type: "media", media },
+            ]),
+          ],
+        })
+        .pipe(Effect.provide(AI.layer), Effect.forkChild({ startImmediately: true }))
+      yield* asked
+      yield* browser("scan")
+      expect(Message.text((yield* Fiber.join(copying)).message)).toBe("done")
+      expect(uploads).toEqual(["%PDF-", "DELETE"])
+
       // A message prepared with the old token is sent with the new one.
       const [choice] = yield* models.available()
       const prepared = yield* resolver.resolveModel(choice)
@@ -2672,6 +2716,7 @@ it.live("sidecar connection: " + scenario, () =>
 
 interface NorthRequest {
   model?: string
+  file_ids?: string[]
   tools: { type: string; function?: { name: string } }[]
   messages: {
     role: string
@@ -2692,6 +2737,8 @@ function checkDiligence(request: NorthRequest, agent: string) {
 }
 
 const turns: NorthRequest[] = []
+// What happened to an uploaded file, in order: how it starts, its ID when a question names it, and other calls on it.
+const uploads: string[] = []
 const lookups: unknown[] = []
 // A tool that North runs for the account's default agent.
 const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
@@ -2716,6 +2763,12 @@ function window(turn: NorthRequest) {
 // request, and can answer only from the messages in the request it is given.
 async function chat(req: Request) {
   const body: NorthRequest = JSON.parse(await req.text())
+  if (body.file_ids) {
+    uploads.push(...body.file_ids)
+    const start = /<<<\w+ Page/.exec(JSON.stringify(body.messages))?.[0]
+    const content = "tools" in body ? "I can't see a document." : `${start} 1>>>\nSigned by Ada`
+    return Response.json({ conversation_id: "file", finish_reason: "COMPLETE", messages: [{ content }] })
+  }
   // The app's lookup of the account's default agent: no agent, no model and nothing from a chat.
   if (body.model === undefined) {
     lookups.push(body)
@@ -2833,7 +2886,7 @@ async function chat(req: Request) {
       },
       "TOOL_CALL",
     )
-  if (text === "Read again" || text === "Reuse call" || text === "Read arrival")
+  if (["Read again", "Reuse call", "Read arrival", "Read scan"].includes(text))
     return reply(
       {
         tool_calls: [
@@ -2843,7 +2896,9 @@ async function chat(req: Request) {
             state: "pending",
             function: {
               name: "read",
-              arguments: JSON.stringify({ path: text === "Read arrival" ? "Fees/new.txt" : "a.txt" }),
+              arguments: JSON.stringify({
+                path: text === "Read scan" ? "scan.pdf" : text === "Read arrival" ? "Fees/new.txt" : "a.txt",
+              }),
             },
           },
         ],

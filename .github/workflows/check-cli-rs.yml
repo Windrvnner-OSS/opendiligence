@@ -14,21 +14,25 @@ on:
       - packages/cli-rs/**
       - packages/cli/src/**
       - packages/client/**
+      - packages/core/**
       - packages/plugin/**
       - packages/protocol/**
       - packages/schema/**
+      - packages/server/**
       - packages/theme/**
       - packages/tui/**
       - packages/util/**
       - bun.lock
       - .github/workflows/check-cli-rs.yml
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Named here because github.workflow is the caller's name when a release run calls this file.
+  group: check-cli-rs-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
