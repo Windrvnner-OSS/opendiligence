@@ -729,15 +729,17 @@ fn new_questions_get_the_dropdowns_and_colour_rules_of_the_ones_above() {
     let saved = add(1, xml(&["A2:E2"], &["E2"], ["B2:E2", "D2", "F2"]));
     let expected = xml(&["A2:E4"], &["E2:E4"], ["B2:E4", "D2:D4", "F2"]);
     assert!(saved.contains(&expected), "{saved}");
-    // Questions in rows 3 and 5, with a blank row between them. A rule for the last one can start there.
-    let new = CellRange::parse_a1("A6:E6").unwrap();
+    // Questions in rows 3 and 5, with a blank row between them. A rule for the last one can start there, and E7 has
+    // another dropdown.
+    let [new, other] = ["A6:E8", "E7"].map(|area| CellRange::parse_a1(area).unwrap());
     for (areas, next) in [
-        ("C3 C5", "C3 C5:C6"),
-        ("C4:C5", "C4:C6"),
+        ("C3 C5", "C3 C5:C8"),
+        ("C4:C5", "C4:C8"),
         ("C2 C5", "C2 C5"),
         ("C5", "C5"),
+        ("C3:E5", "C3:E6 C7:D7 C8:E8"),
     ] {
-        let saved = package::lengthen_areas(areas, (Some(2), 4), new, &[]);
+        let saved = package::lengthen_areas(areas, (Some(2), 4), new, &[other]);
         assert_eq!(saved, next, "{areas}");
     }
 }

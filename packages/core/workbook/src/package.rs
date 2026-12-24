@@ -599,14 +599,19 @@ pub fn lengthen_areas(
             };
             let mut next = vec![range];
             for row in new.start.row.max(range.end.row + 1)..=new.end.row {
-                let [from, to] = [range.start.col, range.end.col].map(|col| CellRef::new(row, col));
-                let cells = CellRange::new(from, to);
-                if (ranges.iter().chain(others)).any(|range| range.overlaps(&cells)) {
-                    continue;
-                }
-                match next.last_mut() {
-                    Some(area) if area.end.row + 1 == row => area.end = to,
-                    _ => next.push(cells),
+                let cells = (range.start.col..=range.end.col)
+                    .map(|col| CellRef::new(row, col))
+                    .filter(|&at| !(ranges.iter().chain(others)).any(|range| range.contains(at)))
+                    .collect::<Vec<_>>();
+                for cells in cells.chunk_by(|left, right| left.col + 1 == right.col) {
+                    let (from, to) = (cells[0], cells[cells.len() - 1]);
+                    let own = (row, from.col, to.col);
+                    let mut above = next.iter_mut();
+                    match above.find(|area| (area.end.row + 1, area.start.col, area.end.col) == own)
+                    {
+                        Some(area) => area.end = to,
+                        None => next.push(CellRange::new(from, to)),
+                    }
                 }
             }
             let next = next.iter().map(CellRange::to_a1).collect::<Vec<_>>();
