@@ -334,9 +334,9 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
         annotationsOnly.length) &&
         "Inspect the original PDF for content outside the extracted text",
     ].filter((warning): warning is string => typeof warning === "string")
-    const visual = attachable(media.bytes.length)
-      ? [...new Set([...failed, ...missing, ...unverified, ...unread, ...imagesOnly, ...drawings, ...annotationsOnly])]
-      : []
+    const visual = [
+      ...new Set([...failed, ...missing, ...unverified, ...unread, ...imagesOnly, ...drawings, ...annotationsOnly]),
+    ]
     return { rows, warnings, visual, dated: false }
   } finally {
     await task.destroy()
@@ -708,22 +708,24 @@ export const text = Effect.fn("Documents.text")(function* (
         text,
         removals,
       })
-    const { labels, values, warnings, visual } = text
+    const { labels, values, warnings } = text
+    // Pages of a PDF over the attachment limit can't be shown to a model.
+    const large = ext === ".pdf" && !attachable(info.size)
+    const visual = large ? [] : text.visual
+    const unseen = large ? text.visual : []
     if (!values.length && !visual.length)
       return yield* new ToolFailure({
-        message:
-          ext === ".pdf" && !attachable(info.size)
-            ? "No readable text. Scanned PDFs over 20 MiB can't be read."
-            : "No readable text.",
+        message: large ? "No readable text. Scanned PDFs over 20 MiB can't be read." : "No readable text.",
       })
     const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
-    return { labels, values, warnings, notice, visual }
+    return { labels, values, warnings, notice, visual, unseen }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
 
 /** The same text, as pairs of source label and value. */
 export const extract = Effect.fn("Documents.extract")(function* (...input: Parameters<typeof text>) {
-  return pairs(yield* text(...input))
+  const doc = yield* text(...input)
+  return { ...pairs(doc), unseen: doc.unseen }
 })
 
 function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "warnings" | "visual"> & { readonly notice?: string }) {
@@ -827,13 +829,17 @@ export const read = Effect.fn("Documents.read")(function* (
   }
   const extracted = yield* extract(proc, files, absolute, resource, saved)
   const excerpt = ReadToolFileSystem.isExcerpt(input)
+  const unseen = extracted.unseen.filter(inRange).toSorted((a, b) => a - b)
+  const large =
+    unseen.length > 0 &&
+    `Can't be viewed, because the PDF is over 20 MiB: ${pageRanges(unseen)} of ${resource}. Scans, pictures and drawings there were not read.`
   const visual = excerpt ? [] : extracted.visual.filter(inRange)
   const most = reader ? PageReader.limit : attachedPages
   const shown = visual.slice(0, most).toSorted((a, b) => a - b)
   const left = visual.slice(most).toSorted((a, b) => a - b)
   const known = shown.filter((page) => extracted.lines.some(([label]) => pageNumber(label) === page))
   // A reader stands in for the attachment, which its model can't be given.
-  const doc: typeof extracted & { readonly failure?: string } =
+  const doc: ReturnType<typeof pairs> & { readonly failure?: string } =
     reader && saved && shown.length
       ? yield* look(reader, shown, known, saved, proc, files, absolute, resource).pipe(
           Effect.catch((error) => Effect.succeed({ ...extracted, failure: reason(error) })),
@@ -879,6 +885,7 @@ export const read = Effect.fn("Documents.read")(function* (
   )
   const pdfNotice = [
     doc.notice,
+    large,
     attachment &&
       attachment.bytes !== original.bytes &&
       `Attached: ${pageRanges(shown)}, in that order. Cite these page numbers, not positions in the attachment.`,
@@ -892,7 +899,7 @@ export const read = Effect.fn("Documents.read")(function* (
   if (!selected && attachment) return { output: attachment, notice: pdfNotice, warning }
   if (!selected && range)
     return yield* new ToolFailure({
-      message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
+      message: problem || large || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
     })
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()

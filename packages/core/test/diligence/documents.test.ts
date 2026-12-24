@@ -291,6 +291,24 @@ it.live("reads the text of a PDF over the attachment limit without attaching it"
   }),
 )
 
+it.live("says which pages of a PDF over the attachment limit can't be viewed", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/signed.pdf")
+    const pdf = pdfOf(4, (page) => ([1, 4].includes(page) ? "The parties agree" : undefined))
+    yield* files.write(file, Buffer.concat([pdf, Buffer.alloc(ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES, "\n")]))
+    const read = (pages?: string) => Documents.read(proc, files, file, "signed.pdf", { pages })
+    const limit = "Can't be viewed, because the PDF is over 20 MiB: "
+    const whole = yield* read()
+    expect(whole.notice).toContain(`${limit}pages 2–3 of signed.pdf.`)
+    expect(whole.attachment).toBeUndefined()
+    expect((yield* read("2").pipe(Effect.flip)).message).toContain(`${limit}page 2 of signed.pdf.`)
+    expect((yield* read("4")).notice).not.toContain(limit)
+    expect((yield* read("5").pipe(Effect.flip)).message).toContain("signed.pdf has no pages 5")
+  }),
+)
+
 it.live("extracts a document once and again only after it changes", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
