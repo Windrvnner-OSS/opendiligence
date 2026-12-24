@@ -1009,3 +1009,15 @@ fn numbers_many_questions_in_one_save() {
     // Separate cells.
     number((1..=1000).map(|i| i * 2).collect()).unwrap();
 }
+
+// Some apps start each XML file with a byte order mark.
+#[test]
+fn saves_a_log_with_byte_order_marks() {
+    let mut parts = unzip_parts(LOG).unwrap();
+    for (_, xml) in parts.iter_mut().filter(|(part, _)| part.ends_with(".xml")) {
+        xml.splice(..0, "\u{feff}".bytes());
+    }
+    let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 8..=9).unwrap();
+    let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
+    assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
+}
