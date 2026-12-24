@@ -288,6 +288,17 @@ it.live("an open chat can list and read the Archive beside a log in a selected f
   }),
 )
 
+it.live("a workbook with too much content is refused with what to do about it", () =>
+  Effect.gen(function* () {
+    // The stand-in writes these numbers out in full, which takes over 20 MB.
+    const log = requests.replace("{", `{"numbers":[${"1e20,".repeat(1_000_000)}0],`)
+    const error = yield* Effect.flip(dealWith(log))
+    expect(error).toMatchObject({
+      message: expect.stringContaining("This workbook is too large for the app. In Excel"),
+    })
+  }),
+)
+
 // Stops the save at one of its file operations until the test continues it, the way a slow share would.
 const holdAt = (matches: (file: string, flags: unknown) => boolean) =>
   Effect.acquireRelease(

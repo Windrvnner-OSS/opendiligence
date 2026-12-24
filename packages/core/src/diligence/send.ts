@@ -11,7 +11,8 @@ import { toolNames } from "./scope.js"
 
 // Keep only local function definitions in every wire format, including
 // definitions recovered from history. Hosted search and remote MCP run at
-// the provider, outside the local tool permission loop.
+// the provider, outside the local tool permission loop. North is the exception:
+// the tools of the user's own agent there are part of the connection.
 const name = Schema.Literals(toolNames)
 const tool = Schema.Union([
   Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
@@ -19,17 +20,25 @@ const tool = Schema.Union([
   Schema.Struct({ type: Schema.optionalKey(Schema.Never), name, input_schema: Schema.Unknown }),
 ])
 const absent = Schema.optionalKey(Schema.Never)
-const decode = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      model: Schema.optionalKey(Schema.String),
-      tools: Schema.optional(Schema.Array(tool)),
-      web_search_options: absent,
-      mcp_servers: absent,
-      connectors: absent,
-      computer_use: absent,
-    }),
-  ),
+const request = <S extends Schema.Decoder<unknown>>(tool: S) =>
+  Schema.decodeUnknownOption(
+    Schema.fromJsonString(
+      Schema.Struct({
+        model: Schema.optionalKey(Schema.String),
+        tools: Schema.optional(Schema.Array(tool)),
+        web_search_options: absent,
+        mcp_servers: absent,
+        connectors: absent,
+        computer_use: absent,
+      }),
+    ),
+  )
+const decode = request(tool)
+const north = request(
+  Schema.Union([
+    tool,
+    Schema.Struct({ type: Schema.Literal("north_tool"), north_tool: Schema.Struct({ name: Schema.String }) }),
+  ]),
 )
 
 // GenerateContent puts the model in the URL. Accept the native function declaration
@@ -93,7 +102,7 @@ type Catalog = { readonly info: Provider.Info; readonly models: readonly Model.I
 export function validBody(model: LanguageModel, body: string) {
   if (model.api.name === "generate-content") return Option.isSome(gemini(body))
   if (model.api.name === "converse") return Option.isSome(converse(body))
-  const request = Option.getOrUndefined(decode(body))
+  const request = Option.getOrUndefined(model.api.name === "cohere-north" ? north(body) : decode(body))
   if (request && inPath(model)) return request.model === undefined || request.model === model.id
   return request?.model === model.id
 }

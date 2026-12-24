@@ -3,7 +3,7 @@ import { Provider } from "@opencode/schema/provider"
 import { SharedCache } from "../../shared-cache.js"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { Reply } from "./cohere-north-chat.js"
+import { Hosted, Reply } from "./cohere-north-chat.js"
 import { send } from "./cohere-north-auth.js"
 
 export const northModelsKey = (baseURL: string, id: string, key: string) =>
@@ -71,6 +71,66 @@ export const discover = Effect.fn("North.discover")(
   }),
 )
 
+const hidden = { tools: [], stream: false, visibility: "hidden" }
+const Conversation = Schema.Struct({ agent_id: Schema.NonEmptyString })
+const Agent = Schema.Struct({
+  tools: Schema.NullOr(
+    Schema.Array(
+      Schema.Union([
+        Schema.Struct({ type: Schema.Literal("north_tool"), north_tool: Hosted }),
+        Schema.Struct({ type: Schema.Literal("function") }),
+      ]),
+    ),
+  ),
+})
+
+/**
+ * The account's default agent. North uses it for a message that names no agent, but no route says which one it is. The
+ * conversation of one short hidden message does.
+ */
+export const defaultAgent = Effect.fn("North.defaultAgent")(
+  function* (baseURL: string, key: string) {
+    const sent = yield* send(
+      baseURL,
+      HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
+        HttpClientRequest.bearerToken(key),
+        HttpClientRequest.bodyJsonUnsafe({ ...hidden, messages: [{ role: "user", content: "Reply OK" }] }),
+      ),
+      { operation: "agent lookup", schema: Reply, invalid: "Invalid North reply." },
+    )
+    const conversation = yield* send(
+      baseURL,
+      HttpClientRequest.get(`${baseURL}/v1/conversations/${encodeURIComponent(sent.conversation_id)}`).pipe(
+        HttpClientRequest.bearerToken(key),
+      ),
+      { operation: "agent lookup", schema: Conversation, invalid: "North did not name a default agent." },
+    )
+    return conversation.agent_id
+  },
+  Effect.timeoutOrElse({
+    duration: "20 seconds",
+    orElse: () => Effect.fail(new Error("North agent lookup timed out.")),
+  }),
+)
+
+/** The tools North runs for an agent, such as connectors and MCP servers. */
+export const agentTools = Effect.fn("North.agentTools")(
+  function* (baseURL: string, key: string, agent: string) {
+    const found = yield* send(
+      baseURL,
+      HttpClientRequest.get(`${baseURL}/v1/agents/${encodeURIComponent(agent)}`).pipe(
+        HttpClientRequest.bearerToken(key),
+      ),
+      { operation: "tool discovery", schema: Agent, invalid: "Invalid North agent." },
+    )
+    return (found.tools ?? []).flatMap((tool) => (tool.type === "north_tool" ? [tool.north_tool] : []))
+  },
+  Effect.timeoutOrElse({
+    duration: "20 seconds",
+    orElse: () => Effect.fail(new Error("North tool discovery timed out.")),
+  }),
+)
+
 /**
  * Checks a model ID the list could not confirm with one hidden, non-streaming `Reply OK`: no
  * history, files, tools, conversation reference or retry. Only a complete, nonblank answer passes.
@@ -80,11 +140,9 @@ export const probe = Effect.fn("North.probe")(
     const request = HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
       HttpClientRequest.bearerToken(key),
       HttpClientRequest.bodyJsonUnsafe({
+        ...hidden,
         model,
         messages: [{ role: "user", content: "Reply OK" }],
-        tools: [],
-        stream: false,
-        visibility: "hidden",
         max_tokens: 1024,
       }),
     )

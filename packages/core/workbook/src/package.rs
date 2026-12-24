@@ -6,7 +6,7 @@ use betteroffice_xlsx::{
     Cell, CellRange, CellRef, CellValue, DefinedName, SheetId, Workbook, WorkbookModel,
     translate_formula,
 };
-use ooxml_opc::{rezip_parts_preserving, unzip_parts_with_limits};
+use ooxml_opc::{rezip_parts_preserving, unzip_parts};
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -18,7 +18,7 @@ const SIGNED: &str = "Refused: This workbook has a digital signature or macros, 
     Save a copy without them in Excel";
 
 fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut parts = unzip_parts_with_limits(bytes, 64 << 20).map_err(|e| anyhow!(e))?;
+    let mut parts = unzip_parts(bytes).map_err(|e| anyhow!(e))?;
     // The XML reader skips a byte order mark without counting it, so the places it gives would be off.
     for (_, data) in (parts.iter_mut()).filter(|(part, _)| part.ends_with(".xml")) {
         if data.starts_with("\u{feff}".as_bytes()) {

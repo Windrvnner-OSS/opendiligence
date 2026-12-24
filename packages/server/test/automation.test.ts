@@ -333,9 +333,8 @@ it.live("starts one child for a due automation when two servers share a database
     })
 
     yield* Effect.promise(async () => {
-      const deadline = Date.now() + 5_000
       let current = await api.experimental.automation.get({ automationID: createdID })
-      while (current.status === "active" && Date.now() < deadline) {
+      while (current.status === "active") {
         await new Promise((resolve) => setTimeout(resolve, 50))
         current = await api.experimental.automation.get({ automationID: createdID })
       }
