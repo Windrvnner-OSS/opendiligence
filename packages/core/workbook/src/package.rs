@@ -1,6 +1,6 @@
 //! Grow the exact containing table/filter before the edit. BetterOffice writes
 //! new cells outside the original range but leaves both references unchanged.
-use crate::{Batch, serial, shows_dates};
+use crate::{Batch, formulas, serial, shows_dates};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use betteroffice_xlsx::{
     Cell, CellRange, CellRef, CellValue, DefinedName, SheetId, Workbook, WorkbookModel,
@@ -122,15 +122,8 @@ pub fn prepare(
                 );
             }
             // Excel follows the names of the table's columns, but an address would still mean the old cell.
-            let formulas = book.model().sheets.iter().flat_map(|owner| {
-                (owner.iter_cells())
-                    .filter_map(|(at, cell)| Some((&owner.name, Some(at), cell.formula.as_ref()?)))
-            });
-            let names = (book.model().defined_names.iter())
-                .filter(|name| !name.name.starts_with("_xlnm."))
-                .map(|name| (&name.name, None, &name.formula));
-            for (owner, at, formula) in formulas.chain(names) {
-                let own = *owner == batch.sheet && at.is_some_and(|at| totals.contains(at));
+            for (owner, place, formula) in formulas(book.model()) {
+                let own = place.is_some_and(|(sheet, at)| sheet == id && totals.contains(at));
                 let stale = |(name, range): &(Option<String>, CellRange)| {
                     (name.as_ref().unwrap_or(owner)).eq_ignore_ascii_case(&batch.sheet)
                         && if own {
@@ -143,7 +136,9 @@ pub fn prepare(
                     refuse!(
                         "{owner}{} uses an address in {}!{}, a table whose totals row has to move down. \
                          Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design",
-                        at.map(|at| format!("!{}", at.to_a1())).unwrap_or_default(),
+                        place
+                            .map(|(_, at)| format!("!{}", at.to_a1()))
+                            .unwrap_or_default(),
                         batch.sheet,
                         table.range.to_a1()
                     );

@@ -533,6 +533,7 @@ it.live(
           tables: [],
           merged: [],
           formulas: [],
+          reads: [],
           cells: {
             A1: "Question",
             B1: "Answer",
