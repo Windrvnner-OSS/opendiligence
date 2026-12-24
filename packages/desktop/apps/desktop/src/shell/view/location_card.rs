@@ -394,7 +394,8 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     }
     menu = menu.item(head);
 
-    if projectless && !child {
+    // The installed service refuses a move: a chat keeps the file access it was started with.
+    if projectless && !child && !crate::dirs::installed() {
         let projects = crate::projects::unique_projects(s);
         let mut targets = Menu::new(t!("plugin.details.move.menu")).min_width(200.0);
         for project in &projects {

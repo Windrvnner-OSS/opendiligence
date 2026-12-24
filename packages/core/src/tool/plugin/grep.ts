@@ -282,7 +282,6 @@ export const Plugin = {
 
       // Search a batch's text files before its documents, which can be slow to read.
       for (let i = 0; i < files.length; i += 64) {
-        yield* scoped(context.sessionID)
         const batch = files.slice(i, i + 64)
         const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
         const documents = batch.filter(saves)
@@ -299,7 +298,6 @@ export const Plugin = {
         yield* Effect.forEach(
           documents,
           Effect.fnUntraced(function* (file) {
-            yield* scoped(context.sessionID)
             const source = yield* check(file)
             if (!source) return yield* advance(1)
             const from = { store: saved, deal: scope.projectId }
@@ -371,8 +369,7 @@ export const Plugin = {
               const maximum = input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT
               const maxBytes = Config.latest(yield* config.entries(), "tool_output")?.max_bytes
               const root = target.absolute
-              if (scope && scoped) {
-                yield* scoped(context.sessionID)
+              if (scope) {
                 const missing: string[] = []
                 const targets = yield* Effect.promise(() =>
                   Diligence.searchTargets(scope, input.path ?? ".", input.include, true, missing),
@@ -387,7 +384,6 @@ export const Plugin = {
                   notes,
                   general,
                 )
-                yield* scoped(context.sessionID)
                 return DealSearch.render(
                   found,
                   maximum,

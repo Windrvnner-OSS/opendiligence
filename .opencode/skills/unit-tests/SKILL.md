@@ -66,7 +66,7 @@ To avoid adding more:
   - For a spawned process the value must reach the child, as `timeoutMs` does through the worker payload at `packages/core/test/util/flock.test.ts:50-58`.
   - server-process.ts has no override today, so its 15s tests cannot be shortened from the test side.
   - Prefer real product options over test-only seams; core, cli, util, client and tui allow targeted seams where needed.
-- Retry timing belongs in core under TestClock. `packages/server/test/fetch.test.ts:363-408` spends about 5.8s of server's 16s in real 200ms bind retries (`packages/core/src/plugin/provider/openai.ts:21`). The fixed ports 1455/1457 are the contract there; new server tests cover routing and error mapping only. Elsewhere bind port 0.
+- Retry timing belongs in core under TestClock. `packages/server/test/fetch.test.ts:363-408` spends about 5.8s of server's 16s in real 200ms bind retries (`packages/core/src/plugin/provider/openai.ts:21`). The fixed ports 1455/1457 are the contract there; new server tests cover routing and error mapping only. Elsewhere bind port 0. A server the test starts later, or restarts on the same port, takes `availablePort()` from `packages/cli/test/fixture/port.ts`: a `port: 0` port that was freed for reuse can go to any test running alongside.
 
 ## Do not assert wall-clock speed
 

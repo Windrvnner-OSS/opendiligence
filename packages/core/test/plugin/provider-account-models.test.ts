@@ -114,6 +114,37 @@ it.effect("discovery follows only Anthropic's cursor and cannot redirect credent
   }),
 )
 
+it.effect("MiniMax lists models at its OpenAI-style address", () =>
+  Effect.gen(function* () {
+    const requests: { url: string; authorization?: string }[] = []
+    const http = HttpClient.make((request, url) => {
+      requests.push({ url: url.href, authorization: request.headers.authorization })
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json({ object: "list", data: [{ id: "MiniMax-M3" }] })),
+      )
+    })
+    for (const [providerID, baseURL] of [
+      ["minimax", "https://api.minimax.io"],
+      ["minimax-coding-plan", "https://api.minimax.io/anthropic/v1"],
+      ["minimax-cn", "https://api.minimax.cn/anthropic/v1"],
+    ] as const)
+      expect(
+        yield* accountModels(providerID, "synthetic", {
+          providerID,
+          baseURL,
+          method: "key",
+          credentialID: Credential.ID.create(),
+          identity: "synthetic",
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+      ).toEqual(new Set(["MiniMax-M3"]))
+    expect(requests).toEqual([
+      { url: "https://api.minimax.io/v1/models", authorization: "Bearer synthetic" },
+      { url: "https://api.minimax.io/v1/models", authorization: "Bearer synthetic" },
+      { url: "https://api.minimax.cn/v1/models", authorization: "Bearer synthetic" },
+    ])
+  }),
+)
+
 it.effect("discovery rejects invalid credentials, redirects and malformed lists without exposing details", () =>
   Effect.gen(function* () {
     for (const [status, body] of [
