@@ -43,7 +43,7 @@ pub fn write(bytes: &[u8], request: &[u8], now: Option<f64>, out: impl std::io::
 
 fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     let (scenarios, outputs): (Vec<Vec<(String, Value)>>, Vec<String>) = serde_json::from_slice(request)?;
-    let parts = unzip_parts(&crate::xlsx::addressed(bytes)).map_err(|_| anyhow!("Locked or unreadable workbook."))?;
+    let parts = unzip_parts(&crate::xlsx::readable(bytes)).map_err(|_| anyhow!("Locked or unreadable workbook."))?;
     let parsed = parse_workbook_with_owned_package(parts).map_err(|_| anyhow!("Locked or unreadable workbook."))?;
     let saved = parsed.workbook;
     let outputs = outputs.iter().map(|range| cells(&saved, range)).collect::<Result<Vec<_>>>()?.concat();

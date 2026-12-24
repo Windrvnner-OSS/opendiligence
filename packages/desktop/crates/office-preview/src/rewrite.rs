@@ -10,6 +10,7 @@ use xlsx_calc::{BinaryOp, Expr, UnaryOp, parse_formula};
 
 /// Stands for an argument left empty, which the printer would write as an empty text.
 const LEFT_EMPTY: &str = "_left_empty";
+/// A form can repeat its parts, so a long formula could grow without end.
 const LONGEST: usize = 32_768;
 
 /// Each formula in `book` that the engine reads differently from Excel, written for the engine.
@@ -51,10 +52,13 @@ fn for_engine(formula: &str, short: &dyn Fn(&Expr, bool) -> bool) -> Option<Stri
     let mut after = before.clone();
     visit(&mut after, &mut |expr| replace(expr, choice_outside));
     visit(&mut after, &mut |expr| {
-        replace(expr, |expr| match expr {
-            Expr::Binary { op, lhs, rhs } => comparison(*op, lhs, rhs, short),
-            Expr::FuncCall { name, args, .. } => call(bare(name), args),
-            _ => None,
+        replace(expr, |expr| {
+            let form = match expr {
+                Expr::Binary { op, lhs, rhs } => comparison(*op, lhs, rhs, short),
+                Expr::FuncCall { name, args, .. } => call(bare(name), args),
+                _ => None,
+            };
+            form.filter(|form| form.to_formula().len() <= LONGEST)
         })
     });
     // Brackets around the whole formula turn this off in Excel.
@@ -150,7 +154,7 @@ fn call(function: &str, args: &[Expr]) -> Option<Expr> {
         ("HLOOKUP", [key, cells, at, mode]) if reference(cells) && zero(mode) => {
             wildcards(key, "INDEX(TABLE,AT,FOUND)", "HLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,1,0)", &[("TABLE", cells)])?), ("TABLE", cells), ("AT", at)])
         }
-        // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its CHOOSE is written out already.
+        // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its table is written out already.
         ("VLOOKUP", [key, Expr::FuncCall { name, args, .. }, at, mode @ ..]) if bare(name) == "HSTACK" => {
             let mode = mode.first().map_or(Expr::Number(1.0), Expr::clone);
             let look = vec![key.clone(), args.first()?.clone(), mode];
@@ -158,8 +162,12 @@ fn call(function: &str, args: &[Expr]) -> Option<Expr> {
             let columns = args.iter().map(|column| Expr::func_call("INDEX", vec![column.clone(), found.clone()]));
             Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(columns).collect()))
         }
-        ("CHOOSE", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => {
-            let picked = values.iter().map(|value| choices.get((number(value)? as usize).checked_sub(1)?).cloned());
+        // `CHOOSE({1,2},A1:A9,B1:B9)` and `IF({1,0},A1:A9,B1:B9)` put two columns side by side.
+        ("CHOOSE" | "IF", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => {
+            let picked = values.iter().map(|value| {
+                let value = number(value)?;
+                choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? }).cloned()
+            });
             Some(Expr::func_call(if *cols == 1 { "VSTACK" } else { "HSTACK" }, picked.collect::<Option<_>>()?))
         }
         ("XMATCH", [key, cells, mode, search @ ..]) if reference(cells) && number(mode) == Some(2.0) => {
@@ -183,11 +191,7 @@ fn call(function: &str, args: &[Expr]) -> Option<Expr> {
             Some(turn(&Expr::func_call("SORTBY", turned.collect())))
         }
         ("TEXT", [value, format]) if empty(format) => form("IF(ISTEXT(KEY),KEY,TEXT(KEY,\"\"))", &[("KEY", value)]),
-        ("TEXT", [value, Expr::Text(format)]) => {
-            let (short, scale) = scaled(format)?;
-            let parts = [("KEY", value), ("SCALE", &Expr::Number(scale)), ("SHORT", &Expr::Text(short)), ("LONG", &args[1])];
-            form("IF(ISNUMBER(KEY),TEXT(KEY/SCALE,SHORT),TEXT(KEY,LONG))", &parts)
-        }
+        ("TEXT", [value, Expr::Text(format)]) => Some(Expr::func_call("TEXT", vec![value.clone(), Expr::Text(scaled(format)?)])),
         ("VALUE", [text]) => form("IFERROR(VALUE(KEY),VALUE(SUBSTITUTE(KEY,\",\",\"\")))", &[("KEY", text)]),
         _ => None,
     }
@@ -208,20 +212,17 @@ fn wildcards(key: &Expr, with: &str, without: &str, parts: &[(&str, &Expr)]) -> 
     form(&text, &[parts, &[("KEY", key)]].concat())
 }
 
-/// `#,##0.0,,` as `#,##0.0` and a million: the engine does not scale a number that it shows with decimals.
-fn scaled(format: &str) -> Option<(String, f64)> {
-    let mut scale = None;
-    let mut sections = Vec::new();
-    for section in format.split(';') {
-        let (digits, rest) = section.split_at(section.rfind(['0', '#', '?']).map_or(0, |last| last + 1));
-        let end = rest.trim_start_matches(',');
-        if !digits.is_empty() && *scale.get_or_insert(rest.len() - end.len()) != rest.len() - end.len() {
-            return None;
-        }
-        sections.push(format!("{digits}{end}"));
+/// The number format `#,##0.0,,` as `#,##0,,.0`, which means the same: the engine divides by a thousand only for commas
+/// before the decimal point.
+pub(crate) fn scaled(format: &str) -> Option<String> {
+    let mut parts = format.split('.');
+    let mut moved = parts.next()?.to_owned();
+    for part in parts {
+        let (decimals, rest) = part.split_at(part.find(|char| !"0#?".contains(char)).unwrap_or(part.len()));
+        let after = if decimals.is_empty() { rest } else { rest.trim_start_matches(',') };
+        moved.extend([&rest[..rest.len() - after.len()], ".", decimals, after]);
     }
-    let commas = scale.filter(|commas| *commas > 0)?;
-    Some((sections.join(";"), 1000f64.powi(commas as i32)))
+    (moved != format).then_some(moved)
 }
 
 /// `pattern` with each name in it replaced by its part.

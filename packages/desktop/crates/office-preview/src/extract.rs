@@ -205,7 +205,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     let mut text = Text::default();
     match kind {
         Kind::Spreadsheet => {
-            let bytes = &xlsx::addressed(bytes);
+            let bytes = &xlsx::readable(bytes);
             let (workbook, results, originals) = xlsx::open_workbook(bytes, now)?;
             text.originals = originals;
             match results {

@@ -77,7 +77,12 @@ function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
-function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "", calculation = "") {
+function workbook(
+  sheets: ReadonlyArray<readonly [string, string]>,
+  names = "",
+  calculation = "",
+  formats: ReadonlyArray<string> = [],
+) {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
   const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -86,7 +91,7 @@ function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "", 
   return zip([
     [
       "[Content_Types].xml",
-      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${each((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${type}.worksheet+xml"/>`)}</Types>`,
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/>${each((i) => `<Override PartName="/xl/worksheets/sheet${i}.xml" ContentType="${type}.worksheet+xml"/>`)}</Types>`,
     ],
     [
       "_rels/.rels",
@@ -98,7 +103,12 @@ function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "", 
     ],
     [
       "xl/_rels/workbook.xml.rels",
-      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}</Relationships>`,
+      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}<Relationship Id="styles" Type="${office}/styles" Target="styles.xml"/></Relationships>`,
+    ],
+    // Cell style 1 has the first format, and so on.
+    [
+      "xl/styles.xml",
+      `<styleSheet xmlns="${main}"><numFmts count="${formats.length}">${formats.map((format, i) => `<numFmt numFmtId="${i + 164}" formatCode="${format.replaceAll('"', "&quot;")}"/>`).join("")}</numFmts><cellXfs count="${formats.length + 1}"><xf/>${formats.map((_, i) => `<xf numFmtId="${i + 164}" applyNumberFormat="1"/>`).join("")}</cellXfs></styleSheet>`,
     ],
     ...sheets.map(
       ([, rows], i) =>
@@ -1203,6 +1213,34 @@ office("shows what Excel saved for formulas that the engine reads differently", 
   }),
 )
 
+office("scales a number that a cell shows in thousands or millions with decimals", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/model.xlsx")
+    const cells = [
+      ['$#,##0.0,,"m"', 20500000, "$20.5m"],
+      ["#,##0.0,;(#,##0.0,)", -1234567, "(1,234.6)"],
+      ["#,##0,", 1234567, "1,235"],
+      ["#,##0.0", 1234.56, "1,234.6"],
+    ] as const
+    const rows = cells.map(
+      ([, number], i) => `<row r="${i + 1}"><c r="A${i + 1}" s="${i + 1}"><v>${number}</v></c></row>`,
+    )
+    yield* files.write(
+      file,
+      workbook(
+        [["Model", rows.join("")]],
+        "",
+        "",
+        cells.map(([format]) => format),
+      ),
+    )
+    const doc = yield* Documents.extract(proc, files, file, "model.xlsx")
+    expect(doc.lines.map(([, text]) => text)).toEqual(cells.map(([, , text]) => text))
+  }),
+)
+
 office("calculates a workbook that asks for it when it opens, and says so", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -1665,6 +1703,8 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ["XMATCH(C20,K:K,2)", 2, 2, 2, 3, 2],
   ["VLOOKUP(C20,K1:L5,2,FALSE)", 40, 40, 40, 30, 40],
   ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["VLOOKUP(C20,IF({1,0},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["SUM(IF({1,0},I1:I5,J1:J5))", 167.5, 167.5, 167.5, 167.5, 167.5],
   ["HLOOKUP(C20,A4:E5,2,0)", 20, 20, 20, 30, 20],
   ['IF(B20*1.1=27.5,"OK","Error")', "Error", "OK", "Error", "Error", "Error"],
   ["B20*1.1>27.5", false, false, false, false, false],
@@ -1752,6 +1792,18 @@ office("shows what Excel would calculate, with the formula from the file, in a w
       if (typeof saved === "number") return expect(Number(got)).toBeCloseTo(saved, 9)
       expect(got).toBe(String(saved).replace(/^(true|false)$/, (value) => value.toUpperCase()))
     })
+  }),
+)
+
+office("reads a workbook whose formula chains many comparisons", () =>
+  Effect.gen(function* () {
+    const cells = Array.from({ length: 40 }, (_, i) => `A${i + 1}`)
+    const rows = cells.map((cell, i) => row(i + 1, `<c r="${cell}"><f>${i}*1</f></c>`))
+    const chain = cells.join("=")
+    const doc = yield* extractWorkbook("model.xlsx", [
+      ["Data", `${rows.join("")}<row r="41"><c r="A41"><f>${chain}</f></c></row>`],
+    ])
+    expect(shown(doc, "Data!A41")).toBe(`FALSE [formula =${chain}; verify result]`)
   }),
 )
 
