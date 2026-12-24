@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { extractBalanced, stripRust } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const gh = !!process.env.GITHUB_ACTIONS;
@@ -37,7 +38,7 @@ const rules = [
 let errors = 0;
 for (const rule of rules) {
   // Without comments, so a commented-out fix counts as missing.
-  const src = readFileSync(join(root, rule.file), "utf8").replace(/\/\*[\s\S]*?\*\/|(^|\s)\/\/.*/g, "$1");
+  const src = stripRust(readFileSync(join(root, rule.file), "utf8"));
   const body = fnBody(src, rule);
   const missing = body === undefined ? ["the function"] : rule.must.filter((re) => !re.test(body)).map(String);
   if (missing.length === 0) continue;
@@ -55,18 +56,7 @@ function fnBody(src, rule) {
   if (at >= 0 && rule.then) at = src.indexOf(rule.then, at);
   if (at < 0) return undefined;
   // The body opens at the first `{` after the closing `)` of the parameter list.
-  let depth = 0;
-  let i = src.indexOf("(", at);
-  for (; i < src.length; i++) {
-    if (src[i] === "(") depth++;
-    if (src[i] === ")" && --depth === 0) break;
-  }
-  const open = src.indexOf("{", i);
-  if (open < 0) return undefined;
-  depth = 0;
-  for (let end = open; end < src.length; end++) {
-    if (src[end] === "{") depth++;
-    if (src[end] === "}" && --depth === 0) return src.slice(open + 1, end).replace(/\s+/g, "");
-  }
-  return undefined;
+  const params = extractBalanced(src, src.indexOf("(", at), "(", ")");
+  const body = params && extractBalanced(src, src.indexOf("{", params.endIdx), "{", "}");
+  return body?.content.replace(/\s+/g, "");
 }

@@ -55,6 +55,12 @@ Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributi
 - Keep each PR focused on one logical change. Split large or multi-feature diffs before opening; review automation closes oversized multi-feature PRs.
 - For UI changes, include before/after screenshots or a short recording when practical.
 
+## Reuse First
+
+- Before you build a lock, cache, file writer, integrity check, journal, retry loop, poller, parser, dialog, launcher or workflow step, look for one in OpenCode's code, in our merged PRs and in the libraries we already ship. If nothing fits, say in the PR what you looked at and why it doesn't fit.
+- Check a thing once, in the place that owns it. Don't repeat the check in callers.
+- Simplifying must not remove a feature or OpenCode's own code. Keep our changes to OpenCode's files small so that updates from OpenCode still merge.
+
 ## Style Guide
 
 ### General Principles
