@@ -1459,6 +1459,8 @@ dependencies = [
  "betteroffice-pptx",
  "betteroffice-pptx-render",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-calc",
+ "betteroffice-xlsx-parse",
  "betteroffice-xlsx-render",
  "image",
  "office-protocol",
