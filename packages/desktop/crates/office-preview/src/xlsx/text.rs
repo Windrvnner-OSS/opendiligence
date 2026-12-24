@@ -575,6 +575,7 @@ pub struct PreparedText {
     color: Color,
     highlight: Option<Color>,
     underline: bool,
+    double_underline: bool,
     strike: bool,
     dashed_underline: bool,
 }
@@ -591,6 +592,7 @@ impl PreparedText {
         color: &str,
         align: Align,
         underline: bool,
+        double_underline: bool,
         strike: bool,
         highlight: Option<&str>,
         dashed_underline: bool,
@@ -617,6 +619,7 @@ impl PreparedText {
             color: strict_color(color)?,
             highlight: highlight.map(strict_color).transpose()?,
             underline,
+            double_underline,
             strike,
             dashed_underline,
         })
@@ -627,7 +630,8 @@ impl PreparedText {
     pub fn fits_inside(&self, clip: Rect) -> bool {
         let base_pad = (self.font_size_px * 0.15).max(2.0);
         let ul_descent = if self.underline || self.dashed_underline {
-            (-self.primary.underline_pos * self.scale
+            let lowest = if self.double_underline { self.second_underline() } else { self.primary.underline_pos };
+            (-lowest * self.scale
                 + (self.primary.underline_thickness * self.scale).max(0.5) * 0.5)
                 .max(0.0)
         } else {
@@ -644,6 +648,12 @@ impl PreparedText {
             && f64::from(self.pen + self.shaped.width + pad_x) <= clip.x1
             && f64::from(self.baseline - ascent - pad_y) >= clip.y0
             && f64::from(self.baseline + descent + pad_y) <= clip.y1
+    }
+
+    // As far below the first line as BetterOffice draws it.
+    fn second_underline(&self) -> f32 {
+        let line = (self.primary.underline_thickness * self.scale).max(0.5);
+        self.primary.underline_pos - (line + line.max(1.0)) / self.scale
     }
 
     pub fn paint(&self, scene: &mut Scene) {
@@ -673,6 +683,7 @@ impl PreparedText {
         let end = self.pen + self.shaped.width;
         for (on, center_up, thickness) in [
             (self.underline, self.primary.underline_pos, self.primary.underline_thickness),
+            (self.double_underline, self.second_underline(), self.primary.underline_thickness),
             (self.strike, self.primary.strike_pos, self.primary.strike_thickness),
         ] {
             if on {

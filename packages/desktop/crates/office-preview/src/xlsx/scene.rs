@@ -9,7 +9,7 @@ use anyhow::Result;
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Line, Rect, Stroke};
 use vello::peniko::{Blob, Color, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
-use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, PatternType, Rect as DisplayRect, border_dash};
+use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, PatternType, Rect as DisplayRect, RunUnderline, border_dash};
 
 use super::text::{PreparedText, SheetFonts, measure_text};
 use crate::shared::{PageScene, Skipped, strict_color, with_clip_layers, with_dashes};
@@ -174,6 +174,7 @@ fn translate_command(
             bold,
             italic,
             underline,
+            underline_style,
             strike,
             highlight,
             dashed_underline,
@@ -208,6 +209,7 @@ fn translate_command(
                     color,
                     align,
                     *underline,
+                    matches!(underline_style, Some(RunUnderline::Double | RunUnderline::DoubleAccounting)),
                     *strike,
                     highlight.as_deref(),
                     *dashed_underline,
