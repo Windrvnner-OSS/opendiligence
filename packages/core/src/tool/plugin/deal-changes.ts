@@ -9,7 +9,6 @@ import { DealChanges } from "../../diligence/changes.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
 import { NonNegativeInt } from "../../schema.js"
@@ -20,7 +19,7 @@ const name = "deal_changes"
 export const Plugin = {
   id: "opencode.tool.deal_changes",
   effect: Effect.fn("DealChangesTool.Plugin")(function* (ctx: Context) {
-    if (!Diligence.desktop || !(yield* Flag.enabled("deal_changes"))) return
+    if (!Diligence.desktop) return
     const location = yield* Location.Service
     const environment = yield* Environment.Service
     if (location.workspaceID || environment.id !== Environment.localID || location.project.id.startsWith("scratch-"))

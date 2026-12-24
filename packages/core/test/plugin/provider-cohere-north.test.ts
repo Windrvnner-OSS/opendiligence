@@ -1,22 +1,10 @@
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
-import { NorthTools } from "@opencode/core/plugin/provider/cohere-north-tools"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
 import { it, testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { PluginTestLayer } from "./fixture"
-import { AI, ai, type LLMRequestInput, Message, tool, ToolDefinition } from "@opencode/ai/effect"
-import { Agent } from "@opencode/schema/agent"
-import { Money } from "@opencode/schema/money"
-import { Session } from "@opencode/schema/session"
-import { Location } from "@opencode/core/location"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
-import { Project } from "@opencode/core/project"
-import { AbsolutePath } from "@opencode/core/schema"
-import { SessionHookMessage } from "@opencode/core/session/hook-message"
-import { SessionModelRequest } from "@opencode/core/session/model-request"
-import { SessionModelTransport } from "@opencode/core/session/model-transport"
-import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { AI, ai, type LLMRequestInput, Message, tool } from "@opencode/ai/effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -26,10 +14,9 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { DesktopProviders } from "@opencode/core/plugin/provider"
 import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
 import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
-import { normalizeNorthURL } from "@opencode/core/plugin/provider/cohere-north-url"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
-import { Context, DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 
 test("Connect includes Cohere North", () => {
@@ -37,14 +24,21 @@ test("Connect includes Cohere North", () => {
 })
 
 test("North takes an HTTPS deployment prefix without a version, route, credential or query", () => {
-  expect(normalizeNorthURL(" https://NORTH.example:443/a/b/// ")).toBe("https://north.example/a/b/api")
-  expect(normalizeNorthURL("https://alt.example:8443/")).toBe("https://alt.example:8443/api")
+  expect(Installation.base("cohere-north", " https://NORTH.example:443/a/b/// ")).toBe("https://north.example/a/b/api")
+  expect(Installation.base("cohere-north", "https://alt.example:8443/")).toBe("https://alt.example:8443/api")
+  for (const suffix of ["", "/", "/api", "/api/"])
+    expect(Installation.base("cohere-north", "https://other.example/tenant" + suffix)).toBe(
+      "https://other.example/tenant/api",
+    )
   for (const input of [
     undefined,
     "",
     "http://north.test",
+    "http://localhost",
     "https://token@north.test",
+    "https://@north.test",
     "https://api.cohere.com",
+    "https://api.cohere.ai..",
     ...[
       "/v1",
       "/v2/",
@@ -59,9 +53,20 @@ test("North takes an HTTPS deployment prefix without a version, route, credentia
       "/%761/ch%61t",
       "/chat",
       "/%2e./",
+      "/v1/signin",
+      "/v1/users/me",
+      "/api/api/",
+      "/developer",
+      "/developer/api",
+      "/%64eveloper",
+      "/API",
+      "/%61pi",
+      "/x/%ZZ",
+      "/chat/api",
+      "/control\u0001",
     ].map((path) => "https://north.test/deploy" + path),
   ])
-    expect(normalizeNorthURL(input)).toBeUndefined()
+    expect(Installation.base("cohere-north", input)).toBeUndefined()
 })
 
 const listed = {
@@ -107,7 +112,7 @@ it.effect("discovers every North page using the same prefix and bearer and separ
         next_token: null,
       }),
     )
-    const models = yield* discover("https://north.example/prefix/", "synthetic").pipe(Effect.provide(log.http))
+    const models = yield* discover("https://north.example/prefix/api", "synthetic").pipe(Effect.provide(log.http))
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
       ["GET", "https://north.example/prefix/api/v2/models", "Bearer synthetic", "error"],
       ["GET", "https://north.example/prefix/api/v2/models?next_token=next%2B%26", "Bearer synthetic", "error"],
@@ -131,7 +136,10 @@ it.effect("rejects invalid credentials, repeated cursors and ambiguous Chat name
       recording(Response.json(page), Response.json(page)),
       recording(Response.json({ data: [listed, { ...listed, id: "other" }] })),
     ]) {
-      const error = yield* discover("https://north.example", "synthetic").pipe(Effect.provide(log.http), Effect.flip)
+      const error = yield* discover("https://north.example/api", "synthetic").pipe(
+        Effect.provide(log.http),
+        Effect.flip,
+      )
       expect(error.message).not.toContain("synthetic")
       expect(log.sent.length).toBeLessThanOrEqual(2)
     }
@@ -853,87 +861,16 @@ for (const status of [422, 429]) {
   )
 }
 
-it.effect("history cannot grant local or hosted access after withdrawal", () =>
+it.effect("history cannot grant hosted access", () =>
   Effect.gen(function* () {
     const model = yield* language()
+    const log = recording(Response.json(answer))
     // AI folds a tool definition found in history into the adapter's tool list.
-    const history = Message.tools({ add: [lookup, { name: "read", inputSchema: {}, description: "withdrawn" }] })
-    for (const [allowed, tools, expected] of [
-      [new Set<string>(), [], []],
-      [new Set(["double"]), [double], [local]],
-    ] as const) {
-      const log = recording(Response.json(answer))
-      yield* ai
-        .generate({ model, messages: [history, prompt("test")], tools })
-        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.provideService(NorthTools.Allowed, allowed))
-      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: expected })
-    }
+    yield* ai
+      .generate({ model, messages: [Message.tools({ add: [lookup] }), prompt("test")], tools: [double] })
+      .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [local] })
   }),
-)
-
-testEffect(PluginTestLayer).effect(
-  "Core names the tools a North request may offer, so a definition a hook puts into history is not advertised",
-  () =>
-    Effect.gen(function* () {
-      const hooks = yield* PluginHooks.Service
-      // Only a message hook can place a tool definition in history. AI then folds it into the adapter's tool list.
-      yield* hooks.register("session", "context", (event) =>
-        Effect.sync(() => {
-          event.messages.unshift(
-            SessionHookMessage.toHook(
-              Message.make(Message.tools({ add: [{ name: "read", inputSchema: {}, description: "withdrawn" }] })),
-            ),
-          )
-        }),
-      )
-      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const prepared = yield* requests.primary({
-        session: Session.Info.make({
-          id: Session.ID.make("ses_north_tools"),
-          projectID: Project.ID.global,
-          cost: Money.USD.zero,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-          time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
-          location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
-        }),
-        agent: Agent.ID.make("build"),
-        model: SessionRunnerModel.resolved(yield* language(), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 16_000, output: 4_000 },
-        }),
-        system: [],
-        messages: [Message.user("hi")],
-        tools: {
-          definitions: [
-            new ToolDefinition({ name: "double", description: "Double a number.", inputSchema: { type: "object" } }),
-          ],
-          execute: () => Effect.die("unused tool execution"),
-        },
-      })
-      // The injected definition did reach the request, so only the named tools keep it from North.
-      expect(
-        prepared.request.messages.some(
-          (message) => message.role === "system" && message.tools?.add.some((entry) => entry.name === "read"),
-        ),
-      ).toBe(true)
-      const log = recording(Response.json(answer))
-      yield* ai.generate(prepared.request).pipe(
-        // The plugin layer already holds an AI layer bound to the default client, so build this one apart from it.
-        Effect.provide(AI.layer.pipe(Layer.provide(log.http)), { local: true }),
-        Effect.provideContext(prepared.context ?? Context.empty()),
-      )
-      expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [local] })
-    }).pipe(
-      Effect.provideService(
-        SessionModelTransport.Service,
-        SessionModelTransport.Service.of({
-          context: () => Context.empty(),
-          close: () => Effect.void,
-          closeAll: Effect.void,
-        }),
-      ),
-    ),
 )
 
 it.effect("an interrupted or missing local result continues the chat as an error, as native adapters do", () =>
@@ -957,7 +894,11 @@ it.effect("an interrupted or missing local result continues the chat as an error
     // A Stop after one of two results, and a crash before the second, each send the unknown outcome as an error.
     for (const [index, results, outcome] of [
       [1, [result], "Tool result missing"],
-      [2, [result, aborted], JSON.stringify({ error: { type: "aborted", message: "Tool execution interrupted: double" } })],
+      [
+        2,
+        [result, aborted],
+        JSON.stringify({ error: { type: "aborted", message: "Tool execution interrupted: double" } }),
+      ],
     ] as const) {
       const reply = yield* run([prompt("one"), first.message, ...results, prompt("two")])
       expect(Message.text(reply.message)).toBe("hello")

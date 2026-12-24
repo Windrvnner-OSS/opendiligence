@@ -20,12 +20,7 @@ pub(super) fn version() -> Option<&'static str> {
 }
 
 fn bundled() -> Option<(PathBuf, std::fs::Metadata)> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    #[cfg(target_os = "macos")]
-    let dir = dir.parent()?.join("Resources");
-    #[cfg(target_os = "linux")]
-    let dir = if dir.ends_with("bin") { dir.parent()?.join("share/opendiligence") } else { dir.to_owned() };
+    let dir = net_trust::sidecar::package_dir()?;
     let file = dir.join(if cfg!(windows) { "opencode-cli.exe" } else { "opencode-cli" });
     let recorded = std::fs::read_to_string(dir.join("opencode-cli.version")).ok()?;
     if recorded.trim() != version()? || file.is_symlink() {

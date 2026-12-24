@@ -27,6 +27,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionTable } from "@opencode/core/session/sql"
 import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
+import { restoreWorkbook } from "./qa-file-steps"
 import { WorkbookRestore } from "@opencode/core/diligence/qa/restore"
 import { Template } from "@opencode/core/diligence/qa/template"
 
@@ -103,7 +104,6 @@ await Effect.runPromise(
         kv,
         info,
         { files: [file], folders: [], experimental: { qa: { file, sheet: "Questions", create: false, columns } } },
-        true,
         db,
       )
       yield* db.insert(SessionTable).values({
@@ -238,7 +238,7 @@ await Effect.runPromise(
     if (scenario === "before-commit") {
       // Restore stopped after it put the file back.
       const backup = (yield* kv.get(key)) as WorkbookFiles.Prepared
-      assert.equal(yield* Effect.promise(() => WorkbookFiles.restore(latest, backup, data)), "restored")
+      assert.equal(yield* Effect.promise(() => restoreWorkbook(latest, backup, data)), "restored")
       yield* WorkbookRestore.recover
     } else assert.equal(yield* restore(session, record.id), "restored")
     assert.deepEqual(yield* saved, scenario === "after-commit" ? { ...chosen, priority: null } : columns)

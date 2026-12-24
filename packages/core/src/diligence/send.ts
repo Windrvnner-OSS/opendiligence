@@ -22,7 +22,7 @@ const absent = Schema.optionalKey(Schema.Never)
 const decode = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      model: Schema.String,
+      model: Schema.optionalKey(Schema.String),
       tools: Schema.optional(Schema.Array(tool)),
       web_search_options: absent,
       mcp_servers: absent,
@@ -69,12 +69,38 @@ const gemini = Schema.decodeUnknownOption(
   { onExcessProperty: "error" },
 )
 
+// Converse also puts the model in the URL. Its hosted tools are `systemTool` entries, which match neither shape.
+const converse = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      messages: Schema.Array(Schema.Unknown),
+      toolConfig: Schema.optionalKey(
+        Schema.Struct({
+          tools: Schema.Array(
+            Schema.Union([
+              Schema.Struct({ toolSpec: Schema.Struct({ name }) }),
+              Schema.Struct({ cachePoint: Schema.Unknown }),
+            ]),
+          ),
+        }),
+      ),
+    }),
+  ),
+)
+
 type Catalog = { readonly info: Provider.Info; readonly models: readonly Model.Info[] } | undefined
 
 export function validBody(model: LanguageModel, body: string) {
   if (model.api.name === "generate-content") return Option.isSome(gemini(body))
-  return Option.getOrUndefined(decode(body))?.model === model.id
+  if (model.api.name === "converse") return Option.isSome(converse(body))
+  const request = Option.getOrUndefined(decode(body))
+  if (request && inPath(model)) return request.model === undefined || request.model === model.id
+  return request?.model === model.id
 }
+
+// Vertex serves partner models at `…/models/<model>:streamRawPredict`.
+const inPath = (model: LanguageModel) =>
+  model.provider === "google-vertex" && (model.api.name === "messages" || model.api.name === "mistral-chat")
 
 /**
  * Where a model is served. OpenCode's catalog gives a model its own address when it differs from its provider's, so the
@@ -92,15 +118,33 @@ export function modelBase(connection: { providerID: string; baseURL: string }, p
 export function destinations(providerID: string, base: string, model: LanguageModel) {
   if (model.api.baseURL !== base) return []
   const api = model.api.name
+  if (inPath(model)) return [base + "/" + model.id + ":streamRawPredict"]
+  if (api === "converse") return [base + "/model/" + encodeURIComponent(model.id) + "/converse-stream"]
+  // Azure OpenAI takes its API version on every request.
+  const query = providerID === "azure" && new URL(base).hostname.endsWith(".openai.azure.com") ? "?api-version=v1" : ""
   if (providerID === "cohere-north") return api === "cohere-north" ? [base + "/v1/chat"] : []
   if (api === "cohere-chat") return [base + "/chat"]
   if (api === "generate-content" && /^[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(model.id))
     return [base + "/models/" + model.id + ":streamGenerateContent?alt=sse"]
-  if (api === "responses") return [base + "/responses", base + "/responses/compact"]
-  if (api === "chat-completions" || api === "mistral-chat") return [base + "/chat/completions"]
+  if (api === "responses") return [base + "/responses" + query, base + "/responses/compact" + query]
+  if (api === "chat-completions" || api === "mistral-chat") return [base + "/chat/completions" + query]
   if (api === "messages") return [base + "/messages" + (providerID === "anthropic" ? "?beta=true" : "")]
   if (api === "interactions") return [base + "/interactions"]
   return []
+}
+
+const external = "external"
+const bearer = (headers: Headers) => (headers.get("authorization") ?? external).replace(/^Bearer /, "")
+
+/** Whether a request carries the saved login and no other. */
+function signed(headers: Headers, token: string, region?: string) {
+  const auth = headers.get("authorization")
+  const keys = ["x-api-key", "x-goog-api-key", "api-key"].flatMap((name) => headers.get(name) ?? [])
+  if (token !== external)
+    return auth ? auth === "Bearer " + token && !keys.length : keys.length === 1 && keys[0] === token
+  // AWS, Azure or Google issued this for the saved profile, resource or project; OpenCode never holds the secret.
+  if (!auth || keys.length) return false
+  return region ? auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes(`/${region}/`) : /^Bearer \S/.test(auth)
 }
 
 // Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
@@ -113,6 +157,7 @@ export function guarded(
   integrations: Integration.Interface,
   models: Model.Interface,
   item: Catalog,
+  roots: ReadonlySet<string> | undefined,
   send: typeof globalThis.fetch,
 ) {
   const saved = Installation.current()?.connection
@@ -132,8 +177,11 @@ export function guarded(
   const known =
     item?.models.find((entry) => entry.id === selected.id) ??
     item?.models.find((entry) => (entry.modelID ?? entry.id) === String(model.id))
-  const base = modelBase(saved, item?.info.settings?.baseURL, known?.settings?.baseURL)
-  const urls = destinations(saved.providerID, base, model)
+  // An account can serve models from more than one address, all worked out from what Connect saved.
+  const base = roots
+    ? [...roots].find((root) => root === model.api.baseURL)
+    : modelBase(saved, item?.info.settings?.baseURL, known?.settings?.baseURL)
+  const urls = base ? destinations(saved.providerID, base, model) : []
   if (!urls.length) return
   const current = Effect.gen(function* () {
     const latest = yield* models.get(selected.providerID, selected.id)
@@ -144,6 +192,7 @@ export function guarded(
     if (!value || !Installation.matches(selected.providerID, entry.id, value)) return
     if (value.type === "key") return value.key
     if (value.type === "oauth" && (!value.expires || value.expires > Date.now())) return value.access
+    if (value.type === "external") return external
   })
   const authorized = Effect.gen(function* () {
     const token = yield* current
@@ -180,11 +229,9 @@ export function guarded(
         // A renewal can replace the token this request was prepared with.
         if (renewable && token && issued.has(headers.get("authorization") ?? ""))
           headers.set("authorization", "Bearer " + token)
-        const auth = headers.get("authorization")
-        const key = headers.get("x-api-key") ?? headers.get("x-goog-api-key")
         if (
           !token ||
-          (auth ? auth !== "Bearer " + token || key !== null : key !== token) ||
+          !signed(headers, token, saved.account?.region) ||
           headers.has("openai-organization") ||
           headers.has("openai-project") ||
           headers.has("chatgpt-account-id")
@@ -202,7 +249,7 @@ export function guarded(
           (await read(Effect.promise(Installation.verified), request.signal))
         login.throwIfAborted()
         if (request.signal.aborted || !verified) throw new Error(Installation.restore)
-        return { token, response }
+        return { token: token === external ? bearer(headers) : token, response }
       }
       const first = await exchange(request)
       // North rejects an expired token before it reads the question, so sending it again can't run it twice.
@@ -237,7 +284,8 @@ export function guarded(
       }
       const status = response.status
       // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
-      if (status === 401 || status === 403) {
+      // A cloud answers 403 for a model the account hasn't enabled, and only its own message says so.
+      if (status === 401 || (status === 403 && !saved.account)) {
         await response.body?.cancel().catch(() => undefined)
         return Response.json(
           { error: { message: Installation.credentialRecovery(saved) } },

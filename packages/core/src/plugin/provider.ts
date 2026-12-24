@@ -43,6 +43,11 @@ import type { PluginInternal } from "./internal.js"
 // The desktop only loads transports whose account, model discovery and routes it can pin.
 export const DesktopProviders: PluginInternal.InternalPlugin[] = [
   ChatGPTPlugin,
+  AmazonBedrockPlugin,
+  AzurePlugin,
+  DatabricksPlugin,
+  GithubCopilotPlugin,
+  GoogleVertexPlugin,
   AccountModelsPlugin,
   CohereNorthPlugin,
   OpenAIPersistentRemindersPlugin,

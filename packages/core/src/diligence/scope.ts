@@ -65,7 +65,6 @@ export const update = Effect.fn("Scope.update")(function* (
   kv: KV.Interface,
   project: Project.Info,
   input: Project.UpdateInput["selection"],
-  liveAccessExpansion: boolean,
   db: DB,
 ) {
   const key = selectionKey(project.id, project.canonical)
@@ -77,19 +76,20 @@ export const update = Effect.fn("Scope.update")(function* (
     isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
   const proposed = input.experimental?.qa
   const log = proposed === undefined ? old?.qa : proposed
-  const qa = log && authorizedLog(input, log) ? revised(old?.qa, log) : undefined
+  const qa =
+    log && Workbook.allowedName(log.sheet) && WorkbookFiles.inAccess(input, log.file, log.create)
+      ? revised(old?.qa, log)
+      : undefined
   if (same && isDeepStrictEqual(qa, old?.qa)) return { project: saved }
   // A log-only change does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
-  const retire = removed || (!same && !liveAccessExpansion)
-  const revision = retire ? crypto.randomUUID() : (old?.revision ?? key)
+  const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
   // A withdrawn grant invalidates every old execution immediately, including
   // orphaned restart claims. Only the banker's next prompt can reopen a lead.
-  if (desktop && liveAccessExpansion && removed && old)
-    yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
+  if (desktop && removed && old) yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
   const next = selected(project, value)
   // Keep Restore across unrelated source changes. Only removing or
   // rebinding the log retires its private copy after commit.
@@ -128,26 +128,13 @@ export const pause = (
     .pipe(Effect.orDie)
 }
 
-type Selection = NonNullable<Project.UpdateInput["selection"]>
-type Log = NonNullable<NonNullable<Selection["experimental"]>["qa"]>
+type Log = NonNullable<NonNullable<NonNullable<Project.UpdateInput["selection"]>["experimental"]>["qa"]>
 
 // The same log keeps its revision, because Restore finds its backup by it, and its column map if none is sent.
 const revised = (old: StoredSelection["qa"], log: Log) =>
   old && old.file === log.file && old.sheet === log.sheet && old.create === log.create
     ? { ...old, ...log }
     : { ...log, revision: crypto.randomUUID() }
-
-// A selected root file grants no rights to create a sibling, even with the same extension.
-function authorizedLog(selection: Selection, log: Log) {
-  const parts = log.file.split("/")
-  if (
-    !/\.xlsx$/i.test(log.file) ||
-    parts.some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))
-  )
-    return false
-  if (!Workbook.allowedName(log.sheet)) return false
-  return parts.length > 1 ? selection.folders.includes(parts[0]!) : !log.create && selection.files.includes(log.file)
-}
 
 export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
