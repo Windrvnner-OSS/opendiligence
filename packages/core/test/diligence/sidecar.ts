@@ -14,11 +14,8 @@ import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Documents } from "@opencode/core/diligence/documents"
 import { Installation } from "@opencode/core/diligence/installation"
-import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
 import { Diligence } from "@opencode/core/diligence/scope"
-import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
-import { WorkbookTools } from "@opencode/core/tool/plugin/qa"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
@@ -39,8 +36,6 @@ import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
-import { SessionEvent } from "@opencode/core/session/event"
-import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
@@ -492,150 +487,6 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const current = yield* read("Evidence/Terms/Archive Policy/notice.txt")
     expect(JSON.stringify(current.content)).not.toContain("older versions")
     expect((yield* read("Outside/Archive/notice.txt").pipe(Effect.result))._tag).toBe("Failure")
-  }),
-)
-
-it.live(
-  "question review pairs existing replies with current, newly uploaded, conflicting and unreadable evidence",
-  () =>
-    Effect.gen(function* () {
-      const projects = yield* Project.Service
-      const sessions = yield* Session.Service
-      const context = yield* SessionContext.Service
-      const location = yield* Location.Service
-      yield* Plugin.awaitActivation
-      const project = yield* projects.resolve(location.directory)
-      const write = (file: string, text: string) =>
-        Effect.promise(() => Bun.write(path.join(location.directory, file), text))
-      yield* write("Orders/contract.txt", "Alpha volume 30 tonnes")
-      yield* write("Orders/0. Archive/prior.txt", "Alpha volume 17 tonnes")
-      yield* write("Orders/1.2 Archive/prior.txt", "Alpha volume 19 tonnes")
-      yield* write("Orders/denied.txt", "Alpha volume 99 tonnes")
-      yield* write("Unselected/fees.txt", "Alpha volume 92 tonnes")
-      yield* projects.update({ projectID: project.id, selection: { folders: ["Orders"], files: [] } })
-      const lead = yield* sessions.create({ location })
-      const selected = yield* context.select(lead.id)
-      const call = (name: string, input: unknown) =>
-        selected.tools.execute({
-          ...toolIdentity,
-          sessionID: lead.id,
-          call: { type: "tool-call", name, id: name, input },
-        })
-      const log = Workbook.log([
-        {
-          name: "Requests",
-          visibility: "visible",
-          editable: true,
-          internal: false,
-          hidden: {},
-          hiddenRows: [],
-          hiddenColumns: [],
-          tables: [],
-          merged: [],
-          formulas: [],
-          reads: [],
-          cells: {
-            A1: "Question",
-            B1: "Answer",
-            C1: "Status",
-            A2: "Alpha volume?",
-            B2: "30 tonnes",
-            C2: "Answered",
-            A3: "Alpha volume and price?",
-            B3: "30 tonnes, price schedule to follow.",
-            C3: "Open",
-          },
-        },
-      ])
-      const review = () => WorkbookTools.review({ call }, log, "Log.xlsx", 1, "alpha")
-      const initial = yield* review()
-      expect(initial.working).toMatchObject({
-        file: "Log.xlsx",
-        sheet: "Requests",
-        columns: { answer: "B" },
-        rows: [
-          [2, "", "Alpha volume?", "", "30 tonnes", "", "Answered"],
-          [3, "", "Alpha volume and price?", "", "30 tonnes, price schedule to follow.", "", "Open"],
-        ],
-      })
-      expect(initial.evidence).toContain("Orders/contract.txt")
-      expect(initial.evidence).toContain("Line 1: Alpha volume 30 tonnes")
-      expect(initial.evidence).not.toMatch(/prior|denied|fees|price schedule/)
-      yield* write("Orders/schedule.txt", "Alpha price schedule\nAlpha price USD 40 per tonne")
-      expect((yield* review()).evidence).toContain("Line 2: Alpha price USD 40 per tonne")
-      yield* write("Orders/return.txt", "Alpha volume 22 tonnes")
-      const conflicting = yield* review()
-      expect(conflicting.evidence).toContain("Alpha volume 22 tonnes")
-      expect(conflicting.evidence).toContain("Alpha volume 30 tonnes")
-      expect(conflicting.appendBlocked).toBeUndefined()
-      yield* write("Orders/pricing.xlsm", "Alpha price USD 42 per tonne")
-      const incomplete = yield* review()
-      expect(incomplete.evidence).toContain("Unreviewed Orders/pricing.xlsm")
-      expect(incomplete.evidence).not.toContain("USD 42")
-      expect(incomplete.appendBlocked).toBeUndefined()
-    }),
-)
-
-// The other tests have no workbook component. qa-guard.test.ts runs this one with it.
-const withWorkbooks = WorkbookEngine.enabled ? it.live : it.live.skip
-withWorkbooks("capped question evidence cannot authorize a workbook append", () =>
-  Effect.gen(function* () {
-    const projects = yield* Project.Service
-    const sessions = yield* Session.Service
-    const context = yield* SessionContext.Service
-    const location = yield* Location.Service
-    const kv = yield* KV.Service
-    const bus = yield* Bus.Service
-    yield* Plugin.awaitActivation
-    const project = yield* projects.resolve(location.directory)
-    // Seed an accepted Save As binding so inspection can read a blank log without the installed editor.
-    const key = JSON.stringify(["selection", project.id, project.canonical])
-    const qa = { file: "Orders/Working.xlsx", sheet: "Requests", create: true, revision: "bound" }
-    yield* kv.set(key, { folders: ["Orders"], files: [], qa, revision: "selected" })
-    yield* Effect.promise(() =>
-      Bun.write(path.join(location.directory, "Orders/notes.txt"), "The secret word is under review.\n".repeat(13)),
-    )
-    yield* Effect.promise(() =>
-      fs.copyFile(
-        path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"),
-        path.join(location.directory, "Orders/answer.pdf"),
-      ),
-    )
-    const { id: sessionID } = yield* sessions.create({ location })
-    const selected = yield* context.select(sessionID)
-    const inboxID = SessionMessage.ID.create()
-    yield* sessions.prompt({ id: inboxID, sessionID, text: "Check evidence before drafting.", resume: false })
-    yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
-    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
-    yield* bus.publish(SessionEvent.Step.Started, {
-      sessionID,
-      assistantMessageID: toolIdentity.messageID,
-      agent: Agent.defaultID,
-      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
-      started: 0,
-    })
-    const call = (name: string, input: unknown) =>
-      selected.tools.execute({ ...toolIdentity, sessionID, call: { type: "tool-call", name, id: name, input } })
-    const inspect = Effect.fnUntraced(function* (evidenceInclude?: string) {
-      const { content } = yield* call("qa_inspect", { evidence: "secret word", evidenceInclude })
-      const text = content?.[0]
-      if (text?.type !== "text") throw new Error("Expected an inspection")
-      return JSON.parse(text.text)
-    })
-    const review = yield* inspect()
-    expect(review.evidence).toContain("Results are truncated")
-    // The notes have more matches than fit, but don't push out the only match of the PDF.
-    expect(review.evidence).toContain("PINEAPPLE")
-    expect(review.appendBlocked).toContain("Restart qa_inspect")
-    const blocked = yield* call("qa_propose", {
-      inspection: review.inspection,
-      append: [{ question: "What is the secret word?" }],
-    }).pipe(Effect.flip)
-    expect(blocked.message).toContain(review.appendBlocked)
-    const narrowed = yield* inspect("*.pdf")
-    expect(narrowed.evidence).toContain("Page 1: The secret word is PINEAPPLE")
-    expect(narrowed.appendBlocked).toBeUndefined()
-    expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, qa.file)).exists())).toBe(false)
   }),
 )
 

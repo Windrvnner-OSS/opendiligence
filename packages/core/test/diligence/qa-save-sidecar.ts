@@ -253,14 +253,22 @@ it.live("an open chat can list and read the Archive that a save creates beside a
     expect(copy.text).toContain("Provide the schedule.")
     expect(copy.text).not.toContain("First")
     expect((yield* room.read("Log.xlsx")).text).not.toContain(old)
-    // The chat that saved can compare the log with the copy, but not use the copy as evidence.
+    // The chat that saved can compare the log with the copy.
     const compared = yield* room.inspect({ returned: "Archive/" + name })
     expect(compared.working.rows[0][4]).toBe("First")
     expect(compared.returned.rows[0][4]).toBeFalsy()
     expect([compared.working.old, compared.returned.old]).toEqual([undefined, true])
     expect(yield* room.inspect({ candidate: "Archive/" + name })).toMatchObject({ old: true })
-    const evidence = yield* Effect.exit(room.inspect({ returned: "Archive/" + name, evidence: "schedule" }))
-    expect(Exit.isFailure(evidence)).toBe(true)
+  }),
+)
+
+it.live("adds a question from the banker after reading only the first page of a long log", () =>
+  Effect.gen(function* () {
+    const rows = Array.from({ length: 40 }, (_, i) => [`B${i + 2}`, `Provide schedule ${i + 1}.`])
+    const room = yield* dealWith(book(Object.fromEntries(rows)))
+    expect((yield* room.inspect({})).working.next).toBe(37)
+    const { prompt } = yield* room.propose({ append: [{ question: "Provide the tax return." }] })
+    expect(prompt.slice(2)).toContain('Requests!B42  "" → "Provide the tax return."')
   }),
 )
 
@@ -397,7 +405,7 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
     const hiddenRows = [6, 9, 12].map((row) => [row, row])
     const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas }))
     const append = ["Provide the 2025 tax return.", "Confirm the tax residence.", "Any audits?"]
-    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) }, { evidence: "tax" })
+    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) })
     expect(prompt.slice(2)).toEqual([
       "Hidden in this sheet: rows 6 and 9",
       "New question in hidden row 12",
@@ -423,7 +431,7 @@ it.live("real log: new questions continue the formulas of the last one, also bes
     const room = yield* dealWith(source("continued.xlsx", { cells, formulas }))
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
-      const { prompt } = yield* room.propose({ append }, { evidence: "tax" })
+      const { prompt } = yield* room.propose({ append })
       expect(prompt.slice(2)).toEqual([
         `Requests!A${row}  "" → same formula as row ${row - 1}`,
         `Requests!D${row}  "" → same formula as row ${row - 1}`,
@@ -469,7 +477,7 @@ for (const { name, file, sheet, first, second } of [
   it.live(`real log: ${name}`, () =>
     Effect.gen(function* () {
       const room = yield* dealWith(source(file, sheet))
-      const save = (question: string) => room.propose({ append: [{ question }] }, { evidence: "tax" })
+      const save = (question: string) => room.propose({ append: [{ question }] })
       expect((yield* save("Provide the 2025 tax return.")).prompt.slice(2)).toEqual(first)
       expect((yield* save("Confirm the tax residence.")).prompt.slice(2)).toEqual(second)
     }),
