@@ -157,6 +157,9 @@ export const removed = "This file was removed from the deal, or was never added 
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
 
+/** A file or folder that is a link, or in a linked folder. Links are not followed: they can lead out of the selection. */
+export class LinkError extends Error {}
+
 export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)
   const relative = path.relative(scope.root, absolute)
@@ -165,11 +168,12 @@ export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   if (!folder && !scope.files.includes(relative)) throw new Error("Outside selection")
   if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
   const stat = await fs.lstat(absolute)
+  // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
+  if (stat.isSymbolicLink() || comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute))
+    throw new LinkError("Links are not followed")
   if (
     !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
-    (first === relative && stat.isDirectory() !== folder) ||
-    // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
-    comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute)
+    (first === relative && stat.isDirectory() !== folder)
   )
     throw new Error("Outside selection")
   return absolute
@@ -179,17 +183,21 @@ export async function attachment(scope: Scope, uri: string) {
   return resolveRead(scope, fileURLToPath(uri), "file")
 }
 
-// Adds what can't be reached to `missing`, such as a folder on a network drive that is offline.
-export async function targets(scope: Scope, input: string, missing: string[] = []) {
+// Adds what can't be reached to `missing`, such as a folder on a network drive that is offline, and links to `links`.
+export async function targets(scope: Scope, input: string, missing: string[] = [], links: string[] = []) {
   const root = path.resolve(scope.root, input)
   const candidates =
     root === scope.root ? [...allowedRoots(scope), ...scope.files.map((name) => path.join(root, name))] : [root]
   const checked = await Promise.all(
     candidates.map(async (candidate) => {
-      const file = await resolveRead(scope, candidate).catch(() => undefined)
+      const file = await resolveRead(scope, candidate).catch((error: unknown) => {
+        if (error instanceof LinkError) return error
+      })
+      const relative = path.relative(scope.root, candidate)
+      if (file instanceof LinkError) return void links.push(relative.replaceAll(path.sep, "/"))
       const info = file && (await fs.stat(file).catch(() => undefined))
       if (info) return { absolute: file, directory: info.isDirectory() }
-      missing.push(path.relative(scope.root, candidate))
+      missing.push(relative)
     }),
   )
   return checked.filter((item) => item !== undefined)
@@ -202,8 +210,9 @@ export async function searchTargets(
   pattern?: string,
   hidden = true,
   missing: string[] = [],
+  links: string[] = [],
 ) {
-  const checked = await targets(scope, input, missing)
+  const checked = await targets(scope, input, missing, links)
   return checked.flatMap(({ absolute, directory }) => {
     const relative = path.relative(scope.root, absolute)
     if (!hidden && relative.split(path.sep).some((part) => part.startsWith("."))) return []

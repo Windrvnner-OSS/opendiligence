@@ -14,6 +14,7 @@ import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
 import { NonNegativeInt } from "../../schema.js"
 import { toolFailure } from "../runtime.js"
+import { ToolSearch } from "../search.js"
 
 const name = "deal_changes"
 
@@ -75,8 +76,9 @@ export const Plugin = {
                       `This deal was first checked at ${new Date(checked.since).toISOString()}. What changed before then isn't known.`,
                     ]),
                 ...(checked.unread.length
-                  ? [`Not checked, because they are missing, links or can't be read: ${checked.unread.join(", ")}.`]
+                  ? [`Not checked, because they are missing or can't be read: ${checked.unread.join(", ")}.`]
                   : []),
+                ...ToolSearch.linked(checked.links),
                 ...leftOut(yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal))),
               ]
               const incomplete = checked.unread.length > 0 || checked.links.length > 0
