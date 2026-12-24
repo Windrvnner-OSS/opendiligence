@@ -84,13 +84,23 @@ impl Cells<'_> {
         }
     }
 
-    /// How many columns it has, as far as the formula tells.
-    fn width(&self, expr: &Expr) -> u32 {
+    /// How many rows and columns it has, as far as the formula tells: those of what it is calculated from.
+    fn shape(&self, expr: &Expr) -> Option<(u32, u32)> {
         match self.meaning(expr).as_ref().unwrap_or(expr) {
-            Expr::Range { range: CellRange { start, end }, .. } => end.col - start.col + 1,
-            Expr::ColumnRange { range, .. } => range.end - range.start + 1,
-            _ => 1,
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Ref { .. } => Some((1, 1)),
+            Expr::Range { range: CellRange { start, end }, .. } => Some((end.row - start.row + 1, end.col - start.col + 1)),
+            Expr::ColumnRange { range, .. } => Some((u32::MAX, range.end - range.start + 1)),
+            Expr::ArrayLiteral { cols, values } => Some(((values.len() / cols) as u32, *cols as u32)),
+            // One that leads to other cells tells nothing.
+            Expr::FuncCall { .. } | Expr::TableRef { .. } if reference(expr) => None,
+            expr => children(&mut expr.clone()).iter().try_fold((1, 1), |(rows, columns), part| {
+                self.shape(part).map(|(more_rows, more_columns)| (rows.max(more_rows), columns.max(more_columns)))
+            }),
         }
+    }
+
+    fn width(&self, expr: &Expr) -> u32 {
+        self.shape(expr).map_or(1, |(_, columns)| columns)
     }
 
     /// Column `at` of a range, or a single column itself.
@@ -249,6 +259,11 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             form("INDEX(CELLS,AT,IF(COLUMNS(CELLS)=1,1,0))", &[("CELLS", table), ("AT", row)])
         }
         ("MATCH", [key, table, mode]) if reference(table) && zero(mode) => wildcards(key, "FOUND", "MATCH(KEY,CELLS,0)", &[("CELLS", table)]),
+        // The cells of a calculated column have no rows of their own.
+        ("MATCH", [key, table, mode]) if zero(mode) && cells.shape(table).is_some_and(|(rows, columns)| rows > 1 && columns == 1) => {
+            let found = FOUND.replace(PLACES, "ROW(XFD1:INDEX(XFD1:XFD1048576,ROWS(CELLS)))");
+            wildcards(key, &found, "MATCH(KEY,CELLS,0)", &[("CELLS", table)])
+        }
         ("VLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
             wildcards(key, "INDEX(TABLE,FOUND,AT)", "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
@@ -263,16 +278,11 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             let values = columns.into_iter().map(|column| Expr::func_call("INDEX", vec![column, found.clone()]));
             Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(values).collect()))
         }
-        // `CHOOSE({1,2},A1:A9,B1:B9)` and `IF({1,0},A1:A9,B1:B9)` put two columns side by side.
-        ("CHOOSE" | "IF", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => {
-            let picked = values.iter().zip(1..).map(|(value, at)| {
-                let value = number(value)?;
-                let choice = choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? })?;
-                // Of several columns, the second place takes the second.
-                if *cols > 1 { cells.column(choice, at) } else { Some(choice.clone()) }
-            });
-            Some(Expr::func_call(if *cols == 1 { "VSTACK" } else { "HSTACK" }, picked.collect::<Option<_>>()?))
-        }
+        ("CHOOSE" | "IF", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => beside(function, *cols, values, choices, cells).or_else(|| {
+            let names = (0..choices.len()).map(|at| format!("x_{at}")).collect::<Vec<_>>().join(",");
+            let pick = form(&format!("LAMBDA(pick,{names},{function}(pick,{names}))"), &[])?;
+            Some(Expr::func_call("MAP", [args, &[pick]].concat()))
+        }),
         ("XMATCH", [key, table, mode, search @ ..]) if reference(table) && number(mode) == Some(2.0) => {
             let form_text = format!("IF(ISNUMBER(KEY),XMATCH(KEY,CELLS,0,SEARCH),{})", FOUND.replace(",,2)", ",,2,SEARCH)"));
             form(&form_text, &[("KEY", key), ("CELLS", table), ("SEARCH", search.first().unwrap_or(&Expr::Number(1.0)))])
@@ -308,9 +318,26 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
     }
 }
 
+/// The columns that `CHOOSE({1,2},A1:A9,B1:B9)` or `IF({1,0},A1:A9,B1:B9)` puts side by side. Any other shape has to be picked
+/// cell by cell, and so does a single cell next to a column, because it counts for each row.
+fn beside(function: &str, cols: usize, values: &[Expr], choices: &[Expr], cells: &Cells) -> Option<Expr> {
+    let shapes: Vec<_> = choices.iter().filter_map(|choice| cells.shape(choice)).collect();
+    let fits = |&(rows, columns): &(u32, u32)| (columns == 1 || columns as usize == cols) && (rows > 1) == (shapes[0].0 > 1);
+    if cols != values.len() || !shapes.iter().all(fits) {
+        return None;
+    }
+    let picked = values.iter().zip(1..).map(|(value, at)| {
+        let value = number(value)?;
+        // Of several columns, the second place takes the second.
+        cells.column(choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? })?, at)
+    });
+    Some(Expr::func_call("HSTACK", picked.collect::<Option<_>>()?))
+}
+
 /// The place of a text with `*`, `?` or `~` in it among `CELLS`, of which only texts count. The engine reads those signs
 /// only in this lookup.
 const FOUND: &str = "XLOOKUP(\"x\"&KEY,IF(ISTEXT(CELLS),\"x\"&CELLS,\"\"),ROW(CELLS)-MIN(ROW(CELLS))+COLUMN(CELLS)-MIN(COLUMN(CELLS))+1,,2)";
+const PLACES: &str = "ROW(CELLS)-MIN(ROW(CELLS))+COLUMN(CELLS)-MIN(COLUMN(CELLS))+1";
 
 /// Where a text with such a sign begins in `text`: it is looked for among what follows from each character on. The rows of the
 /// last column number the characters, because `SEQUENCE` is only for arrays.
