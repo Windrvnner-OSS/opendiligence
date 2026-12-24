@@ -252,7 +252,13 @@ fn finish_results(s: &dyn SwitcherHost, p: &Pal, mut results: El, is_empty: bool
                 content_h = dlg::COMPACT_ROW_H + 6.0;
             }
             done => {
-                let said = if done == Empty::Failed { t!("common.requestFailed") } else { t!("palette.empty") };
+                let said = if done == Empty::Failed {
+                    t!("common.requestFailed")
+                } else if s.has_removed_projects() {
+                    t!("rune.search.removedProjects")
+                } else {
+                    t!("palette.empty")
+                };
                 results = dlg::compact_empty_results(p, "switcher-results", "switcher-empty", said);
                 content_h = dlg::COMPACT_EMPTY_H;
             }
