@@ -4,24 +4,26 @@ import { dlopen } from "bun:ffi"
 import { BlockList, isIP } from "node:net"
 import { Installation } from "@opencode/server/installation"
 import { ProxyScript } from "./proxy-script"
+import { SocksRelay } from "./socks-relay"
 
 /** The proxy this computer is set to use, as its own network settings give it. */
 export interface Settings {
   readonly http?: string
   readonly https?: string
+  /** For HTTPS without its own proxy. */
+  readonly socks?: string
   /** Hosts that skip the proxy: names and addresses with `*`, subnets, or `<local>` for names without a dot. */
   readonly bypass: readonly string[]
   /** The address of a setup script (PAC), which picks the proxy for each request. */
   readonly script?: string
   /** Look for a setup script on the network. */
   readonly detect?: boolean
-  /** A SOCKS proxy is set, which requests can't use. */
-  readonly unsupported?: boolean
 }
 
 /** Sends each request the way the computer's settings say at that moment: a laptop changes networks while this runs. */
 export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
   const script = ProxyScript.make(send)
+  const relay = SocksRelay.make()
   return Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input)
@@ -29,8 +31,9 @@ export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof 
       const settings = await read()
       const find = await script(settings)
       const proxy = find ? await find(url) : choose(url, settings)
-      return send(input, proxy ? { ...init, proxy } : init).catch((error: unknown) => {
-        throw explain(error, url, proxy, find ? {} : settings)
+      const via = proxy?.startsWith("socks") ? await relay(proxy) : proxy
+      return send(input, via ? { ...init, proxy: via } : init).catch((error: unknown) => {
+        throw explain(error, url, proxy, find ? undefined : settings.script)
       })
     },
     { preconnect: send.preconnect },
@@ -38,7 +41,7 @@ export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof 
 }
 
 export function choose(url: URL, settings: Settings) {
-  const proxy = url.protocol === "https:" ? settings.https : settings.http
+  const proxy = url.protocol === "https:" ? (settings.https ?? settings.socks) : settings.http
   if (!proxy || loopback(url)) return
   const host = hostname(url)
   const skipped = settings.bypass.some((entry) => {
@@ -69,27 +72,19 @@ function within(host: string, network: string, prefix: number) {
 
 const unreachable = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"])
 
-function explain(
-  error: unknown,
-  url: URL,
-  proxy: string | undefined,
-  settings: Pick<Settings, "script" | "unsupported">,
-) {
+function explain(error: unknown, url: URL, proxy: string | undefined, script: string | undefined) {
   if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
   const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
-  if (error.code === "UnsupportedProxyProtocol" || (!proxy && settings.unsupported && unreachable.has(error.code)))
-    return failed(
-      "Can't connect directly, and this computer's proxy uses SOCKS, which OpenDiligence doesn't support. Enter an HTTP proxy's address in the computer's network settings instead.",
-    )
   if (!proxy)
-    return settings.script && unreachable.has(error.code)
+    return script && unreachable.has(error.code)
       ? failed(
-          `Can't connect directly, and this computer's proxy setup script (${settings.script}) can't be used. Check the network connection and the proxy settings.`,
+          `Can't connect directly, and this computer's proxy setup script (${script}) can't be used. Check the network connection and the proxy settings.`,
         )
       : error
-  const address = proxy.replace(/^https?:\/\//i, "")
+  const address = proxy.replace(/^\w+:\/\//, "")
   // Through a proxy, the only connection this computer makes is to the proxy. A mistyped address is an invalid argument.
-  if (unreachable.has(error.code) || error.code === "ERR_INVALID_ARG_VALUE")
+  const relayed = proxy.startsWith("socks") && error.message.includes("504")
+  if (unreachable.has(error.code) || error.code === "ERR_INVALID_ARG_VALUE" || relayed)
     return failed(
       `Can't connect to this computer's proxy (${address}). Check the network connection and the proxy settings.`,
     )
@@ -114,9 +109,11 @@ async function output(command: string[]) {
   return run().catch(() => "")
 }
 
-const address = (host: string | undefined, port?: string) =>
+const address = (host: string | undefined, port?: string, scheme = "http") =>
   host
-    ? (/^https?:\/\//i.test(host) ? "" : "http://") + (isIP(host) === 6 ? `[${host}]` : host) + (port ? ":" + port : "")
+    ? (/^\w+:\/\//.test(host) ? "" : `${scheme}://`) +
+      (isIP(host) === 6 ? `[${host}]` : host) +
+      (port ? ":" + port : "")
     : undefined
 
 /** `scutil --proxy` */
@@ -126,13 +123,13 @@ export function mac(text: string): Settings {
   return {
     http: on("HTTPEnable") ? address(value("HTTPProxy"), value("HTTPPort")) : undefined,
     https: on("HTTPSEnable") ? address(value("HTTPSProxy"), value("HTTPSPort")) : undefined,
+    socks: on("SOCKSEnable") ? address(value("SOCKSProxy"), value("SOCKSPort"), "socks5") : undefined,
     bypass: [
       ...Array.from(text.matchAll(/^ {4}\d+ : (.+)$/gm), (match) => match[1]),
       ...(on("ExcludeSimpleHostnames") ? ["<local>"] : []),
     ],
     script: on("ProxyAutoConfigEnable") ? value("ProxyAutoConfigURLString") : undefined,
     detect: on("ProxyAutoDiscoveryEnable"),
-    unsupported: on("SOCKSEnable"),
   }
 }
 
@@ -143,20 +140,20 @@ export function gnome(text: string): Settings {
   const auto = value(" mode") === "auto"
   const script = value(" autoconfig-url") || undefined
   // GNOME counts a proxy as set only with both a host and a port, and uses the HTTP one for HTTPS without its own.
-  const server = (name: string) => {
+  const server = (name: string, scheme?: string) => {
     const port = value(`.${name} port`)
-    return manual && port !== "0" ? address(value(`.${name} host`), port) : undefined
+    return manual && port !== "0" ? address(value(`.${name} host`), port, scheme) : undefined
   }
   return {
     http: server("http"),
     https: server("https") ?? server("http"),
+    socks: server("socks", "socks5"),
     // A name here also covers its subdomains.
     bypass: Array.from(value(" ignore-hosts")?.matchAll(/'([^']+)'/g) ?? [], (match) => match[1]).flatMap((entry) =>
       /[*/:]|^[\d.]+$/.test(entry) ? [entry] : [entry, "*." + entry.replace(/^\./, "")],
     ),
     script: auto ? script : undefined,
     detect: auto && !script,
-    unsupported: server("socks") !== undefined,
   }
 }
 
@@ -178,10 +175,11 @@ export function windows(values: {
   return {
     http: address(servers.get("http") ?? servers.get("")),
     https: address(servers.get("https") ?? servers.get("")),
+    // Windows means version 4 here, as browsers read it.
+    socks: address(servers.get("socks"), undefined, "socks4"),
     bypass: (values.bypass ?? "").split(/[;\s]+/).filter(Boolean),
     script: values.script,
     detect: values.detect ?? false,
-    unsupported: servers.has("socks"),
   }
 }
 

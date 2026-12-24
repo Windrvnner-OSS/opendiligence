@@ -26,7 +26,7 @@ test("reads macOS proxy settings", () => {
     bypass: ["*.local", "169.254/16", "<local>"],
     script: undefined,
     detect: false,
-    unsupported: false,
+    socks: undefined,
   })
   // Turning a proxy off keeps its address.
   expect(SystemProxy.mac(on.replace("HTTPSEnable : 1", "HTTPSEnable : 0")).https).toBeUndefined()
@@ -37,8 +37,11 @@ test("reads macOS proxy settings", () => {
   ProxyAutoConfigURLString : http://wpad.corp.test/proxy.pac
 }
 `),
-  ).toMatchObject({ https: undefined, script: "http://wpad.corp.test/proxy.pac", detect: false, unsupported: false })
+  ).toMatchObject({ https: undefined, script: "http://wpad.corp.test/proxy.pac", detect: false })
   expect(SystemProxy.mac("<dictionary> {\n  ProxyAutoDiscoveryEnable : 1\n}\n")).toMatchObject({ detect: true })
+  expect(
+    SystemProxy.mac("<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 1080\n  SOCKSProxy : socks.corp.test\n}\n"),
+  ).toMatchObject({ https: undefined, socks: "socks5://socks.corp.test:1080" })
 })
 
 test("reads Windows proxy settings", () => {
@@ -50,7 +53,7 @@ test("reads Windows proxy settings", () => {
     bypass: ["*.corp.test", "10.*", "<local>"],
     script: undefined,
     detect: false,
-    unsupported: false,
+    socks: undefined,
   })
   expect(
     SystemProxy.windows({ enabled: true, server: "http=web.corp.test:80;https=http://secure.corp.test:8443" }),
@@ -60,20 +63,20 @@ test("reads Windows proxy settings", () => {
     bypass: [],
     script: undefined,
     detect: false,
-    unsupported: false,
+    socks: undefined,
   })
   // Turning the proxy off keeps its address.
   expect(SystemProxy.windows({ enabled: false, server: "proxy.corp.test:8080" }).https).toBeUndefined()
   expect(
     SystemProxy.windows({ enabled: false, script: "http://wpad.corp.test/proxy.pac", detect: true }),
-  ).toMatchObject({ https: undefined, script: "http://wpad.corp.test/proxy.pac", detect: true, unsupported: false })
+  ).toMatchObject({ https: undefined, script: "http://wpad.corp.test/proxy.pac", detect: true })
   expect(SystemProxy.windows({ enabled: true, server: "socks=proxy.corp.test:1080" })).toEqual({
     http: undefined,
     https: undefined,
     bypass: [],
     script: undefined,
     detect: false,
-    unsupported: true,
+    socks: "socks4://proxy.corp.test:1080",
   })
 })
 
@@ -94,7 +97,12 @@ org.gnome.system.proxy.socks port 0
   const settings = SystemProxy.gnome(manual)
   expect(settings.http).toBe("http://web.corp.test:8080")
   expect(settings.https).toBe("http://secure.corp.test:8443")
-  expect(settings.unsupported).toBe(false)
+  expect(settings.socks).toBeUndefined()
+  expect(
+    SystemProxy.gnome(
+      manual.replace("socks host ''", "socks host 'socks.corp.test'").replace("socks port 0", "socks port 1080"),
+    ),
+  ).toMatchObject({ https: "http://secure.corp.test:8443", socks: "socks5://socks.corp.test:1080" })
   // GNOME ignores a name together with its subdomains.
   expect(SystemProxy.choose(new URL("https://corp.test/"), settings)).toBeUndefined()
   expect(SystemProxy.choose(new URL("https://north.corp.test/"), settings)).toBeUndefined()
@@ -116,7 +124,7 @@ org.gnome.system.proxy.socks port 0
   })
   // A script's address stays when the proxy is turned off.
   expect(SystemProxy.gnome(manual.replace("url ''", "url 'http://corp.test/proxy.pac'")).script).toBeUndefined()
-  expect(SystemProxy.gnome("")).toMatchObject({ http: undefined, https: undefined, detect: false, unsupported: false })
+  expect(SystemProxy.gnome("")).toMatchObject({ http: undefined, https: undefined, detect: false })
 })
 
 test.each([
@@ -219,11 +227,6 @@ test("says when the proxy is what failed", async () => {
   await expect(through({ https: `http://${address}` })("https://api.example.test/")).rejects.toThrow(
     `This computer's proxy (${address}) refused to connect to api.example.test.`,
   )
-  await expect(through({ unsupported: true })("https://api.example.test/")).rejects.toMatchObject({
-    code: noName,
-    message:
-      "Can't connect directly, and this computer's proxy uses SOCKS, which OpenDiligence doesn't support. Enter an HTTP proxy's address in the computer's network settings instead.",
-  })
   // Stopping a request is not a proxy problem.
   await expect(
     through({ https: `http://${address}` })("https://api.example.test/", { signal: AbortSignal.abort() }),
@@ -235,10 +238,9 @@ const script = (proxy: string) => `
 function FindProxyForURL(url, host) {
   me = myIpAddress();
   if (isPlainHostName(host) || isInNet(host, "10.0.0.0", "255.0.0.0") || !isInNet("localhost", "127.0.0.0", "255.0.0.0")) return "DIRECT";
-  if (shExpMatch(host, "socks.*")) return "SOCKS5 127.0.0.1:9";
   if (dnsDomainIs(host, ".loop.test")) while (true) {}
   if (url != "http://" + host + "/" || me != "127.0.0.1") return "PROXY 127.0.0.1:9";
-  return "SOCKS 127.0.0.1:9; PROXY 127.0.0.1:9; PROXY ${proxy}; DIRECT";
+  return "SOCKS5 127.0.0.1:9; PROXY 127.0.0.1:9; PROXY ${proxy}; DIRECT";
 }`
 
 test("follows the computer's setup script", async () => {
@@ -258,9 +260,6 @@ test("follows the computer's setup script", async () => {
   const send = through({ script: pac })
   expect(await (await send("http://api.example.test/v1?key=1", { method: "POST", body: "{}" })).text()).toBe("proxied")
   expect(seen).toEqual(["POST http://api.example.test/v1?key=1 HTTP/1.1"])
-  expect(await failure(send("http://socks.example.test/"))).toMatchObject({
-    message: expect.stringContaining("this computer's proxy uses SOCKS, which OpenDiligence doesn't support"),
-  })
   // A script that never ends is stopped, and the request goes out directly.
   expect(await failure(send("http://api.loop.test/"))).toMatchObject({ code: noName })
 
@@ -294,4 +293,65 @@ test("looks for a setup script on the network once, and does without when there 
   const none = network(() => fetch("http://127.0.0.1:9/"))
   expect(await failure(none("http://api.example.test/"))).toMatchObject({ code: noName })
   expect(await failure(none("http://api.example.test/"))).not.toBeInstanceOf(Installation.ProxyError)
+})
+
+test("connects through a SOCKS proxy", async () => {
+  const asked: string[] = []
+  const received: string[] = []
+  // Both versions, up to the first bytes for the server. SOCKS 4 carries only an IPv4 address.
+  const socks = net.createServer((socket) => {
+    const open = (host: string, port: number, refused: Buffer, opened: Buffer) => {
+      asked.push(`${host}:${port}`)
+      if (host.startsWith("refused.")) return socket.end(refused)
+      socket.once("data", (data) => (received.push(data.toString("latin1")), socket.end())).write(opened)
+    }
+    socket
+      .on("error", () => {})
+      .once("data", (hello) => {
+        if (hello[0] === 4)
+          return open(
+            [...hello.subarray(4, 8)].join("."),
+            hello.readUInt16BE(2),
+            hello,
+            Buffer.from([0, 90, 0, 0, 0, 0, 0, 0]),
+          )
+        socket
+          .once("data", (request) => {
+            const end = 5 + request[4]
+            const reply = (code: number) => Buffer.from([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+            open(request.subarray(5, end).toString(), request.readUInt16BE(end), reply(2), reply(0))
+          })
+          .write(Buffer.from([5, 0]))
+      })
+  })
+  const closed = net.createServer((socket) => socket.once("data", () => socket.end(Buffer.from([5, 255]))))
+  const listen = async (server: net.Server) => {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const listening = server.address()
+    return `127.0.0.1:${listening && typeof listening === "object" ? listening.port : 0}`
+  }
+  const [open, signIn] = [await listen(socks), await listen(closed)]
+  const through = (socks: string) => SystemProxy.wrap(fetch, async () => ({ bypass: [], socks }))
+
+  // The proxy looks the name up itself, and the connection stays encrypted from here to the server.
+  await failure(through(`socks5://${open}`)("https://api.example.test/"))
+  await failure(through(`socks4://${open}`)("https://10.1.2.3:8443/"))
+  expect(asked).toEqual(["api.example.test:443", "10.1.2.3:8443"])
+  expect(received).toEqual([
+    expect.stringMatching(/^\x16\x03[^]*api\.example\.test/),
+    expect.stringMatching(/^\x16\x03/),
+  ])
+
+  const says = (message: string) => ({ message: expect.stringContaining(message) })
+  expect(await failure(through(`socks5://${open}`)("https://refused.example.test/"))).toMatchObject(
+    says(`This computer's proxy (${open}) refused to connect to refused.example.test.`),
+  )
+  expect(await failure(through(`socks5://${signIn}`)("https://api.example.test/"))).toMatchObject(
+    says(`This computer's proxy (${signIn}) asks for a sign-in`),
+  )
+  expect(await failure(through("socks5://127.0.0.1:9")("https://api.example.test/"))).toMatchObject(
+    says("Can't connect to this computer's proxy (127.0.0.1:9)."),
+  )
+  socks.close()
+  closed.close()
 })
