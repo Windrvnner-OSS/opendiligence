@@ -346,17 +346,69 @@ it.live("changed file access stops the lead despite a report", () =>
   }),
 )
 
-it.live("a report for an earlier request cannot authorize a change in the current one", () =>
+it.live("a report from a reviewer started for an earlier request keeps the current one open", () =>
   Effect.gen(function* () {
     const room = yield* deal
-    yield* room.ask("Review the documents and update the log.", room.launch, room.say("Reviewing."))
+    yield* room.ask("Review the documents.", room.launch, room.say("Reviewing."))
     yield* room.settled(1)
-    yield* room.ask("What is the deal called?", room.say("Deal."))
+    yield* room.ask(
+      "Update the log.",
+      // This step ends after the report is in, so the next one starts with it.
+      room.report.pipe(Effect.andThen(room.reported), Effect.andThen(room.inspect)),
+      room.inspect,
+      room.propose,
+      room.write,
+    )
     yield* room.settled(2)
-    yield* room.then(room.inspect)
+    expect((yield* room.types).filter((type) => type !== "assistant")).toEqual([
+      "user",
+      "idle",
+      "user",
+      "synthetic",
+      "idle",
+    ])
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual([
+      "qa_inspect",
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+    ])
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
+  }),
+)
+
+it.live("a report for an earlier request that wakes the lead after a later reply keeps that request open", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.ask("Review the documents.", room.launch, room.say("Reviewing."))
+    yield* room.settled(1)
+    yield* room.ask("Update the log.", room.say("Waiting for the review."))
+    yield* room.settled(2)
+    yield* room.then(room.inspect, room.propose, room.write)
     yield* room.report
     yield* room.settled(3)
-    expect((yield* room.calls).map((call) => call.error)).toEqual([refused])
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual(["qa_inspect", "qa_propose", "qa_write"])
+    expect(room.approved).toEqual(["qa_write"])
+  }),
+)
+
+it.live("a cancelled reviewer from an earlier request ends the current one", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.ask("Review the documents.", room.launch, room.say("Reviewing."))
+    yield* room.settled(1)
+    const { data } = yield* room.sessions.list({ parentID: room.sessionID })
+    yield* room.ask(
+      "Update the log.",
+      room.sessions
+        .interrupt(data[0]!.id)
+        .pipe(Effect.orDie, Effect.andThen(room.reported), Effect.andThen(room.inspect)),
+      room.inspect,
+    )
+    yield* room.settled(2)
+    expect(yield* room.types).toContain("synthetic")
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual(["qa_inspect", refused])
   }),
 )
 

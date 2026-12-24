@@ -199,9 +199,9 @@ export const Plugin = {
         return yield* onlyLead()
       return scope
     })
-    // Whether the lead is still on the banker's request at `asked`. Only a report from a reviewer that the lead started
-    // for this request may follow it, also when the report wakes the lead after a finished reply. Any other message or
-    // wakeup ends the request, and so does a Stop: it leaves an interrupted reply or a cancelled report.
+    // Whether the lead is still on the banker's request at `asked`. Only a report from a reviewer that the lead started,
+    // for this request or an earlier one, may follow it, also when the report wakes the lead after a finished reply. Any
+    // other message or wakeup ends the request, and so does a Stop: it leaves an interrupted reply or a cancelled report.
     const stillAnswering = Effect.fnUntraced(function* (sessionID: Tool.Context["sessionID"], asked: number) {
       const field = (name: string) => sql<string | null>`json_extract(${SessionMessageTable.data}, ${name})`
       const since = yield* db
@@ -237,7 +237,6 @@ export const Plugin = {
           and(
             eq(SessionPartTable.session_id, sessionID),
             eq(SessionPartTable.type, "tool"),
-            gt(SessionMessageTable.seq, asked),
             sql`json_extract(${SessionPartTable.data}, '$.name') = ${SubagentTool.name}`,
             sql`json_extract(${SessionPartTable.data}, '$.state.status') = 'completed'`,
           ),
