@@ -1,0 +1,6 @@
+- Fee is 2 percent ([Fees.txt line 2](VDR/Fees.txt#L2))
+- Purchase price ([Terms.pdf page 1](VDR/Terms.pdf#page=1))
+- EBITDA, recalculated file ([p2 Model!B4](Financials/p2-fullcalc-wrong-saved.xlsx#sheet=Model&cell=B4))
+- Interest, circular file ([p3 Model!B4](Financials/p3-circular-saved-stale.xlsx#sheet=Model&cell=B4))
+- Interest, circular without results ([p3b Model!B4](Financials/p3b-circular-no-saved.xlsx#sheet=Model&cell=B4))
+- EBITDA, normal file ([control Model!B4](Financials/p2-saved-control.xlsx#sheet=Model&cell=B4))
