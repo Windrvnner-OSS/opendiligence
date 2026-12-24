@@ -64,14 +64,15 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
           key: owner-${{ matrix.target }}-${{ hashFiles('packages/desktop/rust-toolchain.toml', 'packages/**/Cargo.lock', 'bun.lock') }}
-      # The guardrails keep these two lists of what the engines are built from up to date. A release, which is a manual
-      # run, builds the engines itself.
+      - uses: ./.github/actions/engines-key
+        id: engines
+      # A release, which is a manual run, builds the engines itself.
       - name: Reuse finished engines
         if: github.event_name == 'push'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ${{ runner.temp }}/engines
-          key: engines-${{ matrix.target }}-${{ hashFiles('packages/desktop/scripts/guardrails/engine-inputs.txt', 'packages/desktop/scripts/guardrails/office-engine-inputs.txt', 'packages/desktop/rust-toolchain.toml', 'packages/desktop/.cargo/config.toml', 'packages/desktop/crates/opencode-i18n/locales/locales.json', 'packages/core/workbook/**', 'script/owner-test/build.py', 'script/owner-test/linux.sh', '.github/workflows/owner-test.yml') }}
+          key: engines-${{ matrix.target }}-${{ steps.engines.outputs.key }}
       - name: Compile engines, backend and desktop, then package
         shell: pwsh
         env:
