@@ -2,12 +2,19 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [dev, excel-review, diligence-integration]
+    branches: [dev]
     paths:
       - packages/**
       - script/owner-test/**
       - bun.lock
       - .github/workflows/owner-test.yml
+  # A release: run this on dev, then give the run's number to beta-assets.yml.
+  workflow_dispatch:
+
+# A newer push to dev replaces a build that is still running. A release run has its own group, so nothing cancels it.
+concurrency:
+  group: owner-test-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -211,37 +218,18 @@ jobs:
           overwrite: true
           retention-days: 30
 
-  checks:
-    name: Check ${{ matrix.package }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        package: [core, server, desktop, cli-rs]
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - name: Install search and file permission tools before offline tests
-        if: matrix.package == 'core' || matrix.package == 'server'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ripgrep acl
-      - name: Run repository checks
-        working-directory: packages/${{ matrix.package }}
-        shell: bash
-        run: |
-          echo "Checking $GITHUB_SHA"
-          case "${{ matrix.package }}" in
-            core|server) bun run test ;;
-            desktop) rustup toolchain install && bash scripts/guardrails.sh ;;
-            cli-rs)
-              rustup toolchain install
-              bun run cargo fmt --check
-              bun run cargo clippy --locked --workspace --all-targets -- -D warnings
-              bun run cargo test --locked --workspace --no-fail-fast
-              bun run check:drift ;;
-          esac
+  # A push gets these from the workflows themselves, for what it changed. A release runs all of them.
+  tests:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/check-test.yml
+
+  client:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/check-cli-rs.yml
+
+  desktop:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/check-desktop.yml

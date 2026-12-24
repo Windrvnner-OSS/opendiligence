@@ -16,6 +16,7 @@ import { PortOwner } from "../src/services/port-owner"
 import { ServiceConfig } from "../src/services/service-config"
 import { ServiceRegistration } from "../src/services/service-registration"
 import { isolatedEnv, transpilerCache } from "./fixture/environment"
+import { availablePort } from "./fixture/port"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "../../core/test/lib/effect"
 
@@ -282,9 +283,7 @@ test.skipIf(process.platform === "win32")("port owner gives up on a lookup that 
 })
 
 test.skipIf(process.platform === "win32")("port owner is unknown for a free port", async () => {
-  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
-  const port = free.port ?? 0
-  free.stop(true)
+  const port = await availablePort()
   expect(
     await Effect.runPromise(PortOwner.describe(port).pipe(Effect.provide(LayerNode.compile(AppProcess.node)))),
   ).toBeUndefined()
@@ -824,14 +823,6 @@ async function waitForFailed(info: Info) {
     if (status === 500) return
     await turn()
   }
-}
-
-async function availablePort() {
-  const server = Bun.serve({ port: 0, fetch: () => new Response() })
-  const port = server.port
-  await server.stop(true)
-  if (port === undefined) throw new Error("Server did not bind a port")
-  return port
 }
 
 /**
