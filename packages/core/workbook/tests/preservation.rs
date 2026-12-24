@@ -58,6 +58,12 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
     for (source, cell, before, refusal) in [
         (fixture("", "", ""), "A1", "Wrong", "Changed target"),
         (
+            fixture("", "", r#"<pageSetup scale="1" scale="1"/>"#),
+            "A1",
+            "Original",
+            "duplicated attribute",
+        ),
+        (
             rezip_parts(&signed).unwrap(),
             "A1",
             "Original",

@@ -561,6 +561,44 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     rezip_parts_preserving(&original, source).map_err(|e| anyhow!(e))
 }
 
+// The library also opens a file with broken XML, which Excel would refuse or repair.
+pub fn check_xml(source: &[u8], saved: &[u8]) -> Result<()> {
+    let source = BTreeMap::from_iter(unpack(source)?);
+    for (part, data) in unpack(saved)? {
+        if source.get(&part) == Some(&data) {
+            continue;
+        }
+        let control = |b: &u8| b.is_ascii_control() && !b"\t\r\n\x7f".contains(b);
+        ensure!(!data.iter().any(control), "{part} has a control character");
+        let mut reader = Reader::from_reader(data.as_slice());
+        reader.config_mut().expand_empty_elements = true;
+        let (mut open, mut roots) = (0, 0);
+        loop {
+            // This also fails on an end tag that doesn't match.
+            match reader.read_event()? {
+                Event::Eof => break,
+                Event::End(_) => open -= 1,
+                Event::Start(node) => {
+                    roots += u32::from(open == 0);
+                    open += 1;
+                    // The reader takes a tag that starts inside another one for a part of its name.
+                    ensure!(!node.contains(&b'<'), "{part} has a broken tag");
+                    node.attributes().collect::<Result<Vec<_>, _>>()?;
+                }
+                Event::Text(text) if open == 0 => {
+                    ensure!(
+                        text.trim_ascii().is_empty(),
+                        "{part} has text outside its tags"
+                    );
+                }
+                _ => {}
+            }
+        }
+        ensure!(open == 0 && roots == 1, "{part} is incomplete");
+    }
+    Ok(())
+}
+
 // The XML of a worksheet's cells, by worksheet and address.
 pub type Cells = BTreeMap<String, BTreeMap<String, String>>;
 
