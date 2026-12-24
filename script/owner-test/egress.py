@@ -48,6 +48,7 @@ APP = re.compile(r"opencode|opendiligence", re.I)
 ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
 # Chromium checks for IPv6 by connecting a UDP socket here, which sends nothing. Anything sent on it counts.
 IPV6_PROBE = ("2001:4860:4860::8888", "443")
+IPV6_PROBE_PEER = "->[{}]:{}]>".format(*IPV6_PROBE)
 SHELL_ENV = "packages/desktop/apps/desktop/src/workspace/servers/sidecar/shell_env.rs"
 PAGE_TITLE = "ODMARK-EGRESS-PAGE"
 ENGINE_SECONDS = 60
@@ -89,8 +90,8 @@ def traced(d, name, cmd):
         return cmd
     user = getpass.getuser()
     return ["sudo", "-E", "env", f"PATH={os.environ['PATH']}", f"HOME={Path.home()}", f"USER={user}",
-            f"LOGNAME={user}", "strace", "-f", "--seccomp-bpf", "-qq", "-ttt", "-s", "512", "-xx", "-u", user,
-            "-e", "trace=execve,clone,clone3,fork,vfork,socket,close,connect,sendto,sendmsg,sendmmsg",
+            f"LOGNAME={user}", "strace", "-f", "--seccomp-bpf", "-qq", "-ttt", "-s", "512", "-xx", "-yy", "-u", user,
+            "-e", "trace=execve,clone,clone3,fork,vfork,connect,sendto,sendmsg,sendmmsg",
             "-o", str(d / f"strace-{name}.txt"), "--", *map(str, cmd)]
 
 
@@ -429,10 +430,14 @@ def windows_events(began):
 
 
 def linux_events(d):
-    """Parse strace -f -ttt -xx output: parents from clone/fork, programs from execve, traffic from connect and sends."""
+    """Parse strace -f -ttt -xx -yy output: parents from clone/fork, programs from execve, traffic from connect and sends.
+
+    -yy prints each socket with its protocol and, once connected, its peer: 3<UDP:[10.0.0.2:4000->10.0.0.1:53]>.
+    """
     # strace pads the process ID to five columns.
     line_re = re.compile(r"^(\d+) +(\d+\.\d+) (?:<\.\.\. (\w+) resumed>|(\w+)\()(.*)$")
     inet = re.compile(r'sa_family=AF_INET6?, sin6?_port=htons\((\d+)\), .*?(?:inet_addr\("|inet_pton\(AF_INET6, ")([^"]*)"')
+    socket = re.compile(r"-?\d+<(\w+):\[(?:[^>]*->\S*:(\d+))?[^>]*\]>")
     flows, dns, local = [], [], []
     for capture in sorted(d.glob("strace-*.txt")):
         lines = []
@@ -441,42 +446,23 @@ def linux_events(d):
                 result = re.search(r"= (-?\d+)(?: \S+.*)?$", match[5])
                 lines.append((int(match[1]), float(match[2]), match[4], match[3] or match[4], match[5],
                               int(result[1]) if result else None))
-        parent, exe, pending, group, opening, dns_fds, udp_fds, probe_fds = {}, {}, {}, {}, {}, set(), set(), set()
+        parent, exe, pending = {}, {}, {}
         # Parents first: a child can act before the line that records its parent's clone.
         for pid, _, call, name, rest, result in lines:
-            if name in ("clone", "clone3", "fork", "vfork"):
-                if call:
-                    pending[pid] = "CLONE_THREAD" in rest
-                if result and result > 0:
-                    parent[result] = pid
-                    # Threads share their process's sockets.
-                    group[result] = group.get(pid, pid) if pending.pop(pid, False) else result
-        pending.clear()
+            if name in ("clone", "clone3", "fork", "vfork") and result and result > 0:
+                parent[result] = pid
         for pid, stamp, call, name, rest, result in lines:
             if name == "execve":
                 if call and (path := re.match(r'"([^"]*)"', rest)):
                     pending[pid] = unhex(path[1]).decode("utf-8", "replace")
                 if result == 0 and pid in pending:
                     exe[pid] = pending.pop(pid)
-            elif name == "socket":
-                if call:
-                    opening[pid] = "SOCK_DGRAM" in rest
-                if result is not None:
-                    fd = (group.get(pid, pid), result)
-                    (udp_fds.add if opening.pop(pid, False) else udp_fds.discard)(fd)
-                    probe_fds.discard(fd)
-            elif call == "close" and (number := re.match(r"\d+", rest)):
-                # The number can come back as a local socket that no traced call created.
-                for fds in (udp_fds, dns_fds, probe_fds):
-                    fds.discard((group.get(pid, pid), int(number[0])))
             elif call in ("connect", "sendto", "sendmsg", "sendmmsg"):
-                fd = (group.get(pid, pid), int(re.match(r"(-?\d+)", rest)[1]))
+                fd = socket.match(rest)
                 address = inet.search(rest)
-                if call == "connect" and address:
-                    # A closed socket's number is reused, so the latest connect decides.
-                    (dns_fds.add if address[1] == "53" else dns_fds.discard)(fd)
-                probe = call != "connect" and not address and fd in probe_fds
-                lookup = (address and address[1] == "53") or (call != "connect" and fd in dns_fds)
+                udp = fd is not None and fd[1].startswith("UDP")
+                probe = call != "connect" and udp and not address and fd[0].endswith(IPV6_PROBE_PEER)
+                lookup = address[1] == "53" if address else call != "connect" and fd and fd[2] == "53"
                 if not (address or lookup or probe):
                     continue
                 process, app = linux_process(pid, parent, exe)
@@ -496,11 +482,10 @@ def linux_events(d):
                     if app and call == "connect":
                         local.append((stamp, process))
                     continue
-                if call == "connect" and fd in udp_fds and (remote, address[1]) == IPV6_PROBE:
-                    probe_fds.add(fd)
+                if call == "connect" and udp and (remote, address[1]) == IPV6_PROBE:
                     continue
                 flows.append({"time": stamp, "process": process, "app": app, "remote": remote, "port": int(address[1]),
-                              "proto": "udp" if fd in udp_fds else "tcp"})
+                              "proto": "udp" if udp else "tcp"})
     return flows, dns, local
 
 
