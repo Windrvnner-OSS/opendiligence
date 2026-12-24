@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [stress1, stress2, stress3, stress4, tests, tests-before]
+        kind: [git1, git2, git3, git4, git5, git6]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - if: matrix.kind != 'dialog'
@@ -65,3 +65,9 @@ jobs:
           cat "$RUNNER_TEMP"/v-*.txt | grep -aoE "PHASE total=[0-9]+" | cut -d= -f2 | sort -n | awk '{a[NR]=$1} END {print "PHASE n=" NR " median=" a[int(NR/2)] " p95=" a[int(NR*.95)] " max=" a[NR]}'
           grep -ahE "STUCK|PROC|timed out|dangling|^\(fail" "$RUNNER_TEMP"/v-*.txt | head -60 || true
           grep -ahE "PHASE total=([5-9][0-9]{3}|[0-9]{5})" "$RUNNER_TEMP"/v-*.txt | head -20 || true
+      - if: startsWith(matrix.kind, 'git')
+        run: |
+          cd packages/core
+          for lane in 1 2 3; do PROBE_MS=420000 bun run script/test.ts test/probe-git.test.ts --timeout=900000 > "$RUNNER_TEMP/g-$lane.txt" 2>&1 & done
+          wait
+          grep -ahE "GITPROBE|timed out|dangling|^\(fail|error" "$RUNNER_TEMP"/g-*.txt | head -120
