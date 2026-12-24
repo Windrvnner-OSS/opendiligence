@@ -616,6 +616,18 @@ if (Diligence.desktop) {
       yield* Effect.promise(() => fs.writeFile(ledgerFile, text))
       waiting = Effect.void
 
+      // A workbook that is removed from the deal while it is inspected is not shown.
+      yield* save(null, both)
+      const removedMeanwhile = yield* Effect.scopedWith((scope) =>
+        interrupt(ledgerFile, 1, save(null, ["Notes"])).pipe(
+          Scope.provide(scope),
+          Effect.andThen(open),
+          Effect.flatMap((call) => call("qa_inspect", { candidate: log.file })),
+          Effect.flip,
+        ),
+      )
+      expect(removedMeanwhile).toMatchObject({ message: `${log.file}: ${Diligence.removed}` })
+
       // A share can carry out the save and lose its reply. The file then tells, also for a log that isn't set yet.
       const unavailable = "The file is locked or the network share is unavailable. Retry."
       const dropped = () => Promise.reject(Object.assign(new Error("dropped"), { code: "EIO" }))

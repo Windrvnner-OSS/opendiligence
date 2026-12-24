@@ -348,7 +348,7 @@ export const Plugin = {
       const pins = [source.pin, ...(returned ? [returned.pin] : []), ...(sent ? [sent.pin] : [])]
       if (new Set(pins.map((p) => p.absolute)).size !== pins.length || (sent && !returned))
         return yield* failure("Confirm distinct working, returned and sent files.")
-      yield* active(call, scope)
+      yield* active(call, scope, undefined, names(pins))
       return yield* validate(() => ({
         pins,
         logs: {
@@ -426,7 +426,7 @@ export const Plugin = {
                 return yield* failure(stale)
               if (input.candidate) {
                 const { sheets } = yield* inspect(scope, call, input.candidate)
-                yield* active(call, scope)
+                yield* active(call, scope, undefined, [input.candidate])
                 return response({
                   old: inArchive(input.candidate) || undefined,
                   sheets: sheets.map((s) => {
@@ -463,7 +463,7 @@ export const Plugin = {
               )
               const { working, evidence } = result
               const appendBlocked = inspected?.appendBlocked ?? result.appendBlocked
-              if (evidence) yield* active(call, scope, banker)
+              if (evidence) yield* active(call, scope, banker, names(pins))
               const returned = logs.returned && page(logs.returned, input.returned!, cursors.returned)
               const sent = logs.sent && page(logs.sent, input.sent!, cursors.sent)
               const next = { working: working?.next, returned: returned?.next, sent: sent?.next }
