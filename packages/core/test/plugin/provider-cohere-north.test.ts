@@ -477,6 +477,26 @@ it.effect("reads the entire hosted reply before dispatch and never executes a re
   }),
 )
 
+it.effect("keeps what North's tool returned when North writes no answer after it", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [finish_reason, content] of [["MAX_TOKENS"], ["COMPLETE"], ["COMPLETE", null]]) {
+      const log = recording(
+        Response.json({ ...answer, finish_reason, messages: [{ content, tool_calls: [remote] }, returned] }),
+      )
+      const result = yield* ai
+        .collect(ai.loop({ model, prompt: "ask", tools: [double], native }))
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      expect(result.message.content.slice(0, 2)).toMatchObject([
+        { type: "tool-call", id: "remote", providerExecuted: true },
+        { type: "tool-result", id: "remote", result: { type: "text", value: "Hosted data" } },
+      ])
+      expect(Message.text(result.message)).toMatch(finish_reason === "COMPLETE" ? /no displayable answer/ : /truncated/)
+      expect(log.sent).toHaveLength(1)
+    }
+  }),
+)
+
 it.effect("preserves text and calls alongside omitted content without resolving remote references", () =>
   Effect.gen(function* () {
     const model = yield* language()
@@ -671,32 +691,28 @@ it.effect("rejects a selection that is not available before sending", () =>
 
 const documentOnly = [{ content: [{ type: "document", document: { data: { title: "Example" } } }] }]
 
-it.effect(
-  "rejects a duplicate result, a failed tool reply and a result without an answer before any local dispatch",
-  () =>
-    Effect.gen(function* () {
-      const model = yield* language()
-      for (const reply of [
-        { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
-        { messages: [{ tool_calls: [remote] }, returned] },
-        { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
-        { messages: [{ content: [{ type: "document" }] }] },
-        { messages: [{ content: [{ type: "document", document: {} }] }] },
-        { messages: [{ content: [{ type: "artifact", artifact: { artifact_type: "automation_execution" } }] }] },
-        { messages: [{ content: null, tool_calls: [remote] }, returned] },
-        { messages: documentOnly, finish_reason: "TOOL_CALL" },
-        { messages: documentOnly, finish_reason: undefined },
-        { messages: [] },
-        { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
-        { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
-      ]) {
-        const log = recording(Response.json({ ...answer, ...reply }))
-        yield* ai
-          .collect(ai.loop({ model, prompt: "hello", tools: [double], native }))
-          .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-        expect(log.sent).toHaveLength(1)
-      }
-    }),
+it.effect("rejects a duplicate result, a failed tool reply and an empty reply before any local dispatch", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const reply of [
+      { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
+      { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
+      { messages: [{ content: [{ type: "document" }] }] },
+      { messages: [{ content: [{ type: "document", document: {} }] }] },
+      { messages: [{ content: [{ type: "artifact", artifact: { artifact_type: "automation_execution" } }] }] },
+      { messages: documentOnly, finish_reason: "TOOL_CALL" },
+      { messages: documentOnly, finish_reason: undefined },
+      { messages: [] },
+      { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
+      { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
+    ]) {
+      const log = recording(Response.json({ ...answer, ...reply }))
+      yield* ai
+        .collect(ai.loop({ model, prompt: "hello", tools: [double], native }))
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(log.sent).toHaveLength(1)
+    }
+  }),
 )
 
 it.effect("history that gives one call two results is refused before anything is sent", () =>

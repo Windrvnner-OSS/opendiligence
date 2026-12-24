@@ -363,20 +363,22 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     }
   }
   const answered = pending.length > 0 || events.some((event) => event.type === "text-delta")
+  // North has already run these, so their results are kept even if no answer follows.
+  const ran = events.some((event) => event.type === "tool-result")
   if (results.size) {
-    if (!answered || pending.length) return yield* failed("Unmatched North tool result.")
+    if ((!answered && !ran) || pending.length) return yield* failed("Unmatched North tool result.")
     text("\n[Unmatched North tool result omitted.]")
   }
   if (!answered) {
     // An undisplayable completion is still a completed reply. Say so instead of failing.
     const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
     const empty = reply.messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
-    if (!stopped || (!omitted && !empty))
+    if (!ran && (!stopped || (!omitted && !empty)))
       return yield* failed("North returned no supported assistant answer or pending local call.")
     text(
       omitted
         ? `[North returned ${labels[omitted]} that OpenDiligence can't display.]`
-        : "[North completed the request without a displayable answer.]",
+        : "[North returned no displayable answer.]",
     )
   } else if (omitted && omitted !== "thinking") text("\n[Unsupported North content omitted.]")
   if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
