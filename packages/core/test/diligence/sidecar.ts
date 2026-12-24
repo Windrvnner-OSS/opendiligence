@@ -4,7 +4,7 @@ import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
 import SQLite from "bun:sqlite"
-import { afterAll, expect } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
@@ -42,8 +42,9 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
-import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
+import { AIError, Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
@@ -136,6 +137,40 @@ const it = testEffect(
 // The same size as before, so the positions in its cross-reference table stay right.
 const withImage = (pdf: string) =>
   pdf.replace(/BT .* ET/, (s) => "BT /F1 9 Tf (Q1) Tj ET BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
+
+test("a certificate failure gives advice that works in the installed app", () => {
+  const message = (code: string, detail: string) =>
+    toSessionError(
+      new AIError({
+        reason: new AIError.Network({
+          message: detail,
+          code,
+          transport: "http",
+          operation: "request",
+          url: "https://api.example.com/v1/chat/completions",
+        }),
+      }),
+    ).message
+  const untrusted = message("SELF_SIGNED_CERT_IN_CHAIN", "self signed certificate in certificate chain")
+  expect(untrusted).toContain("api.example.com")
+  expect(untrusted).toContain("install your company's certificate")
+  expect(untrusted).toContain("restart the computer")
+  expect(untrusted).toContain("SELF_SIGNED_CERT_IN_CHAIN")
+  // Installing a company certificate fixes neither of these.
+  const invalid = [
+    message("CERT_HAS_EXPIRED", "certificate has expired"),
+    message(
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+      'ERR_TLS_CERT_ALTNAME_INVALID fetching "https://api.example.com/". For more information, pass `verbose: true`',
+    ),
+  ]
+  for (const text of invalid) {
+    expect(text).toContain("date and time")
+    expect(text).toContain("sign in to the network")
+    expect(text).not.toContain("install your company's certificate")
+  }
+  for (const text of [untrusted, ...invalid]) expect(text).not.toMatch(/opencode|NODE_EXTRA|verbose/i)
+})
 
 it.live("desktop Core limits real tool snapshots, attachments and restored sessions", () =>
   Effect.gen(function* () {
