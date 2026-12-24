@@ -1544,7 +1544,9 @@ office("takes every figure of a workbook with a circular reference from Excel's 
     expect(shown(display, "Model!B7")).toBe(`4.5x [stored: 4.47619047619048]${saved}B6/B1; verify result]`)
     expect(shown(display, "Model!B8")).toBe(`2.1x${saved}B1/B4; verify result]`)
     expect(shown(display, "Summary!B1")).toBe(`895.2 [stored: 895.238095238095]${saved}Model!B6; verify result]`)
-    expect(shown(display, "Summary!B2")).toBe(`704.8 [stored: 704.761904761905]${saved}8*Model!B1-Model!B6; verify result]`)
+    expect(shown(display, "Summary!B2")).toBe(
+      `704.8 [stored: 704.761904761905]${saved}8*Model!B1-Model!B6; verify result]`,
+    )
     expect(shown(display, "Summary!B3")).toBe('PASS [formula =IF(Model!B7<5,"PASS","BREACH"); verify result]')
     expect(shown(display, "Summary!B4")).toBe(`7.0 [stored: 7.04761904761905]${saved}B2/100; verify result]`)
     expect(display.notice).not.toContain("calculation")
