@@ -73,8 +73,6 @@ def probe_failure(stderr):
         "escaped the isolated home": "home directory",
         "Installed service exited": "service startup",
         "service did not register": "service registration",
-        "Installed backend --registration failed": "registration lookup",
-        "Registration seal mismatch": "registration seal",
         "North integration did not": "provider initialization",
         "synthetic TLS provider": "provider connection",
         "manual probe": "manual probe",
@@ -107,8 +105,7 @@ def probe_failure(stderr):
         # Python includes the child command in TimeoutExpired. Only identify
         # the known operation; arguments and paths stay out of test reports.
         for flag, label in (("--installation", "installation state"), ("--install", "installation write"),
-                            ("--registration", "registration seal"), ("-e", "receipt cleanup"),
-                            ("req", "certificate creation")):
+                            ("-e", "receipt cleanup"), ("req", "certificate creation")):
             if f"'{flag}'" in text:
                 stages.append(label)
     for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",

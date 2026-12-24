@@ -1,4 +1,4 @@
-"""Stage verified owner-test assets on an existing draft, or verify the public downloads."""
+"""Check a green owner-test run, publish it as the beta release, or verify the public downloads."""
 import base64
 import hashlib
 import json
@@ -20,11 +20,9 @@ REPO = "Windrvnner-OSS/opendiligence"
 HISTORICAL_TAG = "v0.1.0-beta"
 HISTORICAL_PACKAGE_VERSION = "0.1.0-beta"
 HISTORICAL_SERVICE_VERSION = "2.5.1-od.2"
-LEGACY_SERVICE_VERSIONS = {
-    # This tested commit predates the per-build service-version convention.
-    "67d1a332ceb102dc4de2d375aaa7dc3b118dccc3": "2.5.1-od.2",
-}
 PREFIX = f"repos/{REPO}"
+TAG = f"v{PACKAGE_VERSION}-beta"
+NOTES = Path(__file__).resolve().parents[2] / "docs/release-notes.md"
 PDF = "docs/evaluations/aurora/Aurora-Comparison.pdf"
 TARGETS = {
     "linux-x64": ("linux", "amd64 Debian package installed via apt"),
@@ -51,14 +49,11 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def expected_service_version(source, historical):
-    if historical:
-        return HISTORICAL_SERVICE_VERSION
-    return LEGACY_SERVICE_VERSIONS.get(source, service_version(source))
-
-
 def tag_commit(name):
-    tag = api(f"git/ref/tags/{quote(name, safe='')}")["object"]
+    refs = api(f"git/matching-refs/tags/{quote(name, safe='')}")
+    tag = next((item["object"] for item in refs if item["ref"] == f"refs/tags/{name}"), None)
+    if tag is None:
+        return None
     if tag["type"] == "tag":
         tag = api(f"git/tags/{tag['sha']}")["object"]
     require(tag["type"] == "commit" and re.fullmatch(r"[0-9a-f]{40}", tag["sha"]),
@@ -66,14 +61,9 @@ def tag_commit(name):
     return tag["sha"]
 
 
-def authorized_source(run_id, dispatch_sha, tag):
+def authorized_source(mode, run_id, dispatch_sha, tag):
     require(re.fullmatch(r"[1-9][0-9]*", run_id), "Expected a numeric owner test run ID")
     require(re.fullmatch(r"[0-9a-f]{40}", dispatch_sha), "Invalid dispatch commit")
-    tagged_sha = tag_commit(tag)
-    comparisons = api(f"compare/{tagged_sha}...{dispatch_sha}?per_page=1")
-    require(comparisons["status"] in {"ahead", "identical"}
-            and comparisons["merge_base_commit"]["sha"] == tagged_sha,
-            "The release tag must identify the dispatched dev commit or one of its ancestors")
     run = api(f"actions/runs/{run_id}")
     require(run["status"] == "completed" and run["conclusion"] == "success"
             and run["event"] == "push" and run["path"] == ".github/workflows/owner-test.yml"
@@ -81,6 +71,14 @@ def authorized_source(run_id, dispatch_sha, tag):
             "Run must be a successful push using this repository's owner-test workflow")
     source = run["head_sha"]
     require(re.fullmatch(r"[0-9a-f]{40}", source), "Invalid owner test commit")
+    existing = tag_commit(tag)
+    require(existing or mode != "verify", f"{tag} does not exist")
+    # Publishing creates the tag at the tested commit.
+    tagged_sha = existing or source
+    comparisons = api(f"compare/{tagged_sha}...{dispatch_sha}?per_page=1")
+    require(comparisons["status"] in {"ahead", "identical"}
+            and comparisons["merge_base_commit"]["sha"] == tagged_sha,
+            "The release tag must identify the dispatched dev commit or one of its ancestors")
     if tag == HISTORICAL_TAG:
         # Published beta packages were built before dev ran owner tests directly.
         tagged = api(f"git/commits/{tagged_sha}")
@@ -91,8 +89,15 @@ def authorized_source(run_id, dispatch_sha, tag):
     else:
         require(run["head_branch"] == "dev" and source == tagged_sha,
                 "Run must be a dev push at the exact tagged commit")
+    # GitHub lets a workflow tag a commit only if its workflow files are the ones on dev.
+    require(existing or workflow_files(source) == workflow_files(dispatch_sha),
+            f"Workflow files changed on dev after this build. Use a newer build, or create the tag {tag} at {source} first")
     print(f"Matched run {run_id} at {source} to {tag} at {tagged_sha}", flush=True)
     return source, tagged_sha
+
+
+def workflow_files(sha):
+    return api(f"git/trees/{sha}:.github/workflows")["sha"]
 
 
 def inspect_windows(package):
@@ -170,7 +175,7 @@ def collect_packages(run_id, source, workspace, historical):
         for target in TARGETS
     }
     version = HISTORICAL_PACKAGE_VERSION if historical else PACKAGE_VERSION
-    service = expected_service_version(source, historical)
+    service = HISTORICAL_SERVICE_VERSION if historical else service_version(source)
     downloads = workspace / "actions"
     assets = []
     call("gh", "run", "download", run_id, "--repo", REPO, "--dir", str(downloads),
@@ -185,7 +190,7 @@ def collect_packages(run_id, source, workspace, historical):
         report = json.loads((report_artifact / "verification.json").read_text())
         require({p.name for p in package_artifact.iterdir()} == {filename, "result.json", "SHA256SUMS"}
                 and {p.name for p in report_artifact.iterdir()} == {"verification.json"},
-                f"Unexpected artifact contents for {target}")
+                f"Unexpected artifact contents for {target}, expected {filename}")
         require(package.is_file() and not package.is_symlink(), f"Missing regular package for {target}")
         digest = sha256(package)
         common = dict(sha=source, version=version, service_version=service,
@@ -233,14 +238,35 @@ def collect_pdf(tagged_sha, workspace):
     return path
 
 
+def releases():
+    pages = json.loads(call("gh", "api", "--paginate", "--slurp", f"{PREFIX}/releases?per_page=100",
+                            stdout=subprocess.PIPE).stdout)
+    return [item for page in pages for item in page]
+
+
+def refuse_public_version():
+    # Compares package names, so a second tag cannot reuse a version either.
+    names = {package_name(*target.split("-", 1)) for target in TARGETS}
+    for item in releases():
+        require(item["draft"] or item["tag_name"] != TAG and names.isdisjoint(asset["name"] for asset in item["assets"]),
+                f"Version {PACKAGE_VERSION} is already public as {item['tag_name']}. "
+                "Raise PACKAGE_VERSION in script/owner-test/package_metadata.py and publish a new build")
+
+
+def release_notes(source, run_id):
+    text = NOTES.read_text()
+    require(text.startswith(f"OpenDiligence {PACKAGE_VERSION} "), f"docs/release-notes.md is not written for {PACKAGE_VERSION}")
+    for key, value in dict(version=PACKAGE_VERSION, tag=TAG, sha=source, run=run_id).items():
+        text = text.replace(f"{{{key}}}", value)
+    return text
+
+
 def release(mode, tag):
-    result = json.loads(call("gh", "api", "--paginate", "--slurp", f"{PREFIX}/releases?per_page=100",
-                             stdout=subprocess.PIPE).stdout)
-    matches = [item for page in result for item in page if item["tag_name"] == tag]
+    matches = [item for item in releases() if item["tag_name"] == tag]
     require(len(matches) == 1, "Expected exactly one existing release for the selected tag")
     selected = matches[0]
-    require(selected["prerelease"] is True and selected["draft"] == (mode == "stage"),
-            f"Expected an existing {'draft' if mode == 'stage' else 'published'} prerelease for {tag}")
+    require(selected["prerelease"] is True and selected["draft"] == (mode == "publish"),
+            f"Expected an existing {'draft' if mode == 'publish' else 'published'} prerelease for {tag}")
     if tag == HISTORICAL_TAG:
         require(selected["name"] == "OpenDiligence v0.1.0 Beta", "Unexpected historical beta release name")
     return selected
@@ -251,7 +277,7 @@ def verify_download(mode, tag, item, expected, workspace):
             f"Release asset metadata mismatch: {expected.name}")
     path = workspace / "download"
     try:
-        if mode == "stage":
+        if mode == "publish":
             call("gh", "release", "download", "--repo", REPO,
                  "--pattern", expected.name, "--output", str(path), "--", tag)
         else:
@@ -273,37 +299,67 @@ def reconcile(mode, tag, expected, workspace, tagged_sha):
         require(existing.keys() == expected.keys(), "The published beta assets are incomplete")
     for name, item in existing.items():
         verify_download(mode, tag, item, expected[name], workspace)
-    if mode == "stage":
+    if mode == "publish":
         for name in expected:
             if name not in existing:
                 require(tag_commit(tag) == tagged_sha and release(mode, tag)["id"] == initial["id"],
-                        "Tag or draft release changed while staging assets")
+                        "Tag or draft release changed while uploading files")
                 call("gh", "release", "upload", "--repo", REPO, "--", tag, str(expected[name]))
     final = release(mode, tag)
     require(tag_commit(tag) == tagged_sha and final["id"] == initial["id"],
             "Tag or release changed during verification")
     final_assets = {item["name"]: item for item in final["assets"]}
     require(final_assets.keys() == expected.keys(), "The beta assets are incomplete")
-    if mode == "stage":
+    if mode == "publish":
         for name, item in final_assets.items():
             verify_download(mode, tag, item, expected[name], workspace)
 
 
+def publish(source, expected, workspace, notes):
+    # Every step can be repeated, so running Publish again finishes one that stopped halfway.
+    if tag_commit(TAG) is None:
+        call("gh", "api", f"{PREFIX}/git/refs", "-f", f"ref=refs/tags/{TAG}", "-f", f"sha={source}", "--silent")
+    body = workspace / "notes.md"
+    body.write_text(notes)
+    exists = any(item["tag_name"] == TAG for item in releases())
+    call("gh", "release", "edit" if exists else "create", TAG, "--repo", REPO, "--draft", "--prerelease",
+         "--title", f"OpenDiligence v{PACKAGE_VERSION} Beta", "--notes-file", str(body), "--verify-tag")
+    reconcile("publish", TAG, expected, workspace, source)
+    call("gh", "release", "edit", TAG, "--repo", REPO, "--draft=false")
+    reconcile("verify", TAG, expected, workspace, source)
+
+
 def main(mode):
-    require(mode in {"stage", "verify"} and os.environ["GITHUB_REPOSITORY"] == REPO
+    require(mode in {"check", "publish", "verify"} and os.environ["GITHUB_REPOSITORY"] == REPO
             and os.environ["GITHUB_REF"] == "refs/heads/dev", "Dispatch on dev in the OpenDiligence repository")
-    tag = os.environ["OD_RELEASE_TAG"]
-    require(tag != HISTORICAL_TAG or mode == "verify", "The published beta is verify-only")
+    tag = os.environ["OD_RELEASE_TAG"] or TAG
+    require(mode == "verify" or tag == TAG, f"dev publishes {TAG}, not {tag}")
     call("git", "check-ref-format", f"refs/tags/{tag}")
+    if mode != "verify":
+        actor = os.environ["GITHUB_TRIGGERING_ACTOR"]
+        require(api(f"collaborators/{quote(actor, safe='')}/permission")["permission"] == "admin",
+                "Only an owner of the repository can publish")
+        refuse_public_version()
     run_id = os.environ["OD_RELEASE_RUN"]
-    source, tagged_sha = authorized_source(run_id, os.environ["GITHUB_SHA"], tag)
+    source, tagged_sha = authorized_source(mode, run_id, os.environ["GITHUB_SHA"], tag)
+    notes = None if mode == "verify" else release_notes(source, run_id)
     with tempfile.TemporaryDirectory(prefix="od-beta-assets-") as directory:
         workspace = Path(directory)
         assets = collect_packages(run_id, source, workspace, tag == HISTORICAL_TAG)
         assets.append(collect_pdf(tagged_sha, workspace))
         checksums = workspace / "SHA256SUMS"
         checksums.write_text("".join(f"{sha256(path)}  {path.name}\n" for path in sorted(assets, key=lambda path: path.name)))
-        reconcile(mode, tag, {path.name: path for path in (*assets, checksums)}, workspace, tagged_sha)
+        expected = {path.name: path for path in (*assets, checksums)}
+        if mode == "verify":
+            reconcile(mode, tag, expected, workspace, tagged_sha)
+            return
+        if mode == "publish":
+            publish(source, expected, workspace, notes)
+        title = (f"Published https://github.com/{REPO}/releases/tag/{TAG}" if mode == "publish"
+                 else f"{TAG} is ready to publish. Nothing was changed")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            summary.write(f"# {title}\n\n```\n{checksums.read_text()}```\n\n---\n\n{notes}\n")
+        print(title)
 
 
 if __name__ == "__main__":
