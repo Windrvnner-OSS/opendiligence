@@ -87,11 +87,10 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "anthropic-rotation",
     ],
     "https://api.openai.com": ["chatgpt", "chatgpt-manual", "key-manual", "setup", "repair"],
+    "http://ai.company.example:8000": ["custom", "custom-restart"],
     "https://company.example": [
       "cohere",
       "copilot",
-      "custom",
-      "custom-restart",
       "deepseek",
       "deepseek-restart",
       "google",
@@ -142,7 +141,10 @@ const anthropicReply = (text: string) =>
   ])
 let onReply: ((body?: NorthRequest) => Promise<void> | void) | undefined
 const base = "https://north.example/deployment/api"
-const gateway = "https://company.example/tenant/v1"
+// The custom provider here is an in-house server without https.
+const gateway = scenario.startsWith("custom")
+  ? "http://ai.company.example:8000/tenant/v1"
+  : "https://company.example/tenant/v1"
 const copilot = "https://company.example/tenant/copilot"
 const cohere = "https://company.example/tenant/v2"
 const command = "command-a-plus-05-2026"
@@ -1492,7 +1494,7 @@ it.live("sidecar connection: " + scenario, () =>
         })
         for (const baseURL of [
           "https://user@host.example",
-          "http://outside.example",
+          "http://user@host.example",
           "https://host.example/?key=test",
         ]) {
           expect((yield* connect(provider, "fixture-key", { baseURL }).pipe(Effect.result))._tag).toBe("Failure")
