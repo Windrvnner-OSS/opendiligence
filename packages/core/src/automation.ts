@@ -58,7 +58,6 @@ import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { Installation } from "./diligence/installation.js"
-import { Diligence } from "./diligence/scope.js"
 import { FileSystem } from "./filesystem.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
@@ -580,23 +579,12 @@ const layer = Layer.effect(
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
 
-    /** In the installed app, a chat without access to the deal's files takes a message but never answers it. */
-    const requireAccess = Effect.fnUntraced(function* (session: SessionSchema.Info) {
-      if (!Diligence.desktop || (yield* Diligence.scopeFor(db, session.id))) return
-      return yield* new InvalidError({
-        reason: (yield* Diligence.scopeFor(db, session.id, "chat"))
-          ? "Files were removed from this deal, so its chat is paused. Send a message in the chat, then resume the automation."
-          : "This chat can no longer use the deal's files. Start a new chat and create the automation there.",
-      })
-    })
-
     const promptTarget = Effect.fnUntraced(function* (record: Record, run: Run, to: Target) {
       if (to.session !== undefined) {
         const target = yield* existing(to.session)
         if (!target) return yield* new InvalidError({ reason: `Target session ${to.session} no longer exists` })
         if (target.projectID !== record.projectID)
           return yield* new InvalidError({ reason: `Target session ${to.session} moved to another project` })
-        yield* requireAccess(target)
         return yield* requireOpen(target)
       }
 
@@ -606,7 +594,6 @@ const layer = Layer.effect(
         return yield* new InvalidError({ reason: "The session that created this automation no longer exists" })
       if (owner.projectID !== record.projectID)
         return yield* new InvalidError({ reason: "The session that created this automation moved to another project" })
-      yield* requireAccess(owner)
       const target = yield* subagent(owner, to.subagent, undefined, to.model)
       // The id is derived from the run too, so a retry adopts the child it already started instead of leaking one.
       // Like the subagent tool's children it inherits the parent's location and permissions, but it reports to no one.

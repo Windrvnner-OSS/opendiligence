@@ -90,8 +90,7 @@ export const Plugin = {
         if (!enabled()) return
         editor.namespace({
           name: "automation",
-          description:
-            "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
+          description: `Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt${Installation.desktop ? "" : " or Code Mode action"} at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.`,
         })
         editor.add({
           name: "create",
@@ -189,7 +188,11 @@ export const Plugin = {
             .prompt({
               ...input.prompt,
               sessionID: input.sessionID,
-              text: PROMPT_AUTOMATION.replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
+              text: PROMPT_AUTOMATION.replace(
+                "tools.automation.create",
+                // The installed app has no Code Mode, so its chat calls the tool by name.
+                Installation.desktop ? "automation_create" : "$&",
+              ).replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
               delivery: input.delivery,
             })
             .pipe(Effect.asVoid),

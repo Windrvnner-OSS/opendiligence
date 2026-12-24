@@ -591,21 +591,15 @@ it.live("a scheduled run that arrives while the lead works is a new request", ()
   }),
 )
 
-it.live("a scheduled run in a chat that lost its files pauses the automation and says why", () =>
+it.live("/automation names the tools that the chat has", () =>
   Effect.gen(function* () {
     const room = yield* deal
-    const automation = yield* schedule(room)
-    yield* room.select([])
-    expect(yield* room.automations.runNow(automation.id)).toMatchObject({
-      status: "paused",
-      lastOutcome: "failed",
-      lastOutput:
-        "Files were removed from this deal, so its chat is paused. Send a message in the chat, then resume the automation.",
-    })
-    yield* room.ask("Go on.")
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "automation", text: "Every day" })
     yield* room.settled(1)
-    yield* room.automations.resume(automation.id)
-    expect(yield* room.automations.runNow(automation.id)).toMatchObject({ status: "active", lastOutcome: "fired" })
+    const request = (yield* room.requests).find((request) => request.model.id === "build")!
+    expect(request.tools.map((tool) => tool.name)).toContain("automation_create")
+    expect(JSON.stringify(request.messages)).toContain("`automation_create`")
+    expect(JSON.stringify(request.messages)).not.toContain("tools.automation")
   }),
 )
 
