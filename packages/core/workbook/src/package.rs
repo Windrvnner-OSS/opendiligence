@@ -863,8 +863,13 @@ pub fn moved(
     };
     // The addresses on the log's sheet that are below the headings, and those on other sheets.
     let (mut typed, mut others) = (Vec::new(), Vec::new());
+    let mut computed = false;
     for token in tokens {
         let (sheet, range) = match token.kind {
+            TokKind::Ident(name) => {
+                computed |= ["OFFSET", "INDEX"].contains(&name.to_ascii_uppercase().as_str());
+                continue;
+            }
             TokKind::Ref { sheet, cell } => (sheet, CellRange::new(cell, cell)),
             TokKind::Range { sheet, range } => (sheet, range),
             TokKind::RowRange { sheet, range } => (sheet, range.cell_range()),
@@ -919,9 +924,6 @@ pub fn moved(
     let pair = |range: &CellRange| {
         list(range) && (short || others.iter().any(|other| rows(other) == rows(range)))
     };
-    let computed = ["OFFSET(", "INDEX("]
-        .iter()
-        .any(|name| formula.contains(name));
     if computed || stale_reads.iter().any(|range| pair(range) || !clear(range)) {
         return None;
     }

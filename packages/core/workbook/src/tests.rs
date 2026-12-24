@@ -337,7 +337,7 @@ fn lists_the_ranges_that_formulas_and_names_read() {
     let same = (9..=30).map(|row| (0, format!("A{row}"), summary));
     let own = [
         ("T1", "COUNTIF(E6:K7,\"Open\")+K7+SUM(E6:F6)"),
-        ("T2", "COUNTA(OFFSET(M5,1,0,2,1))"),
+        ("T2", "COUNTA(Offset(M5,1,0,2,1))"),
         // Filled down.
         ("T7", "COUNTA(K$6:K7)"),
         ("T8", "COUNTA(K$6:K7)"),
@@ -962,6 +962,7 @@ fn changes_only_the_addresses_it_is_sure_about() {
         (false, "OFFSET(Log!B4,5,0)"),
         (false, "OFFSET(Log!B9,A1,0)"),
         (false, "INDEX(Log!B5:B9,5)"),
+        (false, "index(Log!B5:B9,5)"),
         (false, "COUNTA(Log!B5:Log!B9)"),
         (false, "SUM(First:Log!B9)"),
         (false, "ROWS(Log!B9:B9)"),
