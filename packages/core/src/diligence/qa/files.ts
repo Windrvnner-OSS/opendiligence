@@ -553,27 +553,6 @@ export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved
   await replace(pins[0]!, saved)
 }
 
-// Standalone replacement, including undo (which must not create an undo of the undo).
-export async function install(scope: Diligence.Scope, pins: readonly Pin[], staged: Buffer, data?: string) {
-  const target = pins[0]!
-  const prepared = await prepare(scope, pins, staged)
-  let archived: Copy | undefined
-  try {
-    if (data !== undefined && !target.create) {
-      const original = await verify(scope, pins)
-      await backup(data, prepared, original)
-      archived = await archive(scope, target, prepared, original)
-    }
-    const lock = await settle(scope, pins, prepared)
-    await commit(scope, pins, prepared).finally(() => lock?.close())
-    return target.create ? undefined : prepared
-  } catch (error) {
-    await unstage(target.absolute, prepared)
-    if (data) await forget(data, prepared, archived)
-    throw error
-  }
-}
-
 export async function outcome(
   scope: Diligence.Scope,
   saved: Prepared,
@@ -659,14 +638,4 @@ export async function finishRestore(scope: Diligence.Scope, staged: StagedRestor
 export async function releaseRestore(staged: StagedRestore) {
   await staged.lock?.close().catch(() => undefined)
   await unstage(staged.pins[0]!.absolute, staged.prepared).catch(() => undefined)
-}
-
-export async function restore(
-  scope: Diligence.Scope,
-  saved: Saved,
-  data: string,
-): Promise<"changed" | "locked" | "restored" | "unavailable"> {
-  const staged = await stageRestore(scope, saved, data)
-  if (staged.status !== "staged") return staged.status
-  return finishRestore(scope, staged).finally(() => releaseRestore(staged))
 }
