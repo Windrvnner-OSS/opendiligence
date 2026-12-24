@@ -179,6 +179,7 @@
     "@aws-sdk/credential-providers": "3.1057.0",
     "@standard-schema/spec": "catalog:",
     "@smithy/eventstream-codec": "4.2.14",
+    "@smithy/fetch-http-handler": "5.7.2",
     "@smithy/util-utf8": "4.2.2",
     "@opencode/schema": "workspace:*",
     "aws4fetch": "1.0.20",

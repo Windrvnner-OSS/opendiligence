@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify an owner-test artifact on a fresh native runner and OS credential store."""
+import base64
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -47,83 +49,35 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def redact(text, *values):
+    """Blank each password or API key, also as part of a Basic authorization header or a URL."""
+    for value in values:
+        basic = base64.b64encode(f"opencode:{value}".encode()).decode()
+        for form in (value, basic, quote(value, safe=""), quote(basic, safe="")):
+            text = text.replace(form, "***")
+    return text
+
+
 def invoke(purpose, *command, cwd=None, timeout=60, data=None, env=None):
-    # The backend smoke can include registration details in captured output on
-    # failure. Keep child output out of the public runner log and status file.
+    # The report is public. A command that handles a password or an API key blanks it in its own output.
     try:
-        result = subprocess.run(
+        return subprocess.run(
             command, cwd=cwd, input=data, capture_output=True, timeout=timeout, check=False, env=env
         )
-    except subprocess.TimeoutExpired:
-        raise ValueError(f"{purpose} timed out after {timeout} seconds") from None
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"{purpose} timed out after {timeout} seconds{details(error.stderr)}") from None
     except OSError as error:
-        raise ValueError(f"{purpose} could not start (OS error {error.errno})") from None
-    return result
+        raise ValueError(f"{purpose} could not start: {error}") from None
 
 
-def probe_failure(stderr):
-    # Never return raw service output, which can contain registration data.
-    text = stderr.decode("utf-8", errors="replace")
-    labels = {
-        "loopback certificate": "certificate creation",
-        "SSL": "TLS",
-        "Installed backend --installation failed": "receipt check",
-        "fresh credential store": "fresh credential store",
-        "Installed backend --install failed": "installer",
-        "escaped the isolated home": "home directory",
-        "Installed service exited": "service startup",
-        "service did not register": "service registration",
-        "North integration did not": "provider initialization",
-        "synthetic TLS provider": "provider connection",
-        "manual probe": "manual probe",
-        "verified manual model": "model listing",
-        "returned HTTP": "chat API",
-        "missing from the transcript": "chat reply",
-        "Q&A log": "workbook selection",
-        "installed lead agent": "workbook agent",
-        "Analyze did not request": "workbook permission",
-        "before approval": "workbook approval",
-        "one inspect, proposal": "workbook save",
-        "Installed Office did not reopen": "workbook reopen",
-        "Restore": "workbook restore",
-        "clean disposable installation receipts": "cleanup",
-        "timed out": "timeout",
-        "Permission denied": "OS permissions",
-        "marker=True": "installation marker created",
-        "marker=False": "no installation marker",
-        "operation=SecItemCopyMatching": "Keychain read",
-        "operation=SecItemAdd": "Keychain write",
-        "operation=SecItemUpdate": "Keychain update",
-        "operation=SecKeychainAddGenericPassword": "Keychain add",
-        "operation=SecKeychainFindGenericPassword": "Keychain lookup",
-        "operation=SecKeychainItemCopyContent": "Keychain content",
-        "operation=unresolved": "unresolved",
-        "Failed to remove service smoke-test directory": "directory cleanup",
-    }
-    stages = [label for marker, label in labels.items() if marker in text]
-    if "timed out after" in text:
-        # Python includes the child command in TimeoutExpired. Only identify
-        # the known operation; arguments and paths stay out of test reports.
-        for flag, label in (("--installation", "installation state"), ("--install", "installation write"),
-                            ("-e", "receipt cleanup"), ("req", "certificate creation")):
-            if f"'{flag}'" in text:
-                stages.append(label)
-    for stage in ("installation-preflight", "create-installation", "start-service", "service-readiness",
-                  "service-policy", "service-lease", "stop-service", "crash-service", "recover-stale-lease",
-                  "stop-recovered-service", "replace-installation", "damaged-installation",
-                  "orphaned-installation", "credential-cleanup", "profile-cleanup"):
-        if f"OPENDILIGENCE_SMOKE_STAGE={stage}" in text.splitlines():
-            stages.append(stage)
-    lines = re.findall(r"(service-smoke\.ts:|connection\.py\", line )(\d{1,3})\b", text)
-    stages += [("service-smoke.ts:" if name.startswith("service") else "connection.py:") + n for name, n in lines[:5]]
-    return ", ".join(stages) or "no matching stage"
+def details(output):
+    text = (output or b"").decode("utf-8", errors="replace").strip()
+    return ":\n" + text[-8000:] if text else ""
 
 
 def run(purpose, *command, cwd=None, timeout=60, data=None, env=None):
     result = invoke(purpose, *command, cwd=cwd, timeout=timeout, data=data, env=env)
-    if result.returncode and purpose in {"controlled installed-service chat", "receipt-aware installed service smoke"}:
-        raise ValueError(f"{purpose} exited with status {result.returncode} ({probe_failure(result.stderr)})")
-    require(result.returncode == 0, f"{purpose} exited with status {result.returncode}")
+    require(result.returncode == 0, f"{purpose} exited with status {result.returncode}{details(result.stderr)}")
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
@@ -189,7 +143,7 @@ def artifact(output, system):
             f"Verification requires a native {arch} runner")
     manifest = json.loads((output / "result.json").read_text(encoding="utf-8-sig"))
     require(isinstance(manifest, dict), "Artifact manifest must be a JSON object")
-    sha = os.environ.get("OD_BUILD_SHA") or os.environ.get("GITHUB_SHA", "")
+    sha = os.environ.get("GITHUB_SHA", "")
     require(re.fullmatch("[0-9a-f]{40}", sha) and manifest.get("sha") == sha,
             "Artifact commit does not match the selected build SHA")
     require(manifest.get("arch") == arch, "Manifest architecture does not match runner")
@@ -296,7 +250,17 @@ def verify_binaries(desktop, resources, metadata):
         browser_dir = engines / "browser" / "OpenCode Browser Engine"
     office = office_dir / f"opencode-office-engine{extension}"
     browser = browser_dir / f"opencode-browser-engine{extension}"
-    for binary in (desktop, cli, office, browser):
+    if system == "darwin":
+        frameworks = browser_dir.parent / "Frameworks"
+        helpers = [f"opencode-browser-engine Helper{kind}"
+                   for kind in ("", " (GPU)", " (Renderer)", " (Plugin)", " (Alerts)")]
+        parts = [frameworks / "Chromium Embedded Framework.framework/Chromium Embedded Framework",
+                 *(frameworks / f"{name}.app/Contents/MacOS/{name}" for name in helpers)]
+    elif system == "win32":
+        parts = [browser_dir / name for name in ("opencode-browser-engine.dll", "chrome_elf.dll", "libcef.dll")]
+    else:
+        parts = [browser_dir / name for name in ("opencode-browser-engine-helper", "libcef.so")]
+    for binary in (desktop, cli, office, browser, *parts):
         check_arch(binary, system)
 
     require(run("desktop version", desktop, "--version") == f"opencode-rune {version} (stable)",
@@ -393,7 +357,7 @@ def extract_cells(office, data, notes=(CACHED_NOTE,)):
 
 def workbook_request(cell, before, value, data):
     return json.dumps({
-        "sheet": SHEET, "header": 1, "append": 0, "own": [],
+        "sheet": SHEET, "header": 1, "append": 0, "own": [], "asked": [],
         "changes": [{"cell": cell, "before": before, "value": value}],
     }).encode("utf-8") + b"\n" + data
 
@@ -701,6 +665,7 @@ def main():
                 status["unverified"].remove("Quiet Windows uninstall and local profile retention")
     except (OSError, ValueError) as error:
         status["failure"] = str(error)
+        print(error, file=sys.stderr)
     else:
         status["status"] = "passed"
     report = json.dumps(status, indent=2, ensure_ascii=True) + "\n"

@@ -37,8 +37,14 @@ export const defaultChain = (options: DefaultChainOptions): Effect.Effect<Creden
   Effect.tryPromise({
     try: async () => {
       const { fromNodeProviderChain } = await import("@aws-sdk/credential-providers")
-      // ignoreCache re-reads shared config and SSO token files, so `aws sso login` takes effect without a restart.
-      const identity = await fromNodeProviderChain({ ignoreCache: true, profile: options.profile })()
+      const { FetchHttpHandler } = await import("@smithy/fetch-http-handler")
+      const identity = await fromNodeProviderChain({
+        // Re-read shared config and SSO token files, so `aws sso login` takes effect without a restart.
+        ignoreCache: true,
+        profile: options.profile,
+        // Sign-in requests go the way of model requests, which an app can change by replacing `fetch`.
+        clientConfig: { requestHandler: new FetchHttpHandler() },
+      })()
       return {
         region: options.region,
         accessKeyId: identity.accessKeyId,

@@ -13,10 +13,6 @@ on:
         description: Successful manual owner test run on dev, at most 7 days old (the number at the end of its address)
         type: string
         required: true
-      tag:
-        description: Only for verify. Leave empty for the version on dev
-        type: string
-        required: false
 
 permissions: {}
 
@@ -44,7 +40,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OD_RELEASE_RUN: ${{ inputs.run_id }}
-          OD_RELEASE_TAG: ${{ inputs.tag }}
         run: python3 script/owner-test/release.py publish
 
   # The same checks, without permission to change anything.
@@ -68,5 +63,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OD_RELEASE_MODE: ${{ inputs.mode }}
           OD_RELEASE_RUN: ${{ inputs.run_id }}
-          OD_RELEASE_TAG: ${{ inputs.tag }}
         run: python3 script/owner-test/release.py "$OD_RELEASE_MODE"

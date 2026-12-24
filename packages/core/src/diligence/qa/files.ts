@@ -244,64 +244,25 @@ function run(command: string, args: string[], options: SpawnOptions) {
 }
 
 async function preserveAccess(original: string, file: string) {
-  const status =
-    process.platform === "win32"
-      ? await run(
-          path.join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"),
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            Buffer.from(
-              `
-$ErrorActionPreference = 'Stop'
-$phase = 2
-try {
-  $sections = [System.Security.AccessControl.AccessControlSections]
-  $required = $sections::Access -bor $sections::Owner -bor $sections::Group
-  $from = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_ORIGINAL, $required)
-  $to = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_TEMP, $required)
-  $expected = $from.GetSecurityDescriptorSddlForm($required)
-  if ($to.GetSecurityDescriptorSddlForm($required) -ceq $expected) { exit 0 }
+  if (process.platform === "win32") return copyWindowsAccess(original, file)
+  const status = await run(
+    "/bin/cp",
+    [...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]), original, file],
+    {},
+  )
+  if (status !== 0) throw new Error("Could not preserve workbook permissions.")
+}
 
-  # Only mark changed sections for writing. Rewriting an unchanged owner or group can need extra privileges.
-  $phase = 3
-  foreach ($section in @($sections::Access, $sections::Owner, $sections::Group)) {
-    $value = $from.GetSecurityDescriptorSddlForm($section)
-    if ($to.GetSecurityDescriptorSddlForm($section) -cne $value) {
-      $to.SetSecurityDescriptorSddlForm($value, $section)
-    }
-  }
-  [System.IO.File]::SetAccessControl($env:OPENCODE_QA_TEMP, $to)
-
-  $phase = 4
-  $actual = [System.IO.File]::GetAccessControl($env:OPENCODE_QA_TEMP, $required)
-  if ($actual.GetSecurityDescriptorSddlForm($required) -cne $expected) { exit $phase }
-  exit 0
-} catch { exit $phase }
-`,
-              "utf16le",
-            ).toString("base64"),
-          ],
-          { env: { ...process.env, OPENCODE_QA_ORIGINAL: original, OPENCODE_QA_TEMP: file }, windowsHide: true },
-        )
-      : await run(
-          "/bin/cp",
-          [
-            ...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]),
-            original,
-            file,
-          ],
-          {},
-        )
-  if (status === 0) return
-  const reason =
-    process.platform === "win32"
-      ? ({ 2: "Could not read permissions.", 3: "Could not apply permissions.", 4: "Permissions did not verify." }[
-          status as 2 | 3 | 4
-        ] ?? "Windows permission check did not complete.")
-      : undefined
-  throw new Error(["Could not preserve workbook permissions.", reason].filter(Boolean).join(" "))
+// The Windows calls wait for the drive, so they run in a worker: a slow share must not block the server.
+async function copyWindowsAccess(original: string, file: string) {
+  const { Worker } = await import("node:worker_threads")
+  const worker = new Worker(new URL("./windows-access-worker.js", import.meta.url), { workerData: { original, file } })
+  const problem = await new Promise<string>((resolve) => {
+    worker.once("message", resolve)
+    worker.once("error", (error) => resolve(error.message))
+    worker.once("exit", () => resolve("Windows permission check did not complete."))
+  }).finally(() => worker.terminate())
+  if (problem) throw new Error(`Could not preserve workbook permissions. ${problem}`)
 }
 
 async function lockTarget(target: Pin) {
