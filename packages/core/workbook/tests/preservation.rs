@@ -198,3 +198,15 @@ fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
         }
     }
 }
+
+// Such as the one for a manual line break, in text from Word.
+#[test]
+fn text_with_a_control_character_can_replace_other_text() {
+    let source = fixture("", "", "");
+    let saved = edit(&source, "A1", "Original", "Yes\u{b}see _x0041_").stdout;
+    let text = (unzip_parts(&saved).unwrap().into_iter())
+        .map(|(_, data)| String::from_utf8(data).unwrap())
+        .collect::<String>();
+    assert!(text.contains(">Yes_x000B_see _x005F_x0041_<"), "{text}");
+    assert!(edit(&saved, "A1", "Yes\u{b}see _x0041_", "Yes").status.success());
+}

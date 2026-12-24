@@ -249,11 +249,13 @@ fn main() -> Result<()> {
     let Some(mut batch) = batch else {
         return inspect(&Workbook::open(&file)?);
     };
+    // Excel has a code for some text, such as _x000B_ for a control character. Only the library writes those.
+    let coded = |s: &str| s.contains("_x") || s.contains(|c| c < ' ' && !"\t\r\n".contains(c));
     let text_only = batch.append == 0
         && !batch.changes.is_empty()
         && batch.changes.iter().all(|change| {
             change.before.as_str().is_some_and(|s| !s.is_empty())
-                && change.value.as_str().is_some_and(|s| !s.is_empty())
+                && (change.value.as_str()).is_some_and(|s| !s.is_empty() && !coded(s))
         });
     let staged = edit(&file, &mut batch, text_only)?;
     package::check_xml(source, &staged)?;
