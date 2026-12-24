@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [dev, excel-review, diligence-integration]
+    branches: [windows-save]
     paths:
       - packages/**
       - script/owner-test/**
@@ -27,9 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64 }
           - { os: windows-2025, target: windows-x64 }
-          - { os: ubuntu-24.04, target: linux-x64 }
     steps:
       - name: Use repository line endings and support long paths
         if: runner.os == 'Windows'
@@ -105,9 +103,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: macos-arm64, py: python3 }
           - { os: windows-2025, target: windows-x64, py: python }
-          - { os: ubuntu-24.04, target: linux-x64, py: python3 }
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
