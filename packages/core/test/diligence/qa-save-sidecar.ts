@@ -86,7 +86,6 @@ const book = (rows: Record<string, string | number>, change = {}) =>
       hiddenColumns: [],
       tables: [],
       merged: [],
-      totals: [],
       formulas: [],
       cells: { A1: "Number", B1: "Question", C1: "Answer", D1: "Status", ...rows },
       ...change,
@@ -94,7 +93,7 @@ const book = (rows: Record<string, string | number>, change = {}) =>
   ])
 
 // A deal with one open request for each save a test makes, in a chat where the banker just asked for a save.
-const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal", sheet = "Requests") {
+const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "Deal") {
   const projects = yield* Project.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
@@ -119,7 +118,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     fs.writeFileSync(workbook, log)
     fs.writeFileSync(path.join(project.canonical, "Notes.txt"), "notes")
   })
-  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet, create: false }
+  const qa = { file: path.posix.join(room, "Log.xlsx"), sheet: "Requests", create: false }
   // Changing the selection pauses this chat instead of ending it, so Restore can be tried afterwards.
   const select = (files: string[], folders: string[]) =>
     projects.update({ projectID: project.id, selection: { files, folders } })
@@ -423,50 +422,6 @@ it.live("real log: new questions continue the formulas of the last one, also bes
     yield* save(5, "Provide the 2025 tax return.")
     // The stand-in component doesn't write formulas.
     if (process.env.INSTALLED) yield* save(6, "Confirm the tax residence.")
-  }),
-)
-
-it.live("real log: a total, a note and a contact below the last question move down", () =>
-  Effect.gen(function* () {
-    const row = (row: number, status: string) => ({
-      ...{ [`A${row}`]: row - 4, [`B${row}`]: `Question ${row - 4}?`, [`D${row}`]: status },
-      ...{ [`E${row}`]: `2025-12-${row + 8}`, [`F${row}`]: 379 - row },
-    })
-    const cells = {
-      ...{ A1: "Project Alder", A4: "No.", B4: "Question", C4: "Answer", D4: "Status", E4: "Date raised", F4: "Days" },
-      ...{ ...row(5, "Closed"), C5: "Yes.", ...row(6, "Closed"), C6: "Yes.", ...row(7, "Open"), ...row(8, "Open") },
-      ...{ A9: "Total", B9: 4, D9: 2, A11: "Note: answers come from the data room." },
-      ...{ A12: "Contact", B12: "site", C12: "total", E12: 8 },
-    }
-    const formulas = [["F5", "F6", "F7", "F8"], ["B9"], ["D9"], ["E12"]]
-    const file = source("../../workbook/src/fixtures/below.xlsx", {
-      ...{ name: "Q&A log", cells, formulas },
-      merged: [["A11", "D11"]],
-      totals: [
-        ["B9", 8, ["B", "B"]],
-        ["D9", 8, ["D", "D"]],
-        ["Summary!A2", 8, ["B", "B"]],
-        ["Print_Area", 12, ["A", "F"]],
-      ],
-    })
-    const room = yield* dealWith(file, undefined, "Q&A log")
-    const append = ["Provide the 2025 tax return.", "Confirm the tax residence."]
-    const { prompt } = yield* room.propose(
-      { append: append.map((question) => ({ question, raised: "2026-12-21" })), notesRow: 12 },
-      { evidence: "tax" },
-    )
-    expect(prompt.slice(2)).toEqual([
-      'Rows 9–12 move down to rows 11–14: "Total", "Contact", "site", …',
-      "The ranges in B11, D11 and Summary!A2 will also include all new questions",
-      'Q&A log!A9  "" → 5',
-      'Q&A log!D9  "" → "Open"',
-      'Q&A log!B9  "" → "Provide the 2025 tax return."',
-      'Q&A log!E9  "" → "2026-12-21"',
-      'Q&A log!A10  "" → 6',
-      'Q&A log!D10  "" → "Open"',
-      'Q&A log!B10  "" → "Confirm the tax residence."',
-      'Q&A log!E10  "" → "2026-12-21"',
-    ])
   }),
 )
 

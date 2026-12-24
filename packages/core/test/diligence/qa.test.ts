@@ -180,7 +180,6 @@ if (Diligence.desktop) {
     hiddenColumns: [],
     tables: [],
     merged: [],
-    totals: [],
     formulas: [],
     cells: headings,
   }

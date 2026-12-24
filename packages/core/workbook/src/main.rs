@@ -26,7 +26,6 @@ macro_rules! refuse {
 // The Office engine opens workbooks with the same step.
 #[path = "../../../desktop/crates/office-preview/src/xlsx/addresses.rs"]
 mod addresses;
-mod insert;
 mod package;
 #[cfg(test)]
 mod tests;
@@ -36,8 +35,6 @@ struct Batch {
     sheet: String,
     header: u32,
     append: u32,
-    // Where new questions need room above other content.
-    insert: Option<insert::Insert>,
     // The cells of the log's own headings.
     own: Vec<String>,
     changes: Vec<Change>,
@@ -142,14 +139,13 @@ fn catalog(book: &Workbook) -> Result<Value> {
             "This workbook has too many cells to read. Move the log to a separate workbook in Excel"
         );
     }
-    let totals = insert::totals(book)?;
     let mut sheets = Vec::new();
     for sheet in view.sheets {
         let XlsxAnchor::Sheet { sheet: id } = sheet.anchor else {
             bail!("Unknown sheet")
         };
         let model = &book.model().sheets[id.index as usize];
-        let sums = (book.model().tables.iter())
+        let totals = (book.model().tables.iter())
             .filter(|table| table.sheet.0 == id.index)
             .filter_map(|table| {
                 let mut range = table.range;
@@ -157,7 +153,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 Some(range)
             })
             .collect::<Vec<_>>();
-        let in_totals = |at| sums.iter().any(|range| range.contains(at));
+        let in_totals = |at| totals.iter().any(|range| range.contains(at));
         let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
         let mut formulas = BTreeMap::<_, Vec<_>>::new();
         // The app needs hidden cells only to find free rows, columns and numbers and to compare questions, so a date
@@ -232,12 +228,12 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let columns = (model.hidden_col_spans(0..=MAX_COLS - 1))
             .map(|(first, last)| [first, last].map(col_to_letters))
             .collect::<Vec<_>>();
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"totals":totals[id.index as usize],"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     // The export leaves out hidden sheets. Put them back in workbook order.
     for (i, sheet) in read.sheets.iter().enumerate() {
         if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"totals":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
+            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
         }
     }
     Ok(sheets.into())
@@ -248,8 +244,7 @@ fn main() -> Result<()> {
     std::io::stdin().take(24 << 20).read_to_end(&mut input)?;
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let batch: Option<Batch> = serde_json::from_slice(parts.next().context("Missing batch")?)?;
-    let source = parts.next().context("Missing workbook")?;
-    let file = addresses::add(source)?;
+    let file = addresses::add(parts.next().context("Missing workbook")?)?;
     let Some(mut batch) = batch else {
         return inspect(&Workbook::open(&file)?);
     };
@@ -260,20 +255,15 @@ fn main() -> Result<()> {
                 && change.value.as_str().is_some_and(|s| !s.is_empty())
         });
     let staged = edit(&file, &mut batch, text_only)?;
-    package::check_xml(source, &staged)?;
     std::io::stdout().lock().write_all(&staged)?;
     Ok(())
 }
 
 fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     // Keep the untouched model. Recalculating on open can overwrite unrelated saved caches.
-    let mut file = bytes.to_owned();
-    let mut book = Workbook::open(bytes)?;
-    if let Some(rows) = &batch.insert {
-        (file, book) = insert::insert(bytes, &book, &batch.sheet, batch.header, rows)?;
-    }
+    let book = Workbook::open(bytes)?;
     let mut original = book.model().clone();
-    let (bytes, mut formulas) = package::take_out(&file)?;
+    let (bytes, mut formulas) = package::take_out(bytes)?;
     let (bytes, added) = package::prepare(&bytes, batch, &book, &mut original, &mut formulas)?;
     resolve_dates(&original, batch)?;
     let mut book = Workbook::open(&bytes)?;

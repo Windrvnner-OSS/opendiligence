@@ -7,7 +7,6 @@ use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
-const BELOW: &[u8] = include_bytes!("fixtures/below.xlsx");
 const CONTINUED: &[u8] = include_bytes!("../../test/diligence/continued.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
@@ -16,7 +15,6 @@ fn batch() -> Batch {
         sheet: "Log".into(),
         header: 1,
         append: 0,
-        insert: None,
         own: Vec::new(),
         changes: vec![Change {
             cell: "A1".into(),
@@ -85,8 +83,7 @@ fn opens_in_excel(file: &[u8]) {
                 Event::Start(node) | Event::Empty(node) => node,
                 _ => continue,
             };
-            let bound = matches!(space, ResolveResult::Bound(_)) || name.ends_with(".vml");
-            assert!(bound, "{name}: {node:?}");
+            assert!(matches!(space, ResolveResult::Bound(_)), "{name}: {node:?}");
             // Fails if an attribute is there twice.
             let attributes = node.attributes().map(|attribute| {
                 let attribute = attribute.unwrap();
@@ -120,12 +117,6 @@ fn opens_in_excel(file: &[u8]) {
             continue;
         };
         for link in nodes(part, "Relationship") {
-            if link
-                .get("TargetMode")
-                .is_some_and(|mode| mode == "External")
-            {
-                continue;
-            }
             let mut path: Vec<_> = folder.split_terminator('/').collect();
             if link["Target"].starts_with('/') {
                 path.clear();
@@ -237,7 +228,7 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"totals":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
         );
     }
 }
@@ -328,57 +319,6 @@ fn reads_formula_values_and_merged_headings() {
         let sheets = catalog(book).unwrap();
         ["merged", "formulas"].map(|key| sheets[sheet][key].clone())
     };
-    // What counts the questions, also with a range of one row, beside the last question, in another sheet or in a name. A
-    // running count, a name without a fixed range and a range that isn't written out don't.
-    let mut below = Workbook::open(BELOW).unwrap().model().clone();
-    for (cell, formula) in [
-        ("F6", "OFFSET(B5,0,0,4)"),
-        ("F7", "COUNTA(B$5:B7)"),
-        ("D8", "COUNTA(B5:B8)"),
-        ("F8", "RANK(E8,E$5:E$8)"),
-        ("C9", "ROWS(5:8)"),
-        ("D9", "COUNTA('q&a LOG'!D5:D5,[1]Log!A1:A9,Summary!A1:A2)"),
-    ] {
-        let at = CellRef::parse_a1(cell).unwrap();
-        let total = Cell {
-            value: CellValue::Empty,
-            formula: Some(formula.to_owned()),
-            style: None,
-        };
-        below.sheets[0].set_cell(at, total);
-    }
-    below.sheets[0].charts.clear();
-    let mut loose = below.defined_names[0].clone();
-    (loose.name, loose.formula) = ("Loose".into(), "'Q&A log'!B5:B8".into());
-    loose.hidden = false;
-    let mut whole = loose.clone();
-    (whole.name, whole.formula) = ("Whole".into(), "'Q&A log'!$5:$8".into());
-    below.defined_names.extend([loose, whole]);
-    let below = catalog(&Workbook::open(&package(below)).unwrap()).unwrap();
-    let log = json!([
-        ["D8", 8, ["B", "B"]],
-        ["F8", 8, ["E", "E"]],
-        ["B9", 8, ["B", "B"]],
-        ["C9", 8, ["A", "XFD"]],
-        ["D9", 5, ["D", "D"]],
-        ["Summary!A2", 8, ["B", "B"]],
-        ["Print_Area", 12, ["A", "F"]],
-        ["Whole", 8, ["A", "XFD"]]
-    ]);
-    let other = json!([["Q&A log!D9", 2, ["A", "A"]]]);
-    assert_eq!([&below[0]["totals"], &below[1]["totals"]], [&log, &other]);
-    // The totals row of a table takes care of itself.
-    let mut parts = unzip_parts(TABLES).unwrap();
-    for (_, xml) in parts
-        .iter_mut()
-        .filter(|(key, _)| key.ends_with("sheet1.xml"))
-    {
-        let text = String::from_utf8_lossy(xml).replace("Requests[Question]", "C4:C6");
-        *xml = text.into_bytes();
-    }
-    let tables = catalog(&Workbook::open(&rezip_parts(&parts).unwrap()).unwrap()).unwrap();
-    let others = json!([["Cover!A3", 200, ["E", "E"]], ["Print_Area", 7, ["A", "J"]]]);
-    assert_eq!(tables[0]["totals"], others);
     // The formula in E7 has no value.
     let log = Workbook::open(LOG).unwrap();
     assert_eq!(marks(&log, 1), [json!([["N5", "O5"]]), json!([["E7"]])]);
@@ -508,17 +448,6 @@ fn ask(
     header: u32,
     rows: std::ops::RangeInclusive<u32>,
 ) -> Result<Vec<u8>> {
-    ask_above(file, sheet, header, rows, None)
-}
-
-// The content from this row on moves down.
-fn ask_above(
-    file: &[u8],
-    sheet: &str,
-    header: u32,
-    rows: std::ops::RangeInclusive<u32>,
-    row: Option<u32>,
-) -> Result<Vec<u8>> {
     let cells = |row| {
         [
             (format!("A{row}"), json!(row)),
@@ -530,11 +459,6 @@ fn ask_above(
         sheet: sheet.into(),
         header,
         append: rows.clone().count() as u32,
-        insert: row.map(|row| insert::Insert {
-            row,
-            count: rows.clone().count() as u32,
-            columns: ("A".into(), "XFD".into()),
-        }),
         own: Vec::new(),
         changes: (rows.flat_map(cells))
             .map(|(cell, value)| Change {
@@ -559,7 +483,6 @@ fn new_questions_extend_tables_and_filters() {
         let file = ask(TABLES, sheet, header, once).unwrap();
         ask(&file, sheet, header, twice).unwrap()
     };
-    let total = |file: &[u8], rows, row| ask_above(file, "Q&A", 3, rows, Some(row)).unwrap();
     // The formula of the last question in a new row. Excel works out the result.
     let fill = |cells: &mut BTreeMap<String, String>, from: &str, row: &str| {
         let cell = &cells[from];
@@ -568,7 +491,7 @@ fn new_questions_extend_tables_and_filters() {
     };
 
     // A table with formula columns and a totals row.
-    let file = total(&total(TABLES, 7..=7, 7), 8..=9, 8);
+    let file = add("Q&A", 3, 7..=7, 8..=9);
     let mut expected = formulas(TABLES);
     let cells = expected.get_mut("xl/worksheets/sheet1.xml").unwrap();
     for col in ["C", "G", "J"] {
@@ -576,19 +499,12 @@ fn new_questions_extend_tables_and_filters() {
         let moved = total.replace(&format!("\"{col}7\""), &format!("\"{col}10\""));
         cells.insert(format!("{col}10"), moved);
     }
-    // The app gives the new rows a formula that is filled down beside the table.
-    let beside = cells.remove("K7").unwrap();
-    cells.insert("K10".into(), beside.replace("K7", "K10"));
     // I6 is empty.
     for from in ["G6", "H6", "I5", "J6"] {
         for row in ["7", "8", "9"] {
             fill(cells, from, row);
         }
     }
-    let count = (expected.get_mut("xl/worksheets/sheet4.xml").unwrap())
-        .get_mut("A3")
-        .unwrap();
-    *count = count.replace("E4:E200", "E4:E203");
     assert_eq!(formulas(&file), expected);
     let sheet = part(&file, "xl/worksheets/sheet1.xml");
     assert!(
@@ -604,11 +520,8 @@ fn new_questions_extend_tables_and_filters() {
         .unwrap();
     let names = String::from_utf8_lossy(xml).replace("$J$7", "$J$60");
     *xml = names.clone().into_bytes();
-    let longer = total(&rezip_parts(&parts).unwrap(), 7..=7, 7);
-    assert_eq!(
-        part(&longer, "xl/workbook.xml"),
-        names.replace("$J$60", "$J$61")
-    );
+    let longer = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 7..=7).unwrap();
+    assert_eq!(part(&longer, "xl/workbook.xml"), names);
     let table = part(&file, "xl/tables/table1.xml");
     assert_eq!(
         table.replace("J10", "J7").replace("J9", "J6"),
@@ -618,9 +531,9 @@ fn new_questions_extend_tables_and_filters() {
     let cell = |a1| book.model().sheets[0].cell(CellRef::parse_a1(a1).unwrap());
     let total = cell("A10").unwrap();
     assert_eq!(total.value, literal(&json!("Total")).unwrap());
-    // The new questions look like the others, not like totals.
+    // The new questions don't look like totals.
     assert_ne!(cell("A9").unwrap().style, total.style);
-    assert_eq!(cell("F7").unwrap().style, cell("F6").unwrap().style);
+    assert!(cell("F7").is_none() && cell("F10").is_some());
 
     // A sorted filter, above formulas with a result that are filled down, and a cell with only a space. Row 6 has no
     // question.
@@ -704,7 +617,6 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             sheet: "Requests".into(),
             header: 1,
             append,
-            insert: None,
             own: Vec::new(),
             changes: (cells.into_iter())
                 .map(|(cell, value)| Change {
@@ -870,553 +782,64 @@ fn saves_the_files_of_other_apps() {
     );
 }
 
-// Everything else in the file stays exactly as it is.
 #[test]
-fn rows_below_the_questions_move_down_as_in_excel() {
-    let rows = insert::Insert {
-        row: 9,
-        count: 2,
-        columns: ("A".into(), "F".into()),
-    };
-    let book = Workbook::open(BELOW).unwrap();
-    let file = insert::insert(BELOW, &book, "Q&A log", 4, &rows).unwrap().0;
-    opens_in_excel(&file);
-    let new = [9, 10].map(|row| {
-        let cells = [("A", 2), ("B", 2), ("C", 2), ("D", 2), ("E", 3), ("F", 2)];
-        let cells = cells.map(|(col, style)| format!("<c r=\"{col}{row}\" s=\"{style}\"/>"));
-        format!("<row r=\"{row}\">{}</row>", cells.concat())
-    });
-    let new = new.concat() + "<row r=\"11\"";
-    let mut expected = unzip_parts(BELOW).unwrap();
-    for (part, changes) in [
-        (
-            "worksheets/sheet1",
-            vec![
-                ("ref=\"A1:F12\"", "ref=\"A1:F14\""),
-                // Each row has its own formula.
-                ("<f t=\"shared\" ref=\"F5:F8\" si=\"0\">", "<f>"),
-                (
-                    "r=\"F6\" s=\"2\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"F6\" s=\"2\"><f>TODAY()-E6</f>",
-                ),
-                (
-                    "r=\"F7\" s=\"2\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"F7\" s=\"2\"><f>TODAY()-E7</f>",
-                ),
-                (
-                    "r=\"F8\" s=\"2\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"F8\" s=\"2\"><f>TODAY()-E8</f>",
-                ),
-                ("<row r=\"12\"", "<row r=\"14\""),
-                ("<c r=\"A12\"", "<c r=\"A14\""),
-                ("<c r=\"B12\"", "<c r=\"B14\""),
-                ("<c r=\"C12\"", "<c r=\"C14\""),
-                ("<c r=\"E12\"><f>B9*2", "<c r=\"E14\"><f>B11*2"),
-                ("<row r=\"11\"", "<row r=\"13\""),
-                ("<c r=\"A11\"", "<c r=\"A13\""),
-                ("<c r=\"B11\"", "<c r=\"B13\""),
-                ("<c r=\"C11\"", "<c r=\"C13\""),
-                ("<c r=\"D11\"", "<c r=\"D13\""),
-                ("<c r=\"A9\"", "<c r=\"A11\""),
-                // The new questions count too.
-                (
-                    "<c r=\"B9\" s=\"4\"><f>COUNTA(B5:B8)",
-                    "<c r=\"B11\" s=\"4\"><f>COUNTA(B5:B10)",
-                ),
-                (
-                    "<c r=\"D9\" s=\"4\"><f>COUNTIF(D5:D8,",
-                    "<c r=\"D11\" s=\"4\"><f>COUNTIF(D5:D10,",
-                ),
-                ("<mergeCell ref=\"A11:D11\"", "<mergeCell ref=\"A13:D13\""),
-                // Colour rules, a data bar and dropdowns.
-                ("sqref=\"A9:D9\"", "sqref=\"A11:D11\""),
-                ("sqref=\"D5:D8\"", "sqref=\"D5:D10\""),
-                ("<formula>$B$9&gt;3", "<formula>$B$11&gt;3"),
-                ("sqref=\"F5:F9\"", "sqref=\"F5:F11\""),
-                ("<xm:sqref>F5:F9", "<xm:sqref>F5:F11"),
-                ("sqref=\"B12\"", "sqref=\"B14\""),
-                ("<formula1>$A$11:$A$12", "<formula1>$A$13:$A$14"),
-                ("<hyperlink ref=\"B12\"", "<hyperlink ref=\"B14\""),
-                (
-                    "<hyperlink ref=\"C12\" location=\"'Q&amp;A log'!A9\"",
-                    "<hyperlink ref=\"C14\" location=\"&apos;Q&amp;A log&apos;!A11\"",
-                ),
-                ("<brk id=\"10\"", "<brk id=\"12\""),
-                // The new rows look like the last question.
-                ("<row r=\"9\"", new.as_str()),
-            ],
-        ),
-        (
-            "worksheets/sheet2",
-            vec![
-                ("<f>'Q&amp;A log'!B9<", "<f>'Q&amp;A log'!B11<"),
-                ("!B5:B8)", "!B5:B10)"),
-                ("<f t=\"shared\" ref=\"A5:A12\" si=\"0\">", "<f>"),
-                (
-                    "r=\"A6\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A6\"><f>'Q&amp;A log'!A6&amp;\" \"&amp;A2</f>",
-                ),
-                (
-                    "r=\"A7\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A7\"><f>'Q&amp;A log'!A7&amp;\" \"&amp;A3</f>",
-                ),
-                (
-                    "r=\"A8\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A8\"><f>'Q&amp;A log'!A8&amp;\" \"&amp;A4</f>",
-                ),
-                (
-                    "r=\"A9\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A9\"><f>'Q&amp;A log'!A11&amp;\" \"&amp;A5</f>",
-                ),
-                (
-                    "r=\"A10\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A10\"><f>'Q&amp;A log'!A12&amp;\" \"&amp;A6</f>",
-                ),
-                (
-                    "r=\"A11\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A11\"><f>'Q&amp;A log'!A13&amp;\" \"&amp;A7</f>",
-                ),
-                (
-                    "r=\"A12\"><f t=\"shared\" si=\"0\"/>",
-                    "r=\"A12\"><f>'Q&amp;A log'!A14&amp;\" \"&amp;A8</f>",
-                ),
-            ],
-        ),
-        ("workbook", vec![("$F$12", "$F$14"), ("$B$9", "$B$11")]),
-        (
-            "comments1",
-            vec![
-                ("ref=\"A11\"", "ref=\"A13\""),
-                ("ref=\"B9\"", "ref=\"B11\""),
-            ],
-        ),
-        (
-            "threadedComments/threadedComment1",
-            vec![("ref=\"A11\"", "ref=\"A13\"")],
-        ),
-        (
-            "drawings/vmlDrawing1",
-            vec![
-                (
-                    "<x:Anchor>1, 15, 9, 10, 3, 15, 11, 11<",
-                    "<x:Anchor>1, 15, 11, 10, 3, 15, 13, 11<",
-                ),
-                ("<x:Row>10<", "<x:Row>12<"),
-                (
-                    "<x:Anchor>2, 15, 7, 10, 4, 15, 10, 7<",
-                    "<x:Anchor>2, 15, 9, 10, 4, 15, 12, 7<",
-                ),
-                ("<x:Row>8<", "<x:Row>10<"),
-            ],
-        ),
-        (
-            "drawings/drawing1",
-            vec![
-                ("<xdr:row>21<", "<xdr:row>23<"),
-                ("<xdr:row>12<", "<xdr:row>14<"),
-                ("<xdr:row>9<", "<xdr:row>11<"),
-            ],
-        ),
-        ("charts/chart1", vec![("$B$9:$D$9", "$B$11:$D$11")]),
-    ] {
-        let (_, xml) = (expected.iter_mut())
-            .find(|(key, _)| key.rsplit_once('.').unwrap().0 == format!("xl/{part}"))
-            .unwrap();
-        let mut text = String::from_utf8(xml.clone()).unwrap();
-        for (from, to) in changes {
-            assert!(text.contains(from), "{part} {from}");
-            text = text.replace(from, to);
-        }
-        *xml = text.into_bytes();
-    }
-    for ((part, after), (_, expected)) in unzip_parts(&file).unwrap().iter().zip(&expected) {
-        let [after, expected] = [after, expected].map(|xml| String::from_utf8_lossy(xml));
-        assert_eq!(after, expected, "{part}");
-    }
-    ask_above(BELOW, "Q&A log", 4, 9..=10, Some(9)).unwrap();
-
-    // Some apps start each part with a mark.
-    let mut marked = unzip_parts(BELOW).unwrap();
-    for (_, xml) in marked.iter_mut().filter(|(key, _)| !key.ends_with(".png")) {
-        xml.splice(..0, "\u{feff}".bytes());
-    }
-    let marked = rezip_parts(&marked).unwrap();
-    let book = Workbook::open(&marked).unwrap();
-    let marked = insert::insert(&marked, &book, "Q&A log", 4, &rows)
-        .unwrap()
-        .0;
-    assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&file).unwrap());
-}
-
-// The parts of a file with two new rows above row 9, after a change to the file. New text can go before an old one.
-fn insert_after(changes: &[(&str, &str, &str)]) -> Result<impl Fn(&str) -> String + use<>> {
-    let mut parts = unzip_parts(BELOW).unwrap();
-    for (part, from, to) in changes {
-        let name = format!("xl/{part}");
-        if !parts.iter().any(|(key, _)| *key == name) {
-            parts.push((name.clone(), Vec::new()));
-        }
-        let (_, xml) = parts.iter_mut().find(|(key, _)| *key == name).unwrap();
-        let text = std::str::from_utf8(xml).unwrap();
-        assert!(text.contains(from), "{from}");
-        *xml = text.replacen(from, to, 1).into_bytes();
-    }
-    let file = rezip_parts(&parts).unwrap();
-    let rows = insert::Insert {
-        row: 9,
-        count: 2,
-        columns: ("B".into(), "F".into()),
-    };
-    let book = Workbook::open(&file).unwrap();
-    let name = &book.model().sheets[0].name;
-    let parts = unzip_parts(&insert::insert(&file, &book, name, 4, &rows)?.0).unwrap();
-    Ok(move |part: &str| {
-        let (_, xml) = (parts.iter())
-            .find(|(key, _)| *key == format!("xl/{part}"))
-            .unwrap();
-        String::from_utf8(xml.clone()).unwrap()
-    })
-}
-
-#[test]
-fn only_addresses_in_the_moved_rows_change() {
-    let sheet = "worksheets/sheet1.xml";
-    // In a row below the questions.
-    for (from, to) in [
-        ("A8+$B$9+C$10+$D12", "A8+$B$11+C$12+$D14"),
-        (
-            "YTD2025+LOG10(9)+Rate_9+A9.B+1E9+{9,10}",
-            "YTD2025+LOG10(9)+Rate_9+A9.B+1E9+{9,10}",
-        ),
-        ("\"A9 \"\"B9\"\"\"&amp;A9", "\"A9 \"\"B9\"\"\"&amp;A11"),
-        (
-            "SUM(9:9,$8:$12,A:A,A1:A1048576,A9,)",
-            "SUM(11:11,$8:$14,A:A,A1:A1048576,A11,)",
-        ),
-        (
-            "Summary!A9+'It''s 9'!A9+[1]Log!A9+'q&amp;a LOG'!A9",
-            "Summary!A9+'It''s 9'!A9+[1]Log!A9+'q&amp;a LOG'!A11",
-        ),
-        // Other sheets, or those of another file.
-        (
-            "SUM('Summary:Summary'!B9,[1]Jan:Mar!B9,'[1]Q&amp;A log:Summary'!B9)",
-            "SUM('Summary:Summary'!B9,[1]Jan:Mar!B9,'[1]Q&amp;A log:Summary'!B9)",
-        ),
-        (
-            "COUNTA(Log[[#This Row],[Q9]],Log[Q9])",
-            "COUNTA(Log[[#This Row],[Q9]],Log[Q9])",
-        ),
-        // A total also counts the new questions. A cell or a part of a row is no total.
-        (
-            "SUM('Q&amp;A log'!$F$5:$F$8,F8:F8,5:8)",
-            "SUM('Q&amp;A log'!$F$5:$F$10,F8:F10,5:10)",
-        ),
-        (
-            "SUM(B5 : B8,'Q&amp;A log'!B5: B8,9 :\n12,Summary!A9 B9)",
-            "SUM(B5 : B10,'Q&amp;A log'!B5: B10,11 :\n14,Summary!A9 B11)",
-        ),
-        ("SUM(A8:D8,B8,F5:F7)", "SUM(A8:D8,B8,F5:F7)"),
-    ] {
-        let part = insert_after(&[(sheet, "<f>B9*2<", &format!("<f>{from}<"))]).unwrap();
-        let sheet = part(sheet);
-        assert!(
-            sheet.contains(&format!("<c r=\"E14\"><f>{to}<")),
-            "{from}: {sheet}"
-        );
-    }
-    // A total can also be above the headings, beside the questions, in another sheet or in a name.
-    let (summary, first) = (
-        "worksheets/sheet2.xml",
-        "<f t=\"shared\" ref=\"F5:F8\" si=\"0\">",
-    );
-    let last = "r=\"F8\" s=\"2\"><f t=\"shared\" si=\"0\"/>";
-    for (part, from, to, grown) in [
+fn names_what_stops_new_questions() {
+    let below = "has content below the last question. Unhide it if it is hidden, then move or delete it in Excel";
+    let moves = "uses an address in Q&A!A3:J7, a table whose totals row has to move down. \
+        Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design";
+    let (end, sheet) = ("</row></sheetData>", "sheet1");
+    for (part, from, to, refusal) in [
+        // Below the totals row, even if it is filled down, and beside it.
         (
             sheet,
-            "</row><row r=\"4\"",
-            "<c r=\"D1\"><f>COUNTA(B5:B8)</f></c></row><row r=\"4\"",
-            "COUNTA(B5:B10)",
+            end,
+            r#"</row><row r="9" hidden="1"><c r="G9"><f>1+1</f><v>2</v></c></row></sheetData>"#,
+            format!("Q&A!G9 {below}"),
         ),
         (
             sheet,
-            first,
-            &format!("<f>COUNTIF(D5:D8,1)</f>{first}"),
-            "COUNTIF(D5:D10,1)",
+            end,
+            r#"</row><row r="8"><c r="B8"><v>4</v></c></row></sheetData>"#,
+            format!("Q&A!B8 {below}"),
         ),
         (
             sheet,
-            last,
-            "r=\"F8\" s=\"2\"><f>COUNTIF(D$5:D$8,1)</f>",
-            "COUNTIF(D$5:D$10,1)",
-        ),
-        (
-            sheet,
-            last,
-            "r=\"F8\" s=\"2\"><f>COUNTIF(D5:D8,1)</f>",
-            "COUNTIF(D5:D10,1)",
-        ),
-        // A range beside the log is about something else. So is the cell of a small chart.
-        (
-            summary,
-            "<f>'Q&amp;A log'!B9<",
-            "<f>SUM('Q&amp;A log'!H5:I8)+SUM('Q&amp;A log'!A5:A8)<",
-            "!H5:I8)+SUM('Q&amp;A log'!A5:A8)",
-        ),
-        (
-            sheet,
-            "<pageMargins",
-            "<x14:sparkline><xm:sqref>F8</xm:sqref></x14:sparkline><pageMargins",
-            "<xm:sqref>F8</xm:sqref>",
-        ),
-        // The address in a linked file isn't ours.
-        (
-            sheet,
-            "<hyperlink ref=\"B12\"",
-            "<hyperlink ref=\"A12\" r:id=\"rId1\" location=\"A12\"/><hyperlink ref=\"B12\"",
-            "<hyperlink ref=\"A14\" r:id=\"rId1\" location=\"A12\"/>",
-        ),
-        // A running count ends at its own row.
-        (
-            sheet,
-            last,
-            "r=\"F8\" s=\"2\"><f>COUNTA(B$5:B8)</f>",
-            "COUNTA(B$5:B8)",
-        ),
-        (
-            summary,
-            "<f>'Q&amp;A log'!B9<",
-            "<f>COUNTIF('Q&amp;A log'!D5:D8,A1)<",
-            "COUNTIF('Q&amp;A log'!D5:D10,A1)",
-        ),
-        (
-            "workbook.xml",
-            "'Q&amp;A log'!$B$9<",
-            "'Q&amp;A log'!$D$5:$D$8<",
-            "'Q&amp;A log'!$D$5:$D$10<",
-        ),
-        (
-            "workbook.xml",
-            "'Q&amp;A log'!$B$9<",
-            "'Q&amp;A log'!D5:D8,'Q&amp;A log'!$D$8<",
-            "'Q&amp;A log'!D5:D8,'Q&amp;A log'!$D$8<",
-        ),
-        // Whole rows.
-        (
-            "workbook.xml",
-            "'Q&amp;A log'!$B$9<",
-            "'Q&amp;A log'!$5:$8<",
-            "'Q&amp;A log'!$5:$10<",
-        ),
-        (
-            "workbook.xml",
-            "'Q&amp;A log'!$B$9<",
-            "'Q&amp;A log'!5:8<",
-            "'Q&amp;A log'!5:8<",
-        ),
-        // The filter's hidden name has the range of the filter.
-        ("workbook.xml", "$A$4:$F$8<", "$A$4:$F$8<", "$A$4:$F$8<"),
-        // A rule for questions that are asked twice.
-        (
-            sheet,
-            "\"Closed\"",
-            "COUNTIF($B$5:$B$8,B5)&gt;1",
-            "COUNTIF($B$5:$B$10,B5)&gt;1",
-        ),
-        // Areas of one row and one cell.
-        (
-            sheet,
-            "sqref=\"D5:D8\"",
-            "sqref=\"D5:D7 A8:D8 F8\"",
-            "sqref=\"D5:D7 A8:D10 F8:F10\"",
-        ),
-        // The camera tool's picture of some cells.
-        (
-            "drawings/drawing1.xml",
-            "<a:picLocks",
-            "<a14:cameraTool cellRange=\"$A$9:$B$12\"/><a:picLocks",
-            "$A$11:$B$14",
-        ),
-        // A list of formulas beside the questions, and one below them.
-        (
-            sheet,
-            first,
-            &format!("<f t=\"array\" ref=\"F5:F8\">D5:D8</f>{first}"),
-            "ref=\"F5:F8\"",
-        ),
-        (
-            sheet,
-            "<f>B9*2",
-            "<f t=\"array\" ref=\"E12:E13\">B9*2",
-            "ref=\"E14:E15\">B11*2",
-        ),
-    ] {
-        let text = insert_after(&[(part, from, to)]).unwrap()(part);
-        assert!(text.contains(grown), "{grown}: {text}");
-    }
-    // The letters of some languages have marks.
-    for name in ["ที่ดิน", "हिन्दी", "数据"] {
-        let formula = format!("<f>{name}!B9<");
-        let part = insert_after(&[
-            (
-                "workbook.xml",
-                "name=\"Q&amp;A log\"",
-                &format!("name=\"{name}\""),
-            ),
-            ("worksheets/sheet2.xml", "<f>'Q&amp;A log'!B9<", &formula),
-        ]);
-        let sheet = part.unwrap()("worksheets/sheet2.xml");
-        assert!(sheet.contains(&formula.replace("B9", "B11")));
-    }
-}
-
-#[test]
-fn everything_below_the_questions_belongs_to_its_rows() {
-    let sheet = "worksheets/sheet1.xml";
-    // A button that moves and grows with the cells, one that only moves, and one that stays. Excel writes each twice.
-    let (vml, end) = ("drawings/vmlDrawing1.vml", "<legacyDrawing r:id=\"rId3\"/>");
-    for (old, new, to) in [
-        ("", "moveWithCells=\"1\" sizeWithCells=\"1\"", 11),
-        ("<x:SizeWithCells/>", "moveWithCells=\"1\"", 9),
-        ("<x:MoveWithCells/><x:SizeWithCells/>", "", 9),
-    ] {
-        let button = |to, link| {
-            let place = format!("<x:Anchor>1, 0, 7, 0, 2, 0, {to}, 0</x:Anchor>");
-            format!("ObjectType=\"Button\">{old}{place}<x:FmlaLink>{link}</x:FmlaLink>")
-        };
-        let control = |to, link| {
-            let place =
-                format!("<from><xdr:row>7</xdr:row></from><to><xdr:row>{to}</xdr:row></to>");
-            format!("linkedCell=\"{link}\"><anchor {new}>{place}</anchor>")
-        };
-        let first = format!("<x:ClientData {}</x:ClientData></xml>", button(9, "B12"));
-        let second = format!(
-            "{end}<controls><control {}</control></controls>",
-            control(9, "B12")
-        );
-        let part = insert_after(&[(vml, "</xml>", &first), (sheet, end, &second)]).unwrap();
-        assert!(part(vml).contains(&button(to, "B14")));
-        assert!(part(sheet).contains(&control(to, "B14")));
-    }
-    // Another part of the sheet can be a pivot table or a view.
-    let own = "threadedComments/threadedComment1.xml";
-    for (part, end, from, to) in [
-        (
-            own,
-            "</Thr",
-            "<location ref=\"A9:C12\"/>",
-            "<location ref=\"A11:C14\"/>",
-        ),
-        (
-            own,
-            "</Thr",
-            "<location ref=\"H2:J8\"/>",
-            "<location ref=\"H2:J8\"/>",
-        ),
-        (
-            own,
-            "</Thr",
-            "<nsvFilter ref=\"A9:C12\"/>",
-            "<nsvFilter ref=\"A11:C14\"/>",
-        ),
-        (
-            sheet,
-            "<pageMargins",
-            "<inputCells r=\"B12\"/>",
-            "<inputCells r=\"B14\"/>",
-        ),
-        // A pivot table's source and a button have parts of their own.
-        (
-            "pivotCache/1.xml",
-            "",
-            "<worksheetSource ref=\"A4:F8\" sheet=\"Q&amp;a Log\"/>",
-            "<worksheetSource ref=\"A4:F10\" sheet=\"Q&amp;a Log\"/>",
-        ),
-        (
-            "ctrlProps/1.xml",
-            "",
-            "<formControlPr fmlaLink=\"'Q&amp;A log'!B12\"/>",
-            "!B14\"/>",
-        ),
-        // A picture's link is written like a web address.
-        (
-            "drawings/_rels/drawing1.xml.rels",
-            "</Rel",
-            "<Relationship Id=\"rId9\" Type=\"x/hyperlink\" Target=\"#'Q&amp;A%20log'!B12\"/>",
-            "Target=\"#&apos;Q&amp;A%20log&apos;!B14\"",
-        ),
-    ] {
-        let text = insert_after(&[(part, end, &format!("{from}{end}"))]).unwrap()(part);
-        assert!(text.contains(to), "{to}: {text}");
-    }
-    // A picture can stay where it is.
-    let drawing = "drawings/drawing1.xml";
-    let part = insert_after(&[(drawing, "editAs=\"oneCell\"", "editAs=\"absolute\"")]);
-    assert_eq!(part.unwrap()(drawing).matches("<xdr:row>12<").count(), 2);
-    // The row above the new ones can have a height and a format of its own. A filter can hide it.
-    for (row, new) in [
-        (
-            "ht=\"30\" customHeight=\"1\" hidden=\"1\"",
-            "<row r=\"9\" customHeight=\"1\" ht=\"30\">",
-        ),
-        (
-            "ht=\"30\" s=\"2\" customFormat=\"1\"",
-            "<row r=\"9\" customFormat=\"1\" s=\"2\">",
-        ),
-        ("outlineLevel=\"1\"", "<row r=\"9\" outlineLevel=\"1\">"),
-    ] {
-        let part = insert_after(&[(sheet, "<row r=\"8\"", &format!("<row r=\"8\" {row}"))]);
-        assert!(part.unwrap()(sheet).contains(new));
-    }
-    // LibreOffice can list the empty rows at the end of the sheet.
-    let last =
-        "<row r=\"1048575\"><c r=\"A1048575\" s=\"2\"/></row><row r=\"1048576\"/></sheetData>";
-    let text = insert_after(&[(sheet, "</sheetData>", last)]).unwrap()(sheet);
-    assert!(!text.contains("104857"));
-}
-
-#[test]
-fn names_what_cannot_move_down() {
-    let sheet = "worksheets/sheet1.xml";
-    let (summary, total) = ("worksheets/sheet2.xml", "<f>'Q&amp;A log'!B9<");
-    let first = "<f t=\"shared\" ref=\"F5:F8\" si=\"0\">";
-    for (part, from, to, reason) in [
-        (
-            "threadedComments/threadedComment1.xml",
-            "</Thr",
-            "<location ref=\"H8:J9\"/></Thr",
-            "the pivot table in H8:J9 is partly beside the questions. Move it in Excel first",
-        ),
-        // The filters of this one are in rows 7 and 8.
-        (
-            "threadedComments/threadedComment1.xml",
-            "</Thr",
-            "<location ref=\"H10:J12\" rowPageCount=\"2\"/></Thr",
-            "the pivot table in H10:J12 is partly beside the questions. Move it in Excel first",
+            end,
+            r#"<c r="L7"><v>2</v></c></row></sheetData>"#,
+            format!("Q&A!L7 {below}"),
         ),
         (
             sheet,
             "</sheetData>",
-            "<row r=\"1048576\"><c r=\"A1048576\"><v>1</v></c></row></sheetData>",
-            "the last rows of the sheet have content. Move or delete it in Excel first",
+            r#"</sheetData><mergeCells count="1"><mergeCell ref="A7:B7"/></mergeCells>"#,
+            "Q&A!A7:B7 is hidden, merged or linked".into(),
         ),
+        // Formulas that would miss the new rows, or read a question instead of a total.
         (
             sheet,
-            first,
-            &format!("<f t=\"array\" ref=\"H7:H9\">A7:A9</f>{first}"),
-            "the array formula in H7:H9 is partly beside the questions. Move it in Excel first",
+            "Requests[Question]",
+            "C4:C6",
+            format!("Q&A!C7 {moves}"),
         ),
         (
-            summary,
-            total,
-            "<f>SUM('Q&amp;A log:Summary'!B9)<",
-            "a formula names cells in all sheets from Q&A log to Summary at once. Change it in Excel first",
+            "sheet4",
+            "Requests[[#Totals],[Question]]",
+            "'Q&amp;A'!C7",
+            format!("Cover!A2 {moves}"),
         ),
     ] {
-        let error = insert_after(&[(part, from, to)]).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            format!("Refused: The rows below the last question can't move down, because {reason}")
-        );
+        let mut parts = unzip_parts(TABLES).unwrap();
+        let name = format!("xl/worksheets/{part}.xml");
+        let (_, xml) = parts.iter_mut().find(|(part, _)| *part == name).unwrap();
+        let text = std::str::from_utf8(xml).unwrap();
+        assert!(text.contains(from));
+        *xml = text.replace(from, to).into_bytes();
+        let file = rezip_parts(&parts).unwrap();
+        // The first question can also go into a prepared row below the totals row.
+        for rows in [7..=7, 8..=8] {
+            let error = ask(&file, "Q&A", 3, rows).unwrap_err();
+            assert_eq!(error.to_string(), format!("Refused: {refusal}"));
+        }
     }
 }
 
@@ -1439,7 +862,6 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        insert: None,
         own: Vec::new(),
         changes: [
             ("F8", json!({"days":days})),
@@ -1491,7 +913,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"totals":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"
@@ -1501,7 +923,6 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        insert: None,
         own: Vec::new(),
         changes: [
             ("E3", "Project []", json!("Project Alder")),
@@ -1587,37 +1008,6 @@ fn numbers_many_questions_in_one_save() {
     }
     // Separate cells.
     number((1..=1000).map(|i| i * 2).collect()).unwrap();
-}
-
-#[test]
-fn a_save_with_broken_xml_fails() {
-    let change = |source: &[u8], part: &str, from: &str, to: &str| {
-        let mut parts = unzip_parts(source).unwrap();
-        let (_, xml) = parts.iter_mut().find(|(name, _)| name == part).unwrap();
-        let text = String::from_utf8(xml.clone()).unwrap();
-        assert!(text.contains(from), "{from}");
-        *xml = text.replacen(from, to, 1).into_bytes();
-        rezip_parts(&parts).unwrap()
-    };
-    let book = "xl/workbook.xml";
-    for (from, to) in [
-        ("</sheets>", "</sheet>"),
-        ("</sheets>", ""),
-        ("</workbook>", ""),
-        ("</workbook>", "</workbook"),
-        ("</workbook>", "</workbook>k>"),
-        ("</workbook>", "</workbook><workbook/>"),
-        ("<calcPr ", "<definedName<calcPr "),
-        ("<sheet ", "<sheet name=\"x\" "),
-        ("</sheets>", "a & b</sheets>"),
-    ] {
-        let broken = change(BELOW, book, from, to);
-        assert!(package::check_xml(BELOW, &broken).is_err(), "{to}");
-        // The app didn't write this part.
-        let saved = change(&broken, "xl/styles.xml", "<fonts ", "<fonts  ");
-        package::check_xml(&broken, &saved).unwrap();
-    }
-    package::check_xml(BELOW, &change(BELOW, book, "<sheets>", "<sheets >")).unwrap();
 }
 
 // Some apps start each XML file with a byte order mark.
