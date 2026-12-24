@@ -342,6 +342,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     })
     const initial = JSON.stringify((yield* call("deal_changes", {})).content)
     expect(initial).not.toContain("claim.txt")
+    // Without this, a first check looks the same as a deal in which nothing changed.
+    expect(initial).toContain("This deal was first checked at ")
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
