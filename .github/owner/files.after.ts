@@ -253,42 +253,17 @@ async function preserveAccess(original: string, file: string) {
   if (status !== 0) throw new Error("Could not preserve workbook permissions.")
 }
 
-// Copies the access rules exactly as they are, so a workbook moved out of a stricter folder keeps that folder's rules.
-// SetFileSecurityW is the call that doesn't replace them with the current folder's. The owner isn't copied: only an
-// administrator may make a colleague the owner.
+// The Windows calls wait for the drive, so they run in a worker: a slow share must not block the server.
 async function copyWindowsAccess(original: string, file: string) {
-  const { dlopen } = await import("bun:ffi")
-  const advapi32 = dlopen("advapi32.dll", {
-    GetFileSecurityW: { args: ["ptr", "u32", "ptr", "u32", "ptr"], returns: "i32" },
-    SetFileSecurityW: { args: ["ptr", "u32", "ptr"], returns: "i32" },
-  })
-  const wide = (name: string) => Buffer.from(path.toNamespacedPath(name) + "\0", "utf16le")
-  const read = (name: string) => {
-    const size = new Uint32Array(1)
-    advapi32.symbols.GetFileSecurityW(wide(name), DACL_SECURITY_INFORMATION, null, 0, size)
-    const rules = Buffer.alloc(size[0]!)
-    if (!advapi32.symbols.GetFileSecurityW(wide(name), DACL_SECURITY_INFORMATION, rules, rules.length, size))
-      throw new Error("Could not preserve workbook permissions. Could not read permissions.")
-    return rules
-  }
-  try {
-    const expected = read(original)
-    if (read(file).equals(expected)) return
-    const rules = Buffer.from(expected)
-    // Windows keeps the mark that rules were inherited only when the request bit comes with it.
-    const control = rules.readUInt16LE(2)
-    if (control & SE_DACL_AUTO_INHERITED) rules.writeUInt16LE(control | SE_DACL_AUTO_INHERIT_REQ, 2)
-    if (!advapi32.symbols.SetFileSecurityW(wide(file), DACL_SECURITY_INFORMATION, rules))
-      throw new Error("Could not preserve workbook permissions. Could not apply permissions.")
-    if (!read(file).equals(expected))
-      throw new Error("Could not preserve workbook permissions. Permissions did not verify.")
-  } finally {
-    advapi32.close()
-  }
+  const { Worker } = await import("node:worker_threads")
+  const worker = new Worker(new URL("./windows-access-worker.js", import.meta.url), { workerData: { original, file } })
+  const problem = await new Promise<string>((resolve) => {
+    worker.once("message", resolve)
+    worker.once("error", (error) => resolve(error.message))
+    worker.once("exit", () => resolve("Windows permission check did not complete."))
+  }).finally(() => worker.terminate())
+  if (problem) throw new Error(`Could not preserve workbook permissions. ${problem}`)
 }
-const DACL_SECURITY_INFORMATION = 0x4
-const SE_DACL_AUTO_INHERIT_REQ = 0x100
-const SE_DACL_AUTO_INHERITED = 0x400
 
 async function lockTarget(target: Pin) {
   // Windows refuses replacement of a workbook opened without delete sharing.
