@@ -218,7 +218,7 @@ const EXCLUDED: &[&str] = &["pairing"];
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
 fn allowed(id: &str) -> bool {
-    matches!(id, "browser" | "file" | "microsoft-office" | "media" | "context" | "details" | "goal" | "rune-ui")
+    matches!(id, "browser" | "file" | "microsoft-office" | "media" | "context" | "details" | "rune-ui")
 }
 
 pub fn builtins() -> Vec<Found> {

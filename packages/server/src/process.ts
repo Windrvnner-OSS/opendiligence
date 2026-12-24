@@ -266,7 +266,7 @@ function dispatch(
 }
 
 // The shipped service exposes only Rune's local operations. In particular,
-// do not forward browser, pairing, terminal, plugin or automation routes, or any RPC method not named here,
+// do not forward RPC, browser, pairing, terminal, plugin or automation routes,
 // even to a client that holds a valid service password.
 export function localRoute(method: string, path: string, locked: boolean) {
   const get = method === "GET"
@@ -296,10 +296,6 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/integration\/[\w-][\w.-]*\/model(\/remove)?$/.test(path)) return true
-  // `/goal` is the only command the installed app has, and `get` its only RPC method.
-  if (get && path === "/api/command") return true
-  if (method === "POST" && /^\/api\/session\/[\w-]+\/command$/.test(path)) return true
-  if (method === "POST" && path === "/api/rpc/opencode.goal/get") return true
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
   if (
     get &&

@@ -6,7 +6,6 @@ import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
-import { Installation } from "../diligence/installation.js"
 import { KV } from "../kv.js"
 import { Session } from "../session.js"
 import type { SessionMessage } from "../session/message.js"
@@ -37,19 +36,6 @@ const Verdict = Schema.Struct({
 })
 type Verdict = typeof Verdict.Type
 const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
-
-// The installed app has no shell, tests or credentials for the model to point at.
-const WORDS = Installation.desktop
-  ? {
-      evidence: "the relevant passages, figures or file contents",
-      results: "tool results and file contents",
-      needs: "a decision or a missing document",
-    }
-  : {
-      evidence: "command output, test results or the relevant file contents",
-      results: "tool results, command output and file contents",
-      needs: "a decision, credentials or a manual step",
-    }
 
 const USAGE = "Usage: /goal <objective> | pause | resume | clear"
 
@@ -144,9 +130,7 @@ export const Plugin = define({
         objective: escape(goal.objective),
         background:
           shells.length === 0
-            ? Installation.desktop
-              ? ""
-              : "No background shells are running."
+            ? "No background shells are running."
             : [
                 "Background shells still running:",
                 ...shells.map((command) => `- ${command}`),
@@ -539,8 +523,7 @@ function unquote(text: string) {
 
 // One pass, so an objective that contains a placeholder is not expanded again.
 function render(template: string, values: Record<string, string>) {
-  const all: Record<string, string> = { ...WORDS, ...values }
-  return template.replace(/\$\{(\w+)\}/g, (match, key: string) => all[key] ?? match)
+  return template.replace(/\$\{(\w+)\}/g, (match, key: string) => values[key] ?? match)
 }
 
 function truncate(text: string, length: number) {
