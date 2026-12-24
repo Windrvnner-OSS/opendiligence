@@ -3,6 +3,7 @@ export * as SystemProxy from "./system-proxy"
 import { dlopen } from "bun:ffi"
 import { BlockList, isIP } from "node:net"
 import { Installation } from "@opencode/server/installation"
+import { ProxyScript } from "./proxy-script"
 
 /** The proxy this computer is set to use, as its own network settings give it. */
 export interface Settings {
@@ -10,20 +11,26 @@ export interface Settings {
   readonly https?: string
   /** Hosts that skip the proxy: names and addresses with `*`, subnets, or `<local>` for names without a dot. */
   readonly bypass: readonly string[]
-  /** A setup script or SOCKS proxy is set instead, which requests can't use. */
+  /** The address of a setup script (PAC), which picks the proxy for each request. */
+  readonly script?: string
+  /** Look for a setup script on the network. */
+  readonly detect?: boolean
+  /** A SOCKS proxy is set, which requests can't use. */
   readonly unsupported?: boolean
 }
 
 /** Sends each request the way the computer's settings say at that moment: a laptop changes networks while this runs. */
 export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
+  const script = ProxyScript.make(send)
   return Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input)
       if (!/^https?:$/.test(url.protocol) || loopback(url)) return send(input, init)
       const settings = await read()
-      const proxy = choose(url, settings)
+      const find = await script(settings)
+      const proxy = find ? await find(url) : choose(url, settings)
       return send(input, proxy ? { ...init, proxy } : init).catch((error: unknown) => {
-        throw explain(error, url, proxy, settings.unsupported)
+        throw explain(error, url, proxy, find ? {} : settings)
       })
     },
     { preconnect: send.preconnect },
@@ -62,13 +69,22 @@ function within(host: string, network: string, prefix: number) {
 
 const unreachable = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"])
 
-function explain(error: unknown, url: URL, proxy: string | undefined, unsupported: boolean | undefined) {
+function explain(
+  error: unknown,
+  url: URL,
+  proxy: string | undefined,
+  settings: Pick<Settings, "script" | "unsupported">,
+) {
   if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
   const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
+  if (error.code === "UnsupportedProxyProtocol" || (!proxy && settings.unsupported && unreachable.has(error.code)))
+    return failed(
+      "Can't connect directly, and this computer's proxy uses SOCKS, which OpenDiligence doesn't support. Enter an HTTP proxy's address in the computer's network settings instead.",
+    )
   if (!proxy)
-    return unsupported && unreachable.has(error.code)
+    return settings.script && unreachable.has(error.code)
       ? failed(
-          "Can't connect directly, and this computer's proxy uses a setup script or SOCKS, which OpenDiligence doesn't support. Enter the proxy's address in the computer's network settings instead.",
+          `Can't connect directly, and this computer's proxy setup script (${settings.script}) can't be used. Check the network connection and the proxy settings.`,
         )
       : error
   const address = proxy.replace(/^https?:\/\//i, "")
@@ -114,7 +130,9 @@ export function mac(text: string): Settings {
       ...Array.from(text.matchAll(/^ {4}\d+ : (.+)$/gm), (match) => match[1]),
       ...(on("ExcludeSimpleHostnames") ? ["<local>"] : []),
     ],
-    unsupported: on("ProxyAutoConfigEnable") || on("ProxyAutoDiscoveryEnable") || on("SOCKSEnable"),
+    script: on("ProxyAutoConfigEnable") ? value("ProxyAutoConfigURLString") : undefined,
+    detect: on("ProxyAutoDiscoveryEnable"),
+    unsupported: on("SOCKSEnable"),
   }
 }
 
@@ -122,6 +140,8 @@ export function mac(text: string): Settings {
 export function gnome(text: string): Settings {
   const value = (name: string) => text.match(new RegExp(`^org\\.gnome\\.system\\.proxy${name} '?(.*?)'?$`, "m"))?.[1]
   const manual = value(" mode") === "manual"
+  const auto = value(" mode") === "auto"
+  const script = value(" autoconfig-url") || undefined
   // GNOME counts a proxy as set only with both a host and a port, and uses the HTTP one for HTTPS without its own.
   const server = (name: string) => {
     const port = value(`.${name} port`)
@@ -134,7 +154,9 @@ export function gnome(text: string): Settings {
     bypass: Array.from(value(" ignore-hosts")?.matchAll(/'([^']+)'/g) ?? [], (match) => match[1]).flatMap((entry) =>
       /[*/:]|^[\d.]+$/.test(entry) ? [entry] : [entry, "*." + entry.replace(/^\./, "")],
     ),
-    unsupported: value(" mode") === "auto" || server("socks") !== undefined,
+    script: auto ? script : undefined,
+    detect: auto && !script,
+    unsupported: server("socks") !== undefined,
   }
 }
 
@@ -144,6 +166,7 @@ export function windows(values: {
   readonly server?: string
   readonly bypass?: string
   readonly script?: string
+  readonly detect?: boolean
 }): Settings {
   // Either one server for everything, or `http=server;https=server`.
   const servers = new Map(
@@ -156,7 +179,9 @@ export function windows(values: {
     http: address(servers.get("http") ?? servers.get("")),
     https: address(servers.get("https") ?? servers.get("")),
     bypass: (values.bypass ?? "").split(/[;\s]+/).filter(Boolean),
-    unsupported: Boolean(values.script) || servers.has("socks"),
+    script: values.script,
+    detect: values.detect ?? false,
+    unsupported: servers.has("socks"),
   }
 }
 
@@ -164,6 +189,7 @@ export function windows(values: {
 const HKEY_CURRENT_USER = -0x7fffffff
 const HKEY_LOCAL_MACHINE = -0x7ffffffe
 const RRF_RT_REG_SZ = 0x2
+const RRF_RT_REG_BINARY = 0x8
 const RRF_RT_REG_DWORD = 0x10
 const SETTINGS = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 const POLICY = "Software\\Policies\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
@@ -192,6 +218,10 @@ function registry() {
       server: text("ProxyServer"),
       bypass: text("ProxyOverride"),
       script: text("AutoConfigURL"),
+      // "Automatically detect settings" is only here, as flag 8 in the ninth byte:
+      // https://learn.microsoft.com/en-us/archive/blogs/askie/what-is-defaultconnectionsettings-key
+      detect:
+        ((query(root, SETTINGS + "\\Connections", "DefaultConnectionSettings", RRF_RT_REG_BINARY)?.[8] ?? 0) & 8) !== 0,
     }
   } finally {
     advapi32.close()
