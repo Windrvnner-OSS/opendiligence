@@ -81,12 +81,13 @@ function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
-// Cells with s="1" take the first of the number formats, and so on.
+// Cells with s="1" take the first of the number formats, and so on. Other parts are such as the comments of a sheet.
 function workbook(
   sheets: ReadonlyArray<readonly [string, string]>,
   names = "",
   calculation = "",
   formats: readonly string[] = [],
+  parts: ReadonlyArray<readonly [string, string]> = [],
 ) {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -121,8 +122,53 @@ function workbook(
           `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
         ] as const,
     ),
+    ...parts,
   ])
 }
+
+const links = (targets: ReadonlyArray<readonly [string, string]>) =>
+  `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${targets.map(([type, target], i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`).join("")}</Relationships>`
+
+// A minimal .pptx: the shapes of each slide, and the charts or diagrams that they show as rId1 and so on.
+function presentation(
+  slides: ReadonlyArray<{
+    readonly shapes: string
+    readonly hidden?: boolean
+    readonly shows?: ReadonlyArray<readonly [string, string]>
+  }>,
+) {
+  const spaces = `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`
+  const type = "application/vnd.openxmlformats-officedocument.presentationml"
+  const root = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+  return zip([
+    [
+      "[Content_Types].xml",
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="${type}.presentation.main+xml"/>${slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="${type}.slide+xml"/>`).join("")}</Types>`,
+    ],
+    ["_rels/.rels", links([["officeDocument", "ppt/presentation.xml"]])],
+    [
+      "ppt/presentation.xml",
+      `<p:presentation ${spaces}><p:sldIdLst>${slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("")}</p:sldIdLst></p:presentation>`,
+    ],
+    ["ppt/_rels/presentation.xml.rels", links(slides.map((_, i) => ["slide", `slides/slide${i + 1}.xml`] as const))],
+    ...slides.flatMap((slide, i) => [
+      [
+        `ppt/slides/slide${i + 1}.xml`,
+        `<p:sld ${spaces}${slide.hidden ? ' show="0"' : ""}><p:cSld><p:spTree>${root}${slide.shapes}</p:spTree></p:cSld></p:sld>`,
+      ] as const,
+      [
+        `ppt/slides/_rels/slide${i + 1}.xml.rels`,
+        links((slide.shows ?? []).map(([type], n) => [type, `../parts/part${i + 1}-${n + 1}.xml`] as const)),
+      ] as const,
+      ...(slide.shows ?? []).map(
+        ([, xml], n) => [`ppt/parts/part${i + 1}-${n + 1}.xml`, xml.replace("SPACES", spaces)] as const,
+      ),
+    ]),
+  ])
+}
+
+const frame = (id: number, uri: string, content: string) =>
+  `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Frame ${id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1000000" cy="1000000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/${uri}">${content}</a:graphicData></a:graphic></p:graphicFrame>`
 
 // Deflated entries and a central directory: enough of a zip for an Office package.
 function zip(entries: ReadonlyArray<readonly [string, string]>) {
@@ -1176,7 +1222,194 @@ office("shows figures in thousands and millions as Excel does", () =>
         formats,
       ),
     )
-    expect(doc.lines.map(([, text]) => text)).toEqual(["$2.5m", "1,234.5", "3", "(2.5)", "12.50%"])
+    expect(doc.lines.map(([, text]) => text)).toEqual([
+      "$2.5m [stored: 2500000]",
+      "1,234.5 [stored: 1234500]",
+      "3 [stored: 2600000]",
+      "(2.5) [stored: -2500000]",
+      "12.50%",
+    ])
+  }),
+)
+
+office("shows the stored number where the format rounds or hides it", () =>
+  Effect.gen(function* () {
+    const figures = [
+      [21.5, "0", "22 [stored: 21.5]"],
+      [22, "0", "22"],
+      [-1234.56, "#,##0_);(#,##0)", "(1,235) [stored: -1234.56]"],
+      [0.12345, "0.0%", "12.3% [stored: 0.12345]"],
+      [0.5, "0%", "50%"],
+      [4.476, "0.0x", "4.5x [stored: 4.476]"],
+      [4.5, "0.0x", "4.5x"],
+      [1234, "&quot;Q1 &quot;#,##0", "Q1 1,234"],
+      [1500, "[&gt;=1000]0.0,&quot;k&quot;;0", "1.5k [stored: 1500]"],
+      // Negative figures in red have no sign in the text.
+      [-12, "#,##0;[Red]#,##0", "12 [stored: -12]"],
+      [-12, "#,##0;[Red]-#,##0", "-12"],
+      // The sum of 0.1 and 0.2.
+      [0.30000000000000004, "0.0", "0.3"],
+      [0.004, "0.00;-0.00;-", "0.00 [stored: 0.004]"],
+      [45292, "mmm-yy", "Jan-24"],
+      [1.23456789012345, "General", "1.2345678901"],
+      [0, "#,##0;(#,##0);-", "-"],
+      [7, ";;;", "[stored: 7]"],
+    ] as const
+    const doc = yield* extractFile(
+      "rounded.xlsx",
+      workbook(
+        [
+          [
+            "Model",
+            figures
+              .map(([value], i) => `<row r="${i + 1}"><c r="A${i + 1}" s="${i + 1}"><v>${value}</v></c></row>`)
+              .join(""),
+          ],
+        ],
+        "",
+        "",
+        figures.map(([, format]) => format),
+      ),
+    )
+    expect(doc.lines.map(([, text]) => text)).toEqual(figures.map(([, , text]) => text))
+  }),
+)
+
+office("reads the comments of a workbook with their cells", () =>
+  Effect.gen(function* () {
+    const main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    const threads = 'xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"'
+    const note = (cell: string, text: string) =>
+      `<comment ref="${cell}" authorId="0"><text><r><rPr><b/></rPr><t>Analyst:</t></r><r><t xml:space="preserve">\n${text}</t></r></text></comment>`
+    const doc = yield* extractFile(
+      "comments.xlsx",
+      workbook(
+        [
+          [
+            "Model",
+            '<row r="1"><c r="A1"><v>21</v></c><c r="C1"><v>5</v></c></row><row r="3" hidden="1"><c r="A3"><v>7</v></c></row>',
+          ],
+          ["Notes", ""],
+          ["Plain", '<row r="1"><c r="A1"><v>1</v></c></row>'],
+        ],
+        "",
+        "",
+        [],
+        [
+          [
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            links([
+              ["comments", "../comments1.xml"],
+              ["threadedComment", "/xl/threadedComments/threadedComment1.xml"],
+            ]).replace(
+              "http://schemas.openxmlformats.org/officeDocument/2006/relationships/threadedComment",
+              "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment",
+            ),
+          ],
+          [
+            "xl/comments1.xml",
+            `<comments ${main}><authors><author>Analyst</author></authors><commentList>${note("A1", "Excludes $4m one-off litigation")}${note("B2", "Not received")}${note("C1", "[Threaded comment] Your version of Excel")}${note("A3", "Old case")}</commentList></comments>`,
+          ],
+          [
+            "xl/threadedComments/threadedComment1.xml",
+            `<ThreadedComments ${threads}><threadedComment ref="C1" id="{1}"><text>Is this audited?</text></threadedComment><threadedComment ref="C1" id="{2}" parentId="{1}"><text>Yes &amp; signed</text></threadedComment></ThreadedComments>`,
+          ],
+          ["xl/worksheets/_rels/sheet2.xml.rels", links([["comments", "../comments2.xml"]])],
+          [
+            "xl/comments2.xml",
+            `<comments ${main}><commentList>${note("D4", "A sheet with nothing else")}</commentList></comments>`,
+          ],
+        ],
+      ),
+    )
+    expect(doc.lines).toEqual([
+      ["Model!A1", "21 [comment: Analyst: Excludes $4m one-off litigation]"],
+      ["Model!C1", "5 [comment: Is this audited? / Yes & signed]"],
+      ["Model!B2", "[comment: Analyst: Not received]"],
+      ["[Hidden row] Model!A3", "7 [comment: Analyst: Old case]"],
+      ["Notes!D4", "[comment: Analyst: A sheet with nothing else]"],
+      ["Plain!A1", "1"],
+    ])
+    expect(doc.notice ?? "").not.toContain("Comments are omitted")
+  }),
+)
+
+office("reads the tables and charts of a presentation, and names what it cannot read", () =>
+  Effect.gen(function* () {
+    const text = (value: string) => `<a:p><a:r><a:t>${value}</a:t></a:r></a:p>`
+    const cell = (value: string, merge = "") =>
+      `<a:tc${merge}><a:txBody><a:bodyPr/>${value && text(value)}</a:txBody></a:tc>`
+    const row = (...cells: string[]) => `<a:tr h="1">${cells.join("")}</a:tr>`
+    const table = `<a:tbl><a:tblPr/><a:tblGrid>${'<a:gridCol w="1"/>'.repeat(3)}</a:tblGrid>${row(cell("Segment"), cell("FY23"), cell("FY24"))}${row(cell("North", ' rowSpan="2"'), cell("10", ' gridSpan="2"'), cell("", ' hMerge="1"'))}${row(cell("", ' vMerge="1"'), cell(""), cell("12"))}</a:tbl>`
+    const points = (values: ReadonlyArray<string | number | undefined>) =>
+      values.map((value, i) => (value === undefined ? "" : `<c:pt idx="${i}"><c:v>${value}</c:v></c:pt>`)).join("")
+    const numbers = (tag: string, values: ReadonlyArray<number | undefined>, format = "General") =>
+      `<c:${tag}><c:numRef><c:f>S!A1</c:f><c:numCache><c:formatCode>${format}</c:formatCode>${points(values)}</c:numCache></c:numRef></c:${tag}>`
+    const series = (name: string, content: string) =>
+      `<c:ser><c:tx><c:strRef><c:f>S!A1</c:f><c:strCache>${points([name])}</c:strCache></c:strRef></c:tx>${content}</c:ser>`
+    const chart = (plots: string, title = "") =>
+      `<c:chartSpace SPACES><c:chart>${title && `<c:title><c:tx><c:rich>${text(title)}</c:rich></c:tx></c:title>`}<c:plotArea>${plots}</c:plotArea></c:chart></c:chartSpace>`
+    const shown = (id: number) => frame(id + 1, "chart", `<c:chart r:id="rId${id}"/>`)
+    const months = numbers("cat", [45292, 45323], "mmm-yy")
+    const quarters = `<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:lvl>${points(["H1", "H2", "H1"])}</c:lvl><c:lvl>${points(["2023", undefined, "2024"])}</c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>`
+    const doc = yield* extractFile(
+      "charts.pptx",
+      presentation([
+        { shapes: frame(2, "table", table) },
+        {
+          shapes: shown(1) + shown(2) + shown(3),
+          shows: [
+            [
+              "chart",
+              chart(
+                `<c:barChart>${series("Revenue", months + numbers("val", [10.04, undefined], "0.0"))}</c:barChart><c:lineChart>${series("Margin", months + numbers("val", [0.2, 0.25], "0%"))}</c:lineChart>`,
+                "Revenue and margin",
+              ),
+            ],
+            ["chart", chart(`<c:barChart>${series("Sales", quarters + numbers("val", [1, 2, 3]))}</c:barChart>`)],
+            [
+              "chart",
+              chart(
+                `<c:scatterChart>${series("Peers", numbers("xVal", [1.5, 2.5]) + numbers("yVal", [8, 9]))}${series("Target", numbers("xVal", [3]) + numbers("yVal", [11]))}</c:scatterChart>`,
+              ),
+            ],
+          ],
+        },
+        // A chart that keeps no figures, and one whose part is missing.
+        { shapes: shown(1) + shown(2), shows: [["chart", chart(`<c:barChart>${series("Empty", "")}</c:barChart>`)]] },
+        {
+          hidden: true,
+          shapes: frame(2, "diagram", '<dgm:relIds r:dm="rId1"/>'),
+          shows: [
+            [
+              "diagramData",
+              `<dgm:dataModel SPACES><dgm:ptLst><dgm:pt modelId="1"><dgm:t>${text("Seller")}</dgm:t></dgm:pt><dgm:pt modelId="2" type="pres"/><dgm:pt modelId="3"><dgm:t>${text("Holdco")}${text("100%")}</dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>`,
+            ],
+          ],
+        },
+      ]),
+    )
+    expect(doc.lines).toEqual([
+      ["Slide 1 (table 1, row 1)", "Segment | FY23 | FY24"],
+      ["Slide 1 (table 1, row 2)", "North | 10 | [merged with the cell to the left]"],
+      ["Slide 1 (table 1, row 3)", "[merged with the cell above] |  | 12"],
+      ["Slide 2 (chart 1)", "Revenue and margin"],
+      ["Slide 2 (chart 1, row 1, header)", " | Revenue | Margin"],
+      ["Slide 2 (chart 1, row 2)", "Jan-24 | 10.0 [stored: 10.04] | 20%"],
+      ["Slide 2 (chart 1, row 3)", "Feb-24 |  | 25%"],
+      ["Slide 2 (chart 2, row 1, header)", " | Sales"],
+      ["Slide 2 (chart 2, row 2)", "2023 / H1 | 1"],
+      ["Slide 2 (chart 2, row 3)", "2023 / H2 | 2"],
+      ["Slide 2 (chart 2, row 4)", "2024 / H1 | 3"],
+      ["Slide 2 (chart 3, row 1, header)", " | Peers"],
+      ["Slide 2 (chart 3, row 2)", "1.5 | 8"],
+      ["Slide 2 (chart 3, row 3)", "2.5 | 9"],
+      ["Slide 2 (chart 3, row 4, header)", " | Target"],
+      ["Slide 2 (chart 3, row 5)", "3 | 11"],
+      ["[Hidden slide] Slide 4 (SmartArt 1)", "Seller"],
+      ["[Hidden slide] Slide 4 (SmartArt 1)", "Holdco / 100%"],
+    ])
+    expect(doc.notice).toContain("Charts not read: Slide 3")
   }),
 )
 
@@ -1304,13 +1537,13 @@ office("takes every figure of a workbook with a circular reference from Excel's 
     // cover #DIV/0! and equity value 1,600.0.
     const saved = " [formula ="
     const display = yield* extractFixture(files, "circular-model.xlsx")
-    expect(shown(display, "Model!B6")).toBe(`895.2${saved}B2-B5; verify result]`)
-    expect(shown(display, "Model!B7")).toBe(`4.5x${saved}B6/B1; verify result]`)
+    expect(shown(display, "Model!B6")).toBe(`895.2 [stored: 895.23809524]${saved}B2-B5; verify result]`)
+    expect(shown(display, "Model!B7")).toBe(`4.5x [stored: 4.4761904762]${saved}B6/B1; verify result]`)
     expect(shown(display, "Model!B8")).toBe(`2.1x${saved}B1/B4; verify result]`)
-    expect(shown(display, "Summary!B1")).toBe(`895.2${saved}Model!B6; verify result]`)
-    expect(shown(display, "Summary!B2")).toBe(`704.8${saved}8*Model!B1-Model!B6; verify result]`)
+    expect(shown(display, "Summary!B1")).toBe(`895.2 [stored: 895.23809524]${saved}Model!B6; verify result]`)
+    expect(shown(display, "Summary!B2")).toBe(`704.8 [stored: 704.76190476]${saved}8*Model!B1-Model!B6; verify result]`)
     expect(shown(display, "Summary!B3")).toBe('PASS [formula =IF(Model!B7<5,"PASS","BREACH"); verify result]')
-    expect(shown(display, "Summary!B4")).toBe(`7.0${saved}B2/100; verify result]`)
+    expect(shown(display, "Summary!B4")).toBe(`7.0 [stored: 7.0476190476]${saved}B2/100; verify result]`)
     expect(display.notice).not.toContain("calculation")
 
     const full = yield* extractFixture(files, "circular-model.xlsx").pipe(
