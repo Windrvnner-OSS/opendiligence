@@ -93,8 +93,9 @@ async function list(absolute: string) {
 }
 
 /** How many documents each Archive folder has. None for a folder that can't be read whole. */
-export async function count(scope: Diligence.Scope, archives: readonly string[]) {
+export async function count(scope: Diligence.Scope, archives: readonly string[], signal: AbortSignal) {
   const files = async (absolute: string): Promise<number> => {
+    signal.throwIfAborted()
     const children = await fs.readdir(absolute, { withFileTypes: true })
     const folders = children.filter((child) => child.isDirectory())
     const inside = await Promise.all(folders.map((child) => files(path.join(absolute, child.name))))

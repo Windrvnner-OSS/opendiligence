@@ -99,9 +99,12 @@ it.live("a request for changes names the archive folders it left out and counts 
       files: [],
       folders: ["VDR", "99_ARCHIVE"],
     }
-    const count = Effect.promise(() => DealChanges.count(scope, archives))
+    const count = Effect.promise((signal) => DealChanges.count(scope, archives, signal))
     // The empty folder has nothing that was left out.
     expect(Object.fromEntries(yield* count)).toEqual({ "99_ARCHIVE": 1, "VDR/Legal/0. Archives": 2 })
+    // Stop ends the count.
+    const stopped = yield* Effect.promise(() => DealChanges.count(scope, archives, AbortSignal.abort()))
+    expect([...stopped.values()]).toEqual([undefined, undefined, undefined])
     // A folder that disappears can't be counted.
     yield* Effect.promise(() => fs.rm(path.join(atlas.root, "99_ARCHIVE"), { recursive: true }))
     expect((yield* count).has("99_ARCHIVE")).toBe(true)
