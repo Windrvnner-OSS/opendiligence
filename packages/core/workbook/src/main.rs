@@ -38,6 +38,8 @@ struct Batch {
     append: u32,
     // The cells of the log's own headings.
     own: Vec<String>,
+    // The rows of the questions so far. If some have a number, only those.
+    asked: Vec<u32>,
     changes: Vec<Change>,
 }
 #[derive(Deserialize)]
