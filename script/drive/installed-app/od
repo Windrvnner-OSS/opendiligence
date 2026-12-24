@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# od up N | app N [ENV=V ..] | stop N | sh N 'cmd' | shot N name | click N x y | key N keys | type N text | down N
+set -u
+c=$1; n=$2; shift 2; u=od$n; H=/home/$u; D=:$((50+n)); P=$((18800+n))
+as() { runuser -u $u -- env -i bash -c ". $H/env; cd; $1"; }
+case $c in
+ up) id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u
+     mkdir -p $H/provider /run/od$n $H/Deals; chown -R $u $H /run/od$n; chmod 700 /run/od$n
+     setsid Xvfb $D -screen 0 1400x900x24 >/dev/null 2>&1 & sleep 1
+     setsid runuser -u $u -- env -i HOME=$H USER=$u DISPLAY=$D XDG_RUNTIME_DIR=/run/od$n PATH=/usr/bin:/bin:/usr/sbin LANG=C.UTF-8 dbus-run-session -- bash /srv/od/session.sh >/dev/null 2>&1 &
+     setsid runuser -u $u -- python3 /srv/od/provider.py $P $H/provider >$H/provider/log 2>&1 &
+     sleep 3; echo "up $u display $D provider http://127.0.0.1:$P/v1" ;;
+ app) runuser -u $u -- env -i setsid bash -c ". $H/env; cd; exec env $* opendiligence >$H/app.log 2>&1" & sleep 6 ;;
+ deal) as "python3 /srv/od/deal.py ${1:-Widget}" ;;
+ connect) as "python3 /srv/od/api.py POST /api/integration/custom/connect/key '{\"key\":\"fixture\",\"answer\":{\"baseURL\":\"http://127.0.0.1:$P/v1\"},\"experimental\":{\"model\":\"fixture-model\"}}'" ;;
+ stop) pkill -u $u -x opendiligence; sleep 1; pkill -u $u -f opencode-cli; pkill -u $u -f 'OpenCode .* Engine'; true ;;
+ down) pkill -u $u; pkill -f "Xvfb $D " ; true ;;
+ sh) as "$1" ;;
+ shot) as "import -window root /srv/od/shots/$1.png" && echo /srv/od/shots/$1.png ;;
+ click) as "xdotool mousemove $1 $2 sleep 0.2 click ${3:-1}" ;;
+ key) as "xdotool key $*" ;;
+ type) as "xdotool type --delay 20 -- '$1'" ;;
+esac
