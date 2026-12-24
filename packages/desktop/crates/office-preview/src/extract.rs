@@ -362,8 +362,8 @@ fn uses_date(formula: &str) -> bool {
 /// or hides it, or only shows it in red.
 fn unrounded(value: f64, display_text: String, format: &str) -> String {
     // Excel keeps 15 digits.
-    let same = |number: f64| format!("{number:.14e}") == format!("{:.14e}", value.abs());
-    let exact = display_text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').any(|digits| {
+    let same = |number: f64| format!("{:.14e}", number.abs()) == format!("{:.14e}", value.abs());
+    let exact = display_text.parse().is_ok_and(same) || display_text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').any(|digits| {
         digits.replace(',', "").parse().is_ok_and(|number: f64| same(number) || display_text.contains('%') && same(number / 100.0))
     });
     let text = |format, dates| format_value(&CellValue::Number { value }, format, dates).text;
@@ -372,8 +372,12 @@ fn unrounded(value: f64, display_text: String, format: &str) -> String {
     if value == 0.0 || exact && (value > 0.0 || display_text.contains(['-', '('])) || date() {
         return display_text;
     }
-    let stored = text("General", DateSystem::V1900);
-    if stored == display_text { stored } else { format!("{display_text} [stored: {stored}]").trim_start().to_owned() }
+    // General keeps about 10 digits, which says enough by itself, but only 6 where it writes an exponent.
+    if display_text == text("General", DateSystem::V1900) && !display_text.contains('E') {
+        return display_text;
+    }
+    let stored: f64 = format!("{value:.14e}").parse().unwrap_or(value);
+    format!("{display_text} [stored: {stored}]").trim_start().to_owned()
 }
 
 // A cell's text: the formatted value, or with full precision the raw number beside it.

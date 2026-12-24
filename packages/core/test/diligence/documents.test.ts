@@ -1252,6 +1252,9 @@ office("shows the stored number where the format rounds or hides it", () =>
       [0.004, "0.00;-0.00;-", "0.00 [stored: 0.004]"],
       [45292, "mmm-yy", "Jan-24"],
       [1.23456789012345, "General", "1.2345678901"],
+      [123456789012.5, "General", "1.23457E+11 [stored: 123456789012.5]"],
+      [1e20, "General", "1E+20"],
+      [123456789012.5, "#,##0,,", "123,457 [stored: 123456789012.5]"],
       [0, "#,##0;(#,##0);-", "-"],
       [7, ";;;", "[stored: 7]"],
     ] as const
@@ -1537,13 +1540,13 @@ office("takes every figure of a workbook with a circular reference from Excel's 
     // cover #DIV/0! and equity value 1,600.0.
     const saved = " [formula ="
     const display = yield* extractFixture(files, "circular-model.xlsx")
-    expect(shown(display, "Model!B6")).toBe(`895.2 [stored: 895.23809524]${saved}B2-B5; verify result]`)
-    expect(shown(display, "Model!B7")).toBe(`4.5x [stored: 4.4761904762]${saved}B6/B1; verify result]`)
+    expect(shown(display, "Model!B6")).toBe(`895.2 [stored: 895.238095238095]${saved}B2-B5; verify result]`)
+    expect(shown(display, "Model!B7")).toBe(`4.5x [stored: 4.47619047619048]${saved}B6/B1; verify result]`)
     expect(shown(display, "Model!B8")).toBe(`2.1x${saved}B1/B4; verify result]`)
-    expect(shown(display, "Summary!B1")).toBe(`895.2 [stored: 895.23809524]${saved}Model!B6; verify result]`)
-    expect(shown(display, "Summary!B2")).toBe(`704.8 [stored: 704.76190476]${saved}8*Model!B1-Model!B6; verify result]`)
+    expect(shown(display, "Summary!B1")).toBe(`895.2 [stored: 895.238095238095]${saved}Model!B6; verify result]`)
+    expect(shown(display, "Summary!B2")).toBe(`704.8 [stored: 704.761904761905]${saved}8*Model!B1-Model!B6; verify result]`)
     expect(shown(display, "Summary!B3")).toBe('PASS [formula =IF(Model!B7<5,"PASS","BREACH"); verify result]')
-    expect(shown(display, "Summary!B4")).toBe(`7.0 [stored: 7.0476190476]${saved}B2/100; verify result]`)
+    expect(shown(display, "Summary!B4")).toBe(`7.0 [stored: 7.04761904761905]${saved}B2/100; verify result]`)
     expect(display.notice).not.toContain("calculation")
 
     const full = yield* extractFixture(files, "circular-model.xlsx").pipe(
