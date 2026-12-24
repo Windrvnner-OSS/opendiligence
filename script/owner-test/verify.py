@@ -377,10 +377,16 @@ def create_workbook(path):
     return path.read_bytes()
 
 
-def extract_cells(office, data):
+UNVERIFIED = "Cached formula results are unverified"
+# A log that the app saved asks to be calculated when it opens, so Office calculates it and says so.
+CALCULATED = ("Formulas show the app's own calculation, not Excel's saved results: "
+              "the file has none for some of them, or asks to be calculated when it opens")
+
+
+def extract_cells(office, data, notes=(UNVERIFIED,)):
     rows, warnings, _ = json.loads(run("Office workbook extraction", office, "--extract", ".xlsx", "46000", data=data))
     cells = dict(rows)
-    require(set(warnings) <= {"Cached formula results are unverified"} and len(cells) == len(rows),
+    require(sorted(warnings) == sorted(notes) and len(cells) == len(rows),
             "Workbook extraction was incomplete or ambiguous")
     return cells
 
@@ -397,7 +403,7 @@ def verify_workbook_edit(workbook, office, sample, original):
     require(edited.returncode == 0 and edited.stdout != original and edited.stdout.startswith(b"PK"),
             f"Workbook correction did not produce edited XLSX bytes (exit {edited.returncode})")
     # A separate read-only Office process checks the edit and every other cited cell.
-    require(extract_cells(office, edited.stdout) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
+    require(extract_cells(office, edited.stdout, (CALCULATED, UNVERIFIED)) == {**EXPECTED_CELLS, "Q&A!C2": CORRECTION},
             "Reopened workbook did not retain the correction and surrounding cells")
     refused = invoke("workbook formula refusal", workbook, data=workbook_request("D2", 2, 7, edited.stdout))
     require(refused.returncode != 0 and not refused.stdout and b"Q&A!D2 is a formula" in refused.stderr,
