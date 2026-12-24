@@ -225,4 +225,10 @@ test("keeps sign-ins for the next start, and removes one without its proxy", asy
   await ProxyLogin.open({ ...memory(), save: () => Promise.reject(new Error("locked")) })
   expect(await failure(ProxyLogin.save(`http://${first}`, login))).toMatchObject({ message: "locked" })
   expect(ProxyLogin.list()).toEqual([])
+  // Without a change there, the question stays open for another try.
+  ProxyLogin.refuse(`http://${first}`, undefined)
+  const open = ProxyLogin.list()
+  expect(open).toMatchObject([{ asks: expect.any(Number) }])
+  expect(await failure(ProxyLogin.remove(`http://${first}`))).toMatchObject({ message: "locked" })
+  expect(ProxyLogin.list()).toEqual(open)
 })

@@ -92,8 +92,9 @@ export async function save(address: string, login: Login) {
 }
 
 export async function remove(address: string) {
-  close(address)
+  const asked = proxies.get(address)?.asks !== undefined
   await write(new Map([...proxies].filter(([saved]) => saved !== address)))
+  if (asked) closed.add(address)
 }
 
 async function write(next: ReadonlyMap<string, Proxy>) {
