@@ -200,8 +200,9 @@ export const coverage = (file: string, warnings: readonly string[]): Note[] => {
   ]
 }
 
-/** Files that were not searched come first, by name. */
-export const notes = (input: readonly Note[]) => {
+/** Files that were not searched come first, by name. Long lists are shortened, except for the user. */
+export const notes = (input: readonly Note[], whole = false) => {
+  const partial = whole ? input.length : MAX_PARTIAL
   // Files are read at the same time and finish in any order.
   const sorted = input.toSorted((a, b) => (a.file < b.file ? -1 : 1))
   const files = (kind: Note["kind"]) => sorted.flatMap((note) => (note.kind === kind ? [note.file] : []))
@@ -214,18 +215,40 @@ export const notes = (input: readonly Note[]) => {
       (note) => note.text,
     )
       .entries()
-      .map(([text, notes]) => `Unreviewed ${names(notes.map((note) => note.file))}: ${text}`),
+      .map(
+        ([text, notes]) =>
+          `Unreviewed ${names(
+            notes.map((note) => note.file),
+            whole ? notes.length : MAX_NAMES,
+          )}: ${text}`,
+      ),
     ...(types.size
       ? [
           `Not searched, because a search can't read these file types: ${[...types]
-            .map(([type, files]) => `${type} (${files.length > 5 ? `${files.length} files` : files.join(", ")})`)
+            .map(
+              ([type, files]) => `${type} (${files.length > 5 && !whole ? `${files.length} files` : files.join(", ")})`,
+            )
             .join(", ")}.`,
         ]
       : []),
-    ...part.slice(0, MAX_PARTIAL).map((note) => `Partial review of ${note.file}: ${note.text}`),
-    ...(part.length > MAX_PARTIAL
-      ? [`Also searched only in part: ${names(part.slice(MAX_PARTIAL).map((note) => note.file))}.`]
+    ...part.slice(0, partial).map((note) => `Partial review of ${note.file}: ${note.text}`),
+    ...(part.length > partial
+      ? [`Also searched only in part: ${names(part.slice(partial).map((note) => note.file))}.`]
       : []),
-    ...(images.length ? [`Images, drawings or formatting not searched in ${names(images, 5)}.`] : []),
+    ...(images.length
+      ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
+      : []),
   ]
+}
+
+/** What the user sees on a search that left something out: a few words, and every file by name. */
+export const warning = (input: readonly Note[], others: readonly string[] = []) => {
+  const details = [...others, ...notes(input, true)]
+  if (!details.length) return
+  const count = (kinds: readonly Note["kind"][]) =>
+    new Set(input.flatMap((note) => (kinds.includes(note.kind) ? [note.file] : []))).size
+  const files = (count: number) => (count === 1 ? "1 file" : `${count} files`)
+  const [missed, part] = [count(["unread", "type"]), count(["part"])]
+  if (missed) return { summary: `${files(missed)} not searched${part ? `, ${part} in part` : ""}`, details }
+  return { summary: part ? `${files(part)} searched in part` : "Some content not searched", details }
 }

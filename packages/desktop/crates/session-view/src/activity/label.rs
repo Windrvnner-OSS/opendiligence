@@ -341,6 +341,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut non_fallback_calls = false;
     let mut failed_reads = 0;
     let mut progress = None;
+    let mut warnings: Vec<&str> = Vec::new();
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
         let sum = t.summary();
@@ -364,6 +365,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
+        warnings.extend(sum.warning().map(|w| w.summary.as_ref()));
         progress = crate::tools::progress(t.status, true, sum).or(progress);
         if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
             failed_reads += 1;
@@ -472,7 +474,13 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut main = String::with_capacity(main_clauses.iter().map(|c| c.text.len() + 2).sum());
     push_joined(&mut main, main_clauses.iter().map(|c| c.text.as_str()), ", ");
     let launched_clauses = buckets.iter().zip(&launched).map(|(b, text)| shell_clause(b, text.clone()));
-    let other_clauses: Vec<Clause> = PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of).chain(launched_clauses).collect();
+    // A shut group must still say that a result is not complete.
+    let warned = match warnings[..] {
+        [] => None,
+        [first, ref rest @ ..] if rest.iter().all(|w| *w == first) => Some(clause("warning", None, first.to_owned())),
+        _ => Some(clause("warning", Some(warnings.len()), format!("{} warnings", warnings.len()))),
+    };
+    let other_clauses: Vec<Clause> = PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of).chain(launched_clauses).chain(warned.clone()).collect();
     let others = other_clauses.iter().map(|c| c.text.clone()).collect();
     let direct_namespaces: Vec<String> = counts.direct_namespaces.into_iter().map(str::to_owned).collect();
     let (chips, other_chips) = if mode == Mode::Tool {
@@ -501,5 +509,9 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         cars.push(car("explore", verb, Vec::new(), explore_clauses));
     }
     cars.extend(buckets.iter().map(shell_car));
+    // First, because a narrow row folds the end of its label into a count.
+    if let Some(warned) = warned {
+        cars.insert(0, car("warning", "", Vec::new(), vec![warned]));
+    }
     Some(Activity { verb: mode_verb(mode).to_owned(), chips, main, main_clauses, others, other_clauses, other_chips, other_chips_verb, cars })
 }

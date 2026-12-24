@@ -525,12 +525,19 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const all = skipped("Archive (2), Evidence/Terms/00 - Archives (2), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease" })).toContain(all)
     expect(yield* text("glob", { pattern: "**/*", limit: 1 })).toContain(all)
+    // The user sees the same on the search itself.
+    const warned = { warning: { details: [all] } }
+    expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
+    expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
     expect(yield* text("deal_changes", {})).toContain(all)
     const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
     expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
     expect(yield* text("grep", { pattern: "Lease", path: past })).toContain(skipped("Evidence/Terms/00 - Archives (1)"))
     expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain("left out")
+    const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
+    expect(whole.metadata).not.toHaveProperty("warning")
+    expect(current.metadata).not.toHaveProperty("warning")
   }),
 )
 

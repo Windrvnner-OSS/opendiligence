@@ -383,3 +383,22 @@ pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let t = Trigger { title: opencode_i18n::t!("ui.basicTool.called", tool = c.name).into(), subtitle, args, ..Default::default() };
     still(trigger(s, p, cx, c, d, t, Press::None, None))
 }
+
+/// A call's `row`, and under it what its result leaves out: a few words, which open to a sentence for each part.
+pub(super) fn warned<S: TimelineHost>(s: &S, p: &Pal, c: &Call, row_el: El, w: &opencode_kit::model::ToolWarning) -> El {
+    let k = sub_key(c.id, "warning");
+    let open = s.expanded().contains(&k);
+    let shutting = crate::disclosure::is_shutting(s, &k);
+    let line = row().key("warning-line").self_start().min_w(0.0).min_h(28.0).gap(4.0).center_y()
+        .role("button").label(w.summary.to_string()).expanded(open).radius(4.0).focus_default(p)
+        .on_press(crate::disclosure::toggle::<S>(k, format!("tool-{}", c.id)))
+        .child(text(w.summary.to_string()).font(UI).color(p.warning).truncate_fade())
+        .child(arrow(p, open).mirror_in_rtl());
+    let out = col().key("warned").w_full().child(row_el).child(line);
+    if !open && !shutting {
+        return out;
+    }
+    let details = w.details.iter().map(|x| readable(p, text(x.to_string()).font(UI.lh(20.0)).color(p.muted).wrap()));
+    let body = crate::disclosure::reveal(s.knobs(), col().key("warning-details").w_full().pl(12.0).pb(4.0).gap(4.0).children(details));
+    out.child(crate::disclosure::body_slot(body, shutting))
+}

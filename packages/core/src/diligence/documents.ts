@@ -769,6 +769,13 @@ export const read = Effect.fn("Documents.read")(function* (
       Effect.orElseSucceed(() => original.bytes),
     ),
   }
+  // What the user is told as well. The rest of the notice only helps the model read.
+  const gaps = [
+    doc.notice,
+    left.length && `Not reviewed visually: ${pageRanges(left)}.`,
+    missing.length &&
+      `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."}`,
+  ].filter((gap) => typeof gap === "string")
   const pdfNotice = [
     doc.notice,
     attachment &&
@@ -781,7 +788,7 @@ export const read = Effect.fn("Documents.read")(function* (
     .filter(Boolean)
     .join("\n")
   const selected = doc.lines.some(([label]) => !range || inRange(pageNumber(label)))
-  if (!selected && attachment) return { output: attachment, notice: pdfNotice }
+  if (!selected && attachment) return { output: attachment, notice: pdfNotice, gaps }
   if (!selected && range)
     return yield* new ToolFailure({
       message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
@@ -837,5 +844,5 @@ export const read = Effect.fn("Documents.read")(function* (
           : undefined
       : undefined
   const notice = [pdfNotice, more].filter(Boolean).join("\n") || undefined
-  return { output, notice, attachment }
+  return { output, notice, gaps, attachment }
 })

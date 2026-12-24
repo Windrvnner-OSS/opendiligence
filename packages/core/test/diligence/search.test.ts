@@ -204,3 +204,23 @@ test("files that were not searched come first, and notes about images take one l
     "Images, drawings or formatting not searched in a.pdf, e.pdf, h0.pdf, h1.pdf, h2.pdf and 4 more files.",
   ])
 })
+
+test("the user sees how many files a search left out, and every one by name", () => {
+  const types = Array.from({ length: 7 }, (_, index) => ({ kind: "type" as const, file: `photos/${index}.JPG` }))
+  const images = Array.from({ length: 7 }, (_, index) => ({ kind: "images" as const, file: `h${index}.pdf` }))
+  const parts = Array.from({ length: 12 }, (_, index) => ({
+    kind: "part" as const,
+    file: `b${index}.xlsx`,
+    text: "Comments are omitted",
+  }))
+  const unread = Array.from({ length: 60 }, (_, index) => DealSearch.unavailable(`d${index}.pdf`))
+  const warning = DealSearch.warning([...types, ...images, ...parts, ...unread], ["Archive is left out."])
+  expect(warning?.summary).toBe("67 files not searched, 12 in part")
+  const details = warning?.details.join("\n")
+  for (const note of [...types, ...images, ...parts, ...unread]) expect(details).toContain(note.file)
+  expect(details).toContain("Archive is left out.")
+  expect(DealSearch.warning(unread.slice(0, 1))?.summary).toBe("1 file not searched")
+  expect(DealSearch.warning(parts.slice(0, 1))?.summary).toBe("1 file searched in part")
+  expect(DealSearch.warning(images)?.summary).toBe("Some content not searched")
+  expect(DealSearch.warning([])).toBeUndefined()
+})

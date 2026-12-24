@@ -480,6 +480,11 @@ pub(crate) fn scan_metadata_with_input(
                         let rv = map.next_value::<&'de RawValue>()?;
                         self.meta.f.diagnostics = parse_diagnostics(rv.get());
                     }
+                    "warning" => {
+                        // An unexpected shape must not cost the rest of the metadata.
+                        let rv = map.next_value::<&'de RawValue>()?;
+                        self.meta.f.warning = serde_json::from_str(rv.get()).ok();
+                    }
                     "count" | "searched" => self.meta.f.meta_count = map.next_value::<Atom<'de>>()?.as_u64(),
                     "matches" => self.meta.f.meta_matches = map.next_value::<Atom<'de>>()?.as_u64(),
                     "total" => self.meta.f.total = map.next_value::<Atom<'de>>()?.as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0),
