@@ -63,7 +63,7 @@ pub fn section<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         .gap(8.0)
         .child(line("Put an AGENTS.md file with your standing instructions in this folder. Every chat follows it. Your other OpenCode settings go in opencode.json. They can't change the AI provider."))
         .children(own.problems.iter().map(|problem| line(problem).color(p.danger)));
-    let control = button("Open folder", ButtonVariant::Neutral).on_press(|s: &mut H, _: &mut Tx| open(s)).build(&kit(p)).key("settings-own-files-open");
+    let control = button(s.reveal_label(), ButtonVariant::Neutral).on_press(|s: &mut H, _: &mut Tx| open(s)).build(&kit(p)).key("settings-own-files-open");
     let row = setting_with(p, "settings-own-files", "Your instructions and settings", about, control, false);
     Some(super::section(p, "settings-own-files-section", None, list(p, "settings-own-files-list", vec![row])))
 }
