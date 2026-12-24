@@ -248,7 +248,8 @@ fn main() -> Result<()> {
     std::io::stdin().take(24 << 20).read_to_end(&mut input)?;
     let mut parts = input.splitn(2, |&b| b == b'\n');
     let batch: Option<Batch> = serde_json::from_slice(parts.next().context("Missing batch")?)?;
-    let file = addresses::add(parts.next().context("Missing workbook")?)?;
+    let source = parts.next().context("Missing workbook")?;
+    let file = addresses::add(source)?;
     let Some(mut batch) = batch else {
         return inspect(&Workbook::open(&file)?);
     };
@@ -259,6 +260,7 @@ fn main() -> Result<()> {
                 && change.value.as_str().is_some_and(|s| !s.is_empty())
         });
     let staged = edit(&file, &mut batch, text_only)?;
+    package::check_xml(source, &staged)?;
     std::io::stdout().lock().write_all(&staged)?;
     Ok(())
 }

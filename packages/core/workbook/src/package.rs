@@ -420,6 +420,36 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     rezip_parts_preserving(&original, source).map_err(|e| anyhow!(e))
 }
 
+// The library also opens a file with broken XML, which Excel would refuse or repair. Drawings in VML needn't be valid XML.
+pub fn check_xml(source: &[u8], saved: &[u8]) -> Result<()> {
+    let source = BTreeMap::from_iter(unpack(source)?);
+    for (part, data) in unpack(saved)? {
+        let text = part.ends_with(".xml") || part.ends_with(".rels");
+        if !text || source.get(&part) == Some(&data) {
+            continue;
+        }
+        let mut reader = Reader::from_reader(data.as_slice());
+        reader.config_mut().expand_empty_elements = true;
+        let mut open = 0;
+        loop {
+            // This also fails on an end tag that doesn't match.
+            match reader.read_event()? {
+                Event::Eof => break,
+                Event::End(_) => open -= 1,
+                Event::Start(node) => {
+                    open += 1;
+                    // The reader takes a tag that starts inside another one for a part of its name.
+                    ensure!(!node.contains(&b'<'), "{part} has a broken tag");
+                    node.attributes().collect::<Result<Vec<_>, _>>()?;
+                }
+                _ => {}
+            }
+        }
+        ensure!(open == 0, "{part} ends too early");
+    }
+    Ok(())
+}
+
 // The XML of a worksheet's cells, by worksheet and address.
 pub type Cells = BTreeMap<String, BTreeMap<String, String>>;
 

@@ -1592,3 +1592,32 @@ fn numbers_many_questions_in_one_save() {
     // Separate cells.
     number((1..=1000).map(|i| i * 2).collect()).unwrap();
 }
+
+#[test]
+fn a_save_with_broken_xml_fails() {
+    let change = |source: &[u8], part: &str, from: &str, to: &str| {
+        let mut parts = unzip_parts(source).unwrap();
+        let (_, xml) = parts.iter_mut().find(|(name, _)| name == part).unwrap();
+        let text = String::from_utf8(xml.clone()).unwrap();
+        assert!(text.contains(from), "{from}");
+        *xml = text.replacen(from, to, 1).into_bytes();
+        rezip_parts(&parts).unwrap()
+    };
+    let book = "xl/workbook.xml";
+    for (from, to) in [
+        ("</sheets>", "</sheet>"),
+        ("</sheets>", ""),
+        ("</workbook>", ""),
+        ("</workbook>", "</workbook"),
+        ("<calcPr ", "<definedName<calcPr "),
+        ("<sheet ", "<sheet name=\"x\" "),
+        ("</sheets>", "a & b</sheets>"),
+    ] {
+        let broken = change(BELOW, book, from, to);
+        assert!(package::check_xml(BELOW, &broken).is_err(), "{to}");
+        // The app didn't write this part.
+        let saved = change(&broken, "xl/styles.xml", "<fonts ", "<fonts  ");
+        package::check_xml(&broken, &saved).unwrap();
+    }
+    package::check_xml(BELOW, &change(BELOW, book, "<sheets>", "<sheets >")).unwrap();
+}
