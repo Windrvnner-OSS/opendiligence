@@ -1012,7 +1012,8 @@ it.live("searching and listing say which selected files they could not reach", (
         .execute({ ...toolIdentity, sessionID: lead.id, call: { type: "tool-call", name, id: name, input } })
         .pipe(Effect.map((result) => JSON.stringify(result.content)))
     const search = (input: { path?: string } = {}) => call("grep", { pattern: "clause", ...input })
-    const list = (input: { path?: string; pattern?: string } = {}) => call("glob", { pattern: "**/*.txt", ...input })
+    const list = (input: { path?: string; pattern?: string; limit?: number } = {}) =>
+      call("glob", { pattern: "**/*.txt", ...input })
     const complete = yield* search()
     expect(complete).toContain("Found 3 matches")
     const listed = yield* list()
@@ -1062,10 +1063,24 @@ it.live("searching and listing say which selected files they could not reach", (
     if (opened._tag === "Some") return
     const partial = yield* search()
     expect(partial).toContain("Found 2 matches")
-    expect(partial).toContain("Partial search: one or more files or folders could not be read.")
+    // A closed folder can have any number of files, so the headline gives no number.
+    const headline = yield* selected.tools
+      .execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", name: "grep", id: "headline", input: { pattern: "clause" } },
+      })
+      .pipe(Effect.map((result) => result.metadata?.warning))
+    expect(headline).toMatchObject({ summary: "Some files not searched" })
+    expect(partial).toContain("Unreviewed Reach/Closed: It could not be read.")
     const open = yield* list()
     expect(open).toContain("a.txt")
-    expect(open).toContain("Partial search: one or more files or folders could not be read.")
+    expect(open).toContain("Unreviewed Reach/Closed: It could not be read.")
+    // Also when the list stops before its end.
+    expect(yield* list({ limit: 1 })).toContain("Unreviewed Reach/Closed: It could not be read.")
+    yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0))
+    expect(yield* search()).toContain("Unreviewed Reach/Closed, Reach/Open/a.txt: It could not be read.")
+    yield* Effect.promise(() => fs.chmod(at("Reach/Open/a.txt"), 0o600))
     expect((yield* call("read", { path: "Reach/Closed" }).pipe(Effect.flip)).message).toContain("Reach/Closed")
   }),
 )

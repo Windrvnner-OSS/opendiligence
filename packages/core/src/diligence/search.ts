@@ -187,6 +187,10 @@ export const unavailable = (file: string): Note => ({
   text: "It changed, became unavailable or was removed from the deal.",
 })
 
+const closed = "It could not be read."
+/** For a file or a folder that couldn't be opened. */
+export const unreadable = (file: string): Note => ({ kind: "unread", file, text: closed })
+
 // Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
   /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
@@ -260,6 +264,9 @@ export const warning = (
     new Set(input.flatMap((note) => (kinds.includes(note.kind) ? [note.file] : []))).size
   const files = (count: number) => (count === 1 ? "1 file" : `${count} files`)
   const [missed, part] = [count(["unread", "type"]), count(["part"])]
+  // A folder that couldn't be opened can have any number of files.
+  if (input.some((note) => "text" in note && note.text === closed))
+    return { summary: "Some files not searched", details }
   if (missed) return { summary: `${files(missed)} not searched${part ? `, ${part} in part` : ""}`, details }
   if (part) return { summary: `${files(part)} searched in part`, details }
   if (general.length) return { summary: "Some files not searched", details }

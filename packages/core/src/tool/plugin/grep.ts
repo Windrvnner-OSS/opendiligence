@@ -119,7 +119,10 @@ export const Plugin = {
       exclude: (file: string) => boolean,
     ) {
       if (!proc || !scoped || !saved) return []
-      const onUnreadable = Effect.sync(() => void general.add(ToolSearch.partial))
+      const onUnreadable = (files: readonly (string | undefined)[]) =>
+        Effect.sync(() =>
+          files.forEach((file) => (file ? notes.push(DealSearch.unreadable(file)) : general.add(ToolSearch.partial))),
+        )
       const options = {
         ...input,
         pattern: DealSearch.pattern(input.pattern, input.literal),
