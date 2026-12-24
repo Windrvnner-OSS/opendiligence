@@ -468,22 +468,27 @@ if (Diligence.desktop) {
         expect(yield* text).toBe("Changed")
         yield* reset
 
-        // A newer choice of log or folders is kept. Removing a folder also ends the chat's access, so it comes last.
+        // A newer choice of log is kept, and nothing is saved in a folder that was removed from the deal.
         waiting = save(newer, both)
         yield* refused(stale, newer)
         yield* save(null, both)
-        waiting = save(null, all)
-        yield* refused(stale, undefined, all)
+        waiting = save(null, ["Notes"])
+        yield* refused(`${saved.file}: ${Diligence.removed}`, undefined, ["Notes"])
         expect(yield* text).toBe(before)
-        yield* setup
-        expect((yield* selection)?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
-        expect((yield* text) === before).toBe(before !== undefined)
-        yield* refused("already has a Q&A log", saved, all)
-        yield* save(null, all)
-        yield* reset
-        waiting = save(null, ["Room"])
-        yield* refused("Permission.DeclinedError", undefined, ["Room"])
-        expect(yield* text).toBe(before)
+        // Other folders can be added or removed meanwhile.
+        for (const folders of [all, ["Room"]]) {
+          yield* save(null, both)
+          waiting = save(null, folders)
+          yield* setup
+          waiting = Effect.void
+          const current = yield* selection
+          expect(current?.folders).toEqual(folders)
+          expect(current?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
+          expect((yield* text) === before).toBe(before !== undefined)
+          yield* refused("already has a Q&A log", saved, folders)
+          yield* save(null, both)
+          yield* reset
+        }
         expect(prompts.splice(0)).toEqual(Array(6).fill(prompt))
       }
 
@@ -594,7 +599,7 @@ if (Diligence.desktop) {
       const text = yield* Effect.promise(() => fs.readFile(ledgerFile, "utf8"))
       const edit = Effect.promise(() => fs.writeFile(ledgerFile, "Changed"))
       for (const [nth, change, message] of [
-        [1, save(null, all), stale],
+        [1, save(null, ["Notes"]), Diligence.removed],
         [2, edit, choose.changed],
       ] as const) {
         yield* save(null, both)

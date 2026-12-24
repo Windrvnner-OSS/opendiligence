@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
 import { comparablePathKey } from "@opencode/util/path"
 import type { Session } from "@opencode/schema/session"
-import { and, eq, inArray, isNull, like, or, sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
@@ -23,15 +23,13 @@ type DB = Database.Interface["db"]
 type StoredSelection = typeof Project.StoredSelection.Type
 export type Scope = StoredSelection & { projectId: string; root: string }
 export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
-const sessionPrefix = "selection.session."
-const sessionKey = (id: string) => sessionPrefix + id
-// A lead whose deal lost a file. Its old work stays fenced until it has ended, then Reopen lifts this.
-const paused = (revision: string) => "paused:" + revision
+const sessionKey = (id: string) => "selection.session." + id
 
-// Never transfer a conversation across installations, logins or initial setup.
-function installedRevision(revision: string) {
+// A conversation never continues under another installation or login. Older versions also saved the
+// selection's revision here, and put "paused:" in front.
+function installed() {
   const installation = Installation.current()
-  return installation ? JSON.stringify([installation.id, installation.connection?.credentialID, revision]) : revision
+  return installation && JSON.stringify([installation.id, installation.connection?.credentialID])
 }
 
 const get = (db: DB, key: string) =>
@@ -66,7 +64,6 @@ export const update = Effect.fn("Scope.update")(function* (
   kv: KV.Interface,
   project: Project.Info,
   input: Project.UpdateInput["selection"],
-  db: DB,
 ) {
   const key = selectionKey(project.id, project.canonical)
   const old = storedSelection(yield* kv.get(key))
@@ -88,9 +85,6 @@ export const update = Effect.fn("Scope.update")(function* (
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
-  // A withdrawn grant invalidates every old execution immediately, including
-  // orphaned restart claims. Reopen moves each lead to the new selection once that work has ended.
-  if (desktop && removed && old) yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
   const next = selected(project, value)
   // Keep Restore across unrelated source changes. Only removing or
   // rebinding the log retires its private copy after commit.
@@ -103,48 +97,6 @@ export const update = Effect.fn("Scope.update")(function* (
   return { project: next }
 })
 
-/** Lets a project's leads bound to one selection continue with another, once their old work has ended. */
-export const pause = (
-  db: DB,
-  project: { readonly id: Project.ID; readonly canonical: string },
-  prior: string,
-  next: string,
-) => {
-  const leads = db
-    .select({ key: sql<string>`${sessionPrefix} || ${SessionTable.id}` })
-    .from(SessionTable)
-    .where(
-      and(
-        eq(SessionTable.project_id, project.id),
-        eq(SessionTable.directory, project.canonical),
-        isNull(SessionTable.workspace_id),
-        isNull(SessionTable.parent_id),
-      ),
-    )
-  return db
-    .update(KVTable)
-    .set({ value: paused(next) })
-    .where(and(inArray(KVTable.key, leads), or(eq(KVTable.value, prior), eq(KVTable.value, paused(prior)))))
-    .run()
-    .pipe(Effect.orDie)
-}
-
-/** The leads that still have to move to their deal's current selection, in one project or all. */
-export const waiting = (db: DB, project?: { readonly id: Project.ID; readonly canonical: string }) =>
-  db
-    .select({ id: SessionTable.id })
-    .from(SessionTable)
-    .innerJoin(KVTable, eq(KVTable.key, sql`${sessionPrefix} || ${SessionTable.id}`))
-    .where(
-      and(
-        // The stored value is JSON, so it starts with a quote.
-        like(sql`${KVTable.value}`, `"${paused("")}%`),
-        project && and(eq(SessionTable.project_id, project.id), eq(SessionTable.directory, project.canonical)),
-      ),
-    )
-    .all()
-    .pipe(Effect.orDie)
-
 type Log = NonNullable<NonNullable<NonNullable<Project.UpdateInput["selection"]>["experimental"]>["qa"]>
 
 // The same log keeps its revision, because Restore finds its backup by it, and its column map if none is sent.
@@ -156,67 +108,44 @@ const revised = (old: StoredSelection["qa"], log: Log) =>
 export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
   const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
-  const selected = storedSelection(value) ?? { folders: [], files: [], revision: key }
-  return { projectId, root, ...selected, revision: installedRevision(selected.revision) }
+  return { projectId, root, ...(storedSelection(value) ?? { folders: [], files: [], revision: key }) }
 })
 
-// A conversation, its queued work and restored children share one binding across additions.
-export const bind = Effect.fn("Scope.bind")(function* (
-  db: DB,
-  id: Session.ID,
-  projectId: string,
-  root: string,
-  parent?: Session.ID,
-) {
-  const scope = yield* current(db, projectId, root)
-  if (parent && (yield* get(db, sessionKey(parent))) !== scope.revision) return yield* Effect.interrupt
+const bound = Effect.fnUntraced(function* (db: DB, id: Session.ID) {
+  const value = yield* get(db, sessionKey(id))
+  const current = installed()
+  if (typeof value !== "string" || !current) return value !== undefined
+  return value.replace(/^paused:/, "").startsWith(current.slice(0, -1))
+})
+
+export const bind = Effect.fn("Scope.bind")(function* (db: DB, id: Session.ID, parent?: Session.ID) {
+  if (parent && !(yield* bound(db, parent))) return yield* Effect.interrupt
   yield* db
     .insert(KVTable)
-    .values({ key: sessionKey(id), value: scope.revision })
+    .values({ key: sessionKey(id), value: installed() ?? "" })
     .onConflictDoNothing()
     .run()
     .pipe(Effect.orDie)
 })
 
-// Work needs the chat's own selection. What the user does in a chat ("chat") also works while old work still ends.
-export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID, purpose?: "chat") {
+/** What the chat's own deal has selected now. Look it up again after a wait, because a file can be removed meanwhile. */
+export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID) {
   const row = yield* db
     .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
     .from(SessionTable)
     .where(eq(SessionTable.id, id))
     .get()
     .pipe(Effect.orDie)
-  if (!row || row.workspace) return
-  const scope = yield* current(db, row.projectId, row.root)
-  const binding = yield* get(db, sessionKey(id))
-  if (binding === scope.revision || (purpose === "chat" && binding === paused(scope.revision))) return scope
+  if (!row || row.workspace || !(yield* bound(db, id))) return
+  return yield* current(db, row.projectId, row.root)
 })
-
-export const reopen = (db: DB, id: Session.ID, scope: Scope) =>
-  db
-    .update(KVTable)
-    .set({ value: scope.revision })
-    .where(and(eq(KVTable.key, sessionKey(id)), eq(KVTable.value, paused(scope.revision))))
-    .run()
-    .pipe(Effect.orDie, Effect.asVoid)
 
 export const check = (db: DB, id: Session.ID) =>
   scopeFor(db, id).pipe(Effect.flatMap((scope) => (scope ? Effect.succeed(scope) : Effect.interrupt)))
 
-// Compare the operation’s original revision even after the chat has been reopened.
-export const isCurrent = (db: DB, scope: Scope) =>
-  current(db, scope.projectId, scope.root).pipe(Effect.map((latest) => latest.revision === scope.revision))
-
-export const requireCurrent = (db: DB, scope: Scope) =>
-  isCurrent(db, scope).pipe(Effect.flatMap((ok) => (ok ? Effect.void : Effect.interrupt)))
+export const removed = "This file was removed from the deal, or was never added to it."
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
-
-/** Whether the selection covers a path, without looking at the disk. */
-export function selects(scope: Scope, input: string) {
-  const relative = path.relative(scope.root, path.resolve(scope.root, input))
-  return scope.files.includes(relative) || scope.folders.includes(relative.split(path.sep)[0]!)
-}
 
 export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)
@@ -288,8 +217,8 @@ export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, s
   return qa.revision
 })
 
-// Select a folder that the app created. The revision stays the same, so open chats continue. So does the
-// time: SameDeal keeps the selection that the banker changed last.
+// Select a folder that the app created. The time stays the same: SameDeal keeps the selection that the
+// banker changed last.
 export const addFolder = Effect.fn("Scope.addFolder")(function* (db: DB, scope: Scope, name: string) {
   const key = selectionKey(scope.projectId, scope.root)
   const value = decodeSelection(yield* get(db, key))
@@ -300,7 +229,6 @@ export const addFolder = Effect.fn("Scope.addFolder")(function* (db: DB, scope: 
     .where(eq(KVTable.key, key))
     .run()
     .pipe(Effect.orDie)
-  return { ...scope, folders }
 })
 
 export const toolNames = [

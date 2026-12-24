@@ -82,7 +82,7 @@ const chat = Effect.fnUntraced(function* (deal: Deal, id: string, parent?: Sessi
     version: "test",
     time_updated: 1000,
   })
-  yield* Diligence.bind(db, sessionID, deal.id, deal.canonical, parent)
+  yield* Diligence.bind(db, sessionID, parent)
   return sessionID
 })
 
@@ -152,7 +152,7 @@ const chatsAt = Effect.fnUntraced(function* (deal: Deal) {
 })
 
 const scopeOf = Effect.fnUntraced(function* (id: Session.ID) {
-  return yield* Diligence.scopeFor((yield* Database.Service).db, id, "chat")
+  return yield* Diligence.scopeFor((yield* Database.Service).db, id)
 })
 
 const base = Effect.fnUntraced(function* () {
@@ -386,7 +386,6 @@ for (const gone of [false, true])
       Effect.gen(function* () {
         const store = yield* SessionStore.Service
         const kv = yield* KV.Service
-        const { db } = yield* Database.Service
         const { from, to, lead, own, later } = yield* split(gone, { at: 3000 })
         yield* store.claim(own)
         expect(yield* open(to.canonical)).toMatchObject({ status: "waiting", directory: to.canonical })
@@ -401,9 +400,6 @@ for (const gone of [false, true])
         // Exactly the later choice: neither the folder nor the Q&A log only the older one had.
         expect(yield* access(to)).toEqual({ folders: [], files: ["Model.txt", "Fees.txt"], log: undefined })
         for (const id of [lead, later]) expect((yield* scopeOf(id))?.files).toEqual(["Model.txt", "Fees.txt"])
-        // A chat that had other access moves to the kept access with its next work.
-        expect(yield* Diligence.scopeFor(db, lead)).toBeUndefined()
-        expect((yield* Diligence.scopeFor(db, later))?.files).toEqual(["Model.txt", "Fees.txt"])
         // The only record of a Q&A save is kept.
         expect(yield* kv.get(saveKey(to))).toMatchObject({ id: "first" })
         expect(yield* open(to.canonical)).toMatchObject({ status: "unchanged" })
@@ -453,13 +449,11 @@ it.live("a running chat at one of three addresses holds the others back too, so 
 it.live("combining keeps the older address's access and Q&A setup when they were changed last", () =>
   Effect.gen(function* () {
     const kv = yield* KV.Service
-    const { db } = yield* Database.Service
     const { from, to, lead, later } = yield* split(false, { at: 1500 })
     yield* kv.set(saveKey(to), { id: "second" })
     expect(yield* open(to.canonical)).toMatchObject({ status: "combined" })
     expect(yield* access(to)).toEqual({ folders: ["VDR"], files: ["Model.txt"], log: qa.file })
-    expect((yield* Diligence.scopeFor(db, lead))?.folders).toEqual(["VDR"])
-    expect(yield* Diligence.scopeFor(db, later)).toBeUndefined()
+    expect((yield* scopeOf(lead))?.folders).toEqual(["VDR"])
     expect((yield* scopeOf(later))?.files).toEqual(["Model.txt"])
     // Both had saved a workbook, so the one of the kept setup stays.
     expect(yield* kv.get(saveKey(to))).toEqual({ id: "first", binding: "first-log" })

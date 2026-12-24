@@ -27,8 +27,8 @@ pub const COULD_NOT_SAVE: &str = "Couldn't save message";
 pub const CHECK_REWIND: &str = "Check the rewind before resending";
 pub const COULD_NOT_CONFIRM_WORKTREE: &str = "Couldn't confirm the new worktree";
 pub const SESSION_MISSING: &str = "Session not found";
-// The wire message from SessionPrompt.materialize when the chat belongs to another sign-in or setup.
-pub const PROJECT_ACCESS_CHANGED: &str = "This chat can't continue with the current sign-in or file selection. Start a new chat.";
+// The wire message from SessionPrompt.materialize for a chat of an earlier installation or sign-in.
+pub const NEEDS_NEW_CHAT: &str = "This chat belongs to an earlier installation or sign-in. Start a new chat.";
 
 pub fn words(error: &WireError) -> &'static str {
     // Something between the app and OpenCode answered (`opencode_kit::wire_error`): a captive
