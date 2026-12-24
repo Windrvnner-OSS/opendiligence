@@ -29,8 +29,8 @@ import { host } from "../plugin/host"
 
 type WatcherEvent = { file: string; event: "add" | "change" | "unlink" }
 const describeNative = process.env.CI ? describe.skip : describe
-// Windows uses its own directory watch, so CI covers it there.
 const describeWindows = process.platform === "win32" ? describe : describe.skip
+// Windows uses its own directory watch, so CI covers it there.
 const describeDirectory = process.env.CI && process.platform !== "win32" ? describe.skip : describe
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node, Bus.node])))
