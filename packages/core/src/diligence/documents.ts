@@ -19,7 +19,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 7
+const VERSION = 8
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -545,7 +545,7 @@ export const copy = Effect.fn("Documents.copy")(
       const stamp = stamps(info, 0).always
       const found = yield* saved.store.get(absolute, [stamp])
       if (found) return { values: found.values, warnings: [] }
-      const values = decoded(yield* contents(files, absolute, info.size))
+      const values = terminated(decoded(yield* contents(files, absolute, info.size)))
       if (!values) return
       yield* saved.store.set({
         deal: saved.deal,
@@ -560,16 +560,44 @@ export const copy = Effect.fn("Documents.copy")(
   Effect.orElseSucceed(() => undefined),
 )
 
-// Decodes a file as ripgrep does: only by its byte order mark, which is not part of the text. A file with other zero
-// bytes is not text.
+/** The lines of a text file in an encoding that ripgrep doesn't know. None if ripgrep can read the file itself. */
+export const converted = Effect.fn("Documents.converted")(
+  function* (files: Environment.Files, absolute: AbsolutePath) {
+    const { size } = yield* files.stat(absolute)
+    if (size > copyLimit) return
+    return yield* contents(files, absolute, size).pipe(
+      Effect.map((bytes) => (isUtf8(bytes) || utf16(Buffer.from(bytes)) ? undefined : terminated(decoded(bytes)))),
+      copies.withPermits(Math.max(size, 1)),
+    )
+  },
+  Effect.orElseSucceed(() => undefined),
+)
+
+const terminated = (text?: Buffer) =>
+  !text?.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
+
+// The text in UTF-8, without a byte order mark. A file with zero bytes that are not part of UTF-16 is not text.
 function decoded(input: Uint8Array) {
   const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
   const encoding = utf16(bytes)
   const text = encoding
     ? Buffer.from(new TextDecoder(encoding).decode(bytes))
-    : bytes.subarray(bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0)
-  if (text.includes(0)) return
-  return !text.length || text.at(-1) === 10 ? text : Buffer.concat([text, Buffer.from("\n")])
+    : western(bytes.subarray(bytes.toString("hex", 0, 3) === "efbbbf" ? 3 : 0))
+  return text.includes(0) ? undefined : text
+}
+
+// Reads each line that isn't UTF-8 as Windows-1252, so that one such line doesn't garble the others.
+function western(bytes: Buffer) {
+  if (isUtf8(bytes)) return bytes
+  const decoder = new TextDecoder("windows-1252")
+  const lines: Buffer[] = []
+  for (let at = 0; at < bytes.length; ) {
+    const end = bytes.indexOf(10, at) + 1 || bytes.length
+    const line = bytes.subarray(at, end)
+    lines.push(isUtf8(line) ? line : Buffer.from(decoder.decode(line)))
+    at = end
+  }
+  return Buffer.concat(lines)
 }
 
 /**
@@ -598,8 +626,8 @@ export const readPlain = Effect.fn("Documents.readPlain")(function* (
       ? { output: found.success, notice: unread }
       : yield* new ToolFailure({ message: `${resource} is too large to convert from UTF-16. Save it as UTF-8 first.` })
   const bytes = yield* contents(files, absolute, info.size)
-  const text = unicode ? decoded(bytes) : western(bytes)
-  if (!text) return { output: yield* Effect.fromResult(found) }
+  const text = decoded(bytes)
+  if (!text || isUtf8(bytes)) return { output: yield* Effect.fromResult(found) }
   const memory = Environment.makeFiles(Environment.makeMemoryDriver())
   const file = AbsolutePath.make("/text")
   yield* memory.write(file, text)
@@ -610,21 +638,6 @@ export const readPlain = Effect.fn("Documents.readPlain")(function* (
       : `Some letters in ${resource} are not UTF-8. They were read as Windows-1252. If a name looks wrong, tell the user.`,
   }
 })
-
-// Reads each line that isn't UTF-8 as Windows-1252, so that one such line doesn't garble the others. None if all are UTF-8.
-function western(input: Uint8Array) {
-  const bytes = Buffer.from(input.buffer, input.byteOffset, input.length)
-  if (isUtf8(bytes)) return
-  const decoder = new TextDecoder("windows-1252")
-  const lines: Buffer[] = []
-  for (let at = 0; at < bytes.length; ) {
-    const end = bytes.indexOf(10, at) + 1 || bytes.length
-    const line = bytes.subarray(at, end)
-    lines.push(isUtf8(line) ? line : Buffer.from(decoder.decode(line)))
-    at = end
-  }
-  return Buffer.concat(lines)
-}
 
 /** The lines of a `Text` block. */
 export const lines = (block: Buffer) => block.toString().split("\n").slice(0, -1)

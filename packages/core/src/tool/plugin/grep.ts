@@ -215,6 +215,20 @@ export const Plugin = {
         return false
       })
 
+      // ripgrep only reads UTF-8 and UTF-16. Text in another encoding is searched as `read` shows it.
+      const converted = Effect.fnUntraced(function* (batch: RelativePath[]) {
+        const texts = yield* Effect.forEach(
+          batch,
+          Effect.fnUntraced(function* (file) {
+            const source = yield* check(file)
+            const values = source && (yield* Documents.converted(options.environment.files, source.absolute))
+            return values && (yield* unchanged(file)) ? [{ file, values }] : []
+          }),
+          { concurrency: 16 },
+        )
+        return texts.flat()
+      })
+
       // Extracted documents are searched together, because starting ripgrep for each takes longer than its search.
       // So are the copies of text files.
       const extracted = Effect.fnUntraced(function* (documents: Extracted[]) {
@@ -286,7 +300,10 @@ export const Plugin = {
         const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
         const documents = batch.filter(saves)
         const direct = batch.filter((file) => !documents.includes(file))
-        yield* texts(yield* Effect.filter(direct, searchable, { concurrency: 16 }))
+        const readable = yield* Effect.filter(direct, searchable, { concurrency: 16 })
+        const others = yield* converted(readable)
+        yield* texts(readable.filter((file) => !others.some((other) => other.file === file)))
+        yield* extracted(others)
         yield* advance(direct.length)
         const pending: Extracted[] = []
         const rest: string[] = []

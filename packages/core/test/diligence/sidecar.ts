@@ -1531,6 +1531,20 @@ it.live("financial models receive only selected data and no host tools or bindin
     expect(unicode).not.toContain("Windows-1252")
     const windows = yield* read("Inputs/windows.csv", 2)
     for (const text of ["2: Forderung für Müller", "3: Größe", "read as Windows-1252"]) expect(windows).toContain(text)
+    // Search finds the same letters, on a slow drive too, where it uses saved copies.
+    for (const slow of [Number.POSITIVE_INFINITY, 0]) {
+      const found = yield* selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "grep", name: "grep", input: { pattern: "Müller|Größe" } },
+        })
+        .pipe(Effect.provideService(Documents.SlowStart, slow))
+      const text = JSON.stringify(found.content)
+      for (const line of ["unicode.txt", "windows.csv", "Line 2: Forderung für Müller", "Line 3: Größe"])
+        expect(text).toContain(line)
+      expect(text).toContain("Found 3 matches")
+    }
     const names = "return input.split('\\r\\n').map((row) => row.split('\\t')[0]).slice(0, 2)"
     for (const file of ["Inputs/unicode.txt", "Inputs/windows.csv"])
       expect(JSON.stringify((yield* run(names, file)).content)).toContain("Forderung für Müller")
