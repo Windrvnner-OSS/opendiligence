@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
 use super::session_list::{
-    attention, basename, dialog_theme, now_ms, project_name, running, session_label, status_gutter, title,
+    attention, basename, dialog_theme, now_ms, project_name, rows_changed, running, session_label, status_gutter, title,
 };
 use crate::features::events::Handled;
 use crate::prelude::*;
@@ -214,9 +214,12 @@ impl Open {
                 *open.select.borrow_mut() = Some(select);
                 open.render_footer();
                 if let Some(tui) = open.tui() {
-                    // Repaints after each store flush that touched the projects or the active location.
+                    // Repaints after each store flush that touched the sessions, the projects or the active location.
                     cx.on_close(tui.follow(&open, |open, tui, changes| {
-                        if changes.projects() || changes.location(&crate::features::location::active(tui)) {
+                        if rows_changed(changes)
+                            || changes.projects()
+                            || changes.location(&crate::features::location::active(tui))
+                        {
                             open.refresh();
                         }
                     }));

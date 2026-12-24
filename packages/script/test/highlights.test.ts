@@ -4,9 +4,7 @@ import { parse } from "../src/highlights"
 
 describe("highlights", () => {
   test("parses the v2.0.27 release notes", async () => {
-    const changelog = await Bun.file(path.resolve(import.meta.dir, "../../../CHANGELOG.md")).text()
-    const notes = changelog.split(/^## v2\.0\.27 .*$/m)[1].split(/^## /m)[0]
-    const result = parse(notes)
+    const result = parse(await Bun.file(path.join(import.meta.dir, "fixture/v2.0.27.md")).text())
 
     expect(result.problems).toEqual([])
     expect(result.items.map((item) => item.title)).toEqual([
