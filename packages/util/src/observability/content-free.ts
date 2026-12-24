@@ -45,20 +45,23 @@ function chain(input: unknown, depth = 0): string[] {
     errno: field("errno"),
     status: field("status") ?? (typeof http === "object" && http !== null ? Reflect.get(http, "status") : undefined),
   }
-  const reason = field("reason")
+  // `StepFailedError` holds the provider's failure in `error`, others in `cause` or `reason`.
+  const inner = [field("cause"), field("reason"), field("error")].find(
+    (value) => typeof value === "object" && value !== null,
+  )
   return [
     [
-      word(field("_tag")) ?? word(field("name")) ?? "Error",
+      word(field("_tag")) ?? word(field("name")) ?? word(field("type")) ?? "Error",
       ...Object.entries(details).flatMap(([key, value]) => (word(value) === undefined ? [] : [`${key}=${value}`])),
     ].join(" "),
-    ...chain(field("cause") ?? (typeof reason === "object" ? reason : undefined), depth + 1),
+    ...chain(inner, depth + 1),
   ]
 }
 
-// A type or a code is one word. A provider can send anything as its code.
+// A type or a code is one word without digits inside, as a key has them. A provider can send anything as its code.
 function word(value: unknown) {
   if (typeof value === "number") return String(value)
-  if (typeof value === "string" && /^[A-Za-z][\w./-]{0,63}$/.test(value)) return value
+  if (typeof value === "string" && /^[A-Za-z][A-Za-z_./-]{0,63}\d{0,3}$/.test(value)) return value
 }
 
 // The message stands before the frames and can have lines that look like one.
