@@ -408,6 +408,19 @@ export async function forget(data: string, saved: Prepared, archived?: Copy) {
     .catch((error: NodeJS.ErrnoException) => discarded && error.code === "ENOENT")
 }
 
+/** Every private copy, by name. */
+export async function backups(data: string) {
+  const names = await fs.promises.readdir(path.join(data, "qa-backups")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return []
+    throw error
+  })
+  return names.filter((name) => backupName.test(name))
+}
+
+export async function removeBackup(data: string, name: string) {
+  await fs.promises.unlink(await backupFile(data, name))
+}
+
 type Saved = { backup: string; hash: string; parent: string; stamp: string }
 export type Prepared = Saved & { file: string; before: string }
 
