@@ -22,6 +22,8 @@ pub struct Text {
     warnings: std::collections::BTreeSet<String>,
     /// What a document has that its text does not show, and where.
     omitted: BTreeMap<String, Vec<String>>,
+    /// What a workbook has that its text does not show, and the sheets by their exact names.
+    unread: BTreeMap<String, Vec<String>>,
     /// The drawings of the Word story being read that no paragraph has shown yet. None if they are not known.
     drawings: Option<VecDeque<Drawing>>,
     bytes: usize,
@@ -413,7 +415,8 @@ impl Text {
         let incomplete = (!self.incomplete.is_empty())
             .then(|| format!("Sheets that could not be read, or only in part: {}", self.incomplete.join(", ")));
         let omitted = self.omitted.into_iter().map(|(what, places)| format!("{what}: {}", ranges(&places)));
-        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(omitted).chain(self.warnings).collect();
+        let unread = self.unread.into_iter().map(|(what, sheets)| format!("{what}: {}", sheets.join(", ")));
+        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(unread).chain(omitted).chain(self.warnings).collect();
         serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
         Ok(())
     }
@@ -438,7 +441,7 @@ impl Text {
                     };
                     match location {
                         Some(place) if diagnostic.code == Truncated => self.coverage.insert(0, format!("{place}: {}", diagnostic.message)),
-                        Some(place) => self.omit(diagnostic.message.trim_end_matches('.'), place),
+                        Some(place) => self.unread.entry(diagnostic.message.trim_end_matches('.').into()).or_default().push(place),
                         None if diagnostic.code == Truncated => self.coverage.insert(0, diagnostic.message),
                         None => self.note(diagnostic.message),
                     }
@@ -612,7 +615,7 @@ impl Text {
     }
 
     /// Notes something that the text does not show. One note lists all its places.
-    fn omit(&mut self, what: impl Into<String>, place: String) {
+    fn omit(&mut self, what: &str, place: String) {
         let places = self.omitted.entry(what.into()).or_default();
         if places.last() != Some(&place) {
             places.push(place);
