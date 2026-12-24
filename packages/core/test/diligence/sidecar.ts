@@ -340,7 +340,15 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
-    const initial = JSON.stringify((yield* call("deal_changes", {})).content)
+    const checked = yield* call("deal_changes", {})
+    // The user sees the notes too, not only the assistant.
+    expect(checked.metadata).toMatchObject({
+      warning: {
+        summary: "Some files not checked",
+        details: [expect.stringContaining("This deal was first checked at "), linked],
+      },
+    })
+    const initial = JSON.stringify(checked.content)
     expect(initial).not.toContain("claim.txt")
     // Without this, a first check looks the same as a deal in which nothing changed.
     expect(initial).toContain("This deal was first checked at ")
