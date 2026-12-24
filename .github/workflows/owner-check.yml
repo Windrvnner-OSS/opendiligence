@@ -7,8 +7,18 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [before, after]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: ./.github/actions/setup-bun
+      - if: matrix.code == 'after'
+        run: Copy-Item .github/owner/files.after.ts packages/core/src/diligence/qa/files.ts
       - shell: powershell
         run: .github/owner/probe.ps1
+      - if: always()
+        working-directory: packages/core
+        run: bun test --timeout 60000 -t "colleague's workbook" ./test/diligence/qa-files.test.ts
