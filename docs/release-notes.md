@@ -2,8 +2,11 @@ OpenDiligence 0.1.3 searches **every file of a large deal**, reads **Word contra
 
 OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them.
 
+**Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved. It calculates a workbook itself only if a formula has no saved result or the file asks to be calculated when it opens, as files from some other programs do. The AI is then told that the figures are not Excel's. The preview doesn't show this.
+
 ## What's new
 
+- **Recalculate a model.** Ask what happens when inputs of an Excel model change. The app recalculates the model in memory with the model's own formulas, after comparing its results with the ones Excel saved. Your file isn't changed. This is new and has not been tried in a chat with a live AI provider yet.
 - **Large deals.** A search covers every selected file and shows how far it is. The app reads documents in the background and keeps their text on your computer, so later searches are faster. Removing the deal deletes that text.
 - **Better matches.** A search ignores capitals and treats straight and curly quotes, dashes and spaces alike. A match in a workbook shows its whole row.
 - **Word files.** Clause numbers, cross-references, table rows, text boxes and tracked changes are now read.
@@ -11,6 +14,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Long PDFs.** A long PDF no longer blocks a chat, and the text of PDFs up to 100 MB is read.
 - **Network drives.** A deal stays in the list while its drive is disconnected. A search or file list says what it couldn't reach, and a project folder works again without a restart.
 - **Returned Q&A logs.** The app matches each reply to its question, shows what differs, and asks you when it isn't sure. A placeholder such as "TBC" is no longer copied as an answer.
+- **Saving a Q&A log.** The app checks the parts of the workbook it changed, and doesn't save if it finds damage. Text with an invisible character, such as a manual line break pasted from Word, is saved correctly.
 - **Archive folder.** The app can read the Archive folder it creates beside your Q&A log.
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.
 - **Approvals.** A quick second click can no longer approve something before you have read it, and an answered request no longer comes back.
@@ -30,8 +34,8 @@ Compare your download with [SHA256SUMS](https://github.com/Windrvnner-OSS/opendi
 
 **Updating from 0.1.2**
 
-- **Tested so far:** the new background service takes over from a running 0.1.2 service on Windows, Mac and Linux. These tests used builds made shortly before this release and did not cover the app window.
-- **On a Mac**, macOS may ask for your password when the new version starts. OpenDiligence reads its saved installation record, and macOS treats each version as a different app because the app has no Apple developer signature. Choose **Always Allow**.
+- **What was tested:** the new background service takes over from a running 0.1.2 service on Windows, Mac and Linux. The tests used builds made shortly before this release and did not cover the app window.
+- **On a Mac**, macOS may ask for your password once after the update. Choose **Always Allow**. OpenDiligence reads its saved installation record, and macOS treats each version as a different app because the app has no Apple developer signature.
 - **The first search in a deal can take longer.** Version 0.1.2 did not save the text of your documents, so the new version has to read each of them once.
 
 The Mac app is ad hoc signed without Apple Developer ID or notarization. The Windows installer has no publisher signature. Your browser or operating system may block installation. Leave security protections in place and report any warning that prevents launch.
