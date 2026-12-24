@@ -105,6 +105,9 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       }
     }
     for (const file of input.files ?? []) {
+      // Pasted content comes with the message, so there is no file on disk to check.
+      if (file.uri.startsWith("data:") || Option.isSome(Schema.decodeUnknownOption(SessionStored.Ref)(file.uri)))
+        continue
       yield* Effect.tryPromise({
         try: () => Diligence.attachment(scope, file.uri),
         catch: denied,

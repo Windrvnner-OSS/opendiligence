@@ -741,6 +741,47 @@ function sparseTextPdf(fixture: string) {
   )
 }
 
+it.live("a pasted image reaches the model, and a file outside the selection stays refused", () =>
+  Effect.gen(function* () {
+    const project = yield* Project.Service
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const location = yield* Location.Service
+    yield* project.update({ projectID: location.project.id, selection: { folders: ["VDR"], files: [] } })
+    const session = yield* sessions.create({ location })
+    const prompt = (uri: string) =>
+      sessions.prompt({
+        sessionID: session.id,
+        text: "What is this?",
+        files: [{ uri, name: "shot.png" }],
+        resume: false,
+      })
+
+    const outside = path.join(location.directory, "shot.png")
+    const png = path.join(import.meta.dir, "../../../identity/mark-96x96.png")
+    yield* Effect.promise(() => fs.cp(png, outside))
+    // A scheme is not case-sensitive, so neither spelling may pass for pasted content.
+    for (const uri of [pathToFileURL(outside).href, pathToFileURL(outside).href.replace("file:", "FILE:")])
+      expect((yield* prompt(uri).pipe(Effect.flip)).message).toBe("Choose a file enabled in Project Settings.")
+
+    const data = (yield* Effect.promise(() => fs.readFile(png))).toString("base64")
+    yield* prompt(`data:image/png;base64,${data}`)
+    yield* inbox.promote(session.id, "input")
+    const messages = yield* sessions.messages({ sessionID: session.id })
+    const sent = toLLMMessages(messages, {
+      id: Model.ID.make("model"),
+      providerID: Provider.ID.make("provider"),
+    }).flatMap((message) => (message.role === "user" ? message.content : []))
+    expect(sent).toMatchObject([
+      { type: "text", text: "What is this?" },
+      { type: "media", filename: "shot.png" },
+    ])
+
+    // A client can also send a stored image back by its hash, for example when a sent message is edited.
+    expect((yield* prompt(`media:${"0".repeat(64)}`).pipe(Effect.flip)).message).toContain("no longer stored")
+  }),
+)
+
 it.live("a PDF attached to a prompt is left to the read tool when the model can't take PDFs", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -759,14 +800,6 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
       files: [{ uri: pathToFileURL(file).href, name: "teaser.pdf" }],
       resume: false,
     })
-    // Only a selected file on disk can be attached, so there is always a path to read.
-    const inline = `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`
-    for (const uri of [inline, `media:${"0".repeat(64)}`]) {
-      const refused = yield* sessions
-        .prompt({ sessionID: session.id, text: "Summarize", files: [{ uri, name: "inline.pdf" }], resume: false })
-        .pipe(Effect.flip)
-      expect(refused.message).toBe("Choose a file enabled in Project Settings.")
-    }
     yield* inbox.promote(session.id, "input")
     const messages = toLLMMessages(yield* sessions.messages({ sessionID: session.id }), {
       id: Model.ID.make("model"),
