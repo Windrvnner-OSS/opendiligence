@@ -89,6 +89,7 @@ function workbook(
   names = "",
   calculation = "",
   formats: readonly string[] = [],
+  macros?: Uint8Array,
 ) {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -123,16 +124,17 @@ function workbook(
           `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
         ] as const,
     ),
+    ...(macros ? [["xl/vbaProject.bin", macros] as const] : []),
   ])
 }
 
 // Deflated entries and a central directory: enough of a zip for an Office package.
-function zip(entries: ReadonlyArray<readonly [string, string]>) {
+function zip(entries: ReadonlyArray<readonly [string, string | Uint8Array]>) {
   const local: Buffer[] = []
   const directory: Buffer[] = []
   let offset = 0
-  for (const [name, text] of entries) {
-    const data = Buffer.from(text)
+  for (const [name, content] of entries) {
+    const data = Buffer.from(content)
     const packed = deflateRawSync(data)
     // Version 2.0, deflate, 2024-01-01, CRC-32, sizes and name length, shared by the local header and the directory.
     const fields = Buffer.alloc(26)
@@ -1207,6 +1209,76 @@ office("names every sheet of a binary workbook it could not read, however many",
     expect(doc.notice).toStartWith(
       "Partial review of lost-sheets.xlsb: Sheets that could not be read, or only in part: Assumptions, P&L, Balance Sheet, Cash Flow, Debt, DCF, LBO, Comps, Returns, Sensitivities",
     )
+  }),
+)
+
+// An invented macro project with code in two of its three modules.
+const macroProject = Effect.promise(() =>
+  Bun.file(new URL("../fixtures/office/vbaProject.bin", import.meta.url)).bytes(),
+).pipe(Effect.map((bytes) => Buffer.from(bytes)))
+const growthMacro: [string, string][] = [
+  ["Macro Module1 line 1", "Option Explicit"],
+  ["Macro Module1 line 3", "' Raises the price by the growth rate, in €"],
+  ["Macro Module1 line 4", "Sub ApplyGrowth()"],
+  ["Macro Module1 line 5", '    Range("B2").Value = Range("B1").Value * 1.05'],
+  ["Macro Module1 line 6", "End Sub"],
+]
+const openMacro: [string, string][] = [
+  ["Macro ThisWorkbook line 1", "Private Sub Workbook_Open()"],
+  ["Macro ThisWorkbook line 2", "    ApplyGrowth"],
+  ["Macro ThisWorkbook line 3", "End Sub"],
+]
+const price = `<row r="1"><c r="B1"><v>100</v></c></row>`
+const macrosShown = "Macro code (VBA) is at the end of the text, in: Module1, ThisWorkbook. The app never runs it"
+const macrosUnread = "Macro code (VBA) in this file could not be read, so none of it is included."
+
+office("shows macro code after the cells, by module and line", () =>
+  Effect.gen(function* () {
+    const project = yield* macroProject
+    const model = workbook([["Model", price]], "", "", [], project)
+    for (const name of ["model.xlsm", "model.xltm"]) {
+      const doc = yield* extractFile(name, model)
+      expect(doc.lines).toEqual([["Model!B1", "100"], ...growthMacro, ...openMacro])
+      expect(doc.notice).toStartWith(`Partial review of ${name}: ${macrosShown}`)
+      expect(doc.notice).not.toContain("locked")
+    }
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const xlsb = yield* extractFixture(files, "macros.xlsb")
+    expect(xlsb.lines.slice(-9)).toEqual([["Data!GS1048576", "1"], ...growthMacro, ...openMacro])
+    expect(xlsb.notice).toContain(macrosShown)
+    const xls = yield* extractFixture(files, "macros.xls")
+    expect(xls.lines).toEqual([...(yield* extractFixture(files, "model.xls")).lines, ...growthMacro])
+    expect(xls.notice).toContain("Macro modules without readable code: Stripped")
+    // A workbook without macros says nothing about them.
+    expect((yield* extractFixture(files, "model.xls")).notice).not.toContain("Macro code")
+  }),
+)
+
+office("shows the code of a macro project that is locked with a password, and says so", () =>
+  Effect.gen(function* () {
+    const locked = Buffer.from(
+      (yield* macroProject)
+        .toString("latin1")
+        .replace("7A1B2C3D-1111-4222-8333-0123456789AB", "00000000-0000-0000-0000-000000000000"),
+      "latin1",
+    )
+    const doc = yield* extractFile("locked.xlsm", workbook([["Model", price]], "", "", [], locked))
+    expect(doc.lines).toEqual([["Model!B1", "100"], ...growthMacro, ...openMacro])
+    expect(doc.notice).toContain("locked with a password, but its code is not encrypted, so it is shown")
+  }),
+)
+
+office("reads the cells of a workbook whose macros are damaged, and says that no macro code is included", () =>
+  Effect.gen(function* () {
+    const project = yield* macroProject
+    // The size and signature of the compressed list of modules, on which the reader panics.
+    const panics = Buffer.from(project)
+    panics[panics.indexOf(Buffer.from([0, 1, 0, 4, 0, 0, 0, 1, 0])) - 1] = 0
+    for (const damaged of [panics, project.subarray(0, 1000), Buffer.from("not a macro project")]) {
+      const doc = yield* extractFile("damaged.xlsm", workbook([["Model", price]], "", "", [], damaged))
+      expect(doc.lines).toEqual([["Model!B1", "100"]])
+      expect(doc.notice).toContain(macrosUnread)
+    }
   }),
 )
 

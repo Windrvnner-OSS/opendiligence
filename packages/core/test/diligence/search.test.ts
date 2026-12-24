@@ -203,3 +203,13 @@ test("files that were not searched come first, and notes about images take one l
     "Images, drawings or formatting not searched in a.pdf, e.pdf, h0.pdf, h1.pdf, h2.pdf and 4 more files.",
   ])
 })
+
+test("a note about where the macros are does not count as text that a search missed", () => {
+  const where = "Macro code (VBA) is at the end of the text, in: Module1. The app never runs it"
+  const unread = "Macro code (VBA) in this file could not be read, so none of it is included."
+  expect(DealSearch.coverage("a.xlsm", [where])).toEqual([])
+  expect(DealSearch.coverage("a.xlsm", [where, "Some formats are approximate"])).toEqual([
+    { kind: "images", file: "a.xlsm" },
+  ])
+  expect(DealSearch.coverage("a.xlsm", [unread])).toEqual([{ kind: "part", file: "a.xlsm", text: unread }])
+})

@@ -4,6 +4,7 @@
 
 mod binary;
 mod d3d_lane;
+mod macros;
 mod raster;
 mod worker;
 
@@ -37,7 +38,7 @@ fn main() {
             return;
         }
         Some(mode @ ("--extract" | "--extract-values" | "--recalculate")) => {
-            use office_preview::extract::Numbers;
+            use office_preview::extract::{Numbers, Text};
             use std::io::Read;
             let numbers = if mode == "--extract-values" { Numbers::FullPrecision } else { Numbers::Display };
             let extension = args.next().unwrap_or_default();
@@ -57,7 +58,13 @@ fn main() {
                 }
                 _ if mode == "--recalculate" => Err(anyhow::anyhow!("unsupported extension")),
                 (Some(format), _) => binary::write(format, &bytes, numbers, out),
-                (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, out),
+                (None, Some(kind)) => {
+                    let mut text = Text::default();
+                    if kind == Kind::Spreadsheet {
+                        macros::package(&mut text, &bytes);
+                    }
+                    office_preview::extract::write(text, kind, &bytes, now, numbers, out)
+                }
                 (None, None) => Err(anyhow::anyhow!("unsupported extension")),
             };
             if written.is_err() {

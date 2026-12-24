@@ -7,6 +7,7 @@ use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptio
 use betteroffice_xlsx::{CellRange, CellRef, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
 use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
+use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
 
@@ -25,6 +26,8 @@ pub struct Text {
     /// The drawings of the Word story being read that no paragraph has shown yet. None if they are not known.
     drawings: Option<VecDeque<Drawing>>,
     bytes: usize,
+    /// How many of the first rows go to the end.
+    last: usize,
     stopped: Option<String>,
     /// A formula or defined name uses the current date, or not all of them were read, so the text can be different on
     /// another day.
@@ -199,8 +202,15 @@ pub enum Numbers {
     FullPrecision,
 }
 
-pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: &mut dyn Write) -> Result<()> {
-    let mut text = Text::default();
+/// The macro project (VBA) of an Office package, if it has one.
+pub fn macro_project(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let project = |part: &str| part.rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case("vbaProject.bin"));
+    let parts = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, project).map_err(anyhow::Error::msg)?;
+    Ok(parts.into_iter().next().map(|(_, data)| data))
+}
+
+/// Adds the file's own text to `text`.
+pub fn write(mut text: Text, kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: &mut dyn Write) -> Result<()> {
     match kind {
         Kind::Spreadsheet => {
             let bytes = &xlsx::addressed(bytes);
@@ -394,6 +404,11 @@ impl Text {
         true
     }
 
+    /// Moves the rows so far to the end. They keep their place in the output limit, so a large file cannot push them out.
+    pub fn keep_last(&mut self) {
+        self.last = self.rows.len();
+    }
+
     /// Adds a coverage note once, in order.
     pub fn note(&mut self, message: String) {
         if !self.coverage.contains(&message) {
@@ -408,7 +423,8 @@ impl Text {
 
     /// Writes JSON `(rows, coverage, dated)`. Coverage has where the output stopped, incomplete sheets, then notes in order, then warnings.
     /// Core shows only the first few, so what is missing comes first.
-    pub fn finish(self, out: &mut dyn Write) -> Result<()> {
+    pub fn finish(mut self, out: &mut dyn Write) -> Result<()> {
+        self.rows.rotate_left(self.last);
         let stopped = self.stopped.map(|label| {
             format!("Export stopped at the 16 MiB text limit before {label}; nothing from there on is covered.")
         });

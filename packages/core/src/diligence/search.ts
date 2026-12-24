@@ -192,10 +192,12 @@ const routine =
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
-  const missed = warnings.filter((warning) => !routine.test(warning))
+  // The Office engine's note that says where a workbook's macros are. Nothing is missing.
+  const gaps = warnings.filter((warning) => !warning.startsWith("Macro code (VBA) is "))
+  const missed = gaps.filter((warning) => !routine.test(warning))
   return [
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
-    ...(missed.length < warnings.length ? [{ kind: "images" as const, file }] : []),
+    ...(missed.length < gaps.length ? [{ kind: "images" as const, file }] : []),
   ]
 }
 

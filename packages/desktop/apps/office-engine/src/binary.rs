@@ -10,6 +10,8 @@ use anyhow::Result;
 use calamine::{Data, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsb, XlsbError};
 use office_preview::extract::{Numbers, Text};
 
+use crate::macros;
+
 /// calamine holds every .xls sheet as full rectangles of values and formulas, about 30 bytes a cell, blank ones included.
 /// It refuses a workbook that passes this before allocating them.
 const MAX_XLS_CELLS: usize = 40_000_000;
@@ -49,29 +51,32 @@ impl Format {
 
 pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write) -> Result<()> {
     let input = Cursor::new(bytes);
+    let mut text = Text::default();
     match format {
         Format::Xls => {
             let mut options = XlsOptions::default();
             options.max_cells = MAX_XLS_CELLS;
             let mut workbook = Xls::new_with_options(input, options)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            export(sheets, |name| xls(&mut workbook, name), numbers, out)
+            macros::add(&mut text, bytes, || workbook.vba_project());
+            export(text, sheets, |name| xls(&mut workbook, name), numbers, out)
         }
         Format::Xlsb => {
             let mut workbook = Xlsb::new(input)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            export(sheets, |name| xlsb(&mut workbook, name), numbers, out)
+            macros::package(&mut text, bytes);
+            export(text, sheets, |name| xlsb(&mut workbook, name), numbers, out)
         }
     }
 }
 
 fn export<E>(
+    mut text: Text,
     sheets: Vec<calamine::Sheet>,
     mut read: impl FnMut(&str) -> Result<Sheet, E>,
     numbers: Numbers,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let mut text = Text::default();
     let mut unsupported = Vec::new();
     let mut lost_formulas = Vec::new();
     let mut approximate = false;
