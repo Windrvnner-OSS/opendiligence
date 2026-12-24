@@ -470,7 +470,7 @@ fn connected_row_frame(p: &Pal, pi: &ProviderRow, integration: Option<&Integrati
     let copy = match integration.and_then(|i| i.installation.as_ref()).map(|it| &it.state) {
         Some(InstallationState::Locked { base_url, allow_free_models }) => {
             let free = (pi.id == "opencode").then(|| {
-                let label = if *allow_free_models { "Free models require manual selection." } else { "Free models are disabled." };
+                let label = if *allow_free_models { "Free models are never the default. You can pick one for a chat, and the assistant can use one for a helper agent." } else { "Free models are disabled." };
                 crate::about(p, label).wrap()
             });
             col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(title)
