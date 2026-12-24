@@ -196,7 +196,21 @@ pub(crate) fn pressed(s: &mut App, id: u64, button: UpdateButton, tx: &mut Tx) {
         UpdateButton::Restart | UpdateButton::Download => install(s),
         UpdateButton::Later => {}
         UpdateButton::Retry => request(s),
+        UpdateButton::Releases => {
+            crate::open_in::open_external(tx, opencode_feature_settings::pages::about::RELEASES);
+        }
     }
+}
+
+/// Says that `version` can be downloaded, until the user answers.
+pub(crate) fn available(s: &mut App, version: &str) {
+    let buttons = vec![
+        button(t!("rune.update.release").to_owned(), "toast-update-release", true, UpdateButton::Releases),
+        button(msg("dialog.later", "Later"), "toast-update-later", false, UpdateButton::Later),
+    ];
+    let title = msg("dialog.available.title", "Update Available");
+    let description = t!("rune.update.available", version = version);
+    status_toast::show(s, Entry { buttons, ..Entry::new(title, Some(description), true) }, None);
 }
 
 /// Restarts into the ready update or opens its download; a failure says why in a toast.

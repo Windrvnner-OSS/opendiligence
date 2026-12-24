@@ -174,6 +174,7 @@ async function main(args: string[]) {
   if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
   const { start } = await import("@opencode/server/process")
   const { ServiceRegistration } = await import("./services/service-registration")
+  const { VersionNotice } = await import("./version-notice")
   const { Effect } = await import("effect")
   const { NodeRuntime, NodeServices } = await import("@effect/platform-node")
   const password = randomBytes(32).toString("base64url")
@@ -203,6 +204,9 @@ async function main(args: string[]) {
             file: path.join(profile, "opencode", "service.json"),
           }),
       },
+    )
+    yield* Effect.forkScoped(
+      VersionNotice.watch({ profile, version: OPENCODE_VERSION, notify: server.updateAvailable }),
     )
     return yield* server.shutdown
   })

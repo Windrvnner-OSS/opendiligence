@@ -239,7 +239,7 @@ pub(super) fn toast_pressed(s: &mut App, _id: u64, button: UpdateButton, tx: &mu
         UpdateButton::Later => {
             dispatch(s, Event::DismissToast);
         }
-        UpdateButton::Download | UpdateButton::Retry => {}
+        UpdateButton::Download | UpdateButton::Retry | UpdateButton::Releases => {}
     }
 }
 

@@ -13,6 +13,9 @@ use crate::host::SettingsHost;
 
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
+/// Every version of OpenDiligence, the newest first.
+pub const RELEASES: &str = "https://github.com/Windrvnner-OSS/opendiligence/releases";
+
 fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     tx.copy(value.to_owned());
     host.mark_copied("settings-about-version", tx);
@@ -52,6 +55,16 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .color(p.muted)
         .link(Link::new(0..notices_words.len(), "notices").role("button").label(notices_words).hover(link_hover))
         .on_link(|s: &mut H, _: &str, tx: &mut Tx| notices::open(s, tx));
+    let by_hand = t!("rune.settings.about.updates");
+    let releases = t!("rune.update.release");
+    let updates = text([by_hand, " ", releases].concat())
+        .key("settings-about-updates")
+        .font(BODY)
+        .color(p.muted)
+        .wrap()
+        .align(rune::Align::Center)
+        .link(Link::new(by_hand.len() + 1..by_hand.len() + 1 + releases.len(), RELEASES).role("link").label(releases).hover(link_hover))
+        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
     let lead = "Built on ";
     let name = "OpenCode";
     let by = " by Anomaly and its ";
@@ -66,10 +79,10 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .link(Link::new(lead.len()..lead.len() + name.len(), "https://github.com/anomalyco/opencode").role("link").label(name).hover(link_hover))
         .link(Link::new(start..start + authors.len(), "https://github.com/anomalyco/opencode/graphs/contributors").role("link").label(authors).hover(link_hover))
         .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
-    content(p, version_button, credit, notices)
+    content(p, version_button, updates, credit, notices)
 }
 
-fn content(p: &Pal, version: El, credit: El, notices: El) -> El {
+fn content(p: &Pal, version: El, updates: El, credit: El, notices: El) -> El {
     let line = |key: &'static str, words: &'static str| {
         text(words).key(key).font(BODY).color(p.muted).wrap().align(rune::Align::Center)
     };
@@ -80,6 +93,7 @@ fn content(p: &Pal, version: El, credit: El, notices: El) -> El {
         .gap(12.0)
         .child(text("OpenDiligence").key("settings-about-wordmark").font(TextStyle::new(24.0, 560.0).lh(32.0)).color(p.text))
         .child(version)
+        .child(updates)
         .child(line("description", t!("rune.settings.about.description")));
     let details = col()
         .key("settings-about-details")

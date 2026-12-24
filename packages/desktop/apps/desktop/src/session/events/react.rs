@@ -482,6 +482,10 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
+            "installation.update-available" => {
+                crate::updater::on_available(self, data["version"].as_str().unwrap_or_default());
+                changed = true;
+            }
             "plugin.updated" => {
                 // `active(self)` also resolves to the parked server during `servers::runtime::poll_background`.
                 let srv = servers::runtime::active(self).clone();

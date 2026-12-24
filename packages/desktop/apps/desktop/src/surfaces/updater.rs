@@ -63,6 +63,8 @@ pub enum UpdateButton {
     Later,
     /// A failed check's Retry.
     Retry,
+    /// Opens the page of OpenDiligence's releases, where the user downloads an update.
+    Releases,
 }
 
 /// What the app menu's Check for Updates… item says and does, by the updater's discrete phase.
@@ -442,6 +444,13 @@ pub(crate) fn toast_pressed(s: &mut App, id: u64, button: UpdateButton, tx: &mut
     progress::pressed(s, id, button, tx);
     #[cfg(target_arch = "wasm32")]
     web::toast_pressed(s, id, button, tx);
+}
+
+/// The service found a newer release (`packages/cli/src/version-notice.ts`), at most once a day.
+/// The updater itself stays off: it would install OpenCode.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn on_available(s: &mut App, version: &str) {
+    progress::available(s, &sanitize_version(version));
 }
 
 /// The app menu's Check for Updates… item now.

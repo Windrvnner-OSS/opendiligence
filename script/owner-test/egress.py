@@ -11,9 +11,10 @@
   egress.py check DIR                 end the capture, write DIR/summary.json, and exit 1 on any failure
 
 The checks talk only to local stand-ins, so an OpenDiligence process (or a helper it started) that reaches
-any other address, or looks up any name, is a failure; so is any process reaching bun.report. Two lookups are
+any other address, or looks up any name, is a failure; so is any process reaching bun.report. Three lookups are
 allowed because the name is fixed and carries no user data: Windows proxy auto-discovery (wpad), and the
-machine's own loopback address.
+machine's own loopback address. The service also asks api.github.com for the newest version. While the capture runs
+that name leads to this machine, so the lookup is allowed and nothing is sent.
 
 macOS: tcpdump on the pktap interface tags each packet with its process and the process it acts for.
 Windows: the Filtering Platform connection audit, process creation audit (for parents) and DNS Client log.
@@ -45,7 +46,8 @@ WIN = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
 HERE = Path(__file__).resolve().parent
 APP = re.compile(r"opencode|opendiligence", re.I)
-ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
+ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|api\.github\.com|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
+HOSTS = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32/drivers/etc/hosts") if WIN else Path("/etc/hosts")
 # Chromium checks for IPv6 by connecting a UDP socket here, which sends nothing. Anything sent on it counts.
 IPV6_PROBE = ("2001:4860:4860::8888", "443")
 IPV6_PROBE_PEER = "->[{}]:{}]>".format(*IPV6_PROBE)
@@ -95,8 +97,17 @@ def traced(d, name, cmd):
             "-o", str(d / f"strace-{name}.txt"), "--", *map(str, cmd)]
 
 
+def write_hosts(content):
+    if WIN:
+        HOSTS.write_bytes(content)
+        return
+    subprocess.run(["sudo", "-n", "tee", str(HOSTS)], input=content, stdout=subprocess.DEVNULL, check=True)
+
+
 def start(d):
     (d / "started").write_text(str(time.time()))
+    (d / "hosts").write_bytes(HOSTS.read_bytes())
+    write_hosts(HOSTS.read_bytes() + b"\n127.0.0.1 api.github.com\n::1 api.github.com\n")
     if MAC:
         # -k prints pktap metadata: interface, process (proc) and the process it acts for (eproc).
         subprocess.Popen(["sudo", "-n", "/usr/sbin/tcpdump", "-i", "pktap,all", "-kA", "-n", "-tt", "-l"],
@@ -278,6 +289,7 @@ def set_dns(servers):
 def check(d):
     phases = [json.loads(line) for line in (d / "phases.jsonl").read_text().splitlines()]
     began = float((d / "started").read_text())
+    write_hosts((d / "hosts").read_bytes())
     flows, dns, local = mac_events(d) if MAC else windows_events(began) if WIN else linux_events(d)
 
     def phase_of(stamp):
