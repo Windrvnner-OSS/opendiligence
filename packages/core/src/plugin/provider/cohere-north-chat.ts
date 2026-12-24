@@ -253,7 +253,9 @@ const chat = Effect.fn("North.chat")(function* (
       const message =
         status === 422
           ? "North couldn't process this request (422). Check the selected model and request format."
-          : `North Chat failed (HTTP ${status}).`
+          : status === 511
+            ? cause.message
+            : `North Chat failed (HTTP ${status}).`
       if (status === 404)
         return new AIError({
           reason: new AIError.InvalidRequest({

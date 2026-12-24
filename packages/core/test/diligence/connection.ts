@@ -452,7 +452,12 @@ const it = testEffect(
             })
           if (req.headers.has("echo-error"))
             return Response.json({ error: { message: "Incorrect API key provided: fixture-key" } }, { status: 401 })
-          if (req.headers.has("redirect-test")) return Response.redirect("https://elsewhere.example", 307)
+          const page = { headers: { "content-type": "text/html; charset=utf-8" } }
+          if (req.headers.get("network-answer") === "redirect")
+            return Response.redirect("https://elsewhere.example/login?token=secret", 307)
+          if (req.headers.get("network-answer") === "page") return new Response("<html>secret</html>", page)
+          if (req.headers.get("network-answer") === "required")
+            return new Response("<html>secret</html>", { ...page, status: 511 })
           return Response.json({})
         }),
       ),
@@ -2612,12 +2617,11 @@ it.live("sidecar connection: " + scenario, () =>
       target = url,
       key = "fixture-key",
       model: string = resolved.model.id,
-      redirect = false,
     ) =>
       Effect.tryPromise(() =>
         resolved.fetch!(target, {
           method: "POST",
-          headers: { authorization: "Bearer " + key, ...(redirect ? { "redirect-test": "yes" } : {}) },
+          headers: { authorization: "Bearer " + key },
           body: JSON.stringify({ model }),
         }),
       )
@@ -2681,9 +2685,27 @@ it.live("sidecar connection: " + scenario, () =>
       send(resolved, url, "fixture-key", choices[1].id),
     ])
       expect((yield* bad.pipe(Effect.result))._tag).toBe("Failure")
-    expect((yield* send(resolved, url, "fixture-key", resolved.model.id, true).pipe(Effect.result))._tag).toBe(
-      "Failure",
-    )
+    // A network's own sign-in page answers in the provider's place. It is never followed, retried or read as a reply.
+    const beforePages = sent.length
+    for (const [answer, detail] of Object.entries({
+      redirect: "HTTP 307 to elsewhere.example",
+      page: "HTTP 200, a web page",
+      required: "HTTP 511",
+    })) {
+      const response = yield* Effect.promise(() =>
+        resolved.fetch!(url, {
+          method: "POST",
+          headers: { authorization: "Bearer fixture-key", "network-answer": answer },
+          body: JSON.stringify({ model: resolved.model.id }),
+        }),
+      )
+      expect(response.status).toBe(511)
+      expect(response.headers.get("x-should-retry")).toBe("false")
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        error: { message: `${Installation.networkPage} (${detail})` },
+      })
+    }
+    expect(sent.slice(beforePages).map((request) => request.url)).toEqual([url, url, url])
     const alternate = yield* credentials.create({
       integrationID: openai,
       value: Credential.Key.make({ type: "key", key: "other" }),
@@ -2727,10 +2749,10 @@ it.live("sidecar connection: " + scenario, () =>
     expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
     yield* Effect.promise(() => Bun.write(file, locked))
     const posts = sent.filter((r) => r.method === "POST")
-    expect(posts).toHaveLength(5)
+    expect(posts).toHaveLength(7)
     expect(
       posts.every(
-        (r) => r.url === url && r.redirect === "error" && r.headers.get("authorization") === "Bearer fixture-key",
+        (r) => r.url === url && r.redirect === "manual" && r.headers.get("authorization") === "Bearer fixture-key",
       ),
     ).toBe(true)
     expect(sent.every((r) => r.url === url || r.url === list)).toBe(true)

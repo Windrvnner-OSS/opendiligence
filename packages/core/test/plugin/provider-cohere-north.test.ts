@@ -905,6 +905,12 @@ for (const [name, response, message] of [
     new Installation.ProxyError("Can't connect to this computer's proxy.", "ECONNREFUSED", new Error("refused")),
     /^Can't connect to this computer's proxy\.$/,
   ],
+  // What the guard in diligence/send.ts answers with for a network's sign-in page.
+  [
+    "network sign-in page",
+    Response.json({ error: { message: Installation.networkPage } }, { status: 511 }),
+    /sign in to the network/,
+  ],
   ["bad gateway", new Response(null, { status: 502 }), /delivery is uncertain/i],
   ["gateway timeout", new Response(null, { status: 504 }), /delivery is uncertain/i],
 ] as const) {

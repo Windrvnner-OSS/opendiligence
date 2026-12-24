@@ -10,6 +10,7 @@ function connectionError(operation: string, status: number) {
   const error = (text: string) => Object.assign(new Error(text), { status })
   if (status === 401) return error(`${message} Check your credentials or renew your token.`)
   if (status === 403) return error(`${message} Your account lacks permission for this operation.`)
+  if (status === 511) return error(`${message} ${Installation.networkPage}`)
   if (status === 404) return error(`${message} Check the deployment URL and prefix.`)
   return error(message)
 }
