@@ -274,9 +274,11 @@ fn open_project_menu_in(s: &mut App, id: &str, dir: Option<&str>, anchor: String
     if s.project_navigation() {
         menu = menu.item(Item::new("history", t!("project.browse.history")));
     }
-    menu = menu
-        .item(Item::new("import", t!("command.session.import")).enabled(!s.project_state.import.importing()))
-        .item(Item::new("edit", t!("dialog.project.edit.title")));
+    // The installed service refuses an import: the chat could hold another deal's text.
+    if !crate::dirs::installed() {
+        menu = menu.item(Item::new("import", t!("command.session.import")).enabled(!s.project_state.import.importing()));
+    }
+    menu = menu.item(Item::new("edit", t!("dialog.project.edit.title")));
     if local {
         menu = menu.item(Item::new("reveal", super::super::location_card::reveal_label()));
     }
