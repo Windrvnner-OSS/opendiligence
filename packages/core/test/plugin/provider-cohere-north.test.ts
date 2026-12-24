@@ -115,8 +115,8 @@ it.effect("discovers every North page using the same prefix and bearer and separ
     )
     const models = yield* discover("https://north.example/prefix/api", "synthetic").pipe(Effect.provide(log.http))
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["GET", "https://north.example/prefix/api/v2/models", "Bearer synthetic", "error"],
-      ["GET", "https://north.example/prefix/api/v2/models?next_token=next%2B%26", "Bearer synthetic", "error"],
+      ["GET", "https://north.example/prefix/api/v2/models", "Bearer synthetic", "manual"],
+      ["GET", "https://north.example/prefix/api/v2/models?next_token=next%2B%26", "Bearer synthetic", "manual"],
     ])
     expect(models[0]).toMatchObject({
       id: "model-27",
@@ -394,10 +394,10 @@ it.effect("asks about a PDF in North's documented form: uploaded, processed, nam
     )
     const base = "https://north.example/deployment/api"
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["POST", base + "/v1/files", "Bearer synthetic", "error"],
-      ["GET", base + "/v1/files/file-1", "Bearer synthetic", "error"],
+      ["POST", base + "/v1/files", "Bearer synthetic", "manual"],
+      ["GET", base + "/v1/files/file-1", "Bearer synthetic", "manual"],
       ["POST", base + "/v1/chat", "Bearer synthetic", "error"],
-      ["DELETE", base + "/v1/files/file-1", "Bearer synthetic", "error"],
+      ["DELETE", base + "/v1/files/file-1", "Bearer synthetic", "manual"],
     ])
     const file = (yield* Effect.promise(() => log.sent[0].formData())).get("file")
     expect(file instanceof File && [file.type, yield* Effect.promise(() => file.text())]).toEqual([

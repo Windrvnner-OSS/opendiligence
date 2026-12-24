@@ -11,6 +11,7 @@ import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
+import { Network } from "../../diligence/network.js"
 import { DiligenceSend } from "../../diligence/send.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { DiligenceAccount } from "../../diligence/account.js"
@@ -112,7 +113,7 @@ export const AccountModelsPlugin = define({
               request.headers.delete("x-api-key")
               request.headers.set("authorization", authorization)
             }
-            return send(request, { redirect: "error" })
+            return Network.fetch(send)(request)
           },
           { preconnect: send.preconnect },
         )
@@ -134,11 +135,12 @@ export const AccountModelsPlugin = define({
             return new Error(
               `This account can't use ${model}. Turn it on in your cloud account, or enter another model.`,
             )
-          if (reason?._tag === "Network" && candidate?.account)
-            return new Error(
-              `Couldn't reach ${new URL(candidate.baseURL).host}. Check the account details you entered and your network.`,
-            )
-          return new Error(`${model} did not return a complete reply. Check the model ID and try again.`)
+          return Installation.unreachable(
+            reason && "cause" in reason ? reason.cause : undefined,
+            reason?._tag === "Network" && candidate?.account
+              ? `Couldn't reach ${new URL(candidate.baseURL).host}. Check the account details you entered and your network.`
+              : `${model} did not return a complete reply. Check the model ID and try again.`,
+          )
         }),
       )
     if (catalog) {

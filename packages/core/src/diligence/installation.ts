@@ -21,6 +21,21 @@ export const networkPage =
   "Something on your network answered instead of the AI provider, usually a sign-in page. " +
   "Open a browser and sign in to the network, then try again. If this keeps happening, contact your IT team."
 
+/**
+ * What to do about a certificate this computer refused. The installed app has no `opencode` command. Its service can
+ * outlive the app's window, so if it doesn't notice a new certificate by itself, reopening the app may not help.
+ * Restarting the computer always does.
+ */
+export function certificate(url: string | undefined, code: string) {
+  const host = URL.parse(url ?? "")?.hostname || "the AI provider"
+  return /EXPIRED|NOT.YET.VALID|ALTNAME|HOSTNAME.MISMATCH|COMMON_NAME|DATE_INVALID|REVOKED/i.test(code)
+    ? `The security certificate received for ${host} isn't valid, so the app didn't connect. Check this computer's date and time. If you're on a guest network, open a browser and sign in to the network. Then try again. If this keeps happening, contact your IT team. (${code})`
+    : `This computer doesn't trust the security certificate received for ${host}, so the app didn't connect. This is common where a company inspects web traffic. Ask your IT team to install your company's certificate on this computer, then try again. If it still fails, restart the computer. (${code})`
+}
+
+/** The computer or its network stopped a request (network.ts), so the address, key and model aren't the cause. */
+export class BlockedError extends Error {}
+
 /** This computer's proxy settings stopped a request (packages/cli/src/system-proxy.ts). */
 export class ProxyError extends Error {
   constructor(
@@ -32,9 +47,9 @@ export class ProxyError extends Error {
   }
 }
 
-/** `message`, unless the computer's proxy is why the provider couldn't be reached. */
+/** `message`, unless the computer, its proxy or its network is why the provider couldn't be reached. */
 export function unreachable(error: unknown, message: string): Error {
-  if (error instanceof ProxyError) return error
+  if (error instanceof ProxyError || error instanceof BlockedError) return error
   return error instanceof Error && error.cause !== undefined ? unreachable(error.cause, message) : new Error(message)
 }
 

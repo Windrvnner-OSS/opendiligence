@@ -53,7 +53,7 @@ it.effect("a pasted token only fetches the current user on the selected North de
     const log = fixture(Response.json(user))
     expect(yield* log.run(base, token)).toEqual({ token, userID: user.id })
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["GET", base + "/v1/users/me", "Bearer " + token, "error"],
+      ["GET", base + "/v1/users/me", "Bearer " + token, "manual"],
     ])
     expect(log.sent[0].headers.get("content-type")).toBe("application/json")
   }),
@@ -65,8 +65,8 @@ it.effect("sign-in sends the exact password once, then authenticates with only t
     const url = "https://other.example:8443/tenant/a/api"
     expect(yield* log.run(url, password, email)).toEqual({ token, userID: user.id })
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["POST", url + "/v1/signin", null, "error"],
-      ["GET", url + "/v1/users/me", "Bearer " + token, "error"],
+      ["POST", url + "/v1/signin", null, "manual"],
+      ["GET", url + "/v1/users/me", "Bearer " + token, "manual"],
     ])
     expect(log.sent[0].headers.get("content-type")).toBe("application/json")
     expect(yield* Effect.promise(() => log.sent[0].json())).toEqual({ email, password })
@@ -79,7 +79,7 @@ it.effect("discovery uses the API base and JSON headers, including for an empty 
     const log = fixture(Response.json({ data: [], next_token: null }))
     expect(yield* log.models).toEqual([])
     expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
-      ["GET", "https://north.example/api/v2/models", "Bearer " + token, "error"],
+      ["GET", "https://north.example/api/v2/models", "Bearer " + token, "manual"],
     ])
     expect(log.sent[0].headers.get("content-type")).toBe("application/json")
   }),
@@ -186,30 +186,54 @@ it.effect("North authentication times out when either request stalls", () =>
   }),
 )
 
-it.effect("connecting says when this computer's proxy is why the provider can't be reached", () =>
+it.effect("connecting says when this computer's proxy or network is why the provider can't be reached", () =>
   Effect.gen(function* () {
+    const failures = (send: () => Promise<Response>) =>
+      Effect.all([
+        Effect.flip(authenticate(base, token)),
+        Effect.flip(discover(base, token)),
+        Effect.flip(probe(base, token, "model")),
+        Effect.flip(accountModels("openai", "synthetic")),
+        Effect.flip(
+          accountModels("openrouter", "synthetic", {
+            providerID: "openrouter",
+            baseURL: "https://openrouter.ai/api/v1",
+            credentialID: Credential.ID.make("cred_proxy"),
+            method: "key",
+            identity: "synthetic",
+          }),
+        ),
+      ]).pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, Object.assign(send, { preconnect: fetch.preconnect })),
+        Effect.map((errors) => errors.map((error) => error.message)),
+      )
     const proxy = new Installation.ProxyError(
       "Can't connect to this computer's proxy.",
       "ECONNREFUSED",
       new Error("refused"),
     )
-    const send = Object.assign(() => Promise.reject(proxy), { preconnect: fetch.preconnect })
-    const failures = Effect.all([
-      Effect.flip(authenticate(base, token)),
-      Effect.flip(discover(base, token)),
-      Effect.flip(probe(base, token, "model")),
-      Effect.flip(accountModels("openai", "synthetic")),
-      Effect.flip(
-        accountModels("openrouter", "synthetic", {
-          providerID: "openrouter",
-          baseURL: "https://openrouter.ai/api/v1",
-          credentialID: Credential.ID.make("cred_proxy"),
-          method: "key",
-          identity: "synthetic",
-        }),
-      ),
-    ]).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send))
-    expect((yield* failures).map((error) => error.message)).toEqual(Array(5).fill(proxy.message))
+    expect(yield* failures(() => Promise.reject(proxy))).toEqual(Array(5).fill(proxy.message))
+
+    const hosts = [...Array(3).fill("north.example"), "api.openai.com", "openrouter.ai"]
+    for (const code of ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "CERT_HAS_EXPIRED"]) {
+      const refused = Object.assign(new Error("socket detail"), { code })
+      expect(yield* failures(() => Promise.reject(refused))).toEqual(
+        hosts.map((host) => Installation.certificate(`https://${host}`, code)),
+      )
+    }
+
+    const page = "<title>Sign in</title>"
+    const headers = { "content-type": "text/html; charset=utf-8" }
+    const answers: [string, () => Response][] = [
+      ["HTTP 302 to guest.example", () => Response.redirect("https://guest.example/login?token=secret", 302)],
+      ["HTTP 511", () => new Response(page, { status: 511, headers })],
+      ["HTTP 200, a web page", () => new Response(page, { headers })],
+    ]
+    for (const [detail, answer] of answers)
+      expect(yield* failures(() => Promise.resolve(answer()))).toEqual(
+        Array(5).fill(`${Installation.networkPage} (${detail})`),
+      )
     // Any other failure keeps the advice for that step.
     expect(yield* Effect.flip(fixture(new Error("socket detail")).run(base, token))).toHaveProperty(
       "message",

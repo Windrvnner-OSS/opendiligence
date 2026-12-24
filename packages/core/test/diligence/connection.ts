@@ -119,7 +119,7 @@ const accepted = scenario.startsWith("north-renewal") ? new Set<string>() : unde
 let echo = false
 let truncated = false
 // A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
-let keyList: "empty" | "expired" | "mixed" | "unbundled" | "outage" | "refused" | undefined = [
+let keyList: "empty" | "expired" | "mixed" | "unbundled" | "outage" | "refused" | "page" | "certificate" | undefined = [
   "anthropic-manual",
   "anthropic-restart",
 ].includes(scenario)
@@ -366,6 +366,10 @@ const it = testEffect(
             ])
           if (req.url === go + "/models") return Response.json({ data: [...goListed, free].map((id) => ({ id })) })
           if (req.url === zen && entitlement) return Response.json({ data: entitlement.map((id) => ({ id })) })
+          if ((req.url === list || req.url === url) && keyList === "page")
+            return new Response("<title>Sign in</title>", { headers: { "content-type": "text/html" } })
+          if ((req.url === list || req.url === url) && keyList === "certificate")
+            throw Object.assign(new Error("fixture-key"), { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" })
           if (req.url === url && keyList === "empty")
             return Response.json({ error: { message: "Bad key: fixture-key" } }, { status: 401 })
           if (req.url === url && keyList === "refused") return new Response(null, { status: 403 })
@@ -1844,6 +1848,17 @@ it.live("sidecar connection: " + scenario, () =>
         expect(failure.message).not.toContain("fixture-key")
       }
       expect(posts()).toHaveLength(3)
+      // Neither the key nor the model is at fault when the network stops the request, so no model ID is asked for.
+      for (const [state, message] of [
+        ["page", `${Installation.networkPage} (HTTP 200, a web page)`],
+        ["certificate", Installation.certificate(list, "UNABLE_TO_VERIFY_LEAF_SIGNATURE")],
+      ] as const) {
+        keyList = state
+        const failure = yield* connect("openai").pipe(Effect.flip)
+        expect(failure.message).toBe(message)
+        expect(ManualModels.entry(failure.cause)).toBeUndefined()
+        expect((yield* enter("openai", "gpt-other")).message).toBe(message)
+      }
       sent.length = 0
       expect(Installation.current()?.state).toBe("setup")
       // A listed ID the catalog lacks connects without a test, using OpenCode's normal capabilities.

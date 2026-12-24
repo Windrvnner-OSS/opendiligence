@@ -609,7 +609,10 @@ const layer = Layer.effect(
           if (!checkSetup || ManualModels.unauthenticated(answer))
             return yield* new AuthorizationError({ cause: answer })
           if (!model && ((!north && replacing) || !(yield* ManualModels.list(kv)).length))
-            return yield* new AuthorizationError({ cause: ManualModels.offer(answer, "test") })
+            // An entered model ID can't get past the network either.
+            return yield* new AuthorizationError({
+              cause: answer instanceof Installation.BlockedError ? answer : ManualModels.offer(answer, "test"),
+            })
         } else if (answer instanceof Set) ids = answer
         else if (!model && !answer.length && !(yield* ManualModels.list(kv)).length)
           return yield* new AuthorizationError({
