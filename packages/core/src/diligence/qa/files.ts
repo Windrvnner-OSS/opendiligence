@@ -517,7 +517,8 @@ export async function commit(scope: Diligence.Scope, pins: readonly Pin[], saved
 export async function outcome(
   scope: Diligence.Scope,
   saved: Prepared,
-  data: string,
+  // Where the private copy of the original must be. A Restore makes none.
+  data?: string,
 ): Promise<"original" | "created" | "saved" | "uncertain"> {
   try {
     const absolute = path.join(scope.root, saved.file)
@@ -527,7 +528,7 @@ export async function outcome(
     if (pin.parent !== saved.parent) return "uncertain"
     if (sameSavedFile(pin.stamp, saved.stamp)) {
       if (saved.before === "missing") return "created"
-      await readBackup(data, saved)
+      if (data) await readBackup(data, saved)
       return "saved"
     }
     if (sameSavedFile(pin.stamp, saved.before)) return "original"
@@ -590,13 +591,17 @@ export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: s
 
 type StagedRestore = Extract<Awaited<ReturnType<typeof stageRestore>>, { status: "staged" }>
 
+// Uncertain means that the rename failed. Only looking at the workbook then tells (see outcome).
 export async function finishRestore(scope: Diligence.Scope, staged: StagedRestore) {
   try {
-    await commit(scope, staged.pins, staged.prepared)
-    return "restored" as const
+    await confirm(scope, staged.pins, staged.prepared)
   } catch (error) {
     return failure(error)
   }
+  return replace(staged.pins[0]!, staged.prepared).then(
+    () => "restored" as const,
+    (error) => (error instanceof Locked ? ("locked" as const) : ("uncertain" as const)),
+  )
 }
 
 // Whatever happened to a staged restore, let go of the workbook and leave no copy behind.

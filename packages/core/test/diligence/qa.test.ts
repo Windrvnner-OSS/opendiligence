@@ -612,7 +612,6 @@ if (Diligence.desktop) {
       waiting = Effect.void
 
       // A share can carry out the save and lose its reply. The file then tells, also for a log that isn't set yet.
-      const unavailable = "The file is locked or the network share is unavailable. Retry."
       const dropped = () => Promise.reject(Object.assign(new Error("dropped"), { code: "EIO" }))
       yield* Effect.promise(() => fs.rm(path.join(room.path, create.saved.file)))
       const createLog = (call: Effect.Success<typeof open>) => setUp(call, create.saved.file)
@@ -623,8 +622,8 @@ if (Diligence.desktop) {
         yield* save(qa, both)
         const real = fs[step]
         const spy = spyOn(fs, step).mockImplementation((from: PathLike, to: PathLike) => real(from, to).then(dropped))
-        const error = yield* act(yield* open).pipe(Effect.flip, Effect.ensuring(Effect.sync(() => spy.mockRestore())))
-        expect(error).toMatchObject({ message: unavailable })
+        const result = yield* act(yield* open).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+        expect(result).toMatchObject({ file: saved.file, recovery: expect.not.stringContaining("restarts") })
         expect((yield* selection)?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
       }
       // A share that dropped doesn't make the log a missing one.
@@ -634,7 +633,7 @@ if (Diligence.desktop) {
         Effect.flip,
         Effect.ensuring(Effect.sync(() => spy.mockRestore())),
       )
-      expect(error).toMatchObject({ message: unavailable })
+      expect(error).toMatchObject({ message: "The file is locked or the network share is unavailable. Retry." })
     }),
   )
 } else

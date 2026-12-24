@@ -3178,6 +3178,7 @@ ExperimentalSessionRestoreWorkbookOutputStatus {
     Locked => "locked",
     Stale => "stale",
     Unavailable => "unavailable",
+    Uncertain => "uncertain",
 }
 }
 

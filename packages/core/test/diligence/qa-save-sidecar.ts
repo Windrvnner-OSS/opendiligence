@@ -363,6 +363,18 @@ const holdRename = Effect.acquireRelease(
   (held) => Effect.sync(held.restore),
 )
 
+// The share loses the reply to the rename, after or before it was carried out.
+const loseReply = (rename: (from: fs.PathLike, to: fs.PathLike) => Promise<void>) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+        await rename(from, to)
+        throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" })
+      }),
+    ),
+    (spy) => Effect.sync(() => spy.mockRestore()),
+  )
+
 const staging = (file: string) => path.basename(file).startsWith(".qa-")
 // What the save does with the original once it is recorded: read it again, then write each copy.
 const steps = {
@@ -740,6 +752,97 @@ for (const step of ["reading the original", "writing the Archive copy"] as const
       expect(yield* room.left).toEqual({ ...left, backups: 0, answers: ["First", undefined], record: undefined })
     }),
   )
+
+it.live("a save that worked is reported as saved, with Restore, when the share lost its reply", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.save("C2", "First")
+    const lost = yield* loseReply(fs.promises.rename)
+    const second = yield* room.save("C3", "Second")
+    lost.mockRestore()
+    const left = { folder: ["Archive", "Log.xlsx"], archived: 2, backups: 1, answers: ["First", "Second"] }
+    expect(yield* room.left).toEqual({ ...left, record: second.restore!.id })
+    expect(yield* room.restore(second.restore!.id)).toBe("restored")
+    expect(yield* room.left).toEqual({ ...left, backups: 0, answers: ["First", undefined], record: undefined })
+  }),
+)
+
+it.live("a save that failed at the last step stays failed and keeps Restore for the save before it", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    yield* loseReply(async () => {})
+    const error = yield* Effect.flip(room.save("C3", "Second"))
+    expect(String(error)).not.toContain("Could not confirm")
+    expect(yield* room.left).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      archived: 1,
+      backups: 1,
+      answers: ["First", undefined],
+      record: first.restore!.id,
+    })
+  }),
+)
+
+it.live("a save that can't be checked afterwards says so instead of asking for a retry", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const rename = fs.promises.rename
+    yield* loseReply(async (from, to) => {
+      await rename(from, to)
+      fs.writeFileSync(to, book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" }))
+    })
+    const error = yield* Effect.flip(room.save("C2", "First"))
+    expect(String(error)).toContain("Could not confirm whether the workbook was saved.")
+    const { folder, backups, answers } = yield* room.left
+    expect({ folder, backups, answers }).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      backups: 1,
+      answers: ["Colleague", undefined],
+    })
+  }),
+)
+
+it.live("a Restore that worked is reported as restored when the share lost its reply", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    yield* loseReply(fs.promises.rename)
+    expect(yield* room.restore(first.restore!.id)).toBe("restored")
+    expect(yield* room.left).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      archived: 1,
+      backups: 0,
+      answers: [undefined, undefined],
+      record: undefined,
+    })
+  }),
+)
+
+it.live("a Restore that failed at the last step can be tried again", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    const lost = yield* loseReply(async () => {})
+    expect(yield* room.restore(first.restore!.id)).toBe("unavailable")
+    lost.mockRestore()
+    expect(yield* room.restore(first.restore!.id)).toBe("restored")
+  }),
+)
+
+it.live("a Restore that can't be checked afterwards doesn't say that nothing was restored", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    const rename = fs.promises.rename
+    yield* loseReply(async (from, to) => {
+      await rename(from, to)
+      fs.writeFileSync(to, book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" }))
+    })
+    expect(yield* room.restore(first.restore!.id)).toBe("uncertain")
+    expect(yield* room.left).toMatchObject({ backups: 1, record: first.restore!.id })
+  }),
+)
 
 // The desktop app gives up on a slow Restore by closing the request, which interrupts it on the server.
 for (const held of ["staging", "replacing"] as const)

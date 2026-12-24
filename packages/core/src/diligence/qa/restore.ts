@@ -44,6 +44,9 @@ const Saved = Schema.Struct({
 })
 const decode = Schema.decodeUnknownOption(Saved)
 
+export const unconfirmed =
+  "Could not confirm whether the workbook was saved. Check the current file before making another change."
+
 // Recovery is bound to the session and confirmed workbook. Other selected
 // sources can change independently. Every use still requires a current grant.
 export const begin = Effect.fn("WorkbookRestore.begin")(function* (
@@ -249,7 +252,7 @@ export const recover = Effect.gen(function* () {
             ? result.before === "missing"
               ? "Saving was interrupted. The Q&A log was not created."
               : "Saving was interrupted. The original workbook is unchanged."
-            : "Could not confirm whether the workbook was saved. Check the current file before making another change. Nothing was replayed.",
+            : unconfirmed + " Nothing was replayed.",
       }
       yield* bus.publishAll([
         [SessionEvent.Tool.Failed, { ...tool, error }],
@@ -348,6 +351,12 @@ export const make = Effect.gen(function* () {
       // share never holds the database lock. Inside it, only checks and the rename.
       const staged = yield* Effect.promise(() => WorkbookFiles.stageRestore(before.scope, before.saved, global.data))
       if (staged.status !== "staged") return staged.status
+      const finish = Effect.fnUntraced(function* (now: typeof before) {
+        restored = true
+        yield* kv.remove(WorkbookFiles.backupKey(now.scope))
+        const projectID = yield* mapHeadings(kv, now.scope, now.saved, false)
+        return { status: "restored" as const, previous: now.saved, projectID }
+      })
       const outcome = yield* db
         .transaction(
           () =>
@@ -355,17 +364,24 @@ export const make = Effect.gen(function* () {
               const now = yield* current()
               if (!now) return { status: "stale" as const }
               const status = yield* Effect.promise(() => WorkbookFiles.finishRestore(now.scope, staged))
-              if (status !== "restored") return { status }
-              restored = true
-              yield* kv.remove(WorkbookFiles.backupKey(now.scope))
-              const projectID = yield* mapHeadings(kv, now.scope, now.saved, false)
-              return { status, previous: now.saved, projectID }
+              return status === "restored" ? yield* finish(now) : { status }
             }),
           { behavior: "immediate" },
         )
         .pipe(Effect.ensuring(Effect.promise(() => WorkbookFiles.releaseRestore(staged))))
-      yield* committed(outcome)
-      return outcome.status
+      if (outcome.status === "restored") yield* committed(outcome)
+      if (outcome.status !== "uncertain") return outcome.status
+      // A share can lose the reply to a rename it carried out. Look again, outside the transaction.
+      const found = yield* Effect.promise(() => WorkbookFiles.outcome(before.scope, staged.prepared))
+      if (found === "original") return "unavailable" as const
+      if (found !== "saved") return "uncertain" as const
+      restored = true
+      const settled = yield* db.transaction(
+        () => Effect.flatMap(current(), (now) => (now ? finish(now) : Effect.undefined)),
+        { behavior: "immediate" },
+      )
+      yield* committed(settled)
+      return "restored" as const
     }).pipe(Effect.uninterruptible)
     return yield* Effect.gen(function* () {
       const target = yield* access.resolve({ path: file, kind: "file" })
