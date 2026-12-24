@@ -1,0 +1,14 @@
+name: Owner check (temporary)
+on:
+  push:
+    branches: [owner-check]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - shell: powershell
+        run: .github/owner/probe.ps1
