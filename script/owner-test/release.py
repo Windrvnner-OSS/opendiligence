@@ -20,10 +20,6 @@ REPO = "Windrvnner-OSS/opendiligence"
 HISTORICAL_TAG = "v0.1.0-beta"
 HISTORICAL_PACKAGE_VERSION = "0.1.0-beta"
 HISTORICAL_SERVICE_VERSION = "2.5.1-od.2"
-LEGACY_SERVICE_VERSIONS = {
-    # This tested commit predates the per-build service-version convention.
-    "67d1a332ceb102dc4de2d375aaa7dc3b118dccc3": "2.5.1-od.2",
-}
 PREFIX = f"repos/{REPO}"
 PDF = "docs/evaluations/aurora/Aurora-Comparison.pdf"
 TARGETS = {
@@ -49,12 +45,6 @@ def api(endpoint):
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def expected_service_version(source, historical):
-    if historical:
-        return HISTORICAL_SERVICE_VERSION
-    return LEGACY_SERVICE_VERSIONS.get(source, service_version(source))
 
 
 def tag_commit(name):
@@ -170,7 +160,7 @@ def collect_packages(run_id, source, workspace, historical):
         for target in TARGETS
     }
     version = HISTORICAL_PACKAGE_VERSION if historical else PACKAGE_VERSION
-    service = expected_service_version(source, historical)
+    service = HISTORICAL_SERVICE_VERSION if historical else service_version(source)
     downloads = workspace / "actions"
     assets = []
     call("gh", "run", "download", run_id, "--repo", REPO, "--dir", str(downloads),
@@ -233,10 +223,23 @@ def collect_pdf(tagged_sha, workspace):
     return path
 
 
+def releases():
+    pages = json.loads(call("gh", "api", "--paginate", "--slurp", f"{PREFIX}/releases?per_page=100",
+                            stdout=subprocess.PIPE).stdout)
+    return [item for page in pages for item in page]
+
+
+def refuse_public_version():
+    # Compares package names, so a second tag cannot reuse a version either.
+    names = {package_name(*target.split("-", 1)) for target in TARGETS}
+    for item in releases():
+        require(item["draft"] or names.isdisjoint(asset["name"] for asset in item["assets"]),
+                f"Version {PACKAGE_VERSION} is already public as {item['tag_name']}. "
+                "Raise PACKAGE_VERSION in script/owner-test/package_metadata.py and publish a new build")
+
+
 def release(mode, tag):
-    result = json.loads(call("gh", "api", "--paginate", "--slurp", f"{PREFIX}/releases?per_page=100",
-                             stdout=subprocess.PIPE).stdout)
-    matches = [item for page in result for item in page if item["tag_name"] == tag]
+    matches = [item for item in releases() if item["tag_name"] == tag]
     require(len(matches) == 1, "Expected exactly one existing release for the selected tag")
     selected = matches[0]
     require(selected["prerelease"] is True and selected["draft"] == (mode == "stage"),
@@ -295,6 +298,8 @@ def main(mode):
     tag = os.environ["OD_RELEASE_TAG"]
     require(tag != HISTORICAL_TAG or mode == "verify", "The published beta is verify-only")
     call("git", "check-ref-format", f"refs/tags/{tag}")
+    if mode == "stage":
+        refuse_public_version()
     run_id = os.environ["OD_RELEASE_RUN"]
     source, tagged_sha = authorized_source(run_id, os.environ["GITHUB_SHA"], tag)
     with tempfile.TemporaryDirectory(prefix="od-beta-assets-") as directory:

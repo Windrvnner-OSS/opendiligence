@@ -2,7 +2,7 @@
 
 OpenDiligence is a desktop app for **investment banking and credit due diligence**. Review a data room, reconcile figures across financial models and deal documents, and draft follow-up questions. Open the sources beside the conversation to check the evidence.
 
-[Download OpenDiligence 0.1.1 Beta](https://github.com/Windrvnner-OSS/opendiligence/releases/tag/v0.1.1-beta) for macOS (Apple silicon), Windows x64 or Linux x64. This beta can update a confirmed Excel Q&A log. Try it on a copy first. The release notes include installation instructions, signing details and checksums.
+[Download the latest OpenDiligence beta](https://github.com/Windrvnner-OSS/opendiligence/releases) for macOS (Apple silicon), Windows x64 or Linux x64. This beta can update a confirmed Excel Q&A log. Try it on a copy first. The release notes include installation instructions, signing details and checksums.
 
 ## Security and deal access
 
@@ -14,7 +14,7 @@ You can switch models on that connection and replace an API key in Settings. Cha
 
 **Deal isolation.** Each project has its own chat history and file permissions. A chat in Deal A cannot read Deal B’s conversations or access files shared only with Deal B.
 
-**Data privacy and retention.** OpenDiligence sends your prompts and relevant document content to your selected AI provider. The provider’s privacy and data retention policies, together with any terms specific to your account or deployment, govern how that data is processed, stored and retained.
+**Data privacy and retention.** OpenDiligence sends your prompts and relevant document content to your selected AI provider. The provider’s privacy and data retention policies, together with any terms specific to your account or deployment, govern how that data is processed, stored and retained. The app keeps the text it reads from a deal’s documents on your computer to make searches faster, and deletes it when you remove the deal.
 
 **User responsibility.** You assume full responsibility for ensuring that you are authorized to share data with your selected provider and that your use of OpenDiligence complies with all applicable laws, regulations, firm policies, contractual obligations and client confidentiality requirements.
 
@@ -36,7 +36,7 @@ You can switch models on that connection and replace an API key in Settings. Cha
 
 [Set up the Aurora Eggs data room](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/REPRODUCE.md) using public sample files from Artificial Analysis. Start with 146 files, introduce one new document and see which conclusions change.
 
-[Read the results from three runs](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/README.md) · [Download the two-page report](https://github.com/Windrvnner-OSS/opendiligence/releases/download/v0.1.1-beta/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
+[Read the results from three runs](https://github.com/Windrvnner-OSS/opendiligence/blob/dev/docs/evaluations/aurora/README.md) · [Download the two-page report](https://github.com/Windrvnner-OSS/opendiligence/raw/dev/docs/evaluations/aurora/Aurora-Comparison.pdf) · [Report an issue](https://github.com/Windrvnner-OSS/opendiligence/issues/new)
 
 ---
 
