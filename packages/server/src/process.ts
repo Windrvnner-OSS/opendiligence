@@ -299,7 +299,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
   if (
     get &&
-    /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/usage))$/.test(
+    /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/(usage|raw)))$/.test(
       path,
     )
   )
