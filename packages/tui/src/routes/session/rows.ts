@@ -47,7 +47,7 @@ export async function completeGroupBoundary(input: {
 export function createSessionRows(
   sessionID: Accessor<string>,
   onSynced?: (sessionID: string) => void,
-  beforePublish?: () => void,
+  onOlder?: () => void,
   onRebuilt?: (delta: number) => void,
 ) {
   const data = useData()
@@ -128,6 +128,16 @@ export function createSessionRows(
     )
   })
 
+  // Runs before the older rows mount. The view that asked for them can be gone by now, so this follows the transcript.
+  createEffect(
+    on(
+      () => data.session.message.list(sessionID())[0]?.id,
+      (_, first) => {
+        if (data.session.message.list(sessionID()).findIndex((message) => message.id === first) > 0) onOlder?.()
+      },
+    ),
+  )
+
   createEffect(
     on([sessionID, () => client.connection.status()], ([id, status]) => {
       if (status !== "connected") return
@@ -143,7 +153,7 @@ export function createSessionRows(
             rows,
             messages: () => data.session.message.list(id).length,
             more: () => data.session.message.more(id),
-            loadMore: () => data.session.message.loadMore(id, { beforePublish }),
+            loadMore: () => data.session.message.loadMore(id),
             active: () => sessionID() === id,
           }).catch(() => undefined)
           if (sessionID() === id) onSynced?.(id)
