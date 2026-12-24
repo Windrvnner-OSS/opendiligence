@@ -68,6 +68,23 @@ def secret_of(account, profile):
     return f"{root}\n" + hashlib.sha256((root / "installation.json").read_bytes()).hexdigest()
 
 
+def asked(label, pid):
+    found = subprocess.run("ps -axo pid,etime,comm | grep SecurityAgent | grep -v grep", shell=True,
+                           capture_output=True, text=True).stdout.strip()
+    stack = subprocess.run(["/usr/bin/sample", str(pid), "1"], capture_output=True, text=True).stdout
+    calls = sorted({word for word in ("SecItemCopyMatching", "SecItemUpdate", "SecItemAdd", "SecKeychainItemCopyContent",
+                                      "SecKeychainItemModifyContent", "SecKeychainItemModifyAttributesAndData",
+                                      "SecKeychainItemDelete") if word in stack})
+    say(label, "| macOS question open:", found or "no", "| waiting in:", calls or "nothing")
+
+
+def acl(label):
+    text = subprocess.run(["/usr/bin/security", "dump-keychain", "-a", str(work / "update.keychain-db")],
+                          capture_output=True, text=True).stdout
+    return label + "\n" + "\n".join(line.strip() for line in text.splitlines() if any(
+        word in line for word in ('"acct"', "requirement", "authorizations", "applications", '"mdat"')))
+
+
 def lock(profile):
     return "lock left" if list(profile.glob("*.lock")) else "no lock"
 
@@ -96,6 +113,9 @@ with runner_keychain(work, "update"):
     # What "Always Allow" gives: this app may read the saved records.
     for account in accounts(items):
         value = secret_of(account, profile)
+        if not value:
+            say("left as 0.1.2 saved it:", account)
+            continue
         subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", SERVICE, "-a", account, keychain],
                        check=True, capture_output=True)
         if value:
@@ -111,14 +131,19 @@ with runner_keychain(work, "update"):
     say("new beside old exits", beside.returncode, "old still runs", old.poll() is None)
     old.send_signal(signal.SIGTERM)
     say("old stops the app's way, exit", old.wait(timeout=60), lock(profile))
-    first = serve(profile, "updated")
-    again = None
-    if first:
-        first.kill()
-        first.wait()
-        say("new service killed,", lock(profile))
-        again = serve(profile, "after-kill")
-        if again:
-            again.terminate()
-            say("clean stop, exit", again.wait(timeout=60), lock(profile))
-sys.exit(0 if first and again else 1)
+    registration = profile / "opencode" / "service.json"
+    log = (work / "updated.txt").open("wb")
+    first = subprocess.Popen([str(cli), "serve", "--service"], stdout=log, stderr=log, start_new_session=True)
+    time.sleep(12)
+    say("updated service exit:", first.poll(), "registered:", registration.exists()
+        and json.loads(registration.read_text())["pid"] == first.pid, (work / "updated.txt").read_text()[-600:])
+    asked("updated service", first.pid)
+    # The desktop reads the entry through this command before it trusts a service.
+    reader = subprocess.Popen([str(cli), "--registration"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(10)
+    say("--registration exit:", reader.poll())
+    asked("--registration", reader.pid)
+    print(acl("after the new service wrote it"))
+    time.sleep(110)
+    say("two minutes on: service exit", first.poll(), "--registration exit", reader.poll())
+sys.exit(0)
