@@ -2,8 +2,9 @@
 //
 // The release workflow builds and publishes the office engine only when the live index lacks
 // `<betteroffice>-<OFFICE_ENGINE_REVISION>` (.github/release/opencode-rune-plan.sh), so a change
-// to apps/office-engine/, crates/office-preview/, or crates/office-protocol/ merged without a
-// bump would leave `dev` at a revision whose published bytes came from other sources.
+// to apps/office-engine/, crates/office-preview/, crates/office-protocol/, or
+// vendor/betteroffice-drawingml/ merged without a bump would leave `dev` at a revision whose
+// published bytes came from other sources.
 //
 //   node scripts/guardrails/office-engine-revision.mjs            check
 //   node scripts/guardrails/office-engine-revision.mjs --write    refresh the record
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const RECORD = "scripts/guardrails/office-engine-inputs.txt";
 const INSTALLER = "features/office/src/engine/installer.rs";
-const INPUT_DIRS = ["apps/office-engine", "crates/office-preview", "crates/office-protocol"];
+const INPUT_DIRS = ["apps/office-engine", "crates/office-preview", "crates/office-protocol", "vendor/betteroffice-drawingml"];
 
 const read = (rel) => readFileSync(join(root, rel), "utf8");
 

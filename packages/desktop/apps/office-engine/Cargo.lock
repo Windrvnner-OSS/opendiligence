@@ -197,8 +197,8 @@ dependencies = [
 [[package]]
 name = "betteroffice-drawingml"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
+ "betteroffice-xlsx-model",
  "crc32fast",
  "flate2",
  "indexmap",

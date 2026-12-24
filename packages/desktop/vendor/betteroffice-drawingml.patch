@@ -1,0 +1,496 @@
+# BetterOffice's `crates/ooxml-drawingml` (Apache-2.0) at 9b6e233bc8c422b0ccd7152898093cdacb6f6689, without its tests,
+# plus one fix: charts write their numbers with the formatter that cells use (`xlsx_model::numfmt`), not one of their own
+# that knew neither thousands and millions (`#,##0,`) nor dates. The labels of a category axis follow a number format too:
+# they were the bare numbers, such as 46023 for a month. An axis that is linked to the cells and says `General` has the
+# format kept with its data, as in Excel. `Cargo.toml` names what it takes from the workspace.
+#
+# To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
+#   rm -r betteroffice-drawingml && mkdir betteroffice-drawingml
+#   git -C "$BO" archive <commit> crates/ooxml-drawingml/{src,Cargo.toml} LICENSE NOTICE |
+#     tar -x -C betteroffice-drawingml --transform='s|^crates/ooxml-drawingml/||'
+#   find betteroffice-drawingml -name '*.rs' \
+#     -exec perl -0pi -e 's/\n#\[cfg\([^\n]*test[^\n]*\)\]\nmod \w+ \{\n.*//s' {} +
+#   (cd betteroffice-drawingml && patch -p1 < ../betteroffice-drawingml.patch)
+# Then name the new commit in its `Cargo.toml` and here.
+diff --git a/Cargo.toml b/Cargo.toml
+index 044cb00..48c486a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,13 +1,12 @@
+ [package]
+ name = "betteroffice-drawingml"
+-version.workspace = true
+-edition.workspace = true
+-license.workspace = true
+-homepage.workspace = true
+-repository.workspace = true
+-publish = ["crates-io"]
++version = "0.5.1"
++edition = "2024"
++license = "Apache-2.0"
++homepage = "https://betteroffice.dev"
++repository = "https://github.com/openooxml/betteroffice"
++publish = false
+ description = "Shared DrawingML colors, themes, shape models, and preset geometry."
+-readme = "README.md"
+ keywords = ["ooxml", "drawingml", "graphics", "office"]
+ categories = ["graphics", "rendering", "data-structures"]
+ 
+@@ -21,6 +20,7 @@ png = ["dep:flate2", "dep:crc32fast"]
+ tiff = ["png", "dep:tiff", "dep:weezl"]
+ 
+ [dependencies]
++betteroffice-xlsx-model = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+ indexmap = { version = "2", features = ["serde"] }
+ serde = { version = "1", features = ["derive"] }
+ crc32fast = { version = "1", optional = true }
+@@ -29,10 +29,6 @@ tiff = { version = "0.11", default-features = false, features = ["lzw", "deflate
+ weezl = { version = "0.1", optional = true }
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+-libm.workspace = true
++libm = "=0.2.15"
+ 
+-[dev-dependencies]
+-libm.workspace = true
+-png = "0.18"
+-proptest = "1"
+-tiff = { version = "0.11" }
++[workspace]
+diff --git a/src/chart/geometry.rs b/src/chart/geometry.rs
+index 0b01c66..4769b2c 100644
+--- a/src/chart/geometry.rs
++++ b/src/chart/geometry.rs
+@@ -7,6 +7,7 @@ use crate::GeometryPathCommand;
+ use crate::fmath;
+ 
+ use super::model::ChartSpace;
++use xlsx_model::{CellValue, DateSystem};
+ 
+ pub const CHART_AXIS_COLOR: &str = "#666666";
+ pub const CHART_GRID_COLOR: &str = "#D9D9D9";
+@@ -5443,242 +5444,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
+         .unwrap_or_else(|| format_number(value))
+ }
+ 
+-/// Formats `value` through the subset of `c:numFmt` codes that changes what a
+-/// reader sees: decimal places, thousands grouping, a percent scale, and the
+-/// literal prefix and suffix around them. Anything richer — dates, fractions,
+-/// conditions, colours — returns `None` so the caller keeps its own format.
++/// `value` as a cell shows it with this number format, but without the blanks
++/// around it and without the minus sign of a negative that rounds to zero.
+ pub fn format_with_code(value: f64, code: &str) -> Option<String> {
+     if !value.is_finite() || code.is_empty() {
+         return None;
+     }
+-    let sections = format_sections(code);
+-    // Excel reads the sections as positive, negative and zero. A negative with
+-    // a section of its own writes itself, parentheses and all; without one it
+-    // takes a minus sign.
+-    let (section, signed) = match (value, sections.as_slice()) {
+-        (value, [_, negative, ..]) if value < 0.0 => (*negative, false),
+-        (0.0, [_, _, zero, ..]) => (*zero, false),
+-        _ => (sections[0], true),
+-    };
+-    if section.eq_ignore_ascii_case("general") {
++    if code.eq_ignore_ascii_case("general") {
+         return Some(format_number(value));
+     }
+-    let section = &strip_modifiers(section)?;
+-    let codes = codes(section);
+-    if codes.contains([
+-        'y', 'Y', 'm', 'M', 'd', 'D', 'h', 'H', 's', 'S', 'e', 'E', '/',
+-    ]) {
+-        return None;
+-    }
+-    // A section with no digit placeholder writes only its literal text, which
+-    // is how `0;-0;"-"` draws a zero as a dash and `0;-0;` as nothing.
+-    if !codes.contains(['0', '#', '?']) {
+-        let (leading, trailing) = literals(section);
+-        return Some(leading + &trailing);
+-    }
+-    let pattern = placeholders(section);
+-    let (whole_pattern, fraction_pattern) = match pattern.split_once('.') {
+-        Some((whole, fraction)) => (whole, Some(fraction)),
+-        None => (pattern.as_str(), None),
+-    };
+-    let digits = fraction_pattern.map_or(0, |fraction| fraction.len().min(9));
+-    let percent = codes.contains('%');
+-    let scaled = if percent { value * 100.0 } else { value };
+-    let factor = fmath::powi(10.0, digits as i32);
+-    let rounded = (scaled.abs() * factor).round() / factor;
+-    let mut body = placeholder_digits(rounded, whole_pattern, fraction_pattern, digits);
+-    if codes.contains(',') {
+-        body = group_thousands(&body);
+-    }
+-    let (leading, trailing) = literals(section);
+-    let mut out = String::new();
+-    if signed && scaled < 0.0 && !body.trim_start_matches(['0', '.', ',']).is_empty() {
+-        out.push('-');
+-    }
+-    out.push_str(&leading);
+-    out.push_str(&body);
+-    out.push_str(&trailing);
+-    Some(out)
+-}
+-
+-/// A format code's `;`-separated sections. A semicolon inside quotes, or one
+-/// escaped, spaced or repeated as a literal, belongs to the section it is in.
+-fn format_sections(code: &str) -> Vec<&str> {
+-    let mut sections = Vec::new();
+-    let mut start = 0;
+-    let mut quoted = false;
+-    let mut literal = false;
+-    for (index, character) in code.char_indices() {
+-        if literal {
+-            literal = false;
+-            continue;
+-        }
+-        match character {
+-            '"' => quoted = !quoted,
+-            '\\' | '_' | '*' if !quoted => literal = true,
+-            ';' if !quoted => {
+-                sections.push(&code[start..index]);
+-                start = index + 1;
+-            }
+-            _ => {}
+-        }
+-    }
+-    sections.push(&code[start..]);
+-    sections
+-}
+-
+-/// A section without the `[…]` groups that only colour it or name its locale.
+-/// A condition such as `[>100]` picks the section by value, which this does not
+-/// model, so it gives up instead.
+-fn strip_modifiers(section: &str) -> Option<String> {
+-    const COLORS: [&str; 8] = [
+-        "black", "blue", "cyan", "green", "magenta", "red", "white", "yellow",
+-    ];
+-    let mut out = String::with_capacity(section.len());
+-    let mut rest = section;
+-    while let Some(open) = rest.find('[') {
+-        let close = rest[open..].find(']')? + open;
+-        let inside = &rest[open + 1..close];
+-        out.push_str(&rest[..open]);
+-        rest = &rest[close + 1..];
+-        // `[$€-407]` is a currency symbol and the locale it belongs to: the
+-        // symbol is drawn, the locale is not.
+-        if let Some(currency) = inside.strip_prefix('$') {
+-            let symbol = currency
+-                .split_once('-')
+-                .map_or(currency, |(symbol, _)| symbol);
+-            for character in symbol.chars() {
+-                out.push('\\');
+-                out.push(character);
+-            }
+-            continue;
+-        }
+-        let known = COLORS.iter().any(|name| inside.eq_ignore_ascii_case(name))
+-            || inside.to_ascii_lowercase().starts_with("color");
+-        if !known {
+-            return None;
+-        }
+-    }
+-    out.push_str(rest);
+-    Some(out)
+-}
+-
+-/// A section's format codes, its quoted text, escaped characters and `_x` or
+-/// `*x` blanks removed.
+-fn codes(section: &str) -> String {
+-    let mut out = String::new();
+-    let mut chars = section.chars();
+-    while let Some(character) = chars.next() {
+-        match character {
+-            '"' => chars.by_ref().take_while(|c| *c != '"').for_each(drop),
+-            '\\' | '_' | '*' => {
+-                chars.next();
+-            }
+-            character => out.push(character),
+-        }
+-    }
+-    out
+-}
+-
+-/// The literal characters a format code puts before and after its digits.
+-/// `"…"` is quoted text, `\x` an escaped character, and `_x` or `*x` a blank
+-/// the width of `x`, which reads as nothing at all. A bare `%` stays where it
+-/// stands.
+-fn literals(code: &str) -> (String, String) {
+-    let placeholder = |c: char| matches!(c, '0' | '#' | '.' | ',' | '?');
+-    let mut leading = String::new();
+-    let mut trailing = String::new();
+-    let mut past_digits = false;
+-    let mut chars = code.chars();
+-    while let Some(character) = chars.next() {
+-        let target = if past_digits {
+-            &mut trailing
+-        } else {
+-            &mut leading
+-        };
+-        match character {
+-            '"' => target.extend(chars.by_ref().take_while(|c| *c != '"')),
+-            '\\' => target.extend(chars.next()),
+-            '_' | '*' => {
+-                chars.next();
+-            }
+-            character if placeholder(character) => past_digits = true,
+-            character => target.push(character),
+-        }
+-    }
+-    (leading, trailing)
+-}
+-
+-/// A section's digit placeholders and decimal point, its literal text skipped.
+-fn placeholders(code: &str) -> String {
+-    let mut pattern = String::new();
+-    let mut chars = code.chars();
+-    while let Some(character) = chars.next() {
+-        match character {
+-            '"' => chars.by_ref().take_while(|c| *c != '"').for_each(drop),
+-            '\\' | '_' | '*' => {
+-                chars.next();
+-            }
+-            '0' | '#' | '?' => pattern.push(character),
+-            '.' if !pattern.contains('.') => pattern.push('.'),
+-            _ => {}
+-        }
+-    }
+-    pattern
+-}
+-
+-/// `rounded` written through its placeholders: `0` always writes a digit, while
+-/// `#` and `?` write one only where it is significant (a trailing `?` keeps its
+-/// place as a space), so `#.##` shows 1.5 as `1.5` and zero as `.`, and an
+-/// accounting zero section writes no figure.
+-fn placeholder_digits(
+-    rounded: f64,
+-    whole_pattern: &str,
+-    fraction_pattern: Option<&str>,
+-    digits: usize,
+-) -> String {
+-    let fixed = format!("{rounded:.digits$}");
+-    let (whole, fraction) = fixed.split_once('.').unwrap_or((fixed.as_str(), ""));
+-    let least = whole_pattern.matches('0').count();
+-    let mut out = if whole == "0" && least == 0 {
+-        String::new()
+-    } else {
+-        format!("{whole:0>least$}")
+-    };
+-    if let Some(places) = fraction_pattern {
+-        let places = places.as_bytes();
+-        let mut kept = fraction.as_bytes().to_vec();
+-        let mut end = kept.len();
+-        while end > 0 && kept[end - 1] == b'0' && places.get(end - 1).is_some_and(|p| *p != b'0') {
+-            if places[end - 1] == b'?' {
+-                kept[end - 1] = b' ';
+-            } else {
+-                kept.remove(end - 1);
+-            }
+-            end -= 1;
+-        }
+-        out.push('.');
+-        out.extend(kept.into_iter().map(char::from));
+-    }
+-    out
++    let text = format_as_cell(value, code, DateSystem::V1900);
++    let zero = text.contains('0') && !text.contains(|c: char| matches!(c, '1'..='9'));
++    Some(match text.strip_prefix('-') {
++        Some(rest) if zero => rest.to_owned(),
++        _ => text,
++    })
+ }
+ 
+-fn group_thousands(body: &str) -> String {
+-    let (whole, rest) = match body.split_once('.') {
+-        Some((whole, rest)) => (whole, Some(rest)),
+-        None => (body, None),
+-    };
+-    let mut grouped =
+-        String::with_capacity(whole.len() + whole.len() / 3 + rest.map_or(0, str::len) + 1);
+-    for (index, digit) in whole.chars().enumerate() {
+-        if index > 0 && (whole.len() - index) % 3 == 0 {
+-            grouped.push(',');
+-        }
+-        grouped.push(digit);
+-    }
+-    if let Some(rest) = rest {
+-        grouped.push('.');
+-        grouped.push_str(rest);
+-    }
+-    grouped
++pub(super) fn format_as_cell(value: f64, code: &str, dates: DateSystem) -> String {
++    let value = CellValue::Number { value };
++    xlsx_model::numfmt::format_value(&value, code, dates)
++        .text
++        .trim()
++        .to_owned()
+ }
+diff --git a/src/chart/parse.rs b/src/chart/parse.rs
+index 4e92d80..ea36f14 100644
+--- a/src/chart/parse.rs
++++ b/src/chart/parse.rs
+@@ -2,6 +2,9 @@
+ 
+ use std::collections::HashSet;
+ 
++use xlsx_model::DateSystem;
++
++use super::geometry::format_as_cell;
+ use super::model::{
+     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
+     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
+@@ -110,6 +113,25 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+             }
+         }
+     }
++    let dates = match child(chart_space, "date1904") {
++        Some(node) if !matches!(val_attr(Some(node)), Some("0" | "false")) => DateSystem::V1904,
++        _ => DateSystem::V1900,
++    };
++    for (chart, group) in chart_elements.iter().zip(&mut plot_groups) {
++        format_categories(plot_area, *chart, group, dates);
++    }
++    let linked = |axis: &E| {
++        let id = val_attr(child(axis, "axId"))?;
++        let (chart, group) = chart_elements.iter().zip(&plot_groups).find(|(_, group)| {
++            group.axis_ids.iter().any(|own| own == id)
++                && group.grouping.as_deref() != Some("percentStacked")
++        })?;
++        // The first axis of a chart is the horizontal one, also where both have values.
++        if group.axis_ids[0] == id {
++            return kept_format(child(*chart, "ser")?, "xVal");
++        }
++        group.series.first()?.value_format.clone()
++    };
+     let first_type = plot_groups[0].chart_type.as_deref();
+     let chart_type = match first_type {
+         Some("bar" | "column" | "line" | "pie" | "doughnut") => first_type.unwrap().to_owned(),
+@@ -146,7 +168,15 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+         .child_elements()
+         .filter(|child| matches!(child.local_name(), "catAx" | "dateAx" | "valAx" | "serAx"))
+         .take(MAX_AXES)
+-        .map(parse_axis)
++        .map(|axis| ChartAxis {
++            // `format_with_code` would put a 1904 date four years early.
++            number_format: axis_format(axis, || linked(axis)).filter(|code| {
++                dates == DateSystem::V1900
++                    || format_as_cell(1000.0, code, dates)
++                        == format_as_cell(1000.0, code, DateSystem::V1900)
++            }),
++            ..parse_axis(axis)
++        })
+         .collect::<Vec<_>>();
+     let axes = parse_axes(plot_area, series.first());
+     let title = first_deep(chart_space, "title", 0);
+@@ -165,6 +195,60 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+     })
+ }
+ 
++/// Categories that are numbers, such as dates, in the number format of their axis.
++fn format_categories<E: ChartXml>(
++    plot_area: &E,
++    chart: &E,
++    group: &mut ChartPlotGroup,
++    dates: DateSystem,
++) {
++    let axis = plot_area.child_elements().find(|axis| {
++        matches!(axis.local_name(), "catAx" | "dateAx")
++            && val_attr(child(*axis, "axId"))
++                .is_some_and(|id| group.axis_ids.iter().any(|own| own == id))
++    });
++    for (element, series) in children(chart, "ser").zip(&mut group.series) {
++        let kept = || kept_format(element, "cat");
++        let Some(code) = axis.map_or_else(kept, |axis| axis_format(axis, kept)) else {
++            continue;
++        };
++        if child(element, "cat").and_then(number_cache).is_none() {
++            continue;
++        }
++        for label in &mut series.categories {
++            if let Ok(value) = label.parse() {
++                *label = format_as_cell(value, &code, dates);
++            }
++        }
++    }
++}
++
++/// The number format of an axis. One that is linked to the cells and only says
++/// `General` has the format `kept` with the data, as in Excel.
++fn axis_format<E: ChartXml>(axis: &E, kept: impl FnOnce() -> Option<String>) -> Option<String> {
++    let format = child(axis, "numFmt");
++    let own = format
++        .and_then(|format| format.attribute(None, "formatCode"))
++        .map(decode_xstring);
++    let general = own
++        .as_ref()
++        .is_none_or(|code| code.eq_ignore_ascii_case("general"));
++    let fixed = format.and_then(|format| format.attribute(None, "sourceLinked"));
++    if general && !matches!(fixed, Some("0" | "false")) {
++        return kept().or(own);
++    }
++    own
++}
++
++fn kept_format<E: ChartXml>(series: &E, slot: &str) -> Option<String> {
++    let code = child(number_cache(child(series, slot)?)?, "formatCode")?;
++    Some(decode_xstring(&code.descendant_text())).filter(|code| !code.is_empty())
++}
++
++fn number_cache<E: ChartXml>(slot: &E) -> Option<&E> {
++    first_deep(slot, "numCache", 0).or_else(|| first_deep(slot, "numLit", 0))
++}
++
+ /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
+ /// plot from the frame edges — the mode PowerPoint writes and the one this
+ /// layout can honour without re-deriving the axis gutters.
+@@ -599,14 +683,7 @@ fn parse_series<E: ChartXml>(
+                 order: parse_index(val_attr(child(series, "order"))),
+                 category_formula: child_formula(category.or(x_value)),
+                 value_formula: child_formula(value),
+-                value_format: value
+-                    .and_then(|element| {
+-                        first_deep(element, "numCache", 0)
+-                            .or_else(|| first_deep(element, "numLit", 0))
+-                    })
+-                    .and_then(|cache| child(cache, "formatCode"))
+-                    .map(|code| decode_xstring(&code.descendant_text()))
+-                    .filter(|code| !code.is_empty()),
++                value_format: kept_format(series, "val").or_else(|| kept_format(series, "yVal")),
+                 axis_ids: (!axis_ids.is_empty()).then(|| axis_ids.to_vec()),
+                 points: (!points.is_empty()).then_some(points),
+                 grouping: grouping.map(str::to_owned),
+diff --git a/src/fmath.rs b/src/fmath.rs
+index 97281f0..a683567 100644
+--- a/src/fmath.rs
++++ b/src/fmath.rs
+@@ -256,28 +256,3 @@ pub(crate) fn sin_cosf(x: f32) -> (f32, f32) {
+         (libm::sinf(x), libm::cosf(x))
+     }
+ }
+-
+-#[cfg(feature = "chart")]
+-pub(crate) fn powi(a: f64, b: i32) -> f64 {
+-    #[cfg(target_arch = "wasm32")]
+-    {
+-        a.powi(b)
+-    }
+-    #[cfg(not(target_arch = "wasm32"))]
+-    {
+-        let (mut a, mut b) = (a, b);
+-        let recip = b < 0;
+-        let mut r = 1.0;
+-        loop {
+-            if b & 1 != 0 {
+-                r *= a;
+-            }
+-            b /= 2;
+-            if b == 0 {
+-                break;
+-            }
+-            a *= a;
+-        }
+-        if recip { 1.0 / r } else { r }
+-    }
+-}

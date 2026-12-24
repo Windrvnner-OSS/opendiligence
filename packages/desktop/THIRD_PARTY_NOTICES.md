@@ -1282,6 +1282,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 ## 3. Office Preview Engines (Apache License 2.0)
 
 - **BetterOffice** (`https://github.com/openooxml/betteroffice` — `betteroffice-*` crates in `crates/office-preview`) — Apache License 2.0 (with BSD-3-Clause Zstandard support in `betteroffice-fonts`)
+  - **Local modification:** `vendor/betteroffice-drawingml.patch` patches `src/chart/geometry.rs`, `src/chart/parse.rs`, `src/fmath.rs` and `Cargo.toml` of `betteroffice-drawingml` 0.5.1, vendored without its tests in `vendor/betteroffice-drawingml`.
   - Verbatim `NOTICE`:
     ```text
     BetterOffice

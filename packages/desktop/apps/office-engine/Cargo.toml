@@ -58,6 +58,11 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 [patch.crates-io]
 yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "5349f4e11ec46a5ad842f08415b315cb6d5c53af" }
 
+# BetterOffice's charts ignore number formats for thousands, millions and dates (`vendor/betteroffice-drawingml.patch`).
+# With a new BetterOffice commit, copy the package again as the patch describes, or remove it if BetterOffice has the fix.
+[patch."https://github.com/openooxml/betteroffice"]
+betteroffice-drawingml = { path = "../../vendor/betteroffice-drawingml" }
+
 [profile.release]
 opt-level = "s"
 lto = "thin"
