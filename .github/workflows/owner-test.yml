@@ -11,6 +11,11 @@ on:
   # A release: run this on dev, then give the run's number to beta-assets.yml.
   workflow_dispatch:
 
+# A newer push to dev replaces a build that is still running. A release run has its own group, so nothing cancels it.
+concurrency:
+  group: owner-test-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
