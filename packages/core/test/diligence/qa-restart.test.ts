@@ -165,6 +165,27 @@ it.live("the start removes only the private copies that no save record names", (
   }),
 )
 
+it.live("removing the log says when its private copy can't be deleted, and the next start deletes it", () =>
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const projects = yield* Project.Service
+    const { project, pending } = yield* begin({ file, sheet: "Requests", create: true })
+    const dir = path.join(global.data, "qa-backups")
+    fs.mkdirSync(dir, { mode: 0o700 })
+    fs.writeFileSync(path.join(dir, pending.backup), "", { mode: 0o600 })
+    const remove = (folders: string[]) =>
+      projects.update({ projectID: project.id, selection: { files: [], folders, experimental: { qa: null } } })
+    const spy = spyOn(fs.promises, "unlink").mockRejectedValue(Object.assign(new Error("busy"), { code: "EBUSY" }))
+    const updated = yield* remove(["room"]).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+    expect(updated.selection?.experimental).toBeUndefined()
+    expect(updated.experimental?.notice).toContain("a private copy of the Q&A log could not be deleted")
+    expect(fs.readdirSync(dir)).toEqual([pending.backup])
+    yield* WorkbookRestore.recover
+    expect(fs.readdirSync(dir)).toEqual([])
+    expect((yield* remove([])).experimental).toBeUndefined()
+  }),
+)
+
 it.effect("a share that doesn't answer can't hold up the start after a save that added headings", () =>
   Effect.gen(function* () {
     const kv = yield* KV.Service

@@ -2737,6 +2737,19 @@ export type Project = {
   sandboxes: Array<string>
 }
 
+export type ProjectUpdateResult = {
+  id: ProjectID
+  canonical: AbsolutePath
+  vcs?: ProjectVcs
+  name?: string
+  icon?: ProjectIcon
+  commands?: ProjectCommands
+  selection?: ProjectSavedSelection
+  time: ProjectTime
+  sandboxes: Array<string>
+  experimental?: { notice: string }
+}
+
 export type ProjectUpdated = {
   id: EventID
   created: number
@@ -5203,7 +5216,7 @@ export type ProjectUpdateInput = {
   readonly commands?: { readonly start?: string } | undefined
 }
 
-export type ProjectUpdateOutput = Project
+export type ProjectUpdateOutput = ProjectUpdateResult
 
 export type ExperimentalProjectWorkbookSheetsInput = { readonly projectID: string; readonly file: string }
 
