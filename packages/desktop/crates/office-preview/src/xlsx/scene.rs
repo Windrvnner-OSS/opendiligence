@@ -194,7 +194,7 @@ fn translate_command(
             if let Some(degrees) = rotation_deg {
                 return Err(format!("text rotated {degrees} degrees is not translated"));
             }
-            let chain = fonts.chain(font_family.as_deref(), *bold, *italic, text);
+            let chain = fonts.chain(font_family.as_deref(), *bold, *italic, number_format.is_some(), text);
             if chain.is_empty() {
                 return Err("no face draws the cell's family".to_owned());
             }
