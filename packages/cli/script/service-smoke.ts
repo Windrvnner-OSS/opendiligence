@@ -68,7 +68,7 @@ try {
   } else {
     if ((await runBackend(["--installation"])).stdout !== "new")
       throw new Error("Backend smoke requires a fresh credential store and home directory")
-    await runBackend(["serve", "--service"], 1)
+    await runBackend(["serve", "--service"], 4)
     await runBackend(["run", "smoke"], 1)
     stage = "create-installation"
     ownsCredentialStoreEntries = true
@@ -178,36 +178,49 @@ try {
       stage = "other-home"
       const alternate = await fs.mkdtemp(path.join(root, "other-home-"))
       const other = { ...env, HOME: alternate, USERPROFILE: alternate }
-      await runBackend(["--installation"], 1, other)
-      await runBackend(["--reset"], 1, other)
+      await runBackend(["--installation"], 4, other)
+      await runBackend(["--reset"], 4, other)
       if ((await decodeReceipt(JSON.parse((await runBackend(["--installation"])).stdout))).id !== replacement.id)
         throw new Error("Changing homes lost the original installation")
+    }
+
+    if (process.platform === "linux") {
+      // What a locked store looks like there: it says that nothing is saved.
+      stage = "empty-credential-store"
+      const entry = { service: "app.opendiligence.desktop", name: "installation" }
+      const value = await Bun.secrets.get(entry)
+      if (!value) throw new Error("The installation has no entry in the credential store")
+      await Bun.secrets.delete(entry)
+      await runBackend(["--installation"], 3)
+      await runBackend(["serve", "--service"], 3)
+      await Bun.secrets.set({ ...entry, value })
+      await runBackend(["--installation"])
     }
 
     stage = "damaged-installation"
     const marker = path.join(home, ".opendiligence", "installation.json")
     await fs.rename(marker, marker + ".saved")
-    await runBackend(["--installation"], 1)
-    await runBackend(["serve", "--service"], 1)
+    await runBackend(["--installation"], 4)
+    await runBackend(["serve", "--service"], 4)
     // A damaged installation keeps its data directory, so it can never be reset away.
-    await runBackend(["--reset"], 1)
+    await runBackend(["--reset"], 4)
 
     stage = "orphaned-installation"
     const directory = path.join(home, ".opendiligence")
     await fs.rename(directory, path.join(root, "orphaned"))
     if (process.platform === "linux") {
       await fs.symlink(path.join(root, "missing"), directory, "dir")
-      await runBackend(["--installation"], 1)
-      await runBackend(["--reset"], 1)
+      await runBackend(["--installation"], 4)
+      await runBackend(["--reset"], 4)
       await fs.unlink(directory)
     }
     if ((await runBackend(["--installation"])).stdout !== "orphaned")
       throw new Error("Backend did not report a receipt without its data directory")
-    await runBackend(["serve", "--service"], 1)
+    await runBackend(["serve", "--service"], 4)
     if ((await runBackend(["--reset"])).stdout !== "new") throw new Error("Backend did not reset an orphaned receipt")
     if ((await runBackend(["--installation"])).stdout !== "new")
       throw new Error("Reset did not leave a fresh installation state")
-    await runBackend(["--reset"], 1)
+    await runBackend(["--reset"], 4)
   }
 } catch (cause) {
   failure = cause

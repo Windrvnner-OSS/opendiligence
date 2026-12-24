@@ -22,6 +22,8 @@ const key = { service: "app.opendiligence.desktop", name: "installation" }
 // The desktop tells a locked or refused credential store apart from missing installation data by
 // this exit status (packages/desktop/apps/desktop/src/workspace/servers/sidecar/cli.rs).
 const CREDENTIAL_STORE_EXIT = 3
+// The installation's own files don't fit together. Any other fault prints its reason and ends with 1.
+const INSTALLATION_EXIT = 4
 class CredentialStoreError extends Error {}
 const secret = <T>(operation: Promise<T>) =>
   operation.catch((cause: unknown) => {
@@ -146,7 +148,16 @@ async function main(args: string[]) {
       throw cause
     })
   }
-  const marker = await Installation.protect(file, store)
+  const marker = await Installation.protect(file, {
+    save: (digest) => store.save(digest),
+    // Where the folder is, its entry should be too. A locked store on Linux says "nothing saved" instead of failing.
+    async read() {
+      const receipt = await store.read()
+      if (receipt === undefined && lstatSync(root, { throwIfNoEntry: false }))
+        throw new CredentialStoreError("Credential store has no entry")
+      return receipt
+    },
+  })
   if (!marker) throw new Error(Installation.restore)
   if (realpathSync(root) !== root || realpathSync(file) !== file) throw new Error(Installation.restore)
   const profile = path.join(root, marker.id)
@@ -156,7 +167,9 @@ async function main(args: string[]) {
     // A deliberate reset names the installation it replaces. Never transfer
     // its database, credentials, selections or pending work to the new UUID.
     if (args[1] !== marker.id) throw new Error(Installation.restore)
-    const lease = await lockProfile(profile)
+    const lease = await lockProfile(profile).catch((cause: unknown) => {
+      throw new Error("OpenDiligence is still running. Close its windows and try again.", { cause })
+    })
     try {
       return await Installation.reinstall(marker.id)
     } finally {
@@ -219,6 +232,11 @@ if (import.meta.main || (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDIL
       process.exitCode = CREDENTIAL_STORE_EXIT
       return
     }
-    console.error("OpenDiligence cannot open its installation data.")
+    if (cause instanceof Error && cause.message === Installation.restore) {
+      console.error("OpenDiligence cannot open its installation data.")
+      process.exitCode = INSTALLATION_EXIT
+      return
+    }
+    console.error(cause instanceof Error ? cause.message : String(cause))
     process.exitCode = 1
   })

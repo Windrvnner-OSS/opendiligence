@@ -1,6 +1,6 @@
 //! Runs the service packaged with this app.
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -14,8 +14,11 @@ pub(super) const ERR_CLI_NOT_FOUND: &str =
 /// The service exits with this status when the OS credential store refuses access
 /// (`CREDENTIAL_STORE_EXIT` in packages/cli/src/backend.ts).
 const CREDENTIAL_STORE_EXIT: i32 = 3;
+/// `INSTALLATION_EXIT` in the same file.
+const INSTALLATION_EXIT: i32 = 4;
 const ERR_CREDENTIAL_STORE: &str = "OpenDiligence cannot use the system credential store (Keychain on macOS). \
-    Unlock it, allow OpenDiligence access, then open OpenDiligence again.";
+    Unlock it, allow OpenDiligence access, then open OpenDiligence again. If it is unlocked, the entry that \
+    OpenDiligence saved there may be missing.";
 const ERR_INSTALLATION: &str = "OpenDiligence cannot open its installation data. Close other OpenDiligence \
     windows and try again, or restore the .opendiligence folder in your home folder from a backup.";
 
@@ -57,10 +60,21 @@ fn run(file: &Path, args: &[&str], limit: Option<Duration>) -> Result<String, St
     }
     let output = child.wait_with_output().map_err(|_| ERR_CLI_NOT_FOUND)?;
     if !output.status.success() {
-        let store = output.status.code() == Some(CREDENTIAL_STORE_EXIT);
-        return Err((if store { ERR_CREDENTIAL_STORE } else { ERR_INSTALLATION }).into());
+        return Err(match output.status.code() {
+            Some(CREDENTIAL_STORE_EXIT) => ERR_CREDENTIAL_STORE.into(),
+            Some(INSTALLATION_EXIT) => ERR_INSTALLATION.into(),
+            _ => failed(&output),
+        });
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Says why the service ended, in its own last line or that of the system that couldn't start it.
+fn failed(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stderr);
+    let reason = text.lines().map(str::trim).rfind(|line| !line.is_empty());
+    let reason: String = reason.map_or_else(|| output.status.to_string(), |line| line.chars().take(400).collect());
+    format!("The OpenDiligence service could not start.\n\n{reason}")
 }
 
 static VERIFIED: OnceLock<PathBuf> = OnceLock::new();
