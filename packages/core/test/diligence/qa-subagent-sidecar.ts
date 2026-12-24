@@ -116,7 +116,7 @@ const deal = Effect.gen(function* () {
       selection: {
         files,
         folders: ["Deal"],
-        experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false } },
+        experimental: { qa: [{ file: "Deal/Log.xlsx", sheet: "Requests", create: false }] },
       },
     })
   yield* projects.update({ projectID: project.id, selection: { files: ["Notes.txt"], folders: ["Deal"] } })

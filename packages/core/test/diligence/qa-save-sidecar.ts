@@ -29,6 +29,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionStore } from "@opencode/core/session/store"
 import { Model } from "@opencode/schema/model"
 import type { Columns } from "@opencode/schema/project"
 import { Provider } from "@opencode/schema/provider"
@@ -58,6 +59,7 @@ const it = testEffect(
       Form.node,
       Project.node,
       Session.node,
+      SessionStore.node,
       SessionContext.node,
       PluginSupervisor.node,
       Plugin.node,
@@ -128,7 +130,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   // The log is confirmed from a folder that is already selected. Later selections keep it.
   yield* projects.update({
     projectID: project.id,
-    selection: { files, folders, experimental: { qa } },
+    selection: { files, folders, experimental: { qa: [qa] } },
   })
   const { id: sessionID } = yield* sessions.create({ location })
   let messageID = SessionMessage.ID.create()
@@ -209,11 +211,11 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
       )
       return yield* call("qa_write", { proposal })
     }),
-    // Sets the log up again with the banker's own headings.
-    map: (columns: Columns) =>
+    // Sets the project's logs, which differ from the first one in this way.
+    set: (...logs: Partial<typeof qa & { columns: Columns }>[]) =>
       projects.update({
         projectID: project.id,
-        selection: { files: ["Notes.txt"], folders: ["Deal"], experimental: { qa: { ...qa, columns } } },
+        selection: { files, folders, experimental: { qa: logs.map((log) => ({ ...qa, ...log })) } },
       }),
     read: (path: string) =>
       other.tools
@@ -237,7 +239,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     restore: (id: string) => Effect.flatMap(WorkbookRestore.make, (restore) => restore(sessionID, id)),
     // Everything a save leaves behind.
     left: Effect.gen(function* () {
-      const record = yield* kv.get(JSON.stringify(["qa.lastSave", project.id, project.canonical]))
+      const record = yield* kv.get(JSON.stringify(["qa.lastSave", project.id, project.canonical, qa.file]))
       const list = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])
       return {
         folder: list(folder),
@@ -283,6 +285,62 @@ it.live("an open chat can list and read the Archive that a save creates beside a
     expect(yield* room.inspect({ candidate: "Archive/" + name })).toMatchObject({ old: true })
     const evidence = yield* Effect.exit(room.inspect({ returned: "Archive/" + name, evidence: "schedule" }))
     expect(Exit.isFailure(evidence)).toBe(true)
+  }),
+)
+
+it.live("each log of a project is read, saved and restored on its own", () =>
+  Effect.gen(function* () {
+    const [sheet] = JSON.parse(requests)
+    const room = yield* dealWith(JSON.stringify([sheet, { ...sheet, name: "Tax" }]))
+    const second = path.join(room.folder, "Stone Peak.xlsx")
+    fs.writeFileSync(second, requests)
+    const logs = [
+      { file: "Deal/Log.xlsx", sheet: "Requests" },
+      { file: "Deal/Log.xlsx", sheet: "Tax" },
+      { file: "Deal/Stone Peak.xlsx", sheet: "Requests" },
+    ]
+    yield* room.set(...logs)
+    expect(yield* room.inspect({})).toEqual({ logs })
+    expect(yield* room.inspect({ file: logs[0]!.file })).toEqual({ logs: logs.slice(0, 2) })
+    const answers = () =>
+      [room.workbook, second].flatMap((file) =>
+        JSON.parse(fs.readFileSync(file, "utf8")).map((sheet: { cells: object }) => "C2" in sheet.cells),
+      )
+    const saves = yield* Effect.forEach(logs, (log) => room.propose({ edits: [{ cell: "C2", value: "First" }] }, log))
+    expect(saves.map(({ prompt }) => [prompt[0], prompt[1]!.split(" · ")[1]])).toEqual(
+      logs.map(({ file, sheet }) => [file, sheet]),
+    )
+    expect(answers()).toEqual([true, true, true])
+    // Restore puts back a workbook as it was before its latest save.
+    const results = yield* Effect.forEach(saves, (saved) => room.restore(saved.restore!.id))
+    expect(results).toEqual(["stale", "restored", "restored"])
+    expect(answers()).toEqual([true, false, false])
+    // Without its record, the last save of a log that is removed can't be restored.
+    const { restore } = yield* room.propose({ edits: [{ cell: "C2", value: "First" }] }, logs[2])
+    yield* room.set(logs[0]!, logs[1]!)
+    expect(yield* room.restore(restore!.id)).toBe("stale")
+    expect(yield* room.inspect(logs[2]!).pipe(Effect.flip)).toMatchObject({
+      message: expect.stringContaining("This isn't one of the project's Q&A logs."),
+    })
+  }),
+)
+
+it.live("a log and its last save from an earlier version of the app still work", () =>
+  Effect.gen(function* () {
+    const kv = yield* KV.Service
+    const room = yield* deal
+    const { restore } = yield* room.save("C2", "First")
+    const [saved] = yield* KV.scanAll(kv, '["qa.lastSave",')
+    const key = JSON.stringify(JSON.parse(saved!.key).slice(0, 3))
+    const { experimental, ...selection } = yield* room.selection
+    const [qa] = experimental!.qa!
+    yield* kv.set(key.replace("qa.lastSave", "selection"), { ...selection, qa })
+    yield* kv.set(key, saved!.value)
+    yield* kv.remove(saved!.key)
+    yield* WorkbookRestore.recover
+    expect(yield* kv.get(key)).toBeUndefined()
+    expect(yield* room.selection).toEqual({ ...selection, experimental })
+    expect(yield* room.restore(restore!.id)).toBe("restored")
   }),
 )
 
@@ -611,7 +669,7 @@ it.live("real log: copies the good replies from a return with few headings and n
     yield* Effect.sync(() => fs.writeFileSync(path.join(room.folder, "Return.xlsx"), returned))
     const none = { raised: null, party: null, category: null, priority: null }
     const own = { number: "Number", question: "Question", answer: "Answer", status: "Status" }
-    yield* room.map({ ...none, ...own, date: "Replied", reference: "Folder" })
+    yield* room.set({ columns: { ...none, ...own, date: "Replied", reference: "Folder" } })
     const { notes, prompt } = yield* room.propose({}, { returned: "Deal/Return.xlsx" })
     expect(notes).toEqual([
       "4 replies in the returned copy: 2 matched, 2 with no row in the log",

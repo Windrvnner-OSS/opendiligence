@@ -10049,32 +10049,28 @@
                         "type": "object",
                         "properties": {
                           "qa": {
-                            "anyOf": [
-                              {
-                                "type": "object",
-                                "properties": {
-                                  "file": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "sheet": {
-                                    "type": "string",
-                                    "minLength": 1
-                                  },
-                                  "create": {
-                                    "type": "boolean"
-                                  },
-                                  "columns": {
-                                    "$ref": "#/components/schemas/Project.Columns"
-                                  }
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "file": {
+                                  "type": "string",
+                                  "minLength": 1
                                 },
-                                "required": ["file", "sheet", "create"],
-                                "additionalProperties": false
+                                "sheet": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "create": {
+                                  "type": "boolean"
+                                },
+                                "columns": {
+                                  "$ref": "#/components/schemas/Project.Columns"
+                                }
                               },
-                              {
-                                "type": "null"
-                              }
-                            ]
+                              "required": ["file", "sheet", "create"],
+                              "additionalProperties": false
+                            }
                           },
                           "web": {
                             "type": "boolean"
@@ -29139,28 +29135,31 @@
             "type": "object",
             "properties": {
               "qa": {
-                "type": "object",
-                "properties": {
-                  "file": {
-                    "type": "string",
-                    "minLength": 1
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sheet": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "create": {
+                      "type": "boolean"
+                    },
+                    "columns": {
+                      "$ref": "#/components/schemas/Project.Columns"
+                    },
+                    "revision": {
+                      "type": "string"
+                    }
                   },
-                  "sheet": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "create": {
-                    "type": "boolean"
-                  },
-                  "columns": {
-                    "$ref": "#/components/schemas/Project.Columns"
-                  },
-                  "revision": {
-                    "type": "string"
-                  }
-                },
-                "required": ["file", "sheet", "create", "revision"],
-                "additionalProperties": false
+                  "required": ["file", "sheet", "create", "revision"],
+                  "additionalProperties": false
+                }
               },
               "web": {
                 "type": "boolean"

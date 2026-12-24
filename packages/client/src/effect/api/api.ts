@@ -2111,13 +2111,12 @@ export type ProjectUpdateInput = {
         readonly experimental?:
           | {
               readonly qa?:
-                | {
+                | ReadonlyArray<{
                     readonly file: string
                     readonly sheet: string
                     readonly create: boolean
                     readonly columns?: Project.Columns | undefined
-                  }
-                | null
+                  }>
                 | undefined
               readonly web?: boolean | undefined
             }

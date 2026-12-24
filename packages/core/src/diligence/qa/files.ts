@@ -82,7 +82,7 @@ const maxNameBytes = 255
 
 // The model can't replace a log that is set.
 export const advice = (scope: Diligence.Scope, file: string, otherwise: string) =>
-  scope.qa?.file === file ? "The banker can change the Q&A log in Project Settings." : otherwise
+  scope.logs.some((log) => log.file === file) ? "The banker can change the Q&A log in Project Settings." : otherwise
 
 async function checkNew(scope: Diligence.Scope, pin: { file: string; absolute: string }) {
   if (await exists(pin.absolute))
@@ -382,7 +382,7 @@ export async function archive(
   saved: Prepared,
   original: Buffer,
 ): Promise<Copy | undefined> {
-  if (scope.qa?.file !== target.file || scope.qa.create) return
+  if (!scope.logs.some((log) => log.file === target.file && !log.create)) return
   const { dir } = await archiveFolder(target)
   try {
     const timestamp = new Date().toISOString().replaceAll(":", "-")
@@ -408,8 +408,9 @@ async function readBackup(data: string, saved: { backup: string; hash: string })
   return { file, bytes: copy.bytes }
 }
 
-export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">) =>
-  JSON.stringify(["qa.lastSave", scope.projectId, scope.root])
+// Restore puts back a whole workbook, so its logs share one record.
+export const backupKey = (scope: Pick<Diligence.Scope, "projectId" | "root">, file: string) =>
+  JSON.stringify(["qa.lastSave", scope.projectId, scope.root, file])
 
 export async function discard(data: string, saved: unknown): Promise<boolean> {
   if (
@@ -617,13 +618,11 @@ const failure = (error: unknown) => {
 
 // Reads the backup and the current workbook, stages the copy and settles it, outside any
 // database transaction. finishRestore then runs only the stat checks and the rename.
-export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: string) {
-  const log = scope.qa
-  if (!log || log.create) return { status: "unavailable" as const }
+export async function stageRestore(scope: Diligence.Scope, saved: Saved & { file: string }, data: string) {
   try {
     const original = await readBackup(data, saved).catch(() => undefined)
     if (!original) return { status: "backup" as const }
-    const current = (await read(scope, log.file)).pin
+    const current = (await read(scope, saved.file)).pin
     // A network share that was reconnected, or opened at another address, can have another device number. The numbers of
     // the folder and the file, its size and its content still tell whether this is the saved workbook.
     const device = current.parent.split("/", 1)[0]!

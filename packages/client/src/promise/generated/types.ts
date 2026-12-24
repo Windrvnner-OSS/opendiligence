@@ -1132,7 +1132,7 @@ export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
   experimental?: {
-    qa?: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }
+    qa?: Array<{ file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }>
     web?: boolean
   }
   revision: string
@@ -5204,7 +5204,7 @@ export type ProjectUpdateInput = {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
         readonly experimental?: {
-          readonly qa?: {
+          readonly qa?: ReadonlyArray<{
             readonly file: string
             readonly sheet: string
             readonly create: boolean
@@ -5220,7 +5220,7 @@ export type ProjectUpdateInput = {
               readonly answer: string | null
               readonly reference: string | null
             }
-          } | null
+          }>
           readonly web?: boolean
         }
       }

@@ -708,9 +708,7 @@ function place(
   const visible = questions.findLast((row) => !(w.at("question", row) in sheet.hidden)) ?? header
   const table = sheet.tables.find(
     ({ columns, rows: [top, bottom], headings }) =>
-      covers(columns, w.columns.question!) &&
-      (top <= header + 1 || (!headings && top <= visible)) &&
-      visible <= bottom,
+      covers(columns, w.columns.question!) && (top <= header + 1 || (!headings && top <= visible)) && visible <= bottom,
   )
   const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
   // The questions of a log without numbers get theirs below.

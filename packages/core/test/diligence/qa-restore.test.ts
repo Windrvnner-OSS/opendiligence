@@ -36,10 +36,10 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
     const qa = { file, sheet: "Questions", create: false }
     const selected = (yield* projects.update({
       projectID: project.id,
-      selection: { files: [file, "Notes.txt"], folders: [], experimental: { qa } },
+      selection: { files: [file, "Notes.txt"], folders: [], experimental: { qa: [qa] } },
     })).selection!
     const { experimental, ...access } = selected
-    const scope = { ...access, qa: experimental!.qa, projectId: project.id, root: project.canonical }
+    const scope = { ...access, logs: experimental!.qa!, projectId: project.id, root: project.canonical }
     const dest = path.join(scope.root, file)
     fs.writeFileSync(dest, "first")
     const session = Session.ID.make("ses_restore")
@@ -47,7 +47,7 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
       const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file))).pin]
       const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from(bytes)))
       const call = { sessionID: session, messageID: SessionMessage.ID.make("msg_" + bytes), id: "call_" + bytes }
-      const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
+      const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0]))
       const lock = yield* Effect.promise(async () => {
         await WorkbookFiles.backup(global.data, staged, await WorkbookFiles.verify(scope, pins))
         return WorkbookFiles.settle(scope, pins, staged)
@@ -64,7 +64,7 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
         .pipe(Effect.ensuring(Effect.promise(async () => lock?.close())))
     })
     yield* save("second", false)
-    const key = WorkbookFiles.backupKey(scope)
+    const key = WorkbookFiles.backupKey(scope, file)
     const before = yield* kv.get(key)
     const backups = path.join(global.data, "qa-backups")
     expect(yield* save("third", true).pipe(Effect.flip)).toBe("rollback")
@@ -81,11 +81,11 @@ it.live("keeps recovery across rollback and unrelated withdrawal until the bound
       selection: { files: [file], folders: [] },
     })).selection!
     expect(narrowed.revision).not.toBe(scope.revision)
-    expect(narrowed.experimental?.qa).toEqual(scope.qa)
+    expect(narrowed.experimental?.qa).toEqual(scope.logs)
     expect(readBackups()).toEqual(["first", "second"])
-    const authorized = { ...scope, ...narrowed, qa: narrowed.experimental!.qa }
-    const observed = yield* WorkbookRestore.observe(kv, authorized, session, global.data)
-    const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, observed))
+    const authorized = { ...scope, ...narrowed, logs: narrowed.experimental!.qa! }
+    const observed = yield* WorkbookRestore.observe(kv, authorized, session, file, global.data)
+    const current = yield* db.transaction(() => WorkbookRestore.reconcile(kv, authorized, session, file, observed))
     expect(current?.status).toBe("saved")
     yield* WorkbookRestore.retire(global.data, current?.previous)
     expect(readBackups()).toEqual(["second"])
