@@ -40,7 +40,7 @@ test("backend keeps the OS session and isolates application state from inherited
   })
 })
 
-test("only the matching bundled Office engine is trusted before a preview", async () => {
+test("finds the Office engine packaged beside the service", async () => {
   await using dir = await tmpdir()
   const service = path.join(dir.path, "service")
   const engine = path.join(
@@ -51,11 +51,9 @@ test("only the matching bundled Office engine is trusted before a preview", asyn
     process.platform === "win32" ? "opencode-office-engine.exe" : "opencode-office-engine",
   )
   await Bun.write(service, "service")
+  expect(await officeEngine(service)).toBeUndefined()
   await Bun.write(engine, "engine")
-  expect(await officeEngine(service, "")).toBeUndefined()
-  expect(await officeEngine(service, Hash.sha256("engine"))).toBe(await realpath(engine))
-  await Bun.write(engine, "other")
-  expect(await officeEngine(service, Hash.sha256("engine"))).toBeUndefined()
+  expect(await officeEngine(service)).toBe(await realpath(engine))
 })
 
 test("only one new service takes over at once from one that was killed, and none from one that runs", async () => {
