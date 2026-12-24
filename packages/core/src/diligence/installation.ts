@@ -256,7 +256,8 @@ function renewed(
   next: Pick<Connection, "baseURL" | "account"> = saved,
 ): Connection {
   if (saved.method !== "key" && saved.providerID !== copilot) throw new Error(restore)
-  if (saved.northAccount !== undefined) return { ...saved, identity }
+  // North pins the account. Its token expires within hours, and only the credential store keeps it.
+  if (saved.northAccount !== undefined) return saved
   // GitHub names the account's API address at each sign-in, and it changes with the plan. The deployment can't change.
   if (saved.providerID === copilot && !same(saved.account, next.account)) throw new Error(restore)
   const baseURL = saved.providerID === copilot ? next.baseURL : saved.baseURL
@@ -336,7 +337,7 @@ export function matches(provider: string, credentialID: string, value: Credentia
     saved.providerID === provider &&
     saved.credentialID === credentialID &&
     saved.method === value.type &&
-    pin(saved) === identity(value) &&
+    (saved.northAccount !== undefined ? !!identity(value) : pin(saved) === identity(value)) &&
     (saved.account === undefined ||
       Object.entries(saved.account).every(([name, entry]) => value.metadata?.[name] === entry)) &&
     ((value.metadata?.baseURL === undefined && provider !== "cohere-north") ||
@@ -390,8 +391,7 @@ export function prepare(
     throw new Error(
       "Enter an HTTPS API base URL or a local loopback address without credentials, a query or a fragment.",
     )
-  // North returns an opaque token. Bind the account returned by /users/me, and pin
-  // the actual token separately so a stale or replaced store entry still fails.
+  // North returns an opaque token, so bind the account that /users/me returns for it.
   const northAccount = northUserID && Hash.sha256(northUserID)
   if (saved) {
     if (saved.method !== value.type) throw new Error(restore)

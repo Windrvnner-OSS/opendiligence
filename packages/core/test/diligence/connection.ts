@@ -2159,6 +2159,7 @@ it.live("sidecar connection: " + scenario, () =>
 
       expire("first")
       yield* browser("first")
+      const installed = yield* Effect.promise(() => Bun.file(file).text())
       expect(yield* credentials.all()).toMatchObject([
         { value: { key: "first", metadata: { baseURL: base, authentication: "browser" } } },
       ])
@@ -2238,6 +2239,7 @@ it.live("sidecar connection: " + scenario, () =>
       expire("last")
       yield* browser("last")
       expect(yield* ask).toBe("done")
+      expect(yield* Effect.promise(() => Bun.file(file).text())).toBe(installed)
       expire()
       return
     }
@@ -2376,10 +2378,8 @@ it.live("sidecar connection: " + scenario, () =>
         const rows = yield* credentials.all()
         expect(rows).toMatchObject([{ id, value: { key: token } }])
         expect(Installation.matches(north, id, rows[0].value)).toBeTrue()
-        expect((yield* Effect.promise(Installation.verified))?.connection).toEqual({
-          ...beforeFailure!.connection!,
-          identity: Installation.current()!.connection!.identity,
-        })
+        // The installation names the account, not its token, so signing in again leaves it alone.
+        expect(yield* Effect.promise(Installation.verified)).toEqual(beforeFailure)
       }
       expect(
         sent.every((r) =>
