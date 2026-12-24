@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [settled-before, settled-after, stress-before1, stress-before2, stress-after1, stress-after2, tests, vcs1, vcs2]
+        kind: [settled-before, settled-after, vcs1, vcs2, vcs3, vcs4, vcs5, vcs6]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - if: matrix.kind != 'dialog'
@@ -59,7 +59,9 @@ jobs:
       - if: startsWith(matrix.kind, 'vcs')
         run: |
           cd packages/server
-          for i in 1 2 3; do bun test test/probe-vcs.test.ts --timeout 60000 2>&1 | grep -E "PHASE|fail\)"; done
-          echo "PHASE under load"
-          bun -e 'for (let i = 0; i < 8; i++) Bun.spawn([process.execPath, "-e", "const end = Date.now() + 90000; while (Date.now() < end) {}"]); await Bun.sleep(90000)' &
-          for i in 1 2 3; do bun test test/probe-vcs.test.ts --timeout 60000 2>&1 | grep -E "PHASE|fail\)" || true; done
+          # Three at once in warm processes, about the load of the unit job.
+          for lane in 1 2 3; do timeout 240 bun test test/sse-failure.test.ts test/probe-vcs.test.ts --timeout 60000 --rerun-each 60 > "$RUNNER_TEMP/v-$lane.txt" 2>&1 & done
+          wait
+          cat "$RUNNER_TEMP"/v-*.txt | grep -aoE "PHASE total=[0-9]+" | cut -d= -f2 | sort -n | awk '{a[NR]=$1} END {print "PHASE n=" NR " median=" a[int(NR/2)] " p95=" a[int(NR*.95)] " max=" a[NR]}'
+          grep -ahE "STUCK|PROC|timed out|dangling|^\(fail" "$RUNNER_TEMP"/v-*.txt | head -60 || true
+          grep -ahE "PHASE total=([5-9][0-9]{3}|[0-9]{5})" "$RUNNER_TEMP"/v-*.txt | head -20 || true

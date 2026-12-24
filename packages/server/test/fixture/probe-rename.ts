@@ -45,7 +45,7 @@ for (const [filewatcher, files] of [[true, 2], [true, 1000]] as const)
           await Bun.write(process.env.PROBE_OUT! + `/once-${files}-${Date.now()}.txt`, `PROBE settled 3s, files=${files}, ${when}: ${result}\n`)
         }
         await once("deal open")
-        const watched = await handler(new Request(`http://opencode.local/api/fs/watch?${new URLSearchParams({ "location[directory]": old })}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: "VDR/Notice.txt" }) }))
+        const watched = await handler(new Request(`http://opencode.local/api/experimental/fs/watch?${new URLSearchParams({ "location[directory]": old })}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: "VDR/Notice.txt" }) }))
         await once("file open in viewer, watch status " + watched.status)
         if (files) return
         const start = performance.now(), log: string[] = []

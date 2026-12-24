@@ -10,7 +10,29 @@ it.live(
   "initializes Git in a markerless project and refreshes its location",
   () =>
     Effect.gen(function* () {
-      const t0 = performance.now(); let last = t0; const out: string[] = []; const mark = (n: string) => { const now = performance.now(); out.push(n + "=" + Math.round(now - last)); last = now }
+      const t0 = performance.now()
+      let last = t0
+      const out: string[] = []
+      const mark = (n: string) => {
+        const now = performance.now()
+        out.push(n + "=" + Math.round(now - last))
+        last = now
+      }
+      const dog = setInterval(() => {
+        if (performance.now() - t0 < 5000) return
+        clearInterval(dog)
+        console.error("PHASE STUCK after " + out.join(" "))
+        const list = Bun.spawnSync([
+          "powershell",
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq " +
+            process.pid +
+            " -or $_.Name -match 'git|conhost|rg' } | ForEach-Object { 'PHASE PROC ' + $_.ProcessId + ' parent ' + $_.ParentProcessId + ' ' + $_.CreationDate + ' cpu ' + ($_.KernelModeTime + $_.UserModeTime) / 1e7 + ' ' + $_.CommandLine }",
+        ])
+        console.error(list.stdout.toString())
+      }, 500)
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(dog)))
       const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-init-")))
       yield* Effect.promise(() => Bun.write(path.join(tmp.path, "hello.txt"), "hello\n"))
       mark("tmp")
@@ -68,8 +90,8 @@ it.live(
       url.pathname = "/api/vcs/init"
       const repeated = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
       expect(repeated.status).toBe(409)
-      mark("repeat"); console.error("PHASE total=" + Math.round(performance.now() - t0), out.join(" "))
+      mark("repeat")
+      console.error("PHASE total=" + Math.round(performance.now() - t0), out.join(" "))
     }),
   60_000,
 )
-
