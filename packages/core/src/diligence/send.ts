@@ -162,6 +162,20 @@ function signed(headers: Headers, token: string, region?: string) {
   return region ? auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes(`/${region}/`) : /^Bearer \S/.test(auth)
 }
 
+/** Whether an answer is a web page, such as a network's sign-in page. No provider answers a question with one. */
+export const webPage = (response: Response) => /^\s*text\/html\b/i.test(response.headers.get("content-type") ?? "")
+
+/** What answered in the provider's place, or undefined when the provider did. Never names a redirect's path or query. */
+function interception(response: Response, url: string) {
+  if (response.status >= 300 && response.status < 400) {
+    const target = URL.parse(response.headers.get("location") ?? "", url)?.hostname
+    return `HTTP ${response.status}${target ? ` to ${target}` : ""}`
+  }
+  // 511 is a network's own way of asking for its sign-in.
+  if (response.status === 511) return "HTTP 511"
+  if (response.ok && webPage(response)) return `HTTP ${response.status}, a web page`
+}
+
 // Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
 // Re-read authorization here: a prepared background request can outlive its login or entitlement.
 export function guarded(
@@ -258,7 +272,8 @@ export function guarded(
           throw new Error(Installation.restore)
         issued.add("Bearer " + token)
         const signal = AbortSignal.any([login, request.signal])
-        const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+        // A redirect is returned, never followed, so that `interception` can say what happened.
+        const response = await send(request, { redirect: "manual", signal }).catch((error: unknown) => {
           login.throwIfAborted()
           throw error
         })
@@ -292,8 +307,14 @@ export function guarded(
             }),
           )
         : first
-      if (response.status >= 300 && response.status < 400)
-        throw new Error("The installed provider cannot redirect a request.")
+      const intercepted = interception(response, request.url)
+      if (intercepted) {
+        await response.body?.cancel().catch(() => undefined)
+        return Response.json(
+          { error: { message: `${Installation.networkPage} (${intercepted})` } },
+          { status: 511, headers: { "x-should-retry": "false" } },
+        )
+      }
       if (response.ok) return response
       // Provider errors can echo credentials and become persisted session diagnostics.
       const headersOut = new Headers()

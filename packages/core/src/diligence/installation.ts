@@ -17,6 +17,9 @@ declare const OPENDILIGENCE_BACKEND: boolean
 export let desktop = typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
 export const replaceKey = "Replace the API key in Settings → Providers → Replace API key."
+export const networkPage =
+  "Something on your network answered instead of the AI provider, usually a sign-in page. " +
+  "Open a browser and sign in to the network, then try again. If this keeps happening, contact your IT team."
 
 /** This computer's proxy settings stopped a request (packages/cli/src/system-proxy.ts). */
 export class ProxyError extends Error {
