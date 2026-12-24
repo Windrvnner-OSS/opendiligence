@@ -5,7 +5,6 @@ Requires Bun, OpenSSL, a fresh native credential store, and an isolated
 runner where runtime network traffic is confined to loopback.
 """
 import base64
-import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -425,7 +424,6 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
         registration = profile / "opencode" / "service.json"
         raw = wait_for(lambda: registration.read_bytes() if registration.is_file() else None,
                        "Installed service did not register", process)
-        require(backend("--registration") == hashlib.sha256(raw).hexdigest(), "Registration seal mismatch")
         details = json.loads(raw)
         require(details["pid"] == process.pid, "Registration named an unexpected service process")
         address = urlsplit(details["url"])
@@ -480,10 +478,9 @@ def check_connection(cli, office, root, server, token, requests, cert, project, 
                 profile.parent.rename(root / ".opendiligence")
         else:
             # The preflight proved there was no existing installation.
-            names = ["installation"] + ([f"service-{receipt['id']}"] if receipt else [])
             cleanup = subprocess.run(
-                ["bun", "-e", f"for (const name of {json.dumps(names)}) "
-                 f"await Bun.secrets.delete({{service: {json.dumps(INSTALLATION_SERVICE)}, name}})"],
+                ["bun", "-e", f"await Bun.secrets.delete({{service: {json.dumps(INSTALLATION_SERVICE)}, "
+                 "name: 'installation'})"],
                 env=env, capture_output=True, timeout=15,
             )
             require(cleanup.returncode == 0, "Could not clean disposable installation receipts")

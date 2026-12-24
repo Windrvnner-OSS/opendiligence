@@ -546,7 +546,6 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
     let mut spawns: u32 = 0;
     let mut replaces: u32 = 0;
     let mut reported = RetryReport::Quiet;
-    let mut attested = None;
 
     loop {
         if disposed.load(Ordering::Relaxed) {
@@ -559,7 +558,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 .unwrap_or_else(|| opencode_i18n::t!("rune.sidecar.startTimedOut").into()));
         }
 
-        let info = super::probe::read_for_poll(opts.file, &mut attested);
+        let info = read_info(opts.file);
         if immediate_recruit_for
             .as_deref()
             .is_some_and(|prev| info.as_ref().is_none_or(|current| !same_registration(prev, current)))

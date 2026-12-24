@@ -160,25 +160,13 @@ pub(super) fn registration_matches(
     normalize_local_base(&info.url).as_deref() == Some(base)
 }
 
-/// Reads and parses `service.json`.
+/// Reads and parses `service.json`. It may only name a local service that has a password.
 pub(super) fn read_info(file: &Path) -> Option<Info> {
-    read_for_poll(file, &mut None)
-}
-
-/// Only reuse an identical attested registration within one ensure loop.
-/// Discovery and shutdown always require fresh credential-store checks.
-pub(super) fn read_for_poll(file: &Path, attested: &mut Option<String>) -> Option<Info> {
     let text = std::fs::read_to_string(file).ok()?;
     let info = serde_json::from_str::<Info>(&text).ok()?;
     let port = info.url.strip_prefix("http://127.0.0.1:")?.parse::<u16>().ok()?;
     if port == 0 || info.password.as_ref()?.is_empty() {
         return None;
-    }
-    if attested.as_ref() != Some(&text) {
-        if !super::cli::registered(&text) {
-            return None;
-        }
-        *attested = Some(text);
     }
     Some(info)
 }
