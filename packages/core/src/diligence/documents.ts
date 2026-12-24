@@ -23,7 +23,8 @@ const VERSION = 8
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
 const workbooks = new Set([".xlsx", ".xlsm", ".xltx", ".xltm", ".xls", ".xlsb"])
-// Macro-enabled packages and templates read like their base formats. Macros never run.
+// Macro-enabled packages and templates read like their base formats. A workbook's macro code follows its cells as text.
+// Macros never run.
 const formats = new Set([...workbooks, ".docx", ".docm", ".pptx", ".pptm", ".pdf"])
 // Recognized so that reads and searches refuse them clearly instead of reading raw bytes.
 const unsupported = new Set([".doc", ".ppt"])

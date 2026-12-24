@@ -2,11 +2,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
 use betteroffice_xlsx::{CellRange, CellRef, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
 use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
+use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
 
@@ -16,6 +17,8 @@ use crate::{Kind, docx, xlsx::{self, Results}};
 #[derive(Default)]
 pub struct Text {
     rows: Vec<(String, String)>,
+    /// Rows that come after all the others.
+    ending: Vec<(String, String)>,
     /// Sheets that were not read, or only in part.
     incomplete: Vec<String>,
     coverage: Vec<String>,
@@ -201,8 +204,14 @@ pub enum Numbers {
     FullPrecision,
 }
 
-pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: &mut dyn Write) -> Result<()> {
-    let mut text = Text::default();
+/// One part of an Office package, or nothing if the package does not have it.
+pub fn part(package: &[u8], name: &str) -> Result<Option<Vec<u8>>> {
+    let parts = unzip_parts_where(package, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part == name).map_err(|e| anyhow!(e))?;
+    Ok(parts.into_iter().next().map(|(_, data)| data))
+}
+
+/// Writes the content of a file before the rows `text` ends with.
+pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, mut text: Text, out: &mut dyn Write) -> Result<()> {
     match kind {
         Kind::Spreadsheet => {
             let bytes = &xlsx::addressed(bytes);
@@ -409,6 +418,11 @@ impl Text {
         self.incomplete.push(sheet);
     }
 
+    /// Makes the rows so far the last ones. The rows added later come before them and leave them their room.
+    pub fn ending(self) -> Text {
+        Text { ending: self.rows, rows: Vec::new(), ..self }
+    }
+
     /// Writes JSON `(rows, coverage, dated)`. Coverage has where the output stopped, incomplete sheets, then notes in order, then warnings.
     /// Core shows only the first few, so what is missing comes first.
     pub fn finish(self, out: &mut dyn Write) -> Result<()> {
@@ -422,7 +436,8 @@ impl Text {
             format!("{what}: {}{more}", places[..places.len().min(MAX_PLACES)].join(", "))
         });
         let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(omitted).chain(self.warnings).collect();
-        serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
+        let rows: Vec<_> = self.rows.iter().chain(&self.ending).collect();
+        serde_json::to_writer(out, &(&rows, &coverage, self.dated))?;
         Ok(())
     }
 

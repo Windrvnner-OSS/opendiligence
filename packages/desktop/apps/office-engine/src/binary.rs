@@ -47,7 +47,8 @@ impl Format {
     }
 }
 
-pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write) -> Result<()> {
+/// Writes the cells before the rows `text` ends with.
+pub fn write(format: Format, bytes: &[u8], numbers: Numbers, text: Text, out: &mut dyn Write) -> Result<()> {
     let input = Cursor::new(bytes);
     match format {
         Format::Xls => {
@@ -55,12 +56,12 @@ pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write
             options.max_cells = MAX_XLS_CELLS;
             let mut workbook = Xls::new_with_options(input, options)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            export(sheets, |name| xls(&mut workbook, name), numbers, out)
+            export(sheets, |name| xls(&mut workbook, name), numbers, text, out)
         }
         Format::Xlsb => {
             let mut workbook = Xlsb::new(input)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            export(sheets, |name| xlsb(&mut workbook, name), numbers, out)
+            export(sheets, |name| xlsb(&mut workbook, name), numbers, text, out)
         }
     }
 }
@@ -69,9 +70,9 @@ fn export<E>(
     sheets: Vec<calamine::Sheet>,
     mut read: impl FnMut(&str) -> Result<Sheet, E>,
     numbers: Numbers,
+    mut text: Text,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let mut text = Text::default();
     let mut unsupported = Vec::new();
     let mut lost_formulas = Vec::new();
     let mut approximate = false;

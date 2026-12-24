@@ -896,6 +896,52 @@ office("reads macro-enabled packages and templates like their base formats", () 
   }),
 )
 
+office("reads the macro code of a workbook as text and never runs it", () =>
+  Effect.gen(function* () {
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    // As numbered in Excel's own editor, which shows no attributes. A module without code of its own is left out.
+    const code = [
+      ["Macro DebtSizing line 1", "Option Explicit"],
+      [
+        "Macro DebtSizing line 3",
+        "' Copies the calculated debt over the input until the two agree. Prüfung nach jedem Schritt.",
+      ],
+      ["Macro DebtSizing line 4", "Sub SizeDebt()"],
+      ["Macro DebtSizing line 5", "    Dim i As Integer"],
+      ["Macro DebtSizing line 6", "    For i = 1 To 50"],
+      ["Macro DebtSizing line 7", '        Range("DebtInput").Value = Range("DebtCalculated").Value'],
+      ["Macro DebtSizing line 8", '        If Abs(Range("Check").Value) < 0.01 Then Exit Sub'],
+      ["Macro DebtSizing line 9", "    Next i"],
+      ["Macro DebtSizing line 10", '    MsgBox "The debt did not converge."'],
+      ["Macro DebtSizing line 11", "End Sub"],
+    ]
+    const cells = [
+      ["Debt!A1", "1000"],
+      ["Debt!B1", "2000 [formula =A1*2; verify result]"],
+    ]
+    const xlsm = yield* extractFixture(files, "macros.xlsm")
+    expect(xlsm.lines).toEqual([...cells, ...code])
+    expect(xlsm.notice).toContain("Macro code was not run. It follows the cells, labelled Macro, module and line")
+
+    const xls = yield* extractFixture(files, "macros.xls")
+    expect(xls.lines).toEqual([...(yield* extractFixture(files, "financial-model.xls")).lines, ...code])
+    expect(xls.notice).toContain("Macro code was not run")
+
+    const locked = yield* extractFixture(files, "macros-locked.xlsm")
+    expect(locked.lines).toEqual(cells)
+    expect(locked.notice).toContain("The macro code is locked for viewing, so it is not shown")
+
+    // Its cells alone are more text than Core reads from the engine.
+    const large = yield* extractFixture(files, "macros-large.xlsm")
+    expect(large.notice).toContain("Export stopped at the 16 MiB text limit before Debt!A")
+    expect(large.lines.slice(-code.length)).toEqual(code)
+
+    // Its project holds no real code.
+    expect((yield* extractFixture(files, "circular.xlsm")).notice).toContain("The macro code could not be read")
+    expect((yield* extractFixture(files, "circular.xlsx")).notice ?? "").not.toContain("acro code")
+  }),
+)
+
 office("reads clause numbers, fields, table rows and text boxes of a Word document", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service

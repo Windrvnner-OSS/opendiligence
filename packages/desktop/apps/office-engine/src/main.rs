@@ -4,6 +4,7 @@
 
 mod binary;
 mod d3d_lane;
+mod macros;
 mod raster;
 mod worker;
 
@@ -56,8 +57,8 @@ fn main() {
                     office_preview::recalculate::write(workbook, request, now, out)
                 }
                 _ if mode == "--recalculate" => Err(anyhow::anyhow!("unsupported extension")),
-                (Some(format), _) => binary::write(format, &bytes, numbers, out),
-                (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, out),
+                (Some(format), _) => binary::write(format, &bytes, numbers, macros::text(&bytes), out),
+                (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, macros::text(&bytes), out),
                 (None, None) => Err(anyhow::anyhow!("unsupported extension")),
             };
             if written.is_err() {
