@@ -794,6 +794,7 @@ it.live("says that a file is locked or its share is unavailable, not that it is 
     expect(yield* message({ read: failing("EBUSY") })).toBe(unavailable)
     expect(yield* message({ stat: failing("ETIMEDOUT") })).toBe(unavailable)
     expect(yield* message({ read: failing("EINVAL") })).toBe("Unreviewed long.pdf: Unreadable or unsupported document.")
+    expect(yield* message({ read: failing("EACCES") })).toBe(`Unreviewed long.pdf: ${Environment.deniedMessage}`)
   }),
 )
 
@@ -872,7 +873,9 @@ it.live("recognizes Office files it cannot read and refuses them clearly", () =>
       const file = AbsolutePath.make(`/${name}`)
       yield* files.write(file, new TextEncoder().encode("untrusted fallback"))
       const failure = yield* Documents.extract(proc, files, file, name).pipe(Effect.flip)
-      expect(failure.message).toBe(`Unreviewed ${name}: Unsupported Office format.`)
+      expect(failure.message).toBe(
+        `Unreviewed ${name}: Unsupported Office format. Save it as ${path.extname(name)}x and retry.`,
+      )
     }
   }),
 )
@@ -902,6 +905,43 @@ it.live("says when a workbook's format is too old to read", () =>
       "Unreviewed old.xls: Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
     )
   }),
+)
+
+it.live("says whether a document is password protected, damaged or empty", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      // The engine fails on every file that reaches it.
+      const proc = AppProcess.Service.of({
+        ...(yield* AppProcess.Service),
+        run: () =>
+          Effect.succeed({
+            command: "office",
+            exitCode: 1,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.alloc(0),
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          }),
+      })
+      const message = (name: string, bytes: Uint8Array) =>
+        Effect.gen(function* () {
+          const file = AbsolutePath.make(`/${name}`)
+          yield* files.write(file, bytes)
+          return (yield* Documents.extract(proc, files, file, name).pipe(Effect.flip)).message
+        })
+      const fixture = (name: string) =>
+        Effect.promise(() => Bun.file(new URL(`../fixtures/office/${name}`, import.meta.url)).bytes())
+      // Made with a password by LibreOffice (.xls) and msoffcrypto (.xlsx).
+      for (const name of ["locked.xls", "locked.xlsx"])
+        expect(yield* message(name, yield* fixture(name))).toContain("Password protected")
+      const cut = (yield* fixture("circular.xlsx")).subarray(0, 1000)
+      expect(yield* message("cut.xlsx", cut)).toContain("damaged or incomplete")
+      expect(yield* message("cut.pdf", longPdf().subarray(0, 200))).toContain("damaged or incomplete")
+      for (const name of ["empty.docx", "empty.pdf"])
+        expect(yield* message(name, new Uint8Array())).toBe(`Unreviewed ${name}: The file is empty.`)
+    }),
+  ),
 )
 
 office("reads macro-enabled packages and templates like their base formats", () =>

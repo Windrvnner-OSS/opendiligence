@@ -315,6 +315,11 @@ export const Plugin = {
               }),
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure) return error
+                const conversion =
+                  Diligence.desktop &&
+                  error instanceof ReadToolFileSystem.BinaryFileError &&
+                  Documents.conversion(error.resource)
+                if (conversion) return new ToolFailure({ message: `${error.message}. ${conversion}`, error })
                 const message =
                   error instanceof ReadToolFileSystem.BinaryFileError ||
                   error instanceof ReadToolFileSystem.MediaIngestLimitError ||
@@ -324,7 +329,9 @@ export const Plugin = {
                     ? error.message
                     : Environment.isUnavailable(error)
                       ? `Unable to read ${input.path}. ${Environment.unavailableMessage}`
-                      : `Unable to read ${input.path}`
+                      : Environment.isDenied(error)
+                        ? `Unable to read ${input.path}. ${Environment.deniedMessage}`
+                        : `Unable to read ${input.path}`
                 return new ToolFailure({ message, error })
               }),
             )

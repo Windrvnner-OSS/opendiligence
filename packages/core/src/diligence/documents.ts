@@ -33,6 +33,15 @@ export function supports(file: string) {
   return formats.has(ext) || unsupported.has(ext)
 }
 
+const conversions: Record<string, string> = {
+  ".zip": "Unpack it and use the files inside.",
+  ".7z": "Unpack it and use the files inside.",
+  ".rar": "Unpack it and use the files inside.",
+  ".msg": "Save the email as a PDF or text file. Save its attachments separately.",
+}
+/** What the user can do about a file that isn't text or a supported document. */
+export const conversion = (file: string) => conversions[path.extname(file).toLowerCase()]
+
 // ripgrep searches these itself. Saving their text only helps if the drive is slow.
 const textFormats = new Set([".txt", ".csv", ".tsv", ".md", ".log", ".json", ".xml", ".html", ".htm", ".eml"])
 export function plain(file: string) {
@@ -85,6 +94,9 @@ const attachedPages = 100
 // Reading a 100 MiB PDF takes about half a gigabyte of memory, so PDFs over the attachment limit take turns.
 const largePdfs = Semaphore.makeUnsafe(1)
 
+const damaged =
+  "The file may be damaged or incomplete. Open it in the program it was made with, save a new copy and retry."
+
 const unavailable =
   "Office engine unavailable. Open the file in Rune to check its preview, then retry or update the app."
 
@@ -135,7 +147,7 @@ const office = Effect.fn("Documents.office")(function* (
   if (result.exitCode === 2)
     return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
   if (result.exitCode || result.stdoutTruncated)
-    return yield* new ToolFailure({ message: "Locked, unreadable or too large for Office extraction." })
+    return yield* new ToolFailure({ message: result.stdoutTruncated ? "Too much text to read at once." : damaged })
   return result.stdout.toString("utf8")
 })
 
@@ -217,6 +229,30 @@ const contents = Effect.fnUntraced(function* (files: Environment.Files, absolute
   return bytes
 })
 
+const officeContents = Effect.fnUntraced(function* (...input: Parameters<typeof contents>) {
+  const bytes = yield* contents(...input)
+  if (locked(bytes))
+    return yield* new ToolFailure({ message: "Password protected. Save a copy without a password and retry." })
+  return bytes
+})
+
+// Office keeps a protected .docx, .xlsx or .pptx inside an OLE file, as a stream with this name. An .xls stays an OLE
+// file, and a FilePass record follows its first record, or the WriteProtect record after that. Streams start at
+// multiples of 512 bytes.
+const encrypted = Buffer.from("EncryptedPackage", "utf16le")
+function locked(bytes: Uint8Array) {
+  const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  if (file.length < 512 || file.readUInt32BE(0) !== 0xd0cf11e0) return false
+  if (file.includes(encrypted)) return true
+  for (let at = 512; at + 26 <= file.length; at += 512) {
+    // BIFF8 workbook globals: record 0x0809, 16 bytes, version 0x0600, type 5.
+    if (file.readUInt32BE(at) !== 0x09081000 || file.readUInt32BE(at + 4) !== 0x00060500) continue
+    const next = file.readUInt16LE(at + 20) === 0x86 ? at + 24 : at + 20
+    return file.readUInt16LE(next) === 0x2f
+  }
+  return false
+}
+
 const withPdf = <A>(
   files: Environment.Files,
   absolute: AbsolutePath,
@@ -228,7 +264,8 @@ const withPdf = <A>(
     const bytes = yield* contents(files, absolute, size)
     if (Mime.detectMedia(bytes) !== "application/pdf")
       return yield* new ToolFailure({ message: "Invalid or incomplete PDF." })
-    if (yield* Effect.try(() => Pdf.needsPassword(bytes)))
+    const broken = () => new ToolFailure({ message: damaged })
+    if (yield* Effect.try({ try: () => Pdf.needsPassword(bytes), catch: broken }))
       return yield* new ToolFailure({ message: "Password protected PDF." })
     const media = {
       type: "media" as const,
@@ -237,7 +274,7 @@ const withPdf = <A>(
       name: path.basename(absolute),
       bytes,
     }
-    return yield* Effect.tryPromise((signal) => use(media, signal))
+    return yield* Effect.tryPromise({ try: (signal) => use(media, signal), catch: broken })
   }).pipe((effect) => (attachable(size) ? effect : largePdfs.withPermit(effect)))
 
 async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
@@ -384,7 +421,7 @@ const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files
   }
   if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
   return yield* Effect.gen(function* () {
-    const bytes = yield* contents(files, absolute, size)
+    const bytes = yield* officeContents(files, absolute, size)
     // Excel 4.0 and older wrote these records straight to the file. Later versions keep them in an OLE file.
     if (ext === ".xls" && bytes[0] === 0x09 && [0x00, 0x02, 0x04].includes(bytes[1]!))
       return yield* new ToolFailure({
@@ -405,7 +442,7 @@ const recalculated = Effect.fnUntraced(function* (
   const { size } = yield* files.stat(absolute)
   if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
   return yield* Effect.gen(function* () {
-    const bytes = yield* contents(files, absolute, size)
+    const bytes = yield* officeContents(files, absolute, size)
     const input = Buffer.concat([Buffer.from(`${JSON.stringify(request)}\n`), bytes])
     const answer = yield* office(proc, "--recalculate", path.extname(absolute).toLowerCase(), input)
     const { refused } = yield* decodeRefusal(answer)
@@ -679,9 +716,11 @@ export const text = Effect.fn("Documents.text")(function* (
 ) {
   return yield* Effect.gen(function* () {
     const ext = path.extname(absolute).toLowerCase()
-    if (unsupported.has(ext)) return yield* new ToolFailure({ message: "Unsupported Office format." })
+    if (unsupported.has(ext))
+      return yield* new ToolFailure({ message: `Unsupported Office format. Save it as ${ext}x and retry.` })
     const removals = saved?.removals ?? saved?.store.removals(saved.deal) ?? 0
     const info = yield* files.stat(absolute)
+    if (info.size === 0) return yield* new ToolFailure({ message: "The file is empty." })
     // The cache keeps the context it was built in, so the caller's number mode travels in the key.
     const numbers = workbooks.has(ext) ? yield* WorkbookNumbers : "display"
     const day = Math.floor(yield* localSerial)
@@ -772,6 +811,7 @@ const look = Effect.fnUntraced(function* (
 function reason(error: unknown) {
   if (error instanceof ToolFailure) return error.message
   if (Environment.isUnavailable(error)) return Environment.unavailableMessage
+  if (Environment.isDenied(error)) return Environment.deniedMessage
   return "Unreadable or unsupported document."
 }
 

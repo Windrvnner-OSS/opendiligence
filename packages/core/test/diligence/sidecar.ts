@@ -602,6 +602,34 @@ it.live("discovery omits superseded answers before paging, and read lists and op
   }),
 )
 
+it.live("read says how to use a ZIP archive or a saved email", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const hints = { "pack.zip": "Unpack it", "mail.MSG": "Save the email as a PDF" }
+    const files = Object.keys(hints)
+    for (const file of files)
+      yield* Effect.promise(() => Bun.write(path.join(location.directory, file), new Uint8Array([80, 75, 3, 4, 0, 0])))
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    for (const [file, hint] of Object.entries(hints)) {
+      const failure = yield* selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", name: "read", id: file, input: { path: file } },
+        })
+        .pipe(Effect.flip)
+      expect(failure.message).toContain(hint)
+    }
+  }),
+)
+
 it.live(
   "question review pairs existing replies with current, newly uploaded, conflicting and unreadable evidence",
   () =>
@@ -998,7 +1026,7 @@ it.live("selected documents carry source locations through read and grep for lea
         const found = yield* call("grep", { path: file, pattern: "untrusted" })
         expect(found).toContain("Unreviewed")
         if (file === "VDR/broken.xlsx" && process.env.OPENDILIGENCE_OFFICE_ENGINE)
-          expect(found).toContain("Locked, unreadable")
+          expect(found).toContain("The file may be damaged or incomplete")
         expect(found).not.toContain("untrusted fallback")
       }
     }

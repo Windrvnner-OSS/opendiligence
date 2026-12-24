@@ -33,15 +33,25 @@ const unavailableCodes = new Set([
   "ECONNABORTED",
 ])
 
+/** What a person sees when the operating system refuses access to a file. */
+export const deniedMessage = "Permission to open this file was refused. Check the file's permissions, then retry."
+
+const deniedCodes = new Set(["EACCES", "EPERM"])
+
 /** Whether a file operation failed because the file is locked or its share is unavailable, so a retry may work. */
-export const isUnavailable = (error: unknown): boolean => {
-  if (error instanceof Failed) return isUnavailable(error.cause)
+export const isUnavailable = (error: unknown) => hasCode(error, unavailableCodes)
+
+/** Whether a file operation failed because the operating system refused access. */
+export const isDenied = (error: unknown) => hasCode(error, deniedCodes)
+
+const hasCode = (error: unknown, codes: ReadonlySet<string>): boolean => {
+  if (error instanceof Failed) return hasCode(error.cause, codes)
   return (
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
     typeof error.code === "string" &&
-    unavailableCodes.has(error.code)
+    codes.has(error.code)
   )
 }
 
