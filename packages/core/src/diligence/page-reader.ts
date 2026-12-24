@@ -5,6 +5,12 @@ import { Effect } from "effect"
 import type { Generate } from "../generate.js"
 import type { Model } from "../model.js"
 
+interface Answer {
+  readonly seen: readonly (readonly [page: number, text: string])[]
+  /** Why the other pages are missing, if known. */
+  readonly reason?: string
+}
+
 /** Says what is on pages of a PDF, for a model that can't be given a PDF in the chat. */
 export type Interface = (
   /** Only `pages` of the document, in that order. */
@@ -12,7 +18,7 @@ export type Interface = (
   pages: readonly number[],
   /** Those of `pages` that have text of their own. Only what else they show is needed. */
   known: readonly number[],
-) => Effect.Effect<readonly (readonly [page: number, seen: string])[], { readonly message: string }>
+) => Effect.Effect<Answer, { readonly message: string }>
 
 /** Pages in one request. North answers in one piece, however long that takes. */
 export const limit = 10
@@ -48,8 +54,12 @@ export const make =
           ([page, text]) =>
             pages.includes(page) && text && text !== "[unreadable]" && !text.endsWith("[North response truncated.]"),
         )
-      if (seen.length) return seen
+      const reason = answer.endsWith("[North response truncated.]")
+        ? `North's answer was cut off because it was too long.${pages.length > 1 ? " Reading fewer pages at a time can help." : ""}`
+        : undefined
+      if (seen.length) return { seen, ...(reason && { reason }) }
       return yield* Effect.fail({
-        message: "North could not see them. It reads scans and pictures only if an administrator has set that up.",
+        message:
+          reason ?? "North could not see them. It reads scans and pictures only if an administrator has set that up.",
       })
     })

@@ -148,6 +148,15 @@ function pageRanges(numbers: number[]) {
   return `${numbers.length === 1 ? "page" : "pages"} ${ranges.map(([first, last]) => (first === last ? first : `${first}–${last}`)).join(", ")}`
 }
 
+// Leaves only pages in `visual` in a PDF warning, which names them as `pageRanges` wrote them.
+function stillMissing(warning: string, visual: readonly number[]) {
+  const named = / on (pages? ([\d–, ]*\d))/.exec(warning)
+  if (!named) return [warning]
+  const ranges = named[2]!.split(", ").map((range) => range.split("–").map(Number))
+  const left = visual.filter((page) => ranges.some(([first, last = first]) => page >= first! && page <= last!))
+  return left.length ? [warning.replace(named[1]!, pageRanges(left.toSorted((a, b) => a - b)))] : []
+}
+
 const available = { status: "available" } as const
 const stale = { status: "stale" } as const
 
@@ -620,8 +629,7 @@ export const text = Effect.fn("Documents.text")(function* (
             ? "No readable text. Scanned PDFs over 20 MiB can't be read."
             : "No readable text.",
       })
-    const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
-    return { labels, values, warnings, notice, visual }
+    return { labels, values, warnings, notice: partial(resource, warnings), visual }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
 
@@ -629,6 +637,9 @@ export const text = Effect.fn("Documents.text")(function* (
 export const extract = Effect.fn("Documents.extract")(function* (...input: Parameters<typeof text>) {
   return pairs(yield* text(...input))
 })
+
+const partial = (resource: string, warnings: readonly string[]) =>
+  warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
 
 function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "visual"> & { readonly notice?: string }) {
   const names = lines(doc.labels)
@@ -649,11 +660,11 @@ const look = Effect.fnUntraced(function* (
   saved: Saved,
   ...input: [AppProcess.Interface, Environment.Files, AbsolutePath, string]
 ) {
-  const [, files, file] = input
+  const [, files, file, resource] = input
   const removals = saved.store.removals(saved.deal)
   const stamp = stamps(yield* files.stat(file), 0).always
   const original = yield* originalPdf(files, file)
-  const seen = yield* Effect.tryPromise({
+  const { seen, reason: failure } = yield* Effect.tryPromise({
     try: () => Pdf.selectPages(original.bytes, pages),
     catch: () => ({ message: "These pages could not be taken out of the PDF." }),
   }).pipe(
@@ -669,15 +680,16 @@ const look = Effect.fnUntraced(function* (
       .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
     const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
     const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
+    const warnings = visual.length ? doc.warnings.flatMap((warning) => stillMissing(warning, visual)) : []
     const merged = blocks(rows)
     yield* saved.store.set({
       deal: saved.deal,
       file,
       stamp,
-      text: { ...merged, warnings: visual.length ? doc.warnings : [], visual, dated: false },
+      text: { ...merged, warnings, visual, dated: false },
       removals,
     })
-    return pairs({ ...merged, notice: visual.length ? doc.notice : undefined, visual })
+    return { ...pairs({ ...merged, notice: partial(resource, warnings), visual }), failure }
   }).pipe(looks.withLock(file))
 })
 

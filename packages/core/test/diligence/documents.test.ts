@@ -1809,7 +1809,8 @@ it.live("attaches a long scan 100 pages at a time and names the pages left out",
 // Reads a PDF for a model that is shown its pages by a reader, and says what the reader was given each time.
 const readerOf = (
   bytes: Uint8Array,
-  look: PageReader.Interface = (_, pages) => Effect.succeed(pages.map((page) => [page, `Seen\n${page}`] as const)),
+  look: PageReader.Interface = (_, pages) =>
+    Effect.succeed({ seen: pages.map((page) => [page, `Seen\n${page}`] as const) }),
 ) =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service
@@ -1880,7 +1881,7 @@ it.live("shows a reader ten pages at a time and names the pages left out", () =>
     expect(first.notice).toContain(
       "Not reviewed visually: pages 11–25. Read them with the pages option, up to 10 pages",
     )
-    expect((yield* app.search).warnings).toContain("No readable text on pages 1–25")
+    expect((yield* app.search).warnings).toContain("No readable text on pages 11–25")
     expect((yield* app.read({ pages: "21-25" })).text).toStartWith(`Page 21: ${PageReader.mark} Seen 21\n`)
     const rest = yield* app.read({ pages: "11-20" })
     expect(rest.text).toStartWith(`Page 11: ${PageReader.mark} Seen 11\n`)
@@ -1899,7 +1900,7 @@ it.live("keeps what reads at the same time saw, each page once", () =>
       Effect.gen(function* () {
         if (app.asked.length === 3) yield* Deferred.succeed(all, undefined)
         yield* Deferred.await(all)
-        return pages.map((page) => [page, `Seen ${page}`] as const)
+        return { seen: pages.map((page) => [page, `Seen ${page}`] as const) }
       }),
     )
     yield* app.together([{ pages: "1-2" }, { pages: "2-3" }, { pages: "4" }])
@@ -1939,10 +1940,27 @@ it.live("names the file and pages that a reader could not see", () =>
     expect(doc.text).toBe("Page 1: Clause 1")
     expect(doc.notice).toContain(problem("page 2"))
 
-    const half = yield* readerOf(pdfOf(2), () => Effect.succeed([[1, "Signed"]]))
+    const half = yield* readerOf(pdfOf(2), () => Effect.succeed({ seen: [[1, "Signed"]] }))
     const partial = yield* half.read({})
     expect(partial.text).toBe(`Page 1: ${PageReader.mark} Signed`)
     expect(partial.notice).toContain("Not reviewed visually: page 2 of deal.pdf. Nothing came back. Tell the user.")
+
+    // The notes name only what is still missing, and why.
+    const cut = yield* readerOf(pdfOf(4), () =>
+      Effect.succeed({
+        seen: [
+          [1, "One"],
+          [3, "Three"],
+        ],
+        reason: "The answer was cut off.",
+      }),
+    )
+    const rest = yield* cut.read({})
+    expect(rest.notice).toContain(
+      "Not reviewed visually: pages 2, 4 of deal.pdf. The answer was cut off. Tell the user.",
+    )
+    expect(rest.notice).toContain("No readable text on pages 2, 4,")
+    expect((yield* cut.search).warnings).toContain("No readable text on pages 2, 4")
   }),
 )
 
