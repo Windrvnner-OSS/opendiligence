@@ -18,8 +18,10 @@
   "sheet.paintFailed": "This part of the sheet could not be shown",
   "sheet.tabs": "Sheets",
   "problem.compound": "This file is password-protected or saved in an older Office format.",
+  "problem.damaged": "This file may be damaged or incomplete. Open it in the program it was made with, save a new copy and try again.",
   "problem.depth": "This file could not be shown because its content is nested too deeply.",
   "problem.format": "This file is not a valid Office document.",
   "problem.openFailed": "This file could not be shown.",
+  "problem.tooLarge": "This file is too large to preview.",
   "view.binary": "Binary file \u00b7 {{size}}"
 }

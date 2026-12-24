@@ -22,7 +22,7 @@ view.loading = function () {
     return ui.col({ key: "office-loading", w: "full", grow: 1, minH: 0, center: true }, [ui.loader()]);
 };
 
-view.binary = function (services, path, size, reason) {
+view.binary = function (services, path, size, reason, detail) {
     const match = path.match(/[^/\\]+$/);
     const name = match ? match[0] : path;
     const i18n = services.I18n;
@@ -34,7 +34,10 @@ view.binary = function (services, path, size, reason) {
         ui.text(i18n.T("view.binary", { size: view.bytes(i18n, size) }), text),
     ];
     if (reason) {
-        children.push(ui.text(i18n.T(reason), text));
+        children.push(ui.text(i18n.T(reason), { ...text, textAlign: "center", wrap: true, maxW: 460 }));
+    }
+    if (detail) {
+        children.push(ui.text(detail, { size: 12, lineHeight: 18, color: "text-weak", textAlign: "center", wrap: true, maxW: 460 }));
     }
     return ui.col(
         { key: "office-binary", w: "full", grow: 1, minH: 0, pad: 24, gap: 12, center: true, fill: "surface-1" },
@@ -149,7 +152,7 @@ view.stage = function (services, v, path, file, active, pick) {
     if (status.kind === "reading") {
         return view.loading();
     } else if (status.kind === "binary") {
-        return view.binary(services, path, status.size, status.reason);
+        return view.binary(services, path, status.size, status.reason, status.detail);
     } else if (status.document.kind === "xlsx") {
         return view.workbook(services, v, status.document, active, pick);
     }

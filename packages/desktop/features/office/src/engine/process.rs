@@ -63,7 +63,14 @@ impl Sidecar {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let spawned = cmd.spawn().map_err(|e| Fault::Launch(e.to_string()))?;
+        let spawned = cmd.spawn().map_err(|e| {
+            // Windows (193, 216), Linux (8) and macOS (8, 86) report a program they can't run only by its number.
+            let unusable = if cfg!(windows) { matches!(e.raw_os_error(), Some(193 | 216)) } else { matches!(e.raw_os_error(), Some(8 | 86)) };
+            if unusable || matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) {
+                return Fault::Damaged(e.to_string());
+            }
+            Fault::Launch(e.to_string())
+        })?;
         let mut guard = SpawnGuard(Some(spawned));
         let child_ref = guard.0.as_mut().ok_or_else(|| Fault::Launch("child unavailable".to_owned()))?;
         let child_pid = child_ref.id();

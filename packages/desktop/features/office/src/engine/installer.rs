@@ -115,13 +115,15 @@ pub enum Fault {
     Write(String),
     Dirs(&'static str),
     Launch(String),
+    /// The system refuses to run the installed file.
+    Damaged(String),
     ProtocolMismatch { expected: u32, got: u32 },
     Stopped { stderr: Option<String> },
 }
 
 impl Fault {
     pub fn retryable(&self) -> bool {
-        !matches!(self, Self::NotPublished)
+        !matches!(self, Self::NotPublished | Self::Damaged(_))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -134,7 +136,7 @@ impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mb = |b: &u64| b.div_ceil(1_000_000);
         match self {
-            Self::NotPublished => write!(f, "This build has no Office viewer engine download for its platform."),
+            Self::NotPublished => write!(f, "The Office viewer is missing or damaged. Reinstall OpenDiligence."),
             Self::Incompatible { expected, served } => write!(
                 f,
                 "No compatible Office viewer engine is available for this build (needs revision {expected}, manifest serves {served}). Update OpenDiligence to use the Office viewer."
@@ -153,6 +155,7 @@ impl std::fmt::Display for Fault {
             Self::Busy => write!(f, "Another OpenDiligence window is installing the Office viewer engine. Try again in a moment."),
             Self::Write(why) => write!(f, "Couldn't write the Office engine files: {why}"),
             Self::Dirs(what) => write!(f, "{what}"),
+            Self::Damaged(why) => write!(f, "The Office viewer is missing or damaged. Reinstall OpenDiligence. ({why})"),
             Self::Launch(why) => write!(f, "Couldn't start the Office engine: {why}"),
             Self::ProtocolMismatch { expected, got } => write!(f, "Office engine protocol mismatch (expected v{expected}, got v{got})."),
             Self::Stopped { stderr } => match stderr {

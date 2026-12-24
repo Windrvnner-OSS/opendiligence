@@ -91,8 +91,12 @@ machine.step = function (state, event) {
                 found.error.includes("levels deep"))
         ) {
             file.status = { kind: "binary", size: found.size, reason: "problem.depth" };
+        } else if (found.error && found.error.includes("too large")) {
+            file.status = { kind: "binary", size: found.size, reason: "problem.tooLarge" };
         } else {
-            file.status = { kind: "binary", size: found.size, reason: "problem.openFailed" };
+            // An Office package that the engine can't open is damaged. Any other file was not read at all.
+            const reason = found.signature === "zip" ? "problem.damaged" : "problem.openFailed";
+            file.status = { kind: "binary", size: found.size, reason, detail: found.error };
         }
     } else if (event.type === "disposed") {
         for (const path of Object.keys(state.files)) {
