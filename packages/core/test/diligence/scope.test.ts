@@ -15,6 +15,7 @@ import { KV } from "@opencode/core/kv"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Diligence } from "@opencode/core/diligence/scope"
+import { installation, runInstalled } from "../fixture/installed"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 
@@ -229,32 +230,9 @@ it.live("adding access keeps running chats valid, and removing it does not", () 
   }),
 )
 
-// Core selects its runtime profile at startup. Keep the suite's shared module registry untouched.
 // The child loads all of Core and runs a dozen tests of its own: 7s alone, over a minute on a busy runner. Its own 25s
 // limit per test reports a hang, so it has to run out before the limit here.
 test("Rune sidecar enforces project access", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "test",
-      "--preload",
-      "./test/diligence/preload.ts",
-      "--timeout",
-      "25000",
-      "./test/diligence/sidecar.ts",
-    ],
-    {
-      env: {
-        ...process.env,
-        OPENCODE_CLIENT: undefined,
-        OPENDILIGENCE_INSTALLATION: file,
-      },
-      stderr: "pipe",
-    },
-  )
-  const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(0)
+  await using app = await installation()
+  await runInstalled(app.file, ["./test/diligence/sidecar.ts"], { env: { ...process.env, OPENCODE_CLIENT: undefined } })
 }, 300_000)

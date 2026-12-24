@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
+import { test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
-import { tmpdir } from "../fixture/tmpdir"
+import { installation, runInstalled } from "../fixture/installed"
 
 // Applies a batch to a workbook that is JSON, in place of the installed component that edits real XLSX files.
 const engine = (bun: string) => `#!${bun}
@@ -46,7 +46,7 @@ test.skipIf(process.platform === "win32" || !office)("saves real logs through th
 )
 
 async function run(file: string, installed?: Buffer) {
-  await using dir = await tmpdir()
+  await using dir = await installation({ credentialID: "crd_qa_save" })
   const bun = path.join(dir.path, "bun")
   const helper = installed ?? engine(bun)
   const component = path.join(
@@ -56,52 +56,28 @@ async function run(file: string, installed?: Buffer) {
     process.platform === "darwin" ? "OpenCode Office Engine.app/Contents/MacOS" : "OpenCode Office Engine",
     "opencode-workbook",
   )
-  const installation = path.join(dir.path, "installation.json")
   await fs.mkdir(path.dirname(component), { recursive: true })
   await Promise.all([
     // Core looks for the component beside the running executable.
     fs.copyFile(process.execPath, bun, fs.constants.COPYFILE_FICLONE),
     fs.writeFile(component, helper, { mode: 0o755 }),
     fs.writeFile(path.join(dir.path, "reader"), reader(bun), { mode: 0o755 }),
-    fs.writeFile(
-      installation,
-      JSON.stringify({
-        id: crypto.randomUUID(),
-        state: "locked",
-        connection: {
-          providerID: "openai",
-          method: "key",
-          baseURL: "https://api.openai.com/v1",
-          credentialID: "crd_qa_save",
-          identity: "synthetic-workbook-test",
-        },
-      }),
-    ),
   ])
-  const child = Bun.spawn(
+  await runInstalled(
+    dir.file,
     [
-      bun,
-      "test",
       "--define",
       `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify(Hash.sha256(helper))}`,
-      "--preload",
-      "./test/diligence/preload.ts",
-      "--timeout",
-      "25000",
       ...(installed ? ["-t", "real log"] : []),
       `./test/diligence/${file}`,
     ],
     {
-      cwd: path.join(import.meta.dir, "../.."),
+      bun,
       env: {
         ...process.env,
-        OPENDILIGENCE_INSTALLATION: installation,
         INSTALLED: installed && "1",
         OPENDILIGENCE_OFFICE_ENGINE: installed ? office : path.join(dir.path, "reader"),
       },
-      stderr: "pipe",
     },
   )
-  const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(0)
 }

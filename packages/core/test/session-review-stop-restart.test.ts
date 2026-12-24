@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import path from "node:path"
 import { Cause, Context, Effect, Exit, Layer, Stream } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -13,29 +12,15 @@ import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { installation, runInstalled } from "./fixture/installed"
 import { offlineModels } from "./fixture/models"
-import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
 if (!process.env.OPENDILIGENCE_STOP_RESTART_TEST) {
   test("an installed Stop survives a crash before reviewer cleanup", async () => {
-    await using dir = await tmpdir()
-    const file = path.join(dir.path, "installation.json")
-    await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-    const child = Bun.spawn(
-      [process.execPath, "test", "--preload", "./test/diligence/preload.ts", "--timeout", "25000", import.meta.path],
-      {
-        env: { ...process.env, OPENDILIGENCE_STOP_RESTART_TEST: "1", OPENDILIGENCE_INSTALLATION: file },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
-    const [status, stderr, stdout] = await Promise.all([
-      child.exited,
-      new Response(child.stderr).text(),
-      new Response(child.stdout).text(),
-    ])
-    expect(status, stderr + stdout).toBe(0)
+    await using app = await installation()
+    await runInstalled(app.file, [import.meta.path], { env: { ...process.env, OPENDILIGENCE_STOP_RESTART_TEST: "1" } })
   })
 } else {
   const it = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, SessionStore.node])))
