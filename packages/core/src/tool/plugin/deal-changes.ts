@@ -5,6 +5,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import path from "node:path"
 import { Database } from "../../database/database.js"
+import { leftOut } from "../../diligence/archive.js"
 import { DealChanges } from "../../diligence/changes.js"
 import { Diligence } from "../../diligence/scope.js"
 import { Environment } from "../../environment/index.js"
@@ -48,7 +49,8 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "Only the current deal is available on request." })
               const requester = Permission.invocation(call)
               yield* permission.assert({ action: name, resources: ["*"], ...requester })
-              const entries = (yield* refresh).filter((entry) => entry.change).sort((a, b) => b.at - a.at)
+              const found = yield* refresh
+              const entries = found.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
               const offset = input.offset ?? 0
               const page = entries.slice(offset, offset + 100)
               const changes = []
@@ -66,7 +68,8 @@ export const Plugin = {
                 changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
               }
               const next = offset + page.length
-              return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined }) }
+              const [skipped] = leftOut(yield* Effect.promise(() => DealChanges.count(scope, found.archives)))
+              return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined, skipped }) }
             }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
         }),
       )

@@ -2,7 +2,7 @@ import { AppProcess } from "@opencode/util/process"
 import { Documents } from "../../diligence/documents.js"
 import { SavedText } from "../../diligence/saved-text.js"
 import { DealSearch } from "../../diligence/search.js"
-import { ignored } from "../../diligence/archive.js"
+import { leftOut, skipping } from "../../diligence/archive.js"
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 export * as GrepTool from "./grep.js"
@@ -116,6 +116,7 @@ export const Plugin = {
       input: Ripgrep.GrepInput,
       notes: DealSearch.Note[],
       general: Set<string>,
+      exclude: (file: string) => boolean,
     ) {
       if (!proc || !scoped || !saved) return []
       const onUnreadable = Effect.sync(() => void general.add(ToolSearch.partial))
@@ -132,7 +133,7 @@ export const Plugin = {
         environment: options.environment,
         cwd: options.cwd,
         targets: options.targets,
-        exclude: ignored,
+        exclude,
         hidden: true,
         pattern: options.include ?? "**/*",
         limit: Number.POSITIVE_INFINITY,
@@ -376,6 +377,7 @@ export const Plugin = {
                 )
                 const notes: DealSearch.Note[] = missing.map(DealSearch.unavailable)
                 const general = new Set<string>()
+                const skipped = skipping()
                 // A deal is searched to the end, however long that takes. The user sees its progress and can stop it.
                 const found = yield* selected(
                   scope,
@@ -383,11 +385,12 @@ export const Plugin = {
                   { ...input, environment: target.environment, cwd: root, targets, limit: maximum },
                   notes,
                   general,
+                  skipped.exclude,
                 )
                 return DealSearch.render(
                   found,
                   maximum,
-                  [...general, ...DealSearch.notes(notes)],
+                  [...general, ...DealSearch.notes(notes), ...leftOut(skipped.folders)],
                   maxBytes ?? ToolOutput.MAX_BYTES,
                   (match) => show({ ...match, text: match.text.trimEnd() }),
                 )
