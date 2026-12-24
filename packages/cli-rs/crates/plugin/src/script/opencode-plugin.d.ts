@@ -1364,6 +1364,9 @@ declare module "opencode:plugin" {
   export type ConfigDirectoryEncoded = {
     type: "directory"
     path: AbsolutePath
+    experimental?: {
+      problems: string[]
+    }
   }
 
   export type ConfigDocumentEncoded = {
