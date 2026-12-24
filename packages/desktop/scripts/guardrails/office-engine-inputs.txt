@@ -41,8 +41,8 @@ fb44b0054ea3883d35846c1375a8ada1fa44e82b crates/office-preview/src/system_cjk.rs
 d894e9106b989b1e2e7dd4ed057aba6f1a3c3553 crates/office-preview/src/xlsx/copy.rs
 50c91ed0b4cb712aa682901958c09056587eccbe crates/office-preview/src/xlsx/links.rs
 309b5b6911f8d53573eb21448e5ce0cf1d580f29 crates/office-preview/src/xlsx/mod.rs
-a051b81899d4ba3744e20610bc280779031a907d crates/office-preview/src/xlsx/scene.rs
-4d8509780b1acf69c5c5bdc7da24354c1e853fa6 crates/office-preview/src/xlsx/text.rs
+44156d222f99accc949c72193780d16ca63fc613 crates/office-preview/src/xlsx/scene.rs
+8f67a4c5a99717e65159effe79a579ebc3bd4d46 crates/office-preview/src/xlsx/text.rs
 c8eec1131cda80fa73a858b13f6654dce7cc6c9e crates/office-protocol/Cargo.toml
 7166417ea861f8ac8f1e13ab69f53edbec92892e crates/office-protocol/src/cjk.rs
 8a919a2d91054750fbabd4da6d5670199a4e53be crates/office-protocol/src/gpu.rs
