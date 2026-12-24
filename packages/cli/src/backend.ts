@@ -176,6 +176,7 @@ async function main(args: string[]) {
   const { ServiceRegistration } = await import("./services/service-registration")
   const { Effect } = await import("effect")
   const { NodeRuntime, NodeServices } = await import("@effect/platform-node")
+  const { Observability } = await import("@opencode/util/observability")
   const password = randomBytes(32).toString("base64url")
   const service = Effect.gen(function* () {
     yield* Effect.acquireRelease(
@@ -208,7 +209,16 @@ async function main(args: string[]) {
   })
   // How the desktop stops the service on Windows. Without a listener it ends at once, without closing anything.
   process.on("SIGBREAK", () => process.emit("SIGTERM"))
-  NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+  NodeRuntime.runMain(
+    service.pipe(
+      Effect.scoped,
+      Effect.provide(
+        // Written on this computer only. "Export logs" puts the file into what a user may send us.
+        Observability.layer({ client: "desktop", version: OPENCODE_VERSION, channel: "latest", contentFree: true }),
+      ),
+      Effect.provide(NodeServices.layer),
+    ),
+  )
 }
 
 // The native build has a single backend entry, even when Bun loads it through a split chunk.

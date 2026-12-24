@@ -14,6 +14,8 @@ export const Options = Schema.Struct({
   client: Schema.optional(Schema.String),
   version: Schema.optional(Schema.String),
   channel: Schema.optional(Schema.String),
+  /** Keeps document text, prompts, answers and keys out of the log file (`observability/content-free.ts`). */
+  contentFree: Schema.optional(Schema.Boolean),
 })
 export type Options = typeof Options.Type
 
@@ -28,7 +30,9 @@ export function layer(
     version: options.version ?? "unknown",
     channel: options.channel ?? "local",
   }
-  const local = Logger.layer(Logging.loggers(app.channel === "local", app.channel), { mergeWithExisting: false }).pipe(
+  const local = Logger.layer(Logging.loggers(app.channel === "local", app.channel, options.contentFree), {
+    mergeWithExisting: false,
+  }).pipe(
     Layer.provide(LayerNode.compile(filesystem)),
     Layer.orDie,
     Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),

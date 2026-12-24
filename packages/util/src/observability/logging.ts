@@ -1,6 +1,7 @@
 import { Effect, FileSystem, Formatter, Logger, Option, Schedule, Stream, type LogLevel } from "effect"
 import path from "path"
 import { Global } from "../global.js"
+import { ContentFree } from "./content-free.js"
 import { runID } from "./shared.js"
 
 // One log file is shared by every opencode process on the machine and only ever appended to, so it
@@ -13,17 +14,26 @@ export const LOG_TRIM_INTERVAL = "1 hour"
 export const LOG_TRIM_LOCK_STALE_MS = 5 * 60 * 1000
 const LOG_TRIM_CHUNK = 64 * 1024
 
-function formatter(id: string = runID()) {
-  return Logger.map(Logger.formatStructured, (output) => {
-    const messages = Array.isArray(output.message) ? output.message : [output.message]
+function formatter(id: string = runID(), contentFree = false) {
+  return Logger.make((options) => {
+    const output = Logger.formatStructured.log(options)
+    const message = contentFree ? options.message : output.message
+    const messages = Array.isArray(message) ? message : [message]
+    const clean = (entries: Array<readonly [string, unknown]>) =>
+      contentFree ? entries.map(([key, value]) => [key, ContentFree.text(key, value)] as const) : entries
     return [
       ["timestamp", output.timestamp],
       ["level", output.level],
       ["run", id],
-      ...messages.flatMap((value) => (plain(value) ? flatten(value) : [["message", value] as const])),
-      ...(output.cause === undefined ? [] : [["cause", output.cause] as const]),
-      ...flatten(output.spans),
-      ...flatten(output.annotations),
+      ...messages.flatMap((value, index) => {
+        if (plain(value)) return clean(flatten(value))
+        // The first message is the program's own sentence.
+        if (index === 0 && typeof value === "string") return [["message", value] as const]
+        return clean([["message", value]])
+      }),
+      ...(output.cause === undefined ? [] : clean([["cause", contentFree ? options.cause : output.cause]])),
+      ...clean(flatten(output.spans)),
+      ...clean(flatten(output.annotations)),
     ]
       .map(([key, value]) => `${key}=${format(value)}`)
       .join(" ")
@@ -61,12 +71,12 @@ export function file(local = true, channel = "local") {
   return path.join(Global.Path.log, `opencode-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.log`)
 }
 
-export function fileLogger(target = file(), id: string = runID()) {
+export function fileLogger(target = file(), id: string = runID(), contentFree = false) {
   // Do not set batchWindow to 0; it causes high idle CPU usage.
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     yield* fs.makeDirectory(path.dirname(target), { recursive: true })
-    const logger = yield* Logger.toFile(formatter(id), target, { flag: "a" })
+    const logger = yield* Logger.toFile(formatter(id, contentFree), target, { flag: "a" })
     yield* trim(target).pipe(
       Effect.ignore,
       Effect.repeat(Schedule.spaced(LOG_TRIM_INTERVAL)),
@@ -172,8 +182,8 @@ export function minimumLogLevel() {
   return value && value in levels ? levels[value as keyof typeof levels] : levels.INFO
 }
 
-export function loggers(local = true, channel = "local") {
-  return [fileLogger(file(local, channel)), stderrLogger]
+export function loggers(local = true, channel = "local", contentFree = false) {
+  return [fileLogger(file(local, channel), runID(), contentFree), stderrLogger]
 }
 
 export * as Logging from "./logging.js"
