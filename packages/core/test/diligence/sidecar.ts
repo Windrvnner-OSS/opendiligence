@@ -1431,6 +1431,20 @@ it.live("financial models use full-precision cells and label estimates and incom
       outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
       scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
     })
+    // A helper recalculates the same model.
+    const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    const delegated = yield* (yield* context.select(helper.id)).tools.execute({
+      ...toolIdentity,
+      sessionID: helper.id,
+      agent: Agent.ID.make("general"),
+      call: {
+        type: "tool-call",
+        id: "recalculate",
+        name: "recalculate_workbook",
+        input: { source, outputs: ["Forecast!A4"], scenarios: [[{ cell: "Forecast!A1", value: 2000 }]] },
+      },
+    })
+    expect(delegated.content).toEqual(recalculated.content)
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
     yield* Effect.promise(async () =>
