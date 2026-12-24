@@ -1,12 +1,11 @@
 import { Installation } from "../../diligence/installation.js"
 import { Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { normalizeNorthURL } from "./cohere-north-url.js"
 
 const Token = Schema.Struct({ token: Schema.NonEmptyString })
 const User = Schema.Struct({ id: Schema.NonEmptyString.check(Schema.isTrimmed()) })
 
-export function connectionError(operation: string, status: number) {
+function connectionError(operation: string, status: number) {
   const message = `North ${operation} failed (HTTP ${status}).`
   const error = (text: string) => Object.assign(new Error(text), { status })
   if (status === 401) return error(`${message} Check your credentials or renew your token.`)
@@ -15,52 +14,57 @@ export function connectionError(operation: string, status: number) {
   return error(message)
 }
 
-function request<S extends Schema.Top>(baseURL: string, req: HttpClientRequest.HttpClientRequest, schema: S) {
-  return Effect.gen(function* () {
+/** One call to the deployment. The installation is checked first, and a redirect never carries the login elsewhere. */
+export const send = Effect.fnUntraced(
+  function* <S extends Schema.Top>(
+    baseURL: string,
+    request: HttpClientRequest.HttpClientRequest,
+    reply: { operation: string; schema: S; invalid: string },
+  ) {
     yield* Installation.authorize("cohere-north", "key", baseURL)
-    const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(req)).pipe(
+    const response = yield* HttpClient.execute(HttpClientRequest.acceptJson(request)).pipe(
       Effect.mapError((error) =>
         Installation.unreachable(error, "Cannot reach Cohere North. Check the HTTPS deployment base."),
       ),
     )
-    if (response.status !== 200) return yield* Effect.fail(connectionError("authentication", response.status))
-    return yield* HttpClientResponse.schemaBodyJson(schema)(response).pipe(
-      Effect.mapError(() => new Error("Invalid North authentication response.")),
+    if (response.status !== 200) return yield* Effect.fail(connectionError(reply.operation, response.status))
+    return yield* HttpClientResponse.schemaBodyJson(reply.schema)(response).pipe(
+      Effect.mapError(() => new Error(reply.invalid)),
     )
-  })
-}
+  },
+  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+)
+
+const reply = { operation: "authentication", invalid: "Invalid North authentication response." }
 
 export const authenticate = Effect.fn("North.authenticate")(
-  function* (input: string, secret: string, email?: string) {
-    const baseURL = normalizeNorthURL(input)
-    if (!baseURL) return yield* Effect.fail(new Error("Enter the North HTTPS deployment base."))
+  function* (baseURL: string, secret: string, email?: string) {
     if (email !== undefined && (!email.trim() || !secret))
       return yield* Effect.fail(new Error("Enter your North email and password."))
 
     const token =
       email === undefined
         ? secret.trim()
-        : (yield* request(
+        : (yield* send(
             baseURL,
             HttpClientRequest.post(`${baseURL}/v1/signin`).pipe(
               HttpClientRequest.bodyJsonUnsafe({ email, password: secret }),
             ),
-            Token,
+            { ...reply, schema: Token },
           )).token
     if ((email !== undefined && token === secret) || !/^[\x21-\x7e]+$/.test(token))
       return yield* Effect.fail(new Error("Invalid North API token."))
 
-    const user = yield* request(
+    const user = yield* send(
       baseURL,
       HttpClientRequest.get(`${baseURL}/v1/users/me`).pipe(
         HttpClientRequest.setHeader("Content-Type", "application/json"),
         HttpClientRequest.bearerToken(token),
       ),
-      User,
+      { ...reply, schema: User },
     )
     return { token, userID: user.id }
   },
-  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
   Effect.timeoutOrElse({
     duration: "20 seconds",
     orElse: () => Effect.fail(new Error("North authentication timed out.")),

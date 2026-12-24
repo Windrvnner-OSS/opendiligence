@@ -72,18 +72,20 @@ export async function read(scope: Diligence.Scope, file: string, create = false,
   return { pin: { ...base, stamp }, bytes }
 }
 
+/** Whether file access covers this log. A selected root file grants no rights to create a sibling. */
+export function inAccess(access: Pick<Diligence.Scope, "folders" | "files">, file: string, create?: boolean) {
+  const parts = file.split("/")
+  if (!/\.xlsx$/i.test(file) || parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)))
+    return false
+  return parts.length > 1 ? access.folders.includes(parts[0]!) : !create && access.files.includes(file)
+}
+
 // Re-check the grant at the final commit point as well as using
 // resolveRead and FileAccess for the initial banker-selected sources.
 async function locate(scope: Diligence.Scope, file: string, create: boolean) {
-  const parts = file.split("/")
   if (create && (!/\.xlsx$/i.test(file) || /[\\:\x00-\x1f]/.test(file)))
     throw new Error("The name of a new log must end in .xlsx and can't contain : or \\.")
-  if (
-    !/\.xlsx$/i.test(file) ||
-    parts.some((p) => !p || p === "." || p === ".." || /[\\:\x00-\x1f]/.test(p)) ||
-    (parts.length > 1 ? !scope.folders.includes(parts[0]!) : create || !scope.files.includes(file))
-  )
-    throw new Error("Choose an XLSX workbook in the current selection.")
+  if (!inAccess(scope, file, create)) throw new Error("Choose an XLSX workbook in the current selection.")
   const absolute = path.join(scope.root, file)
   const dir = path.dirname(absolute)
   const parent = await fs.promises.lstat(dir, { bigint: true })
