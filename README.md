@@ -16,6 +16,8 @@ You can switch models on that connection and replace an API key in Settings. Cha
 
 **Data privacy and retention.** OpenDiligence sends your prompts and relevant document content to your selected AI provider. The provider’s privacy and data retention policies, together with any terms specific to your account or deployment, govern how that data is processed, stored and retained. The app keeps the text it reads from a deal’s documents on your computer to make searches faster, and deletes it when you remove the deal.
 
+**Removing the app's data.** Chats, saved document text, settings and your login stay on your computer when you uninstall. On Windows, tick the box in the uninstaller to delete them too. On macOS and Linux, delete the `.opendiligence` folder in your home folder. If you install the app again after that, it asks to reset its old record in the system's password store. Your deal folders and the Q&A logs in them are never touched.
+
 **User responsibility.** You assume full responsibility for ensuring that you are authorized to share data with your selected provider and that your use of OpenDiligence complies with all applicable laws, regulations, firm policies, contractual obligations and client confidentiality requirements.
 
 ## Review a deal
