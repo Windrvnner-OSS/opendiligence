@@ -4710,7 +4710,7 @@ export type ExperimentalSessionCitationOutput = {
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: string; readonly saveID: string }
 
 export type ExperimentalSessionRestoreWorkbookOutput = {
-  status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+  status: "restored" | "changed" | "locked" | "stale" | "unavailable" | "uncertain"
 }
 
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }

@@ -33,7 +33,7 @@ export async function restoreWorkbook(
   scope: Diligence.Scope,
   saved: Omit<WorkbookFiles.Prepared, "file" | "before">,
   data: string,
-): Promise<"changed" | "locked" | "restored" | "unavailable"> {
+): Promise<"changed" | "locked" | "restored" | "unavailable" | "uncertain"> {
   const staged = await WorkbookFiles.stageRestore(scope, saved, data)
   if (staged.status !== "staged") return staged.status
   return WorkbookFiles.finishRestore(scope, staged).finally(() => WorkbookFiles.releaseRestore(staged))

@@ -692,7 +692,13 @@ export const Plugin = {
                     transaction,
                   )
                   yield* committed(settled)
-                  if (settled?.status === "original") yield* WorkbookRestore.forget(global.data, prepared, archived)
+                  // A share can lose the reply to a rename it carried out.
+                  if (settled?.status === "saved" || settled?.status === "created") return { pending, finished: true }
+                  if (settled?.status !== "original") {
+                    yield* Effect.logWarning("Could not confirm a workbook save", result.cause)
+                    return yield* failure(WorkbookRestore.unconfirmed)
+                  }
+                  yield* WorkbookRestore.forget(global.data, prepared, archived)
                   return yield* Effect.failCause(result.cause)
                 }, Effect.uninterruptible)
                 // Nothing cuts staging short, so the staged copy is always removed again. A Stop

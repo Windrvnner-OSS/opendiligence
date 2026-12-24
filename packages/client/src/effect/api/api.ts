@@ -608,7 +608,7 @@ export type ExperimentalSessionCitationOperation<E = never> = (
 
 export type ExperimentalSessionRestoreWorkbookInput = { readonly sessionID: Session.ID; readonly saveID: string }
 export type ExperimentalSessionRestoreWorkbookOutput = {
-  readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+  readonly status: "restored" | "changed" | "locked" | "stale" | "unavailable" | "uncertain"
 }
 export type ExperimentalSessionRestoreWorkbookOperation<E = never> = (
   input: ExperimentalSessionRestoreWorkbookInput,
