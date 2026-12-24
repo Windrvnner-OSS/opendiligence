@@ -234,6 +234,23 @@ fn lists_hidden_sheets_without_cells() {
 }
 
 #[test]
+fn reads_a_log_beside_a_large_sheet() {
+    let model = Workbook::open(LOG).unwrap().model().clone();
+    let mut beside = model.clone();
+    let value = CellValue::Number { value: 1.5 };
+    let cell = Cell {
+        value,
+        ..Cell::default()
+    };
+    for at in (0..4_000).flat_map(|row| (0..10).map(move |col| CellRef::new(row, col))) {
+        beside.sheets[2].set_cell(at, cell.clone());
+    }
+    let [alone, beside] = [model, beside]
+        .map(|model| catalog(&Workbook::open(&package(model)).unwrap()).unwrap()[1].clone());
+    assert_eq!(beside, alone);
+}
+
+#[test]
 fn keeps_hidden_content_and_totals_out_of_the_cells() {
     let read = |bytes: &[u8]| {
         let sheets = catalog(&Workbook::open(bytes).unwrap()).unwrap();

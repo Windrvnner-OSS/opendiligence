@@ -4,13 +4,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use betteroffice_xlsx::{
     CellRange, CellRef, CellValue, DateSystem, EditOperation, EditRequest, EditStep, RangeAddress,
-    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxAnchor, XlsxExportOptions,
-    XlsxExportScope, XlsxExportValue, XlsxSheetVisibility, translate_formula,
+    RangeTarget, ReadRequest, Sheet, Workbook, WorkbookModel, XlsxExportOptions, XlsxExportScope,
+    XlsxSheetVisibility, translate_formula,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     io::{Read, Write},
 };
 use xlsx_model::{
@@ -129,24 +129,22 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .read_cells(&ReadRequest::default())?
         .ok()
         .context("Cannot read catalog")?;
-    let view = book
-        .export_structured(&Default::default())?
-        .ok()
-        .context("Cannot read workbook")?
-        .content;
-    if view.truncated {
-        refuse!(
-            "This workbook has too many cells to read. Move the log to a separate workbook in Excel"
-        );
-    }
+    let hides = |visibility| visibility != XlsxSheetVisibility::Visible;
+    let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
     let mut sheets = Vec::new();
-    for sheet in view.sheets {
-        let XlsxAnchor::Sheet { sheet: id } = sheet.anchor else {
-            bail!("Unknown sheet")
-        };
-        let model = &book.model().sheets[id.index as usize];
+    for (entry, (index, model)) in read.sheets.iter().zip((0..).zip(&book.model().sheets)) {
+        if hides(entry.visibility) {
+            sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
+            continue;
+        }
+        // Each cell in a merged area, and whether it is the first.
+        let areas = (model.merges.iter())
+            .flat_map(|&range| {
+                (model.cells_in_range(range)).map(move |(at, _)| (at, at == range.start))
+            })
+            .collect::<HashMap<_, _>>();
         let totals = (book.model().tables.iter())
-            .filter(|table| table.sheet.0 == id.index)
+            .filter(|table| table.sheet.0 == index)
             .filter_map(|table| {
                 let mut range = table.range;
                 range.start.row = table.totals_range()?.0;
@@ -164,55 +162,31 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 let moved = translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col))?;
                 let same = formulas.entry((at.col, moved)).or_default();
                 same.push(at.to_a1());
-            } else if cell.value == CellValue::Empty {
-                continue;
             }
-            if model.row_hidden(at.row) || model.col_hidden(at.col) {
-                let value = match &cell.value {
-                    CellValue::Text { value } => json!(value),
-                    CellValue::Number { value } => json!(value),
-                    _ => Value::Null,
-                };
-                hidden.insert(at.to_a1(), value);
-            }
-        }
-        for cell in sheet.cells {
-            let XlsxAnchor::Cell { a1, .. } = cell.anchor else {
-                bail!("Unknown cell")
-            };
-            if in_totals(CellRef::parse_a1(&a1).ok().context("Invalid address")?) {
+            let blank = cell.formula.is_none() && cell.value == CellValue::Empty;
+            let shown = !model.row_hidden(at.row) && !model.col_hidden(at.col);
+            if blank && !(shown && areas.contains_key(&at)) {
                 continue;
             }
             let value = match cell.value {
-                _ if cell.merge.as_ref().is_some_and(|merge| !merge.origin) => Value::Null,
-                XlsxExportValue::Empty if cell.formula.is_none() && cell.merge.is_none() => {
-                    continue;
-                }
-                XlsxExportValue::Text { value } => json!(value),
-                XlsxExportValue::Number { value } => {
-                    if is_date(&cell.number_format)
+                _ if shown && areas.get(&at) == Some(&false) => Value::Null,
+                CellValue::Text { ref value } => json!(value),
+                CellValue::Number { value } => {
+                    let date = shown
                         && value.fract() == 0.0
-                        && let Some(days) = unix_days(book.model().date_system, value)
-                    {
-                        json!({"days":days})
-                    } else {
-                        json!(value)
+                        && shows_dates(&book.model().styles, model, at);
+                    match unix_days(book.model().date_system, value) {
+                        Some(days) if date => json!({"days":days}),
+                        _ => json!(value),
                     }
                 }
                 _ => Value::Null,
             };
-            cells.insert(a1, value);
+            let place = if shown { &mut cells } else { &mut hidden };
+            place.insert(at.to_a1(), value);
         }
-        let internal = !sheet.hidden_columns.is_empty()
-            || !sheet.hidden_rows.is_empty()
-            || read
-                .sheets
-                .iter()
-                .any(|s| s.visibility != XlsxSheetVisibility::Visible);
-        let entry = &read.sheets[id.index as usize];
-        let editable = entry.editable && entry.visibility == XlsxSheetVisibility::Visible;
         let tables = (book.model().tables.iter())
-            .filter(|table| table.sheet.0 == id.index)
+            .filter(|table| table.sheet.0 == index)
             .map(|table| {
                 let (start, end) = (table.range.start, table.range.end);
                 let columns = [start.col, end.col].map(col_to_letters);
@@ -228,13 +202,13 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let columns = (model.hidden_col_spans(0..=MAX_COLS - 1))
             .map(|(first, last)| [first, last].map(col_to_letters))
             .collect::<Vec<_>>();
-        sheets.push(json!({"name":id.name,"visibility":entry.visibility,"editable":editable,"internal":internal,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
-    }
-    // The export leaves out hidden sheets. Put them back in workbook order.
-    for (i, sheet) in read.sheets.iter().enumerate() {
-        if sheet.visibility != XlsxSheetVisibility::Visible {
-            sheets.insert(i, json!({"name":sheet.name,"visibility":sheet.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
-        }
+        let hides_cells = model.used_range().is_some_and(|CellRange { start, end }| {
+            (model.hidden_row_spans(start.row..=end.row))
+                .chain(model.hidden_col_spans(start.col..=end.col))
+                .next()
+                .is_some()
+        });
+        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     Ok(sheets.into())
 }
