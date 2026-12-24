@@ -856,8 +856,9 @@ if ($env:QA_TEST_CONFIGURE -eq '1') {
   $acl.AddAccessRule($rule)
   [System.IO.File]::SetAccessControl($path, $acl)
   $acl = [System.IO.File]::GetAccessControl($path, $access)
+  # Only an administrator, as in CI, can make this another account's file. Elsewhere the owner stays the same.
   icacls $path /setowner '*S-1-5-18' | Out-Null
-  if ($LASTEXITCODE -ne 0) { exit 1 }
+  if ($LASTEXITCODE -ne 0 -and $env:CI) { exit 1 }
 }
 $acl.GetSecurityDescriptorSddlForm($access)
 `

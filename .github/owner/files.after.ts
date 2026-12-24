@@ -247,19 +247,15 @@ async function preserveAccess(original: string, file: string) {
   if (process.platform === "win32") return copyWindowsAccess(original, file)
   const status = await run(
     "/bin/cp",
-    [
-      ...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]),
-      original,
-      file,
-    ],
+    [...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]), original, file],
     {},
   )
   if (status !== 0) throw new Error("Could not preserve workbook permissions.")
 }
 
-// Copies the access rules exactly, as Windows' own ReplaceFile does, so a workbook moved here keeps the rules of the
-// folder it came from. SetFileSecurityW is the call that doesn't replace those with this folder's. The owner isn't
-// copied: only an administrator may make a colleague the owner.
+// Copies the access rules exactly as they are, so a workbook moved out of a stricter folder keeps that folder's rules.
+// SetFileSecurityW is the call that doesn't replace them with the current folder's. The owner isn't copied: only an
+// administrator may make a colleague the owner.
 async function copyWindowsAccess(original: string, file: string) {
   const { dlopen } = await import("bun:ffi")
   const advapi32 = dlopen("advapi32.dll", {
