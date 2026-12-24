@@ -68,7 +68,9 @@ export const Plugin = {
                 changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
               }
               const next = offset + page.length
-              const [skipped] = leftOut(yield* Effect.promise((signal) => DealChanges.count(scope, found.archives, signal)))
+              const [skipped] = leftOut(
+                yield* Effect.promise((signal) => DealChanges.count(scope, found.archives, signal)),
+              )
               return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined, skipped }) }
             }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
         }),
