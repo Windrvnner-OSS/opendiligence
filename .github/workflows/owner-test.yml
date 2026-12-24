@@ -2,7 +2,7 @@ name: OpenDiligence owner tests
 
 on:
   push:
-    branches: [dev]
+    branches: [release-checks]
     paths:
       - packages/**
       - script/owner-test/**
@@ -184,16 +184,16 @@ jobs:
 
   # A push gets these from the workflows themselves, for what it changed. A release runs all of them.
   tests:
-    if: github.event_name == 'workflow_dispatch'
+    if: true
     permissions:
       contents: read
       checks: write
     uses: ./.github/workflows/check-test.yml
 
   client:
-    if: github.event_name == 'workflow_dispatch'
+    if: true
     uses: ./.github/workflows/check-cli-rs.yml
 
   desktop:
-    if: github.event_name == 'workflow_dispatch'
+    if: true
     uses: ./.github/workflows/check-desktop.yml

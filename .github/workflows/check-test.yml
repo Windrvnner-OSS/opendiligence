@@ -36,7 +36,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Push and pull request runs test only what changed. Manual runs and the release gate test everything: they
   # have no base commit to diff against.
-  AFFECTED: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+  AFFECTED: false
   # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
   TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || github.event.before }}
   TURBO_SCM_HEAD: ${{ github.sha }}
