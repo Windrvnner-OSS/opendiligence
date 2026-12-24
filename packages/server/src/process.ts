@@ -283,6 +283,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   }
   if (!locked) return false
   if (method === "POST" && path === "/api/experimental/project/open") return true
+  if (method === "PATCH" && path === "/api/experimental/config") return true
   if (method === "DELETE" && /^\/api\/experimental\/project\/[\w-]+\/text$/.test(path)) return true
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true

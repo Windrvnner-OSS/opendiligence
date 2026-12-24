@@ -29,6 +29,7 @@ import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
@@ -188,6 +189,7 @@ const it = testEffect(
       Bus.node,
       BlobStore.node,
       Database.node,
+      Agent.node,
       Provider.node,
       Model.node,
       ModelResolver.node,
@@ -245,7 +247,25 @@ const it = testEffect(
                     info: Schema.decodeUnknownSync(Info)({ agents: { capped: { steps: 2 } } }),
                   }),
                 ]
-              : [],
+              : scenario === "off" || scenario === "opt-in"
+                ? [
+                    new Document({
+                      type: "document",
+                      path: ModelChoices.file(Global.Path.config),
+                      info: Schema.decodeUnknownSync(Info)({
+                        agents: { general: { model: "opencode/" + free }, title: { model: "opencode/" + free } },
+                      }),
+                    }),
+                    // An administrator's OpenCode config can't pick one.
+                    new Document({
+                      type: "document",
+                      path: AbsolutePath.make("/etc/opencode/opencode.json"),
+                      info: Schema.decodeUnknownSync(Info)({
+                        agents: { general: { model: "opencode/gpt-5.4" }, explore: { model: "opencode/" + free } },
+                      }),
+                    }),
+                  ]
+                : [],
         ),
       ),
       ...(stateful || scenario === "anthropic-rotation"
@@ -2128,6 +2148,16 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe(
         opted ? "Success" : "Failure",
       )
+      // Settings → Roles names the free model for helpers and titles. It counts only while free models are allowed.
+      const agents = yield* Agent.Service
+      expect((yield* agents.get(Agent.ID.make("general")))?.model).toEqual(ref)
+      expect((yield* agents.get(Agent.ID.make("explore")))?.model).toBeUndefined()
+      const session = yield* sessions.create({
+        location,
+        model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("mistral-large-4") }),
+      })
+      const title = yield* (yield* SessionContext.Service).selectTitle(session)
+      expect(title?.selected.ref.id === ref.id).toBe(opted)
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
         manualModels: true,

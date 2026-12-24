@@ -374,7 +374,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let managed = console_group(s);
     let console_open = retain_mounted_models(s, &split, managed.as_ref(), searching);
     let mut sections = Vec::new();
-    if !s.settings().model_roles() && !super::roles::installed(s) {
+    if !s.settings().model_roles() {
         sections.push(super::roles::title_model_section(s, p));
     }
     if split.groups.is_empty() && split.free.is_none() {
