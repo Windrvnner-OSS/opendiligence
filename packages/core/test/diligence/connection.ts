@@ -276,6 +276,7 @@ const it = testEffect(
           if (req.url === base + "/v1/chat" && stateful) return chat(req, init)
           if (req.url === base + "/v1/conversations/default-chat")
             return Response.json({ id: "default-chat", agent_id: "default-agent", messages: [] })
+          if (req.url === base + "/v1/agents/default-agent" && agentDown) return new Response(null, { status: 500 })
           if (req.url === base + "/v1/agents/default-agent")
             return Response.json({ id: "default-agent", tools: [prices] })
           if (accepted && !accepted.has(req.headers.get("authorization") ?? ""))
@@ -685,6 +686,19 @@ it.live("sidecar connection: " + scenario, () =>
         expect(reads(id)).toEqual({})
       }
       if (scenario === "north-sessions") {
+        // Without North's own tools, the chat and the assistant are told why, and the next question tries again.
+        agentDown = true
+        const outage = yield* sessions.create({ location, model, title: "Outage" })
+        const without = yield* ask(outage.id, "First")
+        const missing = "North's own tools, such as connectors, couldn't be loaded, so this answer does without them."
+        expect(without.turn.tools).not.toContainEqual(prices)
+        expect(JSON.stringify(without.turn.messages[0])).toContain(missing)
+        agentDown = false
+        const recovered = yield* ask(outage.id, "Second")
+        expect(recovered.turn.tools).toContainEqual(prices)
+        expect(JSON.stringify(recovered.turn.messages[0])).not.toContain(missing)
+        expect(JSON.stringify(recovered.last[1])).toContain(`[${missing} North tool discovery failed (HTTP 500).]`)
+
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
         expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(["question"])
@@ -1421,7 +1435,8 @@ it.live("sidecar connection: " + scenario, () =>
         // Updated instructions travel as a user message after the initial system prompt.
         expect(body.messages.findLastIndex((message) => message.role === "system")).toBe(0)
         expect(Array.isArray(body.tools)).toBe(true)
-        expect(body.tools.filter((t) => t.type !== "function")).toEqual(body.tools.length ? [prices] : [])
+        const down = JSON.stringify(body.messages[0]).includes("couldn't be loaded")
+        expect(body.tools.filter((t) => t.type !== "function")).toEqual(body.tools.length && !down ? [prices] : [])
         for (const key of ["agent", "file_ids"]) expect(body).not.toHaveProperty(key)
       }
       const lookup = ["/v1/conversations/default-chat", "/v1/agents/default-agent"]
@@ -2755,6 +2770,7 @@ const turns: NorthRequest[] = []
 // What happened to an uploaded file, in order: how it starts, its ID when a question names it, and other calls on it.
 const uploads: string[] = []
 const lookups: unknown[] = []
+let agentDown = false
 // A tool that North runs for the account's default agent.
 const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])

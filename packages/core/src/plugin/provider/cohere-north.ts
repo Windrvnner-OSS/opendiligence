@@ -144,6 +144,7 @@ export const CohereNorthPlugin = define({
       }),
     })
     if (Installation.desktop) yield* ProviderRefresh.onModelEdit(inventory.refresh)
+    const failing = new Set<string>()
     // Chat uses the agent's own tools only if a request lists none, and ours always lists the app's. So add them to it.
     yield* ctx.session.hook(
       "context",
@@ -156,16 +157,35 @@ export const CohereNorthPlugin = define({
           const load = Effect.gen(function* () {
             const known = yield* kv.get(at)
             const agent = typeof known === "string" ? known : yield* defaultAgent(baseURL, credential.key)
-            const tools = yield* agentTools(baseURL, credential.key, agent).pipe(Effect.tapError(() => kv.remove(at)))
+            if (!agent) return { tools: [], skipped: false }
             if (agent !== known) yield* kv.set(at, agent)
-            return tools
+            return yield* agentTools(baseURL, credential.key, agent).pipe(
+              // The account can have a new default agent. An outage says nothing about that.
+              Effect.tapError((error) =>
+                "status" in error && (error.status === 403 || error.status === 404) ? kv.remove(at) : Effect.void,
+              ),
+            )
           })
-          event.options.northTools = yield* cache
+          const key = `${northModelsKey(baseURL, connection.id, credential.key)}:tools`
+          const found = yield* cache
             .get({
-              key: `${northModelsKey(baseURL, connection.id, credential.key)}:tools`,
+              key,
               load: load.pipe(Effect.provideService(HttpClient.HttpClient, client)),
+              // The cache keeps a failure for ten minutes. A new question tries again.
+              force: failing.has(key) && event.messages.at(-1)?.role === "user",
             })
-            .pipe(Effect.orElseSucceed(() => []))
+            .pipe(Effect.result)
+          if (Result.isSuccess(found)) failing.delete(key)
+          else failing.add(key)
+          event.options.northTools = Result.isSuccess(found) ? found.success.tools : []
+          const note = Result.isFailure(found)
+            ? `North's own tools, such as connectors, couldn't be loaded, so this answer does without them. ${found.failure.message}`
+            : found.success.skipped
+              ? "Some of North's own tools are of a kind that this version of OpenDiligence can't use. The others work."
+              : undefined
+          if (!note) return
+          event.options.northNote = note
+          event.system.push({ type: "text", text: `${note} If a question needs a missing tool, say so.` })
         }),
       { providerID },
     )

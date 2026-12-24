@@ -720,15 +720,18 @@ it.effect("reads the tools of the agent that North uses by default", () =>
       Response.json({ id: "hidden/1", agent_id: "agent/1", messages: [] }),
       Response.json({ id: "agent/1", tools: [hosted, { type: "function", function: { name: "other" } }] }),
       Response.json({ id: "agent/1", tools: null }),
+      Response.json({ id: "agent/1", tools: [{ type: "agent_tool", agent_tool: { name: "x" } }, hosted] }),
       Response.json(answer),
       Response.json({ id: "hidden", agent_id: null }),
     )
     yield* Effect.gen(function* () {
-      const agent = yield* defaultAgent(base, "synthetic")
+      const agent = (yield* defaultAgent(base, "synthetic"))!
       expect(agent).toBe("agent/1")
-      expect(yield* agentTools(base, "synthetic", agent)).toEqual([lookup])
-      expect(yield* agentTools(base, "synthetic", agent)).toEqual([])
-      expect((yield* defaultAgent(base, "synthetic").pipe(Effect.flip)).message).toContain("did not name")
+      expect(yield* agentTools(base, "synthetic", agent)).toEqual({ tools: [lookup], skipped: false })
+      expect(yield* agentTools(base, "synthetic", agent)).toEqual({ tools: [], skipped: false })
+      // One kind of tool that the app doesn't know must not cost the others.
+      expect(yield* agentTools(base, "synthetic", agent)).toEqual({ tools: [lookup], skipped: true })
+      expect(yield* defaultAgent(base, "synthetic")).toBeNull()
     }).pipe(Effect.provide(log.http))
     expect(log.sent.slice(0, 3).map((r) => [r.method, r.url, r.headers.get("authorization")])).toEqual([
       ["POST", base + "/v1/chat", "Bearer synthetic"],
@@ -742,6 +745,21 @@ it.effect("reads the tools of the agent that North uses by default", () =>
       stream: false,
       visibility: "hidden",
     })
+  }),
+)
+
+it.effect("says once per chat that North's own tools are missing, ahead of the answer", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const note = "North's own tools couldn't be loaded."
+    const run = (messages: Message.Input[]) =>
+      ai
+        .generate({ model, messages, native: { northTools: [], northNote: note } satisfies NorthOptions })
+        .pipe(Effect.provide(AI.layer), Effect.provide(recording(Response.json(answer)).http))
+    const first = yield* run([prompt("one")])
+    expect(Message.text(first.message)).toBe(`[${note}]\nhello`)
+    const second = yield* run([prompt("one"), first.message, prompt("two")])
+    expect(Message.text(second.message)).toBe("hello")
   }),
 )
 

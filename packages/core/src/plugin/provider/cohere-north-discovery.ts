@@ -72,13 +72,14 @@ export const discover = Effect.fn("North.discover")(
 )
 
 const hidden = { tools: [], stream: false, visibility: "hidden" }
-const Conversation = Schema.Struct({ agent_id: Schema.NonEmptyString })
+const Conversation = Schema.Struct({ agent_id: Schema.NullOr(Schema.NonEmptyString) })
 const Agent = Schema.Struct({
   tools: Schema.NullOr(
     Schema.Array(
       Schema.Union([
         Schema.Struct({ type: Schema.Literal("north_tool"), north_tool: Hosted }),
-        Schema.Struct({ type: Schema.Literal("function") }),
+        // A kind this version doesn't know, or the app's own kind. Neither may cost the tools above.
+        Schema.Struct({ type: Schema.String }),
       ]),
     ),
   ),
@@ -86,7 +87,7 @@ const Agent = Schema.Struct({
 
 /**
  * The account's default agent. North uses it for a message that names no agent, but no route says which one it is. The
- * conversation of one short hidden message does.
+ * conversation of one short hidden message does. Null if it has none, and so no tools of its own either.
  */
 export const defaultAgent = Effect.fn("North.defaultAgent")(
   function* (baseURL: string, key: string) {
@@ -113,7 +114,7 @@ export const defaultAgent = Effect.fn("North.defaultAgent")(
   }),
 )
 
-/** The tools North runs for an agent, such as connectors and MCP servers. */
+/** The tools North runs for an agent, such as connectors and MCP servers, and whether some had to be left out. */
 export const agentTools = Effect.fn("North.agentTools")(
   function* (baseURL: string, key: string, agent: string) {
     const found = yield* send(
@@ -123,7 +124,11 @@ export const agentTools = Effect.fn("North.agentTools")(
       ),
       { operation: "tool discovery", schema: Agent, invalid: "Invalid North agent." },
     )
-    return (found.tools ?? []).flatMap((tool) => (tool.type === "north_tool" ? [tool.north_tool] : []))
+    const all = found.tools ?? []
+    return {
+      tools: all.flatMap((tool) => ("north_tool" in tool ? [tool.north_tool] : [])),
+      skipped: all.some((tool) => !("north_tool" in tool) && tool.type !== "function"),
+    }
   },
   Effect.timeoutOrElse({
     duration: "20 seconds",

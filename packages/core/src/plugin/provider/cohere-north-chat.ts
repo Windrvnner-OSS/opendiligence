@@ -86,7 +86,8 @@ export const Hosted = Schema.Struct({
   options: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
 })
 const decodeHosted = Schema.decodeUnknownOption(Schema.Array(Hosted))
-export type NorthOptions = { northTools: readonly (typeof Hosted.Type)[] }
+/** `northNote` says why some of North's tools are missing. The chat shows it once. */
+export type NorthOptions = { northTools: readonly (typeof Hosted.Type)[]; northNote?: string }
 const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const decodeFailure = Schema.decodeUnknownOption(
@@ -462,13 +463,17 @@ const chat = Effect.fn("North.chat")(function* (
   } else if (omitted && omitted !== "thinking") text("\n[Unsupported North content omitted.]")
   if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
   const older = input.unsent.length
-  const note =
-    older > 0 &&
-    `[North takes at most ${maxImages} images at once, so ${older === 1 ? "the oldest wasn't" : `the oldest ${older} weren't`} sent: ${input.unsent.slice(0, 10).join(", ")}${older > 10 ? ` and ${older - 10} more` : ""}. Attach an image again to ask about it.]\n`
-  if (note && !request.messages.some((m) => m.role === "assistant" && Message.text(m).includes(note)))
+  const cut = older
+    ? `North takes at most ${maxImages} images at once, so ${older === 1 ? "the oldest wasn't" : `the oldest ${older} weren't`} sent: ${input.unsent.slice(0, 10).join(", ")}${older > 10 ? ` and ${older - 10} more` : ""}. Attach an image again to ask about it.`
+    : undefined
+  const notes = [request.native?.northNote, cut]
+    .flatMap((note) => (typeof note === "string" ? [`[${note}]\n`] : []))
+    .filter((note) => !request.messages.some((m) => m.role === "assistant" && Message.text(m).includes(note)))
+    .join("")
+  if (notes)
     events.unshift(
       StreamEvent.textStart({ id: "note" }),
-      StreamEvent.textDelta({ id: "note", text: note }),
+      StreamEvent.textDelta({ id: "note", text: notes }),
       StreamEvent.textEnd({ id: "note" }),
     )
   const inputTokens = reply.usage?.tokens?.input_tokens ?? undefined
