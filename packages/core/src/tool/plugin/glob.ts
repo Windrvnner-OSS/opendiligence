@@ -86,7 +86,6 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
-              if (scoped) yield* scoped(context.sessionID)
               const missing: string[] = []
               const targets = scope
                 ? yield* Effect.promise(() =>
@@ -112,7 +111,6 @@ export const Plugin = {
                   onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
                 }),
               )
-              if (scoped) yield* scoped(context.sessionID)
               return {
                 notices,
                 entries: result.items.map((entry) =>

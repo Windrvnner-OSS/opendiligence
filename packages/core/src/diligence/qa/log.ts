@@ -46,6 +46,8 @@ export const Sheet = Schema.Struct({
   merged: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
   // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
   formulas: Schema.Array(Schema.Array(Schema.String)),
+  // The first and last cell of each range that formulas or names read, and the first 10 of their cells or names.
+  reads: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
   // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers and to
   // compare questions, and the model never sees them.
   hidden: Cells,
@@ -95,6 +97,7 @@ export function blank() {
     tables: [],
     merged: [],
     formulas: [],
+    reads: [],
     hidden: {},
     hiddenRows: [],
     hiddenColumns: [],
@@ -549,6 +552,17 @@ export function prepare(
     // The helper moves the totals row of the log's own table down if the new questions don't fit above it.
     const moved = table?.totals && start <= table.rows[1] && table.rows[1] <= end && table.rows[1]
     if (moved) notes.push(`The totals row moves down to row ${end + 1}`)
+    // A formula or name with a fixed range, such as a count in a summary, doesn't take in rows below it.
+    const readers = sheet.reads
+      .map(([from, to, readers]) => ({ from: split(from), to: split(to), readers }))
+      .filter(({ from, to }) => Object.values(w.columns).some((col) => covers([from.col, to.col], col)))
+      .filter(({ from, to }) => from.row <= start && Math.max(last, header + 1) <= to.row && to.row < end)
+      .flatMap(({ readers }) => readers)
+    const named = [...new Set(readers)]
+    if (named.length)
+      notes.push(
+        `Formulas that will miss new questions: ${named.slice(0, 9).join(", ")}${named.length > 9 ? " and others" : ""}`,
+      )
     used.unshift(...numbers(prepared))
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {

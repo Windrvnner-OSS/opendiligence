@@ -228,9 +228,26 @@ fn lists_hidden_sheets_without_cells() {
     for (i, name, visibility) in [(0, "Notes", "hidden"), (2, "Lists", "veryHidden")] {
         assert_eq!(
             sheets[i],
-            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
+            json!({"name":name,"visibility":visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}})
         );
     }
+}
+
+#[test]
+fn reads_a_log_beside_a_large_sheet() {
+    let model = Workbook::open(LOG).unwrap().model().clone();
+    let mut beside = model.clone();
+    let value = CellValue::Number { value: 1.5 };
+    let cell = Cell {
+        value,
+        ..Cell::default()
+    };
+    for at in (0..4_000).flat_map(|row| (0..10).map(move |col| CellRef::new(row, col))) {
+        beside.sheets[2].set_cell(at, cell.clone());
+    }
+    let [alone, beside] = [model, beside]
+        .map(|model| catalog(&Workbook::open(&package(model)).unwrap()).unwrap()[1].clone());
+    assert_eq!(beside, alone);
 }
 
 #[test]
@@ -310,6 +327,45 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
     let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true});
     let shown = json!([{}, [], [table], [], [], [true, false, true, true, true]]);
     assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
+}
+
+#[test]
+fn lists_the_ranges_that_formulas_and_names_read() {
+    let mut model = Workbook::open(LOG).unwrap().model().clone();
+    let summary = "COUNTA('Q&A'!$K$6:$K$7)+COUNTA('Q&A'!K:K)+COUNTA(Questions)";
+    let same = (9..=30).map(|row| (0, format!("A{row}"), summary));
+    let own = [
+        ("T1", "COUNTIF(E6:K7,\"Open\")+K7+SUM(E6:F6)"),
+        // Filled down.
+        ("T7", "COUNTA(K$6:K7)"),
+        ("T8", "COUNTA(K$6:K7)"),
+    ];
+    for (sheet, cell, formula) in same.chain(own.map(|(cell, text)| (1, cell.into(), text))) {
+        let value = Cell {
+            formula: Some(formula.into()),
+            ..Cell::default()
+        };
+        model.sheets[sheet].set_cell(CellRef::parse_a1(&cell).unwrap(), value);
+    }
+    for name in ["Questions", "Z_1_.wvu.FilterData", "_xlnm.Print_Titles"] {
+        model.defined_names.push(xlsx_model::DefinedName {
+            name: name.into(),
+            formula: "'Q&A'!$L$6:$L$7".into(),
+            local_sheet: None,
+            hidden: false,
+        });
+    }
+    let first = model.sheets[0].name.clone();
+    let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+    // The app only needs a few of the cells.
+    let places = (9..19).map(|row| format!("{first}!A{row}"));
+    let reads = json!([
+        ["E6", "K7", ["Q&A!T1"]],
+        ["K6", "K7", places.collect::<Vec<_>>()],
+        ["L6", "L7", ["the name Questions"]]
+    ]);
+    assert_eq!(sheets[1]["reads"], reads);
+    assert_eq!(sheets[0]["reads"], json!([]));
 }
 
 #[test]
@@ -913,7 +969,7 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
     // The title and headings are the ones in log.ts and template.ts.
     assert_eq!(
         sheets,
-        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
+        json!([{"name":"Q&A","visibility":"visible","editable":true,"internal":false,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[["P","XFD"]],"cells":{
             "E3":"Project []","E5":"Number","F5":"Date of Question","G5":"Asking Party / Firm",
             "H5":"Category","I5":"Status","J5":"Priority","K5":"Question / Request",
             "L5":"Response Date","M5":"Answer","N5":"VDR Reference Folder / referenced file"

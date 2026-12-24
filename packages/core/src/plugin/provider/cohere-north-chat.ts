@@ -9,9 +9,10 @@ import {
   Provider,
   StreamEvent,
 } from "@opencode/ai/effect"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Effect, Option, Schedule, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Installation } from "../../diligence/installation.js"
+import { send } from "./cohere-north-auth.js"
 
 const optionalText = Schema.optional(Schema.NullOr(Schema.String))
 const TokenCounts = Schema.Struct({
@@ -28,6 +29,7 @@ const Call = Schema.Struct({
   type: Schema.optional(Schema.String),
   tool_id: Schema.optional(Schema.NullOr(id)),
   tool_call_id: Schema.optional(Schema.NullOr(id)),
+  display_name: optionalText,
   function: Schema.Struct({ name: optionalText, arguments: optionalText }),
   state: Schema.optional(Schema.Literals(["pending", "pending_approval", "approved", "result", "rejected"])),
   elicitations: Schema.optional(Schema.NullOr(Schema.Array(Schema.Struct({ state: Schema.optional(Schema.String) })))),
@@ -78,11 +80,14 @@ export const Reply = Schema.Struct({
   error: Schema.optional(Schema.NullOr(Schema.Struct({ error_code: Schema.String }))),
 })
 
-// AI folds tool changes from message history into tools. A declaration alone cannot grant hosted access.
-const NativeTool = Schema.Struct({ type: Schema.Literal("north_tool") })
-const Hosted = Schema.Struct({ name: id, options: Schema.optional(Schema.Record(Schema.String, Schema.Json)) })
-const approvals = Schema.decodeUnknownOption(Schema.Array(Hosted))
-export type NorthOptions = { approvedNorthTools: readonly (typeof Hosted.Type)[] }
+/** A tool that North runs itself, as an agent lists it and as Chat takes it. */
+export const Hosted = Schema.Struct({
+  name: id,
+  options: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+})
+const decodeHosted = Schema.decodeUnknownOption(Schema.Array(Hosted))
+export type NorthOptions = { northTools: readonly (typeof Hosted.Type)[] }
+const decodeArguments = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
 
 const decodeFailure = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -104,7 +109,7 @@ const inlineImage = (media: Media.Asset) => {
 }
 
 // One request carries the whole context OpenCode prepared, in order. Nothing is filtered against an earlier request.
-const history = Effect.fnUntraced(function* (request: LLMRequest) {
+const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Media.Asset) {
   const messages: object[] = []
   if (request.system.length)
     messages.push({ role: "system", content: request.system.map((part) => part.text).join("\n\n") })
@@ -133,6 +138,16 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
       continue
     }
     if (message.role === "assistant") {
+      // North starts every request without the last one, so what its own tools returned goes back like any other result.
+      for (const part of message.content) {
+        const call = part.type === "tool-result" && part.providerExecuted && part.native?.["cohere-north"]
+        if (!call || !Schema.is(Call)(call)) continue
+        sent.add(part.id)
+        messages.push(
+          { role: "assistant", tool_calls: [call] },
+          { role: "tool", tool_call_id: part.id, content: part.result.value },
+        )
+      }
       const calls = Message.toolCalls(message)
         .filter((call) => !call.providerExecuted)
         .map((call) => ({
@@ -151,7 +166,7 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
     const content: ({ type: "text"; text: string } | Effect.Success<ReturnType<typeof inlineImage>>)[] = []
     for (const part of message.content) {
       if (part.type === "text") content.push({ type: "text", text: part.text })
-      if (part.type !== "media") continue
+      if (part.type !== "media" || part.media === uploaded) continue
       content.push(yield* inlineImage(part.media))
     }
     messages.push({
@@ -162,45 +177,42 @@ const history = Effect.fnUntraced(function* (request: LLMRequest) {
   return { messages, sent }
 })
 
-const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Api.Context) {
+const chat = Effect.fn("North.chat")(function* (
+  request: LLMRequest,
+  context: Api.Context,
+  file?: { readonly id: string; readonly media: Media.Asset },
+) {
   const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
   if (!baseURL || !context.apiKey) return yield* invalid("Restore the North connection before sending.")
   const choice = request.toolChoice
-  const grants = Option.getOrUndefined(approvals(request.native?.approvedNorthTools ?? []))
-  if (!grants || new Set(grants.map((grant) => grant.name)).size !== grants.length)
-    return yield* invalid("Invalid or ambiguous North tool authorization.")
   const local = new Set<string>()
-  const hosted = new Set<string>()
-  const tools = []
+  const tools: object[] = []
   for (const tool of request.tools) {
-    if (tool.type !== "tool" || choice?.type === "none" || (choice?.type === "tool" && choice.name !== tool.name))
-      continue
-    if (local.has(tool.name) || hosted.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
-    if (tool.native) {
-      const grant = grants.find((item) => item.name === tool.name)
-      if (!grant || !Schema.is(NativeTool)(tool.native["cohere-north"])) continue
-      hosted.add(tool.name)
-      tools.push({ type: "north_tool", north_tool: grant })
-      continue
-    }
-    if (grants.some((grant) => grant.name === tool.name))
-      return yield* invalid("Conflicting local and hosted North tool IDs.")
+    if (tool.type !== "tool" || tool.native || choice?.type === "none") continue
+    if (choice?.type === "tool" && choice.name !== tool.name) continue
+    if (local.has(tool.name)) return yield* invalid("Ambiguous North tool name.")
     local.add(tool.name)
     tools.push({
       type: "function",
       function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
     })
   }
+  const hosted =
+    choice?.type === "none" || choice?.type === "tool"
+      ? []
+      : Option.getOrElse(decodeHosted(request.native?.northTools), () => []).filter((tool) => !local.has(tool.name))
+  tools.push(...hosted.map((tool) => ({ type: "north_tool", north_tool: tool })))
   const required = choice?.type === "tool" || choice?.type === "required"
   if (required && !tools.length) return yield* invalid("North needs the selected tool to be available.")
-  const input = yield* history(request)
+  const input = yield* history(request, file?.media)
   // Every request stands alone: no conversation reference and no stateless flag.
   const body = {
     stream: false,
     visibility: "hidden",
     model: request.model.id,
     messages: input.messages,
-    tools,
+    // An empty list means no tools at all, and North's own agent may need one to open the file.
+    ...(file ? { file_ids: [file.id] } : { tools }),
     tool_choice: required ? "REQUIRED" : undefined,
     max_tokens: request.maxTokens,
     temperature: request.temperature,
@@ -273,28 +285,37 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
     )
 
+  // What North's agent did to open a file is not part of its answer.
+  const messages = file
+    ? reply.messages.filter((m) => !m.tool_call_id).map((m) => ({ ...m, tool_calls: undefined }))
+    : reply.messages
   const events: StreamEvent[] = []
   const text = (value: string) => {
     const id = String(events.length)
     events.push(StreamEvent.textStart({ id }), StreamEvent.textDelta({ id, text: value }), StreamEvent.textEnd({ id }))
   }
   // The two documented message schemas overlap. Results can precede their calls and are never input for the executor.
-  const results = new Set<string>()
-  for (const message of reply.messages) {
+  const results = new Map<string, string>()
+  for (const message of messages) {
     if (!message.tool_call_id) {
       if (message.role === "tool") return yield* failed("Missing North tool result ID.")
       continue
     }
     if (message.tool_calls?.length || results.has(message.tool_call_id))
       return yield* failed("Invalid or duplicate North tool result.")
-    results.add(message.tool_call_id)
+    results.set(
+      message.tool_call_id,
+      typeof message.content === "string"
+        ? message.content
+        : (message.content ?? []).map((part) => (part.type === "text" ? part.text : JSON.stringify(part))).join("\n"),
+    )
   }
   // Within one reply an ID names exactly one call.
   const ids = new Set<string>()
   const pending: string[] = []
   const labels = { document: "a document", image_url: "an image", artifact: "an artifact", thinking: "content" }
   let omitted: keyof typeof labels | undefined
-  for (const message of reply.messages) {
+  for (const message of messages) {
     if (message.tool_call_id) continue
     const content =
       typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content
@@ -306,44 +327,68 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
     for (const call of message.tool_calls ?? []) {
       const id = call.tool_call_id
       const name = call.tool_id ?? call.function.name
-      if (!name || (!hosted.has(name) && !local.has(name)))
-        return yield* failed("North requested an unauthorized tool.")
+      // A tool that isn't the app's runs on North. The name can be new, because one entry can stand for a whole server.
+      if (!name || (!local.has(name) && !hosted.length)) return yield* failed("North requested an unauthorized tool.")
       if (id && ids.has(id)) return yield* failed("Duplicate North tool call ID.")
       if (id) ids.add(id)
-      const resolved = id && results.delete(id)
+      const result = id ? results.get(id) : undefined
+      if (id) results.delete(id)
+      // Each request is a new hidden conversation, so a reply can reuse an ID from the history it was sent. That is
+      // a new call. Like the IDs the Gemini adapter generates, a fresh ID keeps each call paired with one result.
+      const fresh = id && input.sent.has(id) ? `call_${crypto.randomUUID().replaceAll("-", "")}` : id
       if (call.state === "rejected") text("[North tool request rejected.]")
-      else if (call.state === "pending_approval") text("[North tool approval is not supported here.]")
+      else if (call.state === "pending_approval")
+        text(
+          `[North needs your approval to use ${call.display_name || name}. In North, open Tools, then Connectors, choose Always allow for it and ask again.]`,
+        )
       else if (call.elicitations?.some((item) => item.state !== "accepted"))
-        text("[North tool input request is not supported here.]")
-      else if (resolved || call.state === "result") {
-        if (!hosted.has(name)) text("[North reported this call completed. No local action taken.]")
-      } else if (hosted.has(name)) text("[North hosted tool has no returned result.]")
+        text(`[${call.display_name || name} asks for more input, which works only in North's own chat.]`)
+      else if (result !== undefined || call.state === "result") {
+        if (local.has(name)) text("[North reported this call completed. No local action taken.]")
+        else if (fresh && result !== undefined)
+          events.push(
+            StreamEvent.toolCall({
+              id: fresh,
+              name,
+              input: Option.getOrElse(decodeArguments(call.function.arguments), () => ({})),
+              providerExecuted: true,
+            }),
+            StreamEvent.toolResult({
+              id: fresh,
+              name,
+              result: { type: "text", value: result },
+              providerExecuted: true,
+              // As North named it: OpenCode changes characters in a tool's name that other providers refuse.
+              native: { "cohere-north": { ...call, tool_call_id: fresh, state: "result" } },
+            }),
+          )
+      } else if (!local.has(name)) text("[North hosted tool has no returned result.]")
       else {
-        if (!id || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
+        if (!fresh || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
           return yield* failed("Invalid North local tool call.")
         if (raw === "MAX_TOKENS") continue
-        pending.push(id)
-        // Each request is a new hidden conversation, so a reply can reuse an ID from the history it was sent. That is
-        // a new call. Like the IDs the Gemini adapter generates, a fresh ID keeps each call paired with one result.
-        const fresh = input.sent.has(id) ? `call_${crypto.randomUUID().replaceAll("-", "")}` : id
+        pending.push(fresh)
         events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
       }
     }
   }
+  const answered = pending.length > 0 || events.some((event) => event.type === "text-delta")
+  // North has already run these, so their results are kept even if no answer follows.
+  const ran = events.some((event) => event.type === "tool-result")
   if (results.size) {
-    if (!events.length || pending.length) return yield* failed("Unmatched North tool result.")
+    if ((!answered && !ran) || pending.length) return yield* failed("Unmatched North tool result.")
     text("\n[Unmatched North tool result omitted.]")
   }
-  if (!events.length) {
+  if (!answered) {
     // An undisplayable completion is still a completed reply. Say so instead of failing.
     const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
-    const empty = reply.messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
-    if (!stopped || (!omitted && !empty))
+    const empty = messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
+    if (!ran && (!stopped || (!omitted && !empty)))
       return yield* failed("North returned no supported assistant answer or pending local call.")
     text(
       omitted
         ? `[North returned ${labels[omitted]} that OpenDiligence can't display.]`
-        : "[North completed the request without a displayable answer.]",
+        : "[North returned no displayable answer.]",
     )
   } else if (omitted && omitted !== "thinking") text("\n[Unsupported North content omitted.]")
   if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
@@ -371,10 +416,72 @@ const chat = Effect.fn("North.chat")(function* (request: LLMRequest, context: Ap
   return events
 })
 
+const Uploaded = Schema.Struct({ id, status: Schema.String, status_details: optionalText })
+
+// North reads a PDF only as an uploaded file, named in a request that carries no tool list.
+const askAboutPdf = Effect.fn("North.askAboutPdf")(function* (
+  request: LLMRequest,
+  context: Api.Context,
+  media: Media.Asset,
+) {
+  const baseURL = Installation.base("cohere-north", request.model.api.baseURL)
+  const inline = media.inline()
+  if (!baseURL || !context.apiKey || !inline) return yield* invalid("Restore the North connection before sending.")
+  const call = (request: HttpClientRequest.HttpClientRequest, operation: string) =>
+    send(baseURL, HttpClientRequest.bearerToken(request, context.apiKey!), {
+      operation,
+      schema: Uploaded,
+      invalid: `Invalid North ${operation} reply.`,
+    }).pipe(Effect.mapError((error) => failed(error.message)))
+  const form = new FormData()
+  // North refuses a second file of the same name, and names outside the Latin alphabet.
+  form.append(
+    "file",
+    new Blob([Buffer.from(inline.base64, "base64")], { type: inline.mediaType }),
+    `opendiligence-${crypto.randomUUID()}.pdf`,
+  )
+  const path = (file: typeof Uploaded.Type) => `${baseURL}/v1/files/${encodeURIComponent(file.id)}`
+  // Stopping the chat also stops an upload that is under way.
+  const uploaded = yield* Effect.acquireRelease(
+    call(HttpClientRequest.post(`${baseURL}/v1/files`).pipe(HttpClientRequest.bodyFormData(form)), "file upload"),
+    (file) =>
+      send(baseURL, HttpClientRequest.delete(path(file)).pipe(HttpClientRequest.bearerToken(context.apiKey!)), {
+        operation: "file removal",
+        schema: Schema.Unknown,
+        invalid: "",
+      }).pipe(
+        Effect.timeout("5 seconds"),
+        Effect.ignore({ log: "Warn", message: `The upload ${file.id} could not be deleted from North's My Files.` }),
+      ),
+    { interruptible: true },
+  )
+  const settled = (file: typeof Uploaded.Type) => file.status === "processed" || file.status === "error"
+  const file = settled(uploaded)
+    ? uploaded
+    : yield* call(HttpClientRequest.get(path(uploaded)), "file check").pipe(
+        Effect.repeat({ schedule: Schedule.spaced("1 second"), until: settled }),
+        // A file that is only "uploaded" is documented as available too.
+        Effect.timeoutOrElse({ duration: "2 minutes", orElse: () => Effect.succeed(uploaded) }),
+      )
+  if (file.status === "error")
+    return yield* failed(`North could not process the file: ${file.status_details || "no reason given"}`)
+  return yield* chat(request, context, { id: file.id, media })
+}, Effect.scoped)
+
 const language = Api.make({
   name: "cohere-north",
   kind: "language",
-  stream: (request, context) => Stream.unwrap(chat(request, context).pipe(Effect.map(Stream.fromIterable))),
+  stream: (request, context) => {
+    const pdf = request.tools.length
+      ? undefined
+      : request.messages
+          .flatMap((message) => (message.role === "user" ? message.content : []))
+          .flatMap((part) => (part.type === "media" ? [part.media] : []))
+          .find((media) => media.mediaType === "application/pdf")
+    return Stream.unwrap(
+      (pdf ? askAboutPdf(request, context, pdf) : chat(request, context)).pipe(Effect.map(Stream.fromIterable)),
+    )
+  },
 })
 export const model: (id: string, settings: Readonly<Record<string, unknown>>) => LanguageModel = Provider.entrypoint(
   Provider.make({ id: "cohere-north", requireBaseURL: true, apis: { language } }),
