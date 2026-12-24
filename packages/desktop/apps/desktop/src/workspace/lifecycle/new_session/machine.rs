@@ -128,6 +128,7 @@ pub(super) enum Event {
 pub(super) enum Why {
     /// User cancelled, `session.deleted`, or another controller already reported the failure.
     Quiet,
+    /// `message` is for the user: `status_toast::plain` would misread the words of a finished sentence.
     Failed { title: &'static str, message: String },
     TimedOut { title: &'static str },
 }
