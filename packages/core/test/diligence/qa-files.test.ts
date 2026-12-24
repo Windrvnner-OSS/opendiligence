@@ -265,6 +265,28 @@ test("a restore refuses a workbook edited while its earlier version is staged, e
   expect(fs.readdirSync(temp.path).sort()).toEqual(["Archive", "Working.xlsx", "qa-backups"])
 })
 
+test("a restore works after a network share comes back with another device number, but not over another file", async () => {
+  await using temp = await tmpdir()
+  const { scope, dest, save } = workbook(temp.path)
+  const before = fs.readFileSync(dest, "utf8")
+  const reconnected = <T extends { parent: string; stamp: string }>(saved: T) => ({
+    ...saved,
+    parent: saved.parent.replace(/^\d+/, "7"),
+    stamp: saved.stamp.replace(/^\d+/, "7"),
+  })
+  const saved = reconnected(await save("approved"))
+  const folder = { ...saved, parent: "7/1" }
+  expect(await restoreWorkbook(scope, folder, temp.path)).toBe("changed")
+  const file = { ...saved, stamp: saved.stamp.replace(/^7\/\d+/, "7/1") }
+  expect(await restoreWorkbook(scope, file, temp.path)).toBe("changed")
+  fs.writeFileSync(dest, "COLLEAGU")
+  expect(await restoreWorkbook(scope, saved, temp.path)).toBe("changed")
+  expect(fs.readFileSync(dest, "utf8")).toBe("COLLEAGU")
+  fs.writeFileSync(dest, "approved")
+  expect(await restoreWorkbook(scope, saved, temp.path)).toBe("restored")
+  expect(fs.readFileSync(dest, "utf8")).toBe(before)
+})
+
 test("Save As is exclusive inside a selected folder", async () => {
   await using temp = await tmpdir()
   const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: ["Working.xlsx"] }
