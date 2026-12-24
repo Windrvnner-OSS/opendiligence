@@ -119,20 +119,23 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: "No calculation result. Return a finite number or JSON data.",
                 })
-              const warnings =
+              const warning =
                 args.source && typeof source?.input === "string" && Documents.workbook(args.source)
-                  ? Rebuilt.warnings(source.input, result.value)
-                  : []
+                  ? Rebuilt.warning(source.input, result.value)
+                  : undefined
               const about =
-                source?.provenance || warnings.length
-                  ? { ...(warnings.length && { warnings }), ...(source?.provenance ?? { source: args.source }) }
+                source?.provenance || warning
+                  ? {
+                      ...(warning && { warnings: warning.details }),
+                      ...(source?.provenance ?? { source: args.source }),
+                    }
                   : undefined
               const content = JSON.stringify(about ? { ...about, result: result.value } : result.value)
               if (result.truncated || Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
                 return yield* new ToolFailure({
                   message: "The calculation output was too large. Return fewer results.",
                 })
-              return { content, metadata: about }
+              return { content, metadata: warning ? { ...source?.provenance, warning } : source?.provenance }
             }).pipe(Effect.mapError(toolFailure("Check the selected input and permissions before modeling."))),
         })
         editor.add({

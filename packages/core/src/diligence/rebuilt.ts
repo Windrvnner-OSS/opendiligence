@@ -15,10 +15,11 @@ const address = (cell: string) => {
 
 /**
  * What to say about a calculation on a workbook's text. A script that rebuilds formulas returns its results for the
- * unchanged inputs as `unchanged`, by cell. They must be the ones that the workbook holds.
+ * unchanged inputs as `unchanged`, by cell. They must be the ones that the workbook holds. The chat shows `summary` on
+ * the calculation's row, and `details` when it is opened.
  */
-export function warnings(input: string, result: unknown) {
-  if (!formula.test(input)) return []
+export function warning(input: string, result: unknown) {
+  if (!formula.test(input)) return
   const unchanged = isRecord(result) && isRecord(result.unchanged) ? Object.entries(result.unchanged) : []
   const wanted = new Set(unchanged.map(([cell]) => address(cell)))
   const saved = new Map(
@@ -37,7 +38,7 @@ export function warnings(input: string, result: unknown) {
   const different = compared.filter((item) => !matches(item.saved, item.calculated))
   const missing = unchanged.flatMap(([cell]) => (saved.has(address(cell)) ? [] : [cell]))
   const list = different.map((item) => `${item.cell} (saved ${item.saved}, calculated ${String(item.calculated)})`)
-  return [
+  const details = [
     ...(list.length
       ? [
           `Does not match the workbook: ${list.join(", ")}. The calculation can have left something out, or the saved values are out of date.`,
@@ -48,6 +49,15 @@ export function warnings(input: string, result: unknown) {
       : []),
     ...(compared.length ? [] : ["Not compared with the results saved in the workbook."]),
   ]
+  if (!details.length) return
+  if (!compared.length) return { summary: "Not compared with the workbook", details }
+  const summary = [
+    ...(list.length
+      ? [`${list.length} ${list.length === 1 ? "result differs" : "results differ"} from the workbook`]
+      : []),
+    ...(missing.length ? [`${missing.length} ${missing.length === 1 ? "result" : "results"} not compared`] : []),
+  ]
+  return { summary: summary.join(", "), details }
 }
 
 // The same tolerance as the recalculation in the Office engine.

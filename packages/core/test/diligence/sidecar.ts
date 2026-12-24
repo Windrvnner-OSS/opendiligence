@@ -1423,6 +1423,13 @@ it.live("financial models use full-precision cells and label estimates and incom
       result: { unchanged: { "Forecast!A4": 1234.6 } },
     })
     expect(yield* calculate(source, "return { unchanged: { 'Forecast!A4': 2469.2 } }")).not.toHaveProperty("warnings")
+    // The chat shows the same on the calculation's row.
+    expect((yield* invoke("financial_model", { source, code: "return 1" })).metadata).toMatchObject({
+      warning: {
+        summary: "Not compared with the workbook",
+        details: ["Not compared with the results saved in the workbook."],
+      },
+    })
     expect(yield* calculate(source, "return 1")).toMatchObject({
       warnings: ["Not compared with the results saved in the workbook."],
       result: 1,
