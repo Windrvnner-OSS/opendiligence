@@ -1,34 +1,24 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, test } from "bun:test"
 import path from "node:path"
+import { install, installation, runInstalled } from "../fixture/installed"
 import { tmpdir } from "../fixture/tmpdir"
 
-async function launchCore(file: string, scenario: string, timeout = 25000) {
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "test",
-      "--preload",
-      "./test/diligence/preload.ts",
-      "--timeout",
-      String(timeout),
-      "./test/diligence/connection.ts",
-      ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : []),
-    ],
+const launchCore = (file: string, scenario: string, timeout?: number) =>
+  runInstalled(
+    file,
+    ["./test/diligence/connection.ts", ...(scenario === "setup" ? ["./test/diligence/catalog.ts"] : [])],
     {
+      timeout,
+      exit: scenario.endsWith("-crash") ? 78 : 0,
       env: {
         ...process.env,
         SCENARIO: scenario,
         OPENCODE_CLIENT: "desktop",
-        OPENDILIGENCE_INSTALLATION: file,
         OPENAI_API_KEY: "ambient",
         OPENCODE_DISABLE_FREE_MODELS: "0",
       },
-      stderr: "pipe",
     },
   )
-  const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(scenario.endsWith("-crash") ? 78 : 0)
-}
 
 // Shared by the tests below, which run in this order: each reinstall checks that nothing is left of the profiles before it.
 const profiles = await tmpdir()
@@ -37,21 +27,20 @@ afterAll(() => profiles[Symbol.asyncDispose]())
 // Startup sets the profile before loading Core. Separate processes also exercise real DB recovery.
 describe("Rune pins one login across restart and separates reinstalled profiles", () => {
   const file = path.join(profiles.path, "installation.json")
-  const install = () => Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
 
   test("setup and repair", async () => {
-    await install()
+    await install(file)
     await launchCore(file, "setup")
     await launchCore(file, "repair")
   }, 60000)
 
   test.each(["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only"])("%s", async (scenario) => {
-    await install()
+    await install(file)
     await launchCore(file, scenario)
   })
 
   test("north", async () => {
-    await install()
+    await install(file)
     await launchCore(file, "north")
     const north = await Bun.file(file).json()
     // A legacy deployment lock must never silently move credentials to a new API base.
@@ -69,19 +58,19 @@ describe("Rune pins one login across restart and separates reinstalled profiles"
   }, 90000)
 
   test.each(["north-manual", "key-manual"])("%s", async (scenario) => {
-    await install()
+    await install(file)
     await launchCore(file, scenario)
   })
 
   test("anthropic-manual across restarts", async () => {
-    await install()
+    await install(file)
     await launchCore(file, "anthropic-manual")
     await launchCore(file, "anthropic-restart")
     await launchCore(file, "anthropic-denied")
   }, 90000)
 
   test.each(["anthropic", "chatgpt", "chatgpt-manual"])("%s", async (scenario) => {
-    await install()
+    await install(file)
     await launchCore(file, scenario)
   })
 })
@@ -89,56 +78,42 @@ describe("Rune pins one login across restart and separates reinstalled profiles"
 test.each(["deepseek", "custom"])(
   "Connect pins the chosen %s deployment and login",
   async (provider) => {
-    await using dir = await tmpdir()
-    const file = path.join(dir.path, "installation.json")
-    await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-    await launchCore(file, provider, 60000)
-    await launchCore(file, provider + "-restart", 60000)
+    await using app = await installation()
+    await launchCore(app.file, provider, 60000)
+    await launchCore(app.file, provider + "-restart", 60000)
   },
   150000,
 )
 
 test("Cohere lists chat models and sends only to the chosen V2 endpoint", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await launchCore(file, "cohere")
+  await using app = await installation()
+  await launchCore(app.file, "cohere")
 })
 
 test("ZenMux keeps its separate Messages and Chat routes", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await launchCore(file, "zenmux")
+  await using app = await installation()
+  await launchCore(app.file, "zenmux")
 })
 
 test("OpenCode Go sends each model to its own API", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await launchCore(file, "go-routes")
+  await using app = await installation()
+  await launchCore(app.file, "go-routes")
 })
 
 test("Connect keeps Copilot Messages and Responses under the chosen deployment", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await launchCore(file, "copilot")
+  await using app = await installation()
+  await launchCore(app.file, "copilot")
 })
 
 test("Google sends GenerateContent only for the chosen model and local tools", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await launchCore(file, "google")
+  await using app = await installation()
+  await launchCore(app.file, "google")
 })
 
 test("North renews an expired browser sign-in and resends the message", async () => {
-  await using dir = await tmpdir()
-  const file = path.join(dir.path, "installation.json")
-  await Bun.write(file, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  await launchCore(file, "north-renewal")
-  await launchCore(file, "north-renewal-restart")
+  await using app = await installation()
+  await launchCore(app.file, "north-renewal")
+  await launchCore(app.file, "north-renewal-restart")
 }, 60000)
 
 async function northProfile(root: string) {
