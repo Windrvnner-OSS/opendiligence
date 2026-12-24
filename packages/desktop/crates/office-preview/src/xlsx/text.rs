@@ -11,8 +11,9 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
 use betteroffice_fonts::{FontFaceHandle, LastResortOffice};
+use ooxml_text::family_metrics::{FamilyMetrics, family_advance, family_metrics};
 use rustybuzz::{Face, GlyphBuffer, UnicodeBuffer};
-use vello::kurbo::{Affine, Rect};
+use vello::kurbo::{Affine, Rect, Vec2};
 use vello::peniko::{Blob, Color, Fill, FontData};
 use vello::{Glyph, Scene};
 use xlsx_render::Align;
@@ -89,6 +90,10 @@ pub struct FontChain {
     pub faces: Arc<[Arc<CellFace>]>,
     bold: bool,
     italic: bool,
+    /// The widths of the family the cell names, where BetterOffice has them for one it substitutes.
+    widths: Option<&'static FamilyMetrics>,
+    /// Excel lays a number out in whole pixels, as it sizes the columns.
+    number: bool,
 }
 
 impl FontChain {
@@ -101,6 +106,7 @@ impl FontChain {
 struct ShapedRun {
     face: Arc<CellFace>,
     offset_x: f32,
+    stretch: f32,
     glyphs: Arc<[Glyph]>,
     bold: bool,
     italic: bool,
@@ -152,6 +158,7 @@ type WrapKey = (u32, u32, u32, Box<str>);
 struct ChainEntry {
     bold: bool,
     italic: bool,
+    number: bool,
     scripts: Vec<String>,
     chain: FontChain,
 }
@@ -196,7 +203,7 @@ impl SheetFonts {
     /// Resolves the ordered fallback chain for a cell requesting `family` in `bold`/`italic`
     /// containing `text`: primary family (or metric-compatible substitute), script fallbacks
     /// (CJK / Arabic / Hebrew / Indic / etc.), glyph fallback, and last resort.
-    pub fn chain(&self, family: Option<&str>, bold: bool, italic: bool, text: &str) -> FontChain {
+    pub fn chain(&self, family: Option<&str>, bold: bool, italic: bool, number: bool, text: &str) -> FontChain {
         let requested = family.map(primary_family).filter(|f| !f.is_empty()).unwrap_or("Calibri");
         let scripts = if text.is_ascii() {
             Vec::new()
@@ -219,7 +226,7 @@ impl SheetFonts {
         if let Some(entries) = cache.chains.get(family_key)
             && let Some(entry) = entries
                 .iter()
-                .find(|e| e.bold == bold && e.italic == italic && e.scripts == scripts)
+                .find(|e| e.bold == bold && e.italic == italic && e.number == number && e.scripts == scripts)
         {
             return entry.chain.clone();
         }
@@ -229,12 +236,13 @@ impl SheetFonts {
         }
         let id = cache.next_chain_id;
         cache.next_chain_id = cache.next_chain_id.wrapping_add(1);
-        let chain = FontChain { id, faces: Arc::from(faces), bold, italic };
+        let widths = family_metrics(family_key, bold, italic);
+        let chain = FontChain { id, faces: Arc::from(faces), bold, italic, widths, number };
         cache
             .chains
             .entry(family_key.to_owned())
             .or_default()
-            .push(ChainEntry { bold, italic, scripts, chain: chain.clone() });
+            .push(ChainEntry { bold, italic, number, scripts, chain: chain.clone() });
         chain
     }
 
@@ -516,14 +524,16 @@ fn build_shaped_line(chain: &FontChain, parsed: &[Option<Face<'_>>], fonts: &She
         let face = Arc::clone(face_ref);
         let seg_scale = font_size_px / face.units_per_em;
         let (glyphs, advance) = collect_glyphs(&shaped, seg_scale);
+        let width = slice_width(chain, &face, &shaped, slice, font_size_px);
+        let stretch = if advance > 0.0 { width / advance } else { 1.0 };
         let seg_bold = chain.bold && !face.bold;
         let seg_italic = chain.italic && !face.italic;
         any_bold |= seg_bold;
         any_italic |= chain.italic || face.italic;
         max_ascent = max_ascent.max(face.ascender * seg_scale);
         max_descent = max_descent.max(face.descent * seg_scale);
-        runs.push(ShapedRun { face, offset_x: cursor, glyphs, bold: seg_bold, italic: seg_italic });
-        cursor += advance;
+        runs.push(ShapedRun { face, offset_x: cursor, stretch, glyphs, bold: seg_bold, italic: seg_italic });
+        cursor += width;
     }
     ShapedLine {
         runs: Arc::from(runs),
@@ -533,6 +543,16 @@ fn build_shaped_line(chain: &FontChain, parsed: &[Option<Face<'_>>], fonts: &She
         max_ascent,
         max_descent,
     }
+}
+
+/// How wide `slice` is in CSS px. A family another face stands in for keeps its own widths, as in BetterOffice's Word
+/// layout (`text_substitute_scale`): the columns were sized for them, so a wider stand-in would turn a number that fits
+/// into `####`.
+fn slice_width(chain: &FontChain, face: &CellFace, shaped: &GlyphBuffer, slice: &str, font_size_px: f32) -> f32 {
+    let family = chain.widths.and_then(|widths| slice.chars().map(|ch| family_advance(widths, ch)).collect::<Option<Vec<_>>>());
+    let own = || shaped.glyph_positions().iter().map(|p| p.x_advance as f32 / face.units_per_em).collect();
+    let advances = family.unwrap_or_else(own).into_iter().map(|em| em * font_size_px);
+    advances.map(|px| if chain.number { px.round() } else { px }).sum()
 }
 
 fn collect_glyphs(shaped: &GlyphBuffer, seg_scale: f32) -> (Arc<[Glyph]>, f32) {
@@ -559,8 +579,7 @@ fn measure_slice(chain: &FontChain, parsed: &[Option<Face<'_>>], fonts: &SheetFo
         .into_iter()
         .filter_map(|(chosen, slice)| {
             let (face, shaped) = chosen.shape_slice(&chain.faces, parsed, slice)?;
-            let advance: i32 = shaped.glyph_positions().iter().map(|p| p.x_advance).sum();
-            Some(advance as f32 * font_size_px / face.units_per_em)
+            Some(slice_width(chain, face, &shaped, slice, font_size_px))
         })
         .sum()
 }
@@ -575,6 +594,7 @@ pub struct PreparedText {
     color: Color,
     highlight: Option<Color>,
     underline: bool,
+    double_underline: bool,
     strike: bool,
     dashed_underline: bool,
 }
@@ -591,6 +611,7 @@ impl PreparedText {
         color: &str,
         align: Align,
         underline: bool,
+        double_underline: bool,
         strike: bool,
         highlight: Option<&str>,
         dashed_underline: bool,
@@ -617,6 +638,7 @@ impl PreparedText {
             color: strict_color(color)?,
             highlight: highlight.map(strict_color).transpose()?,
             underline,
+            double_underline,
             strike,
             dashed_underline,
         })
@@ -627,7 +649,8 @@ impl PreparedText {
     pub fn fits_inside(&self, clip: Rect) -> bool {
         let base_pad = (self.font_size_px * 0.15).max(2.0);
         let ul_descent = if self.underline || self.dashed_underline {
-            (-self.primary.underline_pos * self.scale
+            let lowest = if self.double_underline { self.second_underline() } else { self.primary.underline_pos };
+            (-lowest * self.scale
                 + (self.primary.underline_thickness * self.scale).max(0.5) * 0.5)
                 .max(0.0)
         } else {
@@ -646,6 +669,12 @@ impl PreparedText {
             && f64::from(self.baseline + descent + pad_y) <= clip.y1
     }
 
+    // As far below the first line as BetterOffice draws it.
+    fn second_underline(&self) -> f32 {
+        let line = (self.primary.underline_thickness * self.scale).max(0.5);
+        self.primary.underline_pos - (line + line.max(1.0)) / self.scale
+    }
+
     pub fn paint(&self, scene: &mut Scene) {
         if let Some(color) = self.highlight {
             let (ascent, descent) = (self.primary.ascender * self.scale, self.primary.descent * self.scale);
@@ -660,7 +689,7 @@ impl PreparedText {
                     .font_size(self.font_size_px)
                     .brush(self.color)
                     .glyph_transform(glyph_transform)
-                    .transform(Affine::translate((
+                    .transform(Affine::scale_non_uniform(f64::from(run.stretch), 1.0).then_translate(Vec2::new(
                         f64::from(self.pen + run.offset_x + dx),
                         f64::from(self.baseline),
                     )))
@@ -673,6 +702,7 @@ impl PreparedText {
         let end = self.pen + self.shaped.width;
         for (on, center_up, thickness) in [
             (self.underline, self.primary.underline_pos, self.primary.underline_thickness),
+            (self.double_underline, self.second_underline(), self.primary.underline_thickness),
             (self.strike, self.primary.strike_pos, self.primary.strike_thickness),
         ] {
             if on {
