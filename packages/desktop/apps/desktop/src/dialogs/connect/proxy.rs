@@ -42,6 +42,8 @@ enum Event {
     Open(Proxy),
     /// `save`, `remove` or `close`.
     Answer(&'static str),
+    /// The answer couldn't be saved.
+    Failed(Box<Form>),
 }
 
 enum Effect {
@@ -56,6 +58,7 @@ fn step(state: State, event: Event) -> (State, Vec<Effect>) {
             let username = TextEdit::new(proxy.username.as_deref().unwrap_or_default());
             (State::Open(Box::new(Form { proxy, username, password: TextEdit::default() })), vec![Effect::Show])
         }
+        (State::Settled { .. }, Event::Failed(form)) => (State::Open(form), vec![Effect::Show]),
         (State::Settled { .. }, Event::Asked(None)) => (State::Idle, vec![]),
         // Answered in another window, or there is a newer question.
         (State::Open(_), Event::Asked(_)) => (State::Idle, vec![Effect::Hide]),
@@ -83,9 +86,11 @@ fn dispatch(s: &mut App, event: Event, tx: &mut Tx) {
             Effect::Send(action, form) => s.job(move |srv| {
                 let answer = json!({ "action": action, "address": form.proxy.address, "username": form.username.text.trim() });
                 let result = srv.connect_key(ID, None, &form.password.text, Some(&answer), None);
-                Box::new(move |s: &mut App, _: &mut Tx| {
-                    if let Err(refusal) = result {
-                        crate::status_toast::fail(s, "Couldn’t change your proxy sign-in", &refusal.message);
+                Box::new(move |s: &mut App, tx: &mut Tx| {
+                    let Err(refusal) = result else { return };
+                    crate::status_toast::fail(s, "Couldn’t change your proxy sign-in", &refusal.message);
+                    if action != "close" {
+                        dispatch(s, Event::Failed(form), tx);
                     }
                 }) as Apply
             }),
