@@ -1018,6 +1018,39 @@ office("reads every paragraph and table row of a Word document with tracked chan
   }),
 )
 
+office("reads Word text inside marks that force its direction", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`
+    const read = (name: string, ...paragraphs: string[]) =>
+      Effect.gen(function* () {
+        const file = AbsolutePath.make(`/${name}`)
+        yield* files.write(file, word(paragraphs.map((content) => `<w:p>${content}</w:p>`).join(""), []))
+        return yield* Documents.extract(proc, files, file, name)
+      })
+    const marked = yield* read(
+      "marks.docx",
+      `${run("The cap is ")}<w:bdo w:val="rtl">${run("10%")}</w:bdo>${run(" of the price.")}`,
+      `<w:dir w:val="ltr">${run("Notices ")}<w:bdo w:val="ltr">${run("in writing")}</w:bdo></w:dir>`,
+      `<w:hyperlink w:anchor="a"><w:dir w:val="rtl">${run("Annex")}</w:dir></w:hyperlink>`,
+      `<w:smartTag w:uri="a" w:element="b">${run("Smart ")}</w:smartTag><w:customXml w:element="c">${run("custom")}</w:customXml>`,
+    )
+    expect(marked.lines).toEqual([
+      ["Paragraph 1", "The cap is 10% of the price."],
+      ["Paragraph 2", "Notices in writing"],
+      ["Paragraph 3", "Annex"],
+      ["Paragraph 4", "Smart custom"],
+    ])
+    expect(marked.notice).toBeUndefined()
+    const changed = yield* read(
+      "both.docx",
+      `<w:bdo w:val="rtl">${run("Cap ")}<w:ins w:id="1" w:author="Counsel">${run("20%")}</w:ins></w:bdo>`,
+    )
+    expect(changed.lines).toEqual([["Paragraph 1", "Cap [Insertion: 20%]"]])
+  }),
+)
+
 office("reads Excel's saved values and formulas from binary workbooks", () =>
   Effect.gen(function* () {
     const proc = yield* AppProcess.Service

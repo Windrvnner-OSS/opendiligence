@@ -8,6 +8,7 @@ import {
   OAuthError,
   OAuthErrorCode,
   ProtocolError,
+  ProtocolErrorCode,
   SdkError,
   SdkErrorCode,
   SdkHttpError,
@@ -570,6 +571,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     return new SessionExpiredError({ server })
   }
 
+  // A probe that goes unanswered only suggests a legacy server. One that then refuses the legacy handshake and names
+  // 2026-07-28 was slow to start.
+  const slow = (error: unknown) => protocol === "auto" && supported(error).includes("2026-07-28")
+
   const exit = yield* Effect.gen(function* () {
     if (target.type === "attached") return yield* initialize(target.transport, protocol)
     if (target.type === "local") {
@@ -596,6 +601,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed),
           () => spawn("legacy"),
         ),
+        Effect.catchIf(slow, () => spawn("2026-07-28")),
       )
     }
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
@@ -614,20 +620,22 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     // Over HTTP the SDK treats an unanswered auto probe as an outage and a 5xx answer as a failed connect, but slow
     // legacy servers may still initialize within what is left of the startup timeout, and many (Spring AI among
     // them) answer the unknown server/discover with a 500.
-    const negotiate = (url: URL) =>
-      open(url, protocol).pipe(
+    const negotiate = (url: URL) => {
+      const reopen = (protocol: ConfigMCP.Protocol) => (error: unknown) =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) => (now < deadline ? open(url, protocol, deadline - now) : Effect.fail(error))),
+        )
+      return open(url, protocol).pipe(
         Effect.catchIf(
           (error) =>
             protocol === "auto" &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.RequestTimeout ||
               (error instanceof SdkHttpError && error.code === SdkErrorCode.EraNegotiationFailed)),
-          (error) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((now) => (now < deadline ? open(url, "legacy", deadline - now) : Effect.fail(error))),
-            ),
+          (error) => reopen("legacy")(error).pipe(Effect.catchIf(slow, reopen("2026-07-28"))),
         ),
       )
+    }
 
     return yield* retrying(
       "MCP connect",
@@ -1132,6 +1140,28 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
 const decodeMethodNotFound = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.Literal(-32601) }) })),
 )
+
+const decodeUnsupported = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        code: Schema.Literal(ProtocolErrorCode.UnsupportedProtocolVersion),
+        data: Schema.Struct({ supported: Schema.Array(Schema.String) }),
+      }),
+    }),
+  ),
+)
+
+// The versions a server names when it refuses the one it was asked for. Over HTTP that comes with a 400, which the
+// SDK reports with the raw body.
+function supported(error: unknown): ReadonlyArray<string> {
+  if (error instanceof UnsupportedProtocolVersionError) return error.supported
+  if (!(error instanceof SdkHttpError)) return []
+  return Option.match(decodeUnsupported(error.data.text), {
+    onNone: () => [],
+    onSome: (body) => body.error.data.supported,
+  })
+}
 
 // A failed auto probe wraps the error it hit.
 function negotiated(error: unknown): unknown {

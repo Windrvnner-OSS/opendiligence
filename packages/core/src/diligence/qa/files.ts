@@ -609,7 +609,11 @@ export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: s
   try {
     const original = await readBackup(data, saved)
     const current = (await read(scope, log.file)).pin
-    if (current.parent !== saved.parent || !sameSavedFile(current.stamp, saved.stamp))
+    // A network share that was reconnected, or opened at another address, can have another device number. The numbers of
+    // the folder and the file, its size and its content still tell whether this is the saved workbook.
+    const device = current.parent.split("/", 1)[0]!
+    const here = (saved: string) => saved.replace(/^\d+/, device)
+    if (current.parent !== here(saved.parent) || !sameSavedFile(current.stamp, here(saved.stamp)))
       return { status: "changed" as const }
     // Strictly recheck the newly read pin, including metadata, before rename.
     const prepared = await prepare(scope, [current], original.bytes)
