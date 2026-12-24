@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import net from "node:net"
+import { Installation } from "@opencode/server/installation"
 import { SystemProxy } from "../src/system-proxy"
+import { failure } from "../../core/test/lib/failure"
 
 test("reads macOS proxy settings", () => {
   const on = `<dictionary> {
@@ -22,6 +24,8 @@ test("reads macOS proxy settings", () => {
     http: "http://web.corp.test:8080",
     https: "http://secure.corp.test:8443",
     bypass: ["*.local", "169.254/16", "<local>"],
+    script: undefined,
+    detect: false,
     unsupported: false,
   })
   // Turning a proxy off keeps its address.
@@ -33,7 +37,8 @@ test("reads macOS proxy settings", () => {
   ProxyAutoConfigURLString : http://wpad.corp.test/proxy.pac
 }
 `),
-  ).toEqual({ http: undefined, https: undefined, bypass: [], unsupported: true })
+  ).toMatchObject({ https: undefined, script: "http://wpad.corp.test/proxy.pac", detect: false, unsupported: false })
+  expect(SystemProxy.mac("<dictionary> {\n  ProxyAutoDiscoveryEnable : 1\n}\n")).toMatchObject({ detect: true })
 })
 
 test("reads Windows proxy settings", () => {
@@ -43,6 +48,8 @@ test("reads Windows proxy settings", () => {
     http: "http://proxy.corp.test:8080",
     https: "http://proxy.corp.test:8080",
     bypass: ["*.corp.test", "10.*", "<local>"],
+    script: undefined,
+    detect: false,
     unsupported: false,
   })
   expect(
@@ -51,15 +58,21 @@ test("reads Windows proxy settings", () => {
     http: "http://web.corp.test:80",
     https: "http://secure.corp.test:8443",
     bypass: [],
+    script: undefined,
+    detect: false,
     unsupported: false,
   })
   // Turning the proxy off keeps its address.
   expect(SystemProxy.windows({ enabled: false, server: "proxy.corp.test:8080" }).https).toBeUndefined()
-  expect(SystemProxy.windows({ enabled: false, script: "http://wpad.corp.test/proxy.pac" }).unsupported).toBe(true)
+  expect(
+    SystemProxy.windows({ enabled: false, script: "http://wpad.corp.test/proxy.pac", detect: true }),
+  ).toMatchObject({ https: undefined, script: "http://wpad.corp.test/proxy.pac", detect: true, unsupported: false })
   expect(SystemProxy.windows({ enabled: true, server: "socks=proxy.corp.test:1080" })).toEqual({
     http: undefined,
     https: undefined,
     bypass: [],
+    script: undefined,
+    detect: false,
     unsupported: true,
   })
 })
@@ -94,8 +107,16 @@ org.gnome.system.proxy.socks port 0
   expect(SystemProxy.gnome(manual.replace("secure.corp.test", "[fd00::1]")).https).toBe("http://[fd00::1]:8443")
   // Turning the proxy off keeps its address.
   expect(SystemProxy.gnome(manual.replace("'manual'", "'none'")).https).toBeUndefined()
-  expect(SystemProxy.gnome(manual.replace("'manual'", "'auto'"))).toMatchObject({ https: undefined, unsupported: true })
-  expect(SystemProxy.gnome("")).toEqual({ http: undefined, https: undefined, bypass: [], unsupported: false })
+  // Automatic without an address means looking for a script on the network.
+  const auto = manual.replace("'manual'", "'auto'")
+  expect(SystemProxy.gnome(auto)).toMatchObject({ https: undefined, script: undefined, detect: true })
+  expect(SystemProxy.gnome(auto.replace("url ''", "url 'http://corp.test/proxy.pac'"))).toMatchObject({
+    script: "http://corp.test/proxy.pac",
+    detect: false,
+  })
+  // A script's address stays when the proxy is turned off.
+  expect(SystemProxy.gnome(manual.replace("url ''", "url 'http://corp.test/proxy.pac'")).script).toBeUndefined()
+  expect(SystemProxy.gnome("")).toMatchObject({ http: undefined, https: undefined, detect: false, unsupported: false })
 })
 
 test.each([
@@ -152,12 +173,16 @@ const proxy = net.createServer((socket) =>
 )
 const direct = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("direct") })
 let address = ""
+// The desktop starts the service without these. Bun would otherwise use them, NO_PROXY even against a proxy it is given.
+const environment = Object.entries(process.env).filter(([name]) => /_PROXY$/i.test(name))
 beforeAll(async () => {
+  for (const [name] of environment) delete process.env[name]
   await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve))
   const listening = proxy.address()
   if (listening && typeof listening === "object") address = `127.0.0.1:${listening.port}`
 })
 afterAll(async () => {
+  Object.assign(process.env, Object.fromEntries(environment))
   proxy.close()
   await direct.stop(true)
 })
@@ -197,10 +222,76 @@ test("says when the proxy is what failed", async () => {
   await expect(through({ unsupported: true })("https://api.example.test/")).rejects.toMatchObject({
     code: noName,
     message:
-      "Can't connect directly, and this computer's proxy uses a setup script or SOCKS, which OpenDiligence doesn't support. Enter the proxy's address in the computer's network settings instead.",
+      "Can't connect directly, and this computer's proxy uses SOCKS, which OpenDiligence doesn't support. Enter an HTTP proxy's address in the computer's network settings instead.",
   })
   // Stopping a request is not a proxy problem.
   await expect(
     through({ https: `http://${address}` })("https://api.example.test/", { signal: AbortSignal.abort() }),
   ).rejects.toMatchObject({ name: "AbortError" })
+})
+
+// What a company's script looks like: old JavaScript, with a variable that is never declared.
+const script = (proxy: string) => `
+function FindProxyForURL(url, host) {
+  me = myIpAddress();
+  if (isPlainHostName(host) || isInNet(host, "10.0.0.0", "255.0.0.0") || !isInNet("localhost", "127.0.0.0", "255.0.0.0")) return "DIRECT";
+  if (shExpMatch(host, "socks.*")) return "SOCKS5 127.0.0.1:9";
+  if (dnsDomainIs(host, ".loop.test")) while (true) {}
+  if (url != "http://" + host + "/" || me != "127.0.0.1") return "PROXY 127.0.0.1:9";
+  return "SOCKS 127.0.0.1:9; PROXY 127.0.0.1:9; PROXY ${proxy}; DIRECT";
+}`
+
+test("follows the computer's setup script", async () => {
+  seen.length = 0
+  using scripts = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) =>
+      new Response(request.url.endsWith("/proxy.pac") ? script(address) : "<html>Sign in to this network</html>"),
+  })
+  const pac = new URL("/proxy.pac", scripts.url).href
+  const page = new URL("/login", scripts.url).href
+  const through = (settings: Partial<SystemProxy.Settings>) =>
+    SystemProxy.wrap(fetch, async () => ({ bypass: [], ...settings }))
+
+  // The script learns the server's name but not the path. Its first proxy doesn't answer, so the next one is used.
+  const send = through({ script: pac })
+  expect(await (await send("http://api.example.test/v1?key=1", { method: "POST", body: "{}" })).text()).toBe("proxied")
+  expect(seen).toEqual(["POST http://api.example.test/v1?key=1 HTTP/1.1"])
+  expect(await failure(send("http://socks.example.test/"))).toMatchObject({
+    message: expect.stringContaining("this computer's proxy uses SOCKS, which OpenDiligence doesn't support"),
+  })
+  // A script that never ends is stopped, and the request goes out directly.
+  expect(await failure(send("http://api.loop.test/"))).toMatchObject({ code: noName })
+
+  // The script comes before a fixed proxy, which is used when the script can't be.
+  const http = `http://${address}`
+  expect(await failure(through({ script: pac, http })("http://intranet/"))).toMatchObject({ code: noName })
+  expect(await (await through({ script: page, http })("http://api.example.test/")).text()).toBe("proxied")
+  expect(await failure(through({ script: page })("http://api.example.test/"))).toMatchObject({
+    code: noName,
+    message: `Can't connect directly, and this computer's proxy setup script (${page}) can't be used. Check the network connection and the proxy settings.`,
+  })
+})
+
+test("looks for a setup script on the network once, and does without when there is none", async () => {
+  const asked: string[] = []
+  const network = (answer: () => Promise<Response>) =>
+    SystemProxy.wrap(
+      Object.assign(
+        async (input: Request | URL | string, init?: RequestInit) => {
+          asked.push(String(input))
+          return String(input) === "http://wpad/wpad.dat" ? answer() : fetch(input, init)
+        },
+        { preconnect: fetch.preconnect },
+      ),
+      async () => ({ bypass: [], detect: true }),
+    )
+  const found = network(async () => new Response(`function FindProxyForURL() { return "PROXY ${address}" }`))
+  expect(await (await found("http://api.example.test/")).text()).toBe("proxied")
+  expect(await (await found("http://api.example.test/")).text()).toBe("proxied")
+  expect(asked).toEqual(["http://wpad/wpad.dat", "http://api.example.test/", "http://api.example.test/"])
+  const none = network(() => fetch("http://127.0.0.1:9/"))
+  expect(await failure(none("http://api.example.test/"))).toMatchObject({ code: noName })
+  expect(await failure(none("http://api.example.test/"))).not.toBeInstanceOf(Installation.ProxyError)
 })
