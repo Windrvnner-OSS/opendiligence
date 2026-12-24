@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
 import path from "node:path"
 import { Documents } from "@opencode/core/diligence/documents"
+import { PageReader } from "@opencode/core/diligence/page-reader"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
@@ -1714,6 +1715,106 @@ it.live("attaches a long scan 100 pages at a time and names the pages left out",
 
     const short = pdfOf(100)
     expect(Buffer.from((yield* readPdf(short, {})).attachedBytes!).equals(short)).toBe(true)
+  }),
+)
+
+// Reads a PDF for a model that is shown its pages by a reader, and says what the reader was given each time.
+const readerOf = (
+  bytes: Uint8Array,
+  look: PageReader.Interface = (_, pages) => Effect.succeed(pages.map((page) => [page, `Seen\n${page}`] as const)),
+) =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const data = (yield* tmpdirScoped()).path
+    const file = AbsolutePath.make("/deal.pdf")
+    const asked: { readonly pages: readonly number[]; readonly known: readonly number[]; readonly given?: number }[] =
+      []
+    const reader: PageReader.Interface = (pdf, pages, known) =>
+      Effect.promise(() => Pdf.pageCount(pdf)).pipe(
+        Effect.tap((given) => Effect.sync(() => asked.push({ pages, known, given }))),
+        Effect.andThen(look(pdf, pages, known)),
+      )
+    // Every read is a new run of the app, so only saved text is found again.
+    const open = <A, E, R>(use: (files: Environment.Files, saved: Documents.Saved) => Effect.Effect<A, E, R>) =>
+      launch(data, ({ files, store }) =>
+        files.write(file, bytes).pipe(Effect.andThen(use(files, { store, deal: "atlas" }))),
+      )
+    return {
+      asked,
+      read: (input: Parameters<typeof Documents.read>[4]) =>
+        open((files, saved) => Documents.read(proc, files, file, "deal.pdf", input, saved, reader)).pipe(
+          Effect.map((doc) => ({ ...doc, text: doc.output.type === "text" ? doc.output.content : undefined })),
+        ),
+      search: open((files, saved) => Documents.text(proc, files, file, "deal.pdf", saved)),
+    }
+  })
+
+it.live("adds what a reader sees on scans and pictures to the document's text, once", () =>
+  Effect.gen(function* () {
+    // Page 2 is a scan. Page 3 has text and a picture.
+    const app = yield* readerOf(
+      pdfOf(
+        3,
+        (page) => (page === 2 ? undefined : `Clause ${page}`),
+        (page) => page === 3,
+      ),
+    )
+    const doc = yield* app.read({})
+    const text = `Page 1: Clause 1\nPage 2: ${PageReader.mark} Seen 2\nPage 3: Clause 3 ${PageReader.mark} Seen 3`
+    expect(doc.text).toBe(text)
+    expect(doc.attachment).toBeUndefined()
+    expect(doc.notice).toBeUndefined()
+    const found = yield* app.search
+    expect(Documents.lines(found.values)[1]).toBe(`${PageReader.mark} Seen 2`)
+    // Every page was seen, so a search no longer calls the document partly unread.
+    expect(found.warnings).toEqual([])
+    expect((yield* app.read({})).text).toBe(text)
+    expect((yield* app.read({ offset: 2, limit: 1 })).text).toBe(`Page 2: ${PageReader.mark} Seen 2`)
+    expect(app.asked).toEqual([{ pages: [2, 3], known: [3], given: 2 }])
+  }),
+)
+
+it.live("shows a reader ten pages at a time and names the pages left out", () =>
+  Effect.gen(function* () {
+    const app = yield* readerOf(pdfOf(25))
+    const first = yield* app.read({})
+    expect(first.text?.split("\n")).toHaveLength(10)
+    expect(first.notice).toContain(
+      "Not reviewed visually: pages 11–25. Read them with the pages option, up to 10 pages",
+    )
+    expect((yield* app.search).warnings).toContain("No readable text on pages 1–25")
+    expect((yield* app.read({ pages: "21-25" })).text).toStartWith(`Page 21: ${PageReader.mark} Seen 21\n`)
+    const rest = yield* app.read({ pages: "11-20" })
+    expect(rest.text).toStartWith(`Page 11: ${PageReader.mark} Seen 11\n`)
+    expect(rest.notice).toBeUndefined()
+    expect(Documents.lines((yield* app.search).labels)).toEqual(
+      Array.from({ length: 25 }, (_, index) => `Page ${index + 1}`),
+    )
+    expect(app.asked.map((item) => item.given)).toEqual([10, 5, 10])
+  }),
+)
+
+it.live("names the file and pages that a reader could not see", () =>
+  Effect.gen(function* () {
+    const refuse: PageReader.Interface = () => Effect.fail({ message: "North file upload failed (HTTP 403)." })
+    const problem = (pages: string) =>
+      `Not reviewed visually: ${pages} of deal.pdf. North file upload failed (HTTP 403). Tell the user.`
+    const scan = yield* readerOf(pdfOf(2), refuse)
+    expect((yield* scan.read({}).pipe(Effect.flip)).message).toBe(problem("pages 1–2"))
+    expect((yield* scan.read({ pages: "2" }).pipe(Effect.flip)).message).toBe(problem("page 2"))
+
+    const mixed = yield* readerOf(
+      pdfOf(2, (page) => (page === 2 ? undefined : "Clause 1")),
+      refuse,
+    )
+    const doc = yield* mixed.read({})
+    expect(doc.text).toBe("Page 1: Clause 1")
+    expect(doc.notice).toContain(problem("page 2"))
+
+    const half = yield* readerOf(pdfOf(2), () => Effect.succeed([[1, "Signed"]]))
+    const partial = yield* half.read({})
+    expect(partial.text).toBe(`Page 1: ${PageReader.mark} Signed`)
+    expect(partial.notice).toContain("Not reviewed visually: page 2 of deal.pdf. Nothing came back. Tell the user.")
   }),
 )
 
