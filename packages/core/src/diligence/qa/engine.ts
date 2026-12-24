@@ -17,6 +17,12 @@ export const enabled = /^[a-f0-9]{64}$/.test(pin)
 export const unavailableMessage =
   "The workbook component is missing or does not match this installation. Reinstall OpenDiligence before editing."
 const unavailable = () => new ToolFailure({ message: unavailableMessage })
+const refusal = (reason: string) =>
+  new ToolFailure({
+    message: `${reason}. The workbook is unchanged. If you change it in Excel, inspect it again.`,
+  })
+const large =
+  "This workbook is too large for the app. In Excel, delete the rows and columns that aren't used, or move the log to a separate workbook"
 async function resolve() {
   const file = path.join(
     path.dirname(await realpath(process.execPath)),
@@ -42,17 +48,16 @@ export const run = Effect.fn("WorkbookEngine.run")(function* (
   const result = yield* proc
     .run(ChildProcess.make(file, [], { cwd: path.dirname(file), extendEnv: false }), {
       stdin: Buffer.concat([Buffer.from(encode(batch) + "\n"), bytes]),
-      timeout: "30 seconds",
       maxOutputBytes: 20 << 20,
       maxErrorBytes: 512,
     })
-    .pipe(Effect.mapError(unavailable))
+    .pipe(
+      Effect.mapError(unavailable),
+      Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(refusal(large)) }),
+    )
   if (result.exitCode || result.stdoutTruncated || !result.stdout.length) {
-    const refused = reason(result.stderr.toString())
-    if (refused)
-      return yield* new ToolFailure({
-        message: `${refused}. The workbook is unchanged. If you change it in Excel, inspect it again.`,
-      })
+    const refused = result.stdoutTruncated ? large : reason(result.stderr.toString())
+    if (refused) return yield* refusal(refused)
     return yield* new ToolFailure({
       message: batch
         ? "The app couldn't make this change. The workbook is unchanged. Inspect it again, or make the change in Excel."
