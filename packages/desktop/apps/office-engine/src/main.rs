@@ -12,7 +12,7 @@ use std::io::{self, BufReader, BufWriter};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use office_preview::Document;
+use office_preview::{Document, Kind};
 use office_preview::fonts::FontPacks;
 use office_protocol::{PROTOCOL_VERSION, Request, Response, read_frame, write_frame};
 
@@ -36,7 +36,7 @@ fn main() {
             self_check(args.next());
             return;
         }
-        Some(mode @ ("--extract" | "--extract-values")) => {
+        Some(mode @ ("--extract" | "--extract-values" | "--recalculate")) => {
             use office_preview::extract::Numbers;
             use std::io::Read;
             let numbers = if mode == "--extract-values" { Numbers::FullPrecision } else { Numbers::Display };
@@ -49,7 +49,13 @@ fn main() {
             }
             let out = &mut io::stdout().lock();
             // Binary workbooks come through calamine in this binary only, so the desktop app does not carry it.
-            let written = match (binary::Format::of(&extension), office_preview::Kind::of(&extension)) {
+            let written = match (binary::Format::of(&extension), Kind::of(&extension)) {
+                // One line with the request, then the workbook.
+                (None, Some(Kind::Spreadsheet)) if mode == "--recalculate" => {
+                    let (request, workbook) = bytes.split_at(bytes.iter().position(|byte| *byte == b'\n').map_or(0, |end| end + 1));
+                    office_preview::recalculate::write(workbook, request, now, out)
+                }
+                _ if mode == "--recalculate" => Err(anyhow::anyhow!("unsupported extension")),
                 (Some(format), _) => binary::write(format, &bytes, numbers, out),
                 (None, Some(kind)) => office_preview::extract::write(kind, &bytes, now, numbers, out),
                 (None, None) => Err(anyhow::anyhow!("unsupported extension")),
@@ -75,7 +81,7 @@ fn main() {
 fn self_check(path: Option<String>) {
     println!("opencode-office-engine {ENGINE_VERSION} protocol={PROTOCOL_VERSION} ok");
     let Some(path) = path else { return };
-    let Some(kind) = office_preview::Kind::of(&path) else {
+    let Some(kind) = Kind::of(&path) else {
         eprintln!("opencode-office-engine: unsupported file extension: {path}");
         std::process::exit(2);
     };

@@ -50,9 +50,22 @@ export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/
 export const WholeText = Context.Reference<boolean>("@opencode/Documents/WholeText", { defaultValue: () => false })
 const wholeLimit = 16 * 1024 * 1024
 
+// Changed inputs for the recalculation tool's nested read, as `[scenarios, outputs]`: the `[cell, value]` pairs of each
+// scenario, and the cells or ranges to report. The read then returns the engine's answer instead of the text.
+export const Recalculation = Context.Reference<
+  | readonly [
+      scenarios: ReadonlyArray<ReadonlyArray<readonly [cell: string, value: string | number | boolean]>>,
+      outputs: ReadonlyArray<string>,
+    ]
+  | undefined
+>("@opencode/Documents/Recalculation", { defaultValue: () => undefined })
+
 const Row = Schema.Tuple([Schema.String, Schema.String])
 const decode = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Tuple([Schema.Array(Row), Schema.Array(Schema.String), Schema.Boolean])),
+)
+const decodeRefusal = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ refused: Schema.optional(Schema.String) })),
 )
 type Row = typeof Row.Type
 type Numbers = "display" | "full"
@@ -89,31 +102,37 @@ const engines = Semaphore.makeUnsafe(4)
 
 const office = Effect.fn("Documents.office")(function* (
   proc: AppProcess.Interface,
+  // An older engine rejects a new command instead of silently supplying something else. No filenames or shell commands.
+  mode: "--extract" | "--extract-values" | "--recalculate",
   ext: string,
   bytes: Uint8Array,
-  numbers: Numbers,
 ) {
   const bin = yield* engine
   const serial = yield* localSerial
-  // An older engine rejects the new command instead of silently supplying rounded figures. No filenames or shell commands.
-  const mode = numbers === "full" ? "--extract-values" : "--extract"
   const result = yield* proc
     .run(ChildProcess.make(bin, [mode, ext, String(serial)], { cwd: path.dirname(bin), extendEnv: false }), {
       stdin: bytes,
-      timeout: "80 seconds",
+      // Each scenario calculates the workbook again.
+      timeout: mode === "--recalculate" ? "5 minutes" : "80 seconds",
       maxOutputBytes: 16 * 1024 * 1024,
       maxErrorBytes: 0,
     })
     .pipe(
       Effect.mapError(
-        () => new ToolFailure({ message: "Office extraction failed to start or timed out. Retry or update Rune." }),
+        () =>
+          new ToolFailure({
+            message:
+              mode === "--recalculate"
+                ? "The recalculation did not start or took over 5 minutes. Retry with fewer scenarios."
+                : "Office extraction failed to start or timed out. Retry or update Rune.",
+          }),
       ),
     )
   if (result.exitCode === 2)
     return yield* new ToolFailure({ message: "Incompatible Office engine. Update Rune and retry." })
   if (result.exitCode || result.stdoutTruncated)
     return yield* new ToolFailure({ message: "Locked, unreadable or too large for Office extraction." })
-  return yield* decode(result.stdout.toString("utf8"))
+  return result.stdout.toString("utf8")
 })
 
 function pageRanges(numbers: number[]) {
@@ -363,8 +382,27 @@ const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files
       return yield* new ToolFailure({
         message: "Excel 4.0 and older formats are not supported. Save it as .xlsx and retry.",
       })
-    const [rows, warnings, dated] = yield* office(proc, ext, bytes, numbers)
+    const mode = numbers === "full" ? "--extract-values" : "--extract"
+    const [rows, warnings, dated] = yield* office(proc, mode, ext, bytes).pipe(Effect.flatMap(decode))
     return { rows, warnings, visual: [], dated }
+  }).pipe(engines.withPermit)
+})
+
+const recalculated = Effect.fnUntraced(function* (
+  proc: AppProcess.Interface,
+  files: Environment.Files,
+  absolute: AbsolutePath,
+  request: NonNullable<typeof Recalculation.Service>,
+) {
+  const { size } = yield* files.stat(absolute)
+  if (size > officeLimit) return yield* new ToolFailure({ message: "Exceeds 512 MiB Office limit." })
+  return yield* Effect.gen(function* () {
+    const bytes = yield* contents(files, absolute, size)
+    const input = Buffer.concat([Buffer.from(`${JSON.stringify(request)}\n`), bytes])
+    const answer = yield* office(proc, "--recalculate", path.extname(absolute).toLowerCase(), input)
+    const { refused } = yield* decodeRefusal(answer)
+    if (refused) return yield* new ToolFailure({ message: refused })
+    return answer
   }).pipe(engines.withPermit)
 })
 
@@ -628,6 +666,12 @@ export const read = Effect.fn("Documents.read")(function* (
   const ext = path.extname(absolute).toLowerCase()
   const range = yield* pageRange(input, ext)
   const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
+  const request = yield* Recalculation
+  if (request) {
+    const content = yield* recalculated(proc, files, absolute, request)
+    const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: 1 }
+    return { output }
+  }
   const doc = yield* extract(proc, files, absolute, resource, saved)
   const excerpt = ReadToolFileSystem.isExcerpt(input)
   if (!doc.lines.length && excerpt)

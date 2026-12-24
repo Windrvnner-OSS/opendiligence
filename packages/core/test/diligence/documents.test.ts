@@ -1375,6 +1375,200 @@ office("stops at the 16 MiB output limit with a note instead of failing", () =>
   }),
 )
 
+// Recalculates an invented workbook as the modeling tool's nested read does, and checks that the file stays as it was.
+const recalculate = (
+  sheets: Parameters<typeof workbook>[0],
+  scenarios: ReadonlyArray<ReadonlyArray<readonly [string, string | number | boolean]>>,
+  outputs: ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/Model.xlsx")
+    const bytes = workbook(sheets)
+    yield* files.write(file, bytes)
+    const { output } = yield* Documents.read(proc, files, file, "Model.xlsx", {}).pipe(
+      Effect.provideService(Documents.Recalculation, [scenarios, outputs]),
+    )
+    const after = yield* files.read(file, { offset: 0, length: bytes.length + 1 })
+    expect(Buffer.compare(after.bytes, bytes)).toBe(0)
+    return JSON.parse(output.type === "text" ? output.content : "")
+  })
+const number = (cell: string, value: number) => `<c r="${cell}"><v>${value}</v></c>`
+const formula = (cell: string, text: string, value: number | string) =>
+  `<c r="${cell}"${typeof value === "string" ? ' t="str"' : ""}><f>${text}</f><v>${value}</v></c>`
+const row = (index: number, ...cells: string[]) => `<row r="${index}">${cells.join("")}</row>`
+
+// Interest is charged on the closing debt, which depends on the interest: debt = 600 + 10% of debt at the saved inputs.
+const inputs = [
+  "Inputs",
+  row(1, number("B1", 1000)) + row(2, number("B2", 0.4)) + row(3, number("B3", 0.1)) + row(4, number("B4", 2)),
+] as const
+const debtModel = [
+  inputs,
+  ["Price cases", row(1, number("B1", 10), number("C1", 20), number("D1", 30))],
+  [
+    "Model",
+    row(1, formula("B1", "Inputs!B1*Inputs!B2", 400), formula("C1", "INDEX('Price cases'!B1:D1,,Inputs!B4)", 20)) +
+      row(2, formula("B2", "Inputs!B3*B4", 600 / 9), formula("C2", "TEXT(Inputs!A9,)&amp;C1", "20")) +
+      row(3, formula("B3", "B1-B2", 400 - 600 / 9)) +
+      row(4, formula("B4", "1000-B3", 6000 / 9)),
+  ],
+] as const
+
+office("recalculates a circular model for each scenario from the unchanged inputs", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      debtModel,
+      [[["Inputs!B1", 1100]], [["Inputs!$B$4", 3]], []],
+      ["Model!B3:B4", "Model!C1", "'Price cases'!B1"],
+    )
+    expect(result).toMatchObject({ formulas: 6, matching: 6, different: { count: 0 }, notCalculated: { count: 0 } })
+    expect(result.circular).toHaveLength(1)
+    expect(result.outputs).toEqual([
+      { cell: "Model!B3", saved: 400 - 600 / 9 },
+      { cell: "Model!B4", saved: 6000 / 9 },
+      { cell: "Model!C1", saved: 20 },
+      { cell: "Price cases!B1", saved: 10, note: expect.stringContaining("no formula") },
+    ])
+    expect(result.scenarios.map((scenario: { changes: unknown }) => scenario.changes)).toEqual([
+      [{ cell: "Inputs!B1", from: 1000, to: 1100 }],
+      [{ cell: "Inputs!B4", from: 2, to: 3 }],
+      [],
+    ])
+    const [revenue, price, none] = result.scenarios.map((scenario: { results: unknown }) => scenario.results)
+    expect(revenue["Model!B4"]).toBeCloseTo(5600 / 9, 6)
+    expect(revenue["Model!B3"]).toBeCloseTo(440 - 560 / 9, 6)
+    expect(revenue["Model!C1"]).toBe(20)
+    expect(price["Model!C1"]).toBe(30)
+    expect(price["Model!B4"]).toBeCloseTo(6000 / 9, 6)
+    expect(none["Model!B4"]).toBeCloseTo(6000 / 9, 6)
+  }),
+)
+
+office("gives no figures for a result that does not match the saved one", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      [
+        inputs,
+        [
+          "Model",
+          // B2 was saved as something its formula does not give. C1 has no saved result.
+          row(1, formula("B1", "Inputs!B1*2", 2000), '<c r="C1"><f>B1</f></c>') +
+            row(2, formula("B2", "Inputs!B1*3", 9000)) +
+            row(3, formula("B3", "IF(B2&gt;0,B1,0)", 2000)),
+        ],
+      ],
+      [[["Inputs!B1", 10]]],
+      ["Model!B1", "Model!B2", "Model!B3", "Model!C1"],
+    )
+    expect(result).toMatchObject({
+      formulas: 4,
+      matching: 2,
+      different: {
+        count: 2,
+        cells: [
+          { cell: "Model!C1", saved: null, calculated: 2000 },
+          { cell: "Model!B2", saved: 9000, calculated: 3000 },
+        ],
+      },
+    })
+    expect(result.outputs).toEqual([
+      { cell: "Model!B1", saved: 2000 },
+      { cell: "Model!B2", saved: 9000, calculated: 3000, problem: expect.stringContaining("does not match") },
+      { cell: "Model!B3", saved: 2000, note: expect.stringContaining("may depend") },
+      { cell: "Model!C1", saved: null, calculated: 2000, problem: expect.stringContaining("no saved result") },
+    ])
+    expect(result.scenarios[0].results).toEqual({ "Model!B1": 20, "Model!B3": 20 })
+  }),
+)
+
+office("names what the engine cannot calculate and gives no figures for it", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(
+      [
+        inputs,
+        [
+          "Model",
+          row(
+            1,
+            formula("B1", "MacroIRR(Inputs!B1)", 0.2),
+            formula("C1", "B1*2", 0.4),
+            formula("D1", "Inputs!B1", 1000),
+          ) +
+            // A what-if data table: Excel saves its results without formulas.
+            row(3, '<c r="B3"><f t="dataTable" ref="B3:C3" dt2D="0" dtr="1" r1="B1"/><v>5</v></c>', number("C3", 6)),
+        ],
+      ],
+      [[["Inputs!B1", 10]]],
+      ["Model!B1", "Model!C1", "Model!D1", "Model!C3"],
+    )
+    expect(result.outputs).toEqual([
+      { cell: "Model!B1", saved: 0.2, problem: expect.stringContaining("MacroIRR") },
+      { cell: "Model!C1", saved: 0.4, problem: expect.stringContaining("MacroIRR") },
+      { cell: "Model!D1", saved: 1000 },
+      { cell: "Model!C3", saved: 6, problem: expect.stringContaining("data table") },
+    ])
+    expect(result.notCalculated.count).toBe(4)
+    expect(result.scenarios[0].results).toEqual({ "Model!D1": 10 })
+  }),
+)
+
+office("refuses what it cannot do and says why", () =>
+  Effect.gen(function* () {
+    const refused = (change: readonly [string, string | number | boolean], output = "Model!B1", sheets = debtModel) =>
+      recalculate(sheets, [[change]], [output]).pipe(
+        Effect.flip,
+        Effect.map((error) => String(error.message)),
+      )
+    expect(yield* refused(["Inputs!B9", 1])).toContain("Inputs!B9 is empty")
+    expect(yield* refused(["Input!B1", 1])).toContain('No sheet "Input"')
+    expect(yield* refused(["B1", 1])).toContain("Sheet!A1")
+    expect(yield* refused(["Inputs!B1", "=2*3"])).toContain("Inputs!B1 holds a number")
+    expect(yield* refused(["Inputs!B1", 1], "Model!Z1:Z9")).toContain("Model!Z1:Z9 is empty")
+  }),
+)
+
+office("solves a circular model again after a typed value replaces a formula in the circle", () =>
+  Effect.gen(function* () {
+    const result = yield* recalculate(debtModel, [[["Model!B2", 50]]], ["Model!B4"])
+    expect(result.scenarios).toEqual([
+      { changes: [{ cell: "Model!B2", from: 600 / 9, to: 50, replacedFormula: true }], results: { "Model!B4": 650 } },
+    ])
+  }),
+)
+
+office("says so when a changed circular model does not settle", () =>
+  Effect.gen(function* () {
+    // At a rate of 300%, each round moves the debt further away.
+    const result = yield* recalculate(debtModel, [[["Inputs!B3", 3]], [["Inputs!B1", 1100]]], ["Model!B4"])
+    expect(result.scenarios[0]).toEqual({
+      changes: [{ cell: "Inputs!B3", from: 0.1, to: 3 }],
+      problem: expect.stringContaining("did not settle"),
+    })
+    expect(result.scenarios[1].results["Model!B4"]).toBeCloseTo(5600 / 9, 6)
+  }),
+)
+
+office("refuses a model past the engine's calculation limit", () =>
+  Effect.gen(function* () {
+    // Each formula reads 200,000 cells. Together they pass the engine's limit of 10 million.
+    const cells = Array.from({ length: 200_000 }, (_, i) => row(i + 1, number(`A${i + 1}`, 1))).join("")
+    const totals = Array.from({ length: 60 }, (_, i) =>
+      row(i + 1, formula(`A${i + 1}`, "SUM(Data!A1:A200000)", 200_000)),
+    )
+    const error = yield* recalculate(
+      [
+        ["Data", cells],
+        ["Model", totals.join("")],
+      ],
+      [[["Data!A1", 2]]],
+      ["Model!A1"],
+    ).pipe(Effect.flip)
+    expect(String(error.message)).toContain("too large")
+  }),
+)
+
 // Reads a generated PDF and says which of its pages came back as an attachment, by the words on them.
 const readPdf = (bytes: Uint8Array, input: Parameters<typeof Documents.read>[4]) =>
   Effect.gen(function* () {

@@ -256,6 +256,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "grep",
         "question",
         "read",
+        "recalculate_workbook",
         "subagent",
       ])
     }
@@ -1399,6 +1400,20 @@ it.live("financial models use full-precision cells and label estimates and incom
         ],
       },
     })
+    const recalculated = yield* invoke("recalculate_workbook", {
+      source,
+      outputs: ["Forecast!A4"],
+      scenarios: [[{ cell: "Forecast!A1", value: 2000 }]],
+    })
+    const answer = recalculated.content[0]
+    expect(JSON.parse(answer?.type === "text" ? answer.text : "")).toMatchObject({
+      source,
+      notice: "Recalculated by the app in memory, not by Excel. The file was not changed.",
+      formulas: 1,
+      matching: 1,
+      outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
+      scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
+    })
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
     yield* Effect.promise(async () =>
@@ -1504,6 +1519,26 @@ it.live("financial models receive only selected data and no host tools or bindin
       path.join(other.path, "terms.json"),
     ])
       expect((yield* run("return input", file).pipe(Effect.result))._tag, file).toBe("Failure")
+    const recalculate = (source: string) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: {
+            type: "tool-call",
+            id: "recalculate",
+            name: "recalculate_workbook",
+            input: { source, outputs: ["Model!A1"], scenarios: [] },
+          },
+        })
+        .pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        )
+    yield* write("Private.xlsx", "")
+    yield* write("Inputs/old.xls", "")
+    expect(yield* recalculate("Private.xlsx")).toContain("Choose a file or folder enabled in Project Settings")
+    expect(yield* recalculate("Inputs/old.xls")).toContain("Save it as .xlsx in Excel first")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
   }),

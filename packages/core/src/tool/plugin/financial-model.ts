@@ -18,6 +18,16 @@ const Input = Schema.Struct({
   code: Schema.NonEmptyString.check(Schema.isMaxLength(32_768)),
   source: Schema.optional(Schema.NonEmptyString),
 })
+const recalculate = "recalculate_workbook"
+const Cell = Schema.NonEmptyString.check(Schema.isMaxLength(300))
+const Change = Schema.Struct({ cell: Cell, value: Schema.Union([Schema.Finite, Schema.String, Schema.Boolean]) })
+const RecalculateInput = Schema.Struct({
+  source: Schema.NonEmptyString,
+  outputs: Schema.Array(Cell).check(Schema.isMinLength(1), Schema.isMaxLength(50)),
+  scenarios: Schema.Array(Schema.Array(Change).check(Schema.isMinLength(1), Schema.isMaxLength(20))).check(
+    Schema.isMaxLength(50),
+  ),
+})
 const text = Schema.decodeUnknownEffect(ReadToolFileSystem.TextContent)
 const json = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
 const incomplete = () =>
@@ -47,6 +57,11 @@ const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, sou
   }
 })
 
+const Recalculated = Schema.StructWithRest(Schema.Struct({ circular: Schema.Array(Schema.String) }), [
+  Schema.Record(Schema.String, Schema.Json),
+])
+const recalculated = Schema.decodeUnknownEffect(Schema.fromJsonString(Recalculated))
+
 // Code Mode's JSON boundary converts NaN and infinities to null. Check the actual serialized
 // values inside the same confined run so an explicit null still means missing data.
 function checkedCalculation(code: string) {
@@ -65,8 +80,15 @@ export const Plugin = {
     if (!Diligence.desktop) return
     const db = (yield* Database.Service).db
     const permission = yield* Permission.Service
+    const start = Effect.fnUntraced(function* (action: string, source: string, call: Tool.Context) {
+      const scope = yield* Diligence.check(db, call.sessionID)
+      if (call.automation || call.codemode || (!scope.files.length && !scope.folders.length))
+        return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling." })
+      yield* permission.assert({ action, resources: [source], ...Permission.invocation(call) })
+      return scope
+    })
     yield* ctx.tool
-      .transform((editor) =>
+      .transform((editor) => {
         editor.add({
           name,
           options: { codemode: false },
@@ -82,14 +104,7 @@ export const Plugin = {
           ].join(" "),
           execute: (args, call) =>
             Effect.gen(function* () {
-              const scope = yield* Diligence.check(db, call.sessionID)
-              if (call.automation || call.codemode || (!scope.files.length && !scope.folders.length))
-                return yield* new ToolFailure({ message: "Choose inputs in Project Settings before modeling." })
-              yield* permission.assert({
-                action: name,
-                resources: [args.source ?? "inline"],
-                ...Permission.invocation(call),
-              })
+              const scope = yield* start(name, args.source ?? "inline", call)
               const source = args.source ? yield* data(call, args.source) : undefined
               if (!(yield* Diligence.isCurrent(db, scope))) return yield* Effect.interrupt
               // Never use the coding agent's tool catalog, extensions or persistent REPL for a deal.
@@ -115,8 +130,55 @@ export const Plugin = {
                 })
               return { content, metadata: source?.provenance }
             }).pipe(Effect.mapError(toolFailure("Check the selected input and permissions before modeling."))),
-        }),
-      )
+        })
+        editor.add({
+          name: recalculate,
+          options: { codemode: false },
+          input: RecalculateInput,
+          description: [
+            "Change inputs of a selected Excel model and recalculate the whole workbook in memory, with its own formulas. Use it for sensitivities and what-if questions on a model instead of rebuilding its logic in financial_model. The file is never changed.",
+            "source is a selected relative .xlsx, .xlsm, .xltx or .xltm file. Each scenario lists the cells it changes as Sheet!A1 and starts again from the unchanged model. outputs are the cells or ranges to report, up to 200 filled cells.",
+            "Read the model first to find the input and output cells. Give numbers in the cell's own units, percentages as fractions (5% is 0.05) and dates as Excel serial numbers. Put all scenarios in one call. Without scenarios it only checks the model.",
+            "The unchanged model is recalculated first and compared with the results Excel saved. An output with a problem has no scenario results: say why, and never estimate them. Report how many formulas matched if any did not, and any note. A null result could not be calculated.",
+            "In every answer, state each changed input with its old and new value, and that the figures are the app's recalculation, not Excel's.",
+          ].join(" "),
+          execute: (args, call) =>
+            Effect.gen(function* () {
+              if (!/\.(xlsx|xlsm|xltx|xltm)$/i.test(args.source))
+                return yield* new ToolFailure({
+                  message:
+                    "Only .xlsx, .xlsm, .xltx and .xltm workbooks can be recalculated. Save it as .xlsx in Excel first.",
+                })
+              const scope = yield* start(recalculate, args.source, call)
+              const file = yield* call.tool
+                .call("read", { path: args.source })
+                .pipe(
+                  Effect.provideService(Documents.Recalculation, [
+                    args.scenarios.map((changes) => changes.map((change) => [change.cell, change.value] as const)),
+                    args.outputs,
+                  ]),
+                )
+              const result = yield* text(file.output).pipe(Effect.flatMap((page) => recalculated(page.content)))
+              if (!(yield* Diligence.isCurrent(db, scope))) return yield* Effect.interrupt
+              const notice = [
+                "Recalculated by the app in memory, not by Excel. The file was not changed.",
+                /m$/i.test(args.source) && "Macros were not run, so cells they fill keep their saved values.",
+                result.circular.length &&
+                  "Circular references were solved by repeating the calculation from the saved values. If more than one answer is possible, Excel can settle on another.",
+              ]
+              const content = JSON.stringify({
+                source: args.source,
+                notice: notice.filter(Boolean).join(" "),
+                ...result,
+              })
+              if (Buffer.byteLength(content) > ToolOutput.MAX_BYTES)
+                return yield* new ToolFailure({
+                  message: "The recalculation output was too large. Ask for fewer outputs or scenarios.",
+                })
+              return { content }
+            }).pipe(Effect.mapError(toolFailure("Check the selected workbook and permissions before recalculating."))),
+        })
+      })
       .pipe(Effect.orDie)
   }),
 }

@@ -292,6 +292,7 @@ export const toolNames = [
   "qa_propose",
   "qa_write",
   "financial_model",
+  "recalculate_workbook",
 ] as const
 
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
@@ -299,7 +300,8 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   return new Set<string>(
     toolNames.filter((name) => {
       if (name === "question") return !reviewer
-      if (name === "subagent" || name === "deal_changes" || name === "financial_model") return selected && !reviewer
+      if (["subagent", "deal_changes", "financial_model", "recalculate_workbook"].includes(name))
+        return selected && !reviewer
       if (name === "qa_select") return selected && !reviewer && workbook && !scope.qa
       if (name.startsWith("qa_")) return selected && !reviewer && workbook
       return selected
