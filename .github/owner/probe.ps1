@@ -14,11 +14,23 @@ function As($cred,$script,$argv){
 $bun=(Get-Command bun.exe).Source; Copy-Item $bun "$root\bun.exe"
 $core="$env:GITHUB_WORKSPACE\packages\core"
 Set-Content "$root\run.ps1" "param(`$dir,`$data,`$text,`$restore); Set-Location '$core'; `$env:TEMP=`$data; `$env:TMP=`$data; New-Item -ItemType Directory -Force `$data | Out-Null; & '$root\bun.exe' ./test/diligence/zz-owner.ts `$dir `$data `$text `$restore; exit `$LASTEXITCODE"
-foreach($case in 'plain','creator','explicit','protected'){
+foreach($case in 'plain','creator','explicit','protected','moved'){
   $d="$root\$case"; New-Item -ItemType Directory $d | Out-Null
   if($case -eq 'creator'){ icacls $d /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)M' '*S-1-3-0:(OI)(CI)(IO)F' | Out-Null }
   "== $case"
   As $alice "$root\make.ps1" "'$d\Working.xlsx' '$case'"
+  if($case -eq 'moved'){
+    $r="$root\restricted"; New-Item -ItemType Directory $r | Out-Null
+    icacls $r /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' 'alice:(OI)(CI)M' 'bob:(OI)(CI)M' | Out-Null
+    Set-Content "$r\Working.xlsx" 'alice'; Remove-Item "$d\Working.xlsx"; Move-Item "$r\Working.xlsx" "$d\Working.xlsx"
+    icacls "$d\Working.xlsx" /setowner alice | Out-Null
+  }
+  if($case -in 'creator','moved'){
+    Copy-Item "$d\Working.xlsx" "$d\replaced.xlsx"; $acl=$null
+    Set-Content "$root\replace.ps1" "param(`$f); Set-Content `"`$f.tmp`" 'x'; 'original '+(Get-Acl `$f).Sddl; [IO.File]::Replace(`"`$f.tmp`", `$f, [NullString]::Value); 'replaced '+(Get-Acl `$f).Sddl"
+    if($case -eq 'moved'){ Remove-Item "$d\replaced.xlsx"; Set-Content "$r\replaced.xlsx" 'a'; Move-Item "$r\replaced.xlsx" "$d\replaced.xlsx" }
+    "  windows' own ReplaceFile by bob"; As $bob "$root\replace.ps1" "'$d\replaced.xlsx'"; Remove-Item "$d\replaced.xlsx"
+  }
   "  before: $((Get-Acl "$d\Working.xlsx").Sddl)"
   "  bob saves over alice's"; As $bob "$root\run.ps1" "'$d' '$root\bob-$case' 'bob' 'yes'"
   "  bob again"; As $bob "$root\run.ps1" "'$d' '$root\bob-$case' 'bob2' ''"
