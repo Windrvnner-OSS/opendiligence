@@ -221,8 +221,13 @@ const chat = Effect.fn("North.chat")(function* (
     seed: request.seed,
     stop_sequences: request.stop,
   }
-  const uncertain = "North Chat delivery is uncertain. Submit a new question to continue."
-  const lost = failed(uncertain)
+  // North may already have run its tools, which could act twice if the request were sent again. A question about a file
+  // comes from the assistant, which reports the failure itself.
+  const next = file
+    ? ""
+    : " North may still have worked on your message, so it wasn't sent again. Write a message to continue."
+  const ended = (message: string) => failed(message + next)
+  const lost = ended("North's answer didn't arrive.")
   const response = yield* HttpClientRequest.post(`${baseURL}/v1/chat`).pipe(
     HttpClientRequest.bearerToken(context.apiKey),
     HttpClientRequest.bodyJsonUnsafe(body),
@@ -234,8 +239,8 @@ const chat = Effect.fn("North.chat")(function* (
       // A gateway can lose the upstream reply after North has accepted the request.
       if (status === 502 || status === 504) return lost
       if (cause instanceof AIError && (cause.reason._tag === "Network" || cause.reason._tag === "Timeout"))
-        return failed(Installation.unreachable(cause.reason.cause, uncertain).message)
-      if (!status || !(cause instanceof AIError)) return failed("North Chat delivery is uncertain.")
+        return failed(Installation.unreachable(cause.reason.cause, lost.message).message)
+      if (!status || !(cause instanceof AIError)) return lost
       // Keep the executor's parsed delay. North can also give one in the body. Never persist the body or raw headers.
       const failure = Option.getOrUndefined(decodeFailure(cause.reason.body))
       const retry = (status === 429 || status === 503) && failure?.is_retryable !== false
@@ -250,7 +255,7 @@ const chat = Effect.fn("North.chat")(function* (
       const message =
         status === 422
           ? "North couldn't process this request (422). Check the selected model and request format."
-          : `North Chat failed (HTTP ${status}).`
+          : `North Chat failed (HTTP ${status}).${status >= 500 && !retry ? next : ""}`
       if (status === 404)
         return new AIError({
           reason: new AIError.InvalidRequest({
@@ -271,17 +276,17 @@ const chat = Effect.fn("North.chat")(function* (
       return new AIError({ reason: new AIError.InvalidRequest({ http, message }) })
     }),
   )
-  if (response.status !== 200) return yield* failed("North Chat returned an unexpected status.")
+  if (response.status !== 200) return yield* ended("North Chat returned an unexpected status.")
   // A broken response stream is a transport loss. A delivered but invalid
   // document or embedded error must still fail closed.
   const bodyText = yield* response.text.pipe(Effect.mapError(() => lost))
   const reply = yield* Schema.decodeEffect(Schema.fromJsonString(Reply))(bodyText).pipe(
-    Effect.mapError(() => failed("Invalid North Chat response.")),
+    Effect.mapError(() => ended("Invalid North Chat response.")),
   )
   const raw = reply.finish_reason
-  if (reply.error || reply.messages.some((m) => m.error)) return yield* failed("North Chat reported an error.")
+  if (reply.error || reply.messages.some((m) => m.error)) return yield* ended("North Chat reported an error.")
   if (raw && !["COMPLETE", "MAX_TOKENS", "STOP_SEQUENCE", "TOOL_CALL"].includes(raw))
-    return yield* failed(
+    return yield* ended(
       `North Chat did not complete${["USER_CANCEL", "ERROR_LIMIT", "TIMEOUT", "QUEUED"].includes(raw) ? " (" + raw + ")" : ""}.`,
     )
 
@@ -298,11 +303,11 @@ const chat = Effect.fn("North.chat")(function* (
   const results = new Map<string, string>()
   for (const message of messages) {
     if (!message.tool_call_id) {
-      if (message.role === "tool") return yield* failed("Missing North tool result ID.")
+      if (message.role === "tool") return yield* ended("Missing North tool result ID.")
       continue
     }
     if (message.tool_calls?.length || results.has(message.tool_call_id))
-      return yield* failed("Invalid or duplicate North tool result.")
+      return yield* ended("Invalid or duplicate North tool result.")
     results.set(
       message.tool_call_id,
       typeof message.content === "string"
@@ -328,8 +333,8 @@ const chat = Effect.fn("North.chat")(function* (
       const id = call.tool_call_id
       const name = call.tool_id ?? call.function.name
       // A tool that isn't the app's runs on North. The name can be new, because one entry can stand for a whole server.
-      if (!name || (!local.has(name) && !hosted.length)) return yield* failed("North requested an unauthorized tool.")
-      if (id && ids.has(id)) return yield* failed("Duplicate North tool call ID.")
+      if (!name || (!local.has(name) && !hosted.length)) return yield* ended("North requested an unauthorized tool.")
+      if (id && ids.has(id)) return yield* ended("Duplicate North tool call ID.")
       if (id) ids.add(id)
       const result = id ? results.get(id) : undefined
       if (id) results.delete(id)
@@ -365,7 +370,7 @@ const chat = Effect.fn("North.chat")(function* (
       } else if (!local.has(name)) text("[North hosted tool has no returned result.]")
       else {
         if (!fresh || (call.type && call.type !== "function") || (call.function.name && call.function.name !== name))
-          return yield* failed("Invalid North local tool call.")
+          return yield* ended("Invalid North local tool call.")
         if (raw === "MAX_TOKENS") continue
         pending.push(fresh)
         events.push(StreamEvent.toolCallText({ id: fresh, name, input: call.function.arguments ?? "{}" }))
@@ -376,7 +381,7 @@ const chat = Effect.fn("North.chat")(function* (
   // North has already run these, so their results are kept even if no answer follows.
   const ran = events.some((event) => event.type === "tool-result")
   if (results.size) {
-    if ((!answered && !ran) || pending.length) return yield* failed("Unmatched North tool result.")
+    if ((!answered && !ran) || pending.length) return yield* ended("Unmatched North tool result.")
     text("\n[Unmatched North tool result omitted.]")
   }
   if (!answered) {
@@ -384,7 +389,7 @@ const chat = Effect.fn("North.chat")(function* (
     const stopped = raw === "COMPLETE" || raw === "STOP_SEQUENCE"
     const empty = messages.some((m) => m.content !== undefined && !m.tool_call_id && !m.tool_calls?.length)
     if (!ran && (!stopped || (!omitted && !empty)))
-      return yield* failed("North returned no supported assistant answer or pending local call.")
+      return yield* ended("North returned no supported assistant answer or pending local call.")
     text(
       omitted
         ? `[North returned ${labels[omitted]} that OpenDiligence can't display.]`
