@@ -14,7 +14,7 @@ export type Interface = (
   known: readonly number[],
 ) => Effect.Effect<readonly (readonly [page: number, seen: string])[], { readonly message: string }>
 
-/** Pages in one request. North answers in one piece, and a request that takes over five minutes is given up. */
+/** Pages in one request. North answers in one piece, however long that takes. */
 export const limit = 10
 
 /** Stands before what a reader saw in the text of a page. */

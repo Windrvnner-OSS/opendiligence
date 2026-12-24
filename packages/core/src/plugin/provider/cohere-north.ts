@@ -179,7 +179,9 @@ export const CohereNorthPlugin = define({
           name,
           activation: "auto",
           package: "@opencode/core/plugin/provider/cohere-north",
-          settings: { baseURL: state.baseURL },
+          // North sends its reply only once it is complete, after running its own tools. A long one takes longer than
+          // OpenCode waits for a reply to start, so give it an hour, as OpenCode gives Google's plan endpoint.
+          settings: { baseURL: state.baseURL, headerTimeout: 3_600_000, chunkTimeout: 3_600_000 },
         },
         models: state.models,
         sourceConnection: state.connection,

@@ -273,7 +273,7 @@ const it = testEffect(
             await Bun.write(file, "{}")
             return new Response(null, { status: 403 })
           }
-          if (req.url === base + "/v1/chat" && stateful) return chat(req)
+          if (req.url === base + "/v1/chat" && stateful) return chat(req, init)
           if (req.url === base + "/v1/conversations/default-chat")
             return Response.json({ id: "default-chat", agent_id: "default-agent", messages: [] })
           if (req.url === base + "/v1/agents/default-agent")
@@ -1401,6 +1401,12 @@ it.live("sidecar connection: " + scenario, () =>
       }
       // Every request stands alone, including retries, titles and summaries.
       expect(violations).toEqual([])
+      // North answers only once its whole reply is ready, which can take far longer than five minutes.
+      const [listed] = yield* models.available()
+      expect((yield* resolver.resolveModel(listed)).model.options?.http?.timeout).toMatchObject({
+        headers: 3_600_000,
+        chunk: 3_600_000,
+      })
       expect(turns.length).toBeGreaterThan(0)
       for (const body of turns) {
         expect(body).toMatchObject({ stream: false, visibility: "hidden" })
@@ -2764,7 +2770,7 @@ function window(turn: NorthRequest) {
 
 // A North deployment with no memory. It returns a new ID each time, refuses any reference to an earlier
 // request, and can answer only from the messages in the request it is given.
-async function chat(req: Request) {
+async function chat(req: Request, init?: BunFetchRequestInit) {
   const body: NorthRequest = JSON.parse(await req.text())
   if (body.file_ids) {
     uploads.push(...body.file_ids)
@@ -2782,6 +2788,8 @@ async function chat(req: Request) {
     })
   }
   turns.push(body)
+  // Without this, Bun ends a request after five quiet minutes, whatever OpenCode allows.
+  if (init?.timeout !== false) violations.push("request " + turns.length + " kept Bun's own timeout")
   await onReply?.(body)
   const references = ["conversation", "conversation_id", "stateless"].filter((key) => key in body)
   if (references.length) {

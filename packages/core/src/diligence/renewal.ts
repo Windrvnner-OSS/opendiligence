@@ -22,7 +22,7 @@ type State =
       readonly finish: (renewed: boolean) => void
     }
 
-// A company sign-in with a second factor takes a while. North requests time out after five minutes.
+// A company sign-in with a second factor takes a while.
 const limit = 3 * 60 * 1000
 let state: State = { type: "idle" }
 
