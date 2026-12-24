@@ -236,3 +236,8 @@ test("Rune sidecar enforces project access", async () => {
   await using app = await installation()
   await runInstalled(app.file, ["./test/diligence/sidecar.ts"], { env: { ...process.env, OPENCODE_CLIENT: undefined } })
 }, 300_000)
+
+test("the installed app loads the user's own files and none from a deal folder", async () => {
+  await using app = await installation()
+  await runInstalled(app.file, ["./test/diligence/own-files.ts"])
+}, 300_000)

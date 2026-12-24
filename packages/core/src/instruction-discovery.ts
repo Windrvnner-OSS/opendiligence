@@ -4,6 +4,7 @@ import { Context, Effect, Layer, Schema, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { createPatch } from "diff"
 import { Bus } from "./bus.js"
+import { Installation } from "./diligence/installation.js"
 import { Instructions } from "./instructions/index.js"
 import { State } from "./state.js"
 
@@ -99,7 +100,8 @@ export const layer = (options?: Options) =>
       })
 
       return Service.of({
-        project: options?.project !== false,
+        // Like Config, the installed app reads only the user's own files, not those in a deal folder.
+        project: !Installation.desktop && options?.project !== false,
         global: options?.global !== false,
         claude: options?.claude !== false,
         transform: state.transform,

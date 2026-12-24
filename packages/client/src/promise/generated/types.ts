@@ -3269,7 +3269,7 @@ export type ConfigEntry =
         }
       }
     }
-  | { type: "directory"; path: AbsolutePath }
+  | { type: "directory"; path: AbsolutePath; experimental?: { problems: Array<string> } }
 
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 

@@ -190,7 +190,6 @@ async function main(args: string[]) {
         password,
         database: { path: "opendiligence.db" },
         models: { fetch: false },
-        instructions: { claude: false },
         fs: { fff: false },
       },
       {

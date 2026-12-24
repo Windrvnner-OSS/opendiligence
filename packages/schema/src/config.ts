@@ -148,6 +148,13 @@ export class Document extends Schema.Class<Document>("Config.Document")({
 export class Directory extends Schema.Class<Directory>("Config.Directory")({
   type: Schema.Literal("directory"),
   path: AbsolutePath,
+  experimental: Schema.Struct({
+    problems: Schema.Array(Schema.String).annotate({
+      description: "What the user has to correct in this directory's config files, such as a variable without a value",
+    }),
+  })
+    .annotate({ description: "Experimental: may change without compatibility guarantees." })
+    .pipe(optional),
 }) {}
 
 export const Entry = Schema.Union([Document, Directory]).annotate({

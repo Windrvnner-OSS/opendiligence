@@ -146,9 +146,8 @@ export const layer = (settings?: Options) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
-      const options: Options | undefined = Diligence.desktop
-        ? { project: false, claude: false, global: false }
-        : settings
+      // A deal folder's files can come from the other side, so the installed app reads only the user's own.
+      const options: Options | undefined = Diligence.desktop ? { project: false } : settings
       const fs = yield* FSUtil.Service
       const location = yield* Location.Service
       const watcher = yield* Watcher.Service
@@ -164,10 +163,15 @@ export const layer = (settings?: Options) =>
       const context = yield* Effect.context<FSUtil.Service | Global.Service | Location.Service>()
       const reloadLock = Semaphore.makeUnsafe(1)
       const updateLock = Semaphore.makeUnsafe(1)
-      const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string) {
+      const parseInfo = Effect.fn("Config.parseInfo")(function* (
+        text: string,
+        source: string,
+        problems: string[] = [],
+      ) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
         if (errors.length) {
+          problems.push("This file isn't valid JSON, so none of it is used.")
           yield* Effect.logWarning("configuration normalization diagnostic", {
             source,
             path: "$",
@@ -181,9 +185,11 @@ export const layer = (settings?: Options) =>
         yield* Effect.forEach(result.diagnostics, (diagnostic) => {
           const warn = result.type === "rejected" || diagnostic.kind === "invalid" || diagnostic.kind === "removed"
           const log = warn ? Effect.logWarning : Effect.logDebug
+          const at = diagnostic.path[0] === "$" ? "$" : `$.${diagnostic.path.join(".")}`
+          if (warn) problems.push(`${at}: ${diagnostic.message}`)
           return log("configuration normalization diagnostic", {
             source,
-            path: diagnostic.path[0] === "$" ? "$" : `$.${diagnostic.path.join(".")}`,
+            path: at,
             kind: diagnostic.kind,
             action: diagnostic.message,
           })
@@ -191,6 +197,7 @@ export const layer = (settings?: Options) =>
         if (result.type === "rejected") return
         const info = Option.getOrUndefined(decodeInfo(result.encoded))
         if (info) return info
+        problems.push("This file has settings that aren't valid, so none of it is used.")
         yield* Effect.logWarning("configuration normalization diagnostic", {
           source,
           path: "$",
@@ -199,12 +206,20 @@ export const layer = (settings?: Options) =>
         })
       })
 
-      const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>) {
+      const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>, problems?: string[]) {
         const text = yield* fs.readFileStringSafe(filepath)
         if (text === undefined) return
         references.add(filepath)
-        const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
-        const info = yield* parseInfo(substituted, filepath)
+        const found: string[] = []
+        const substituted = yield* ConfigVariable.substitute({
+          type: "path",
+          path: filepath,
+          text,
+          references,
+          problems: found,
+        })
+        const info = yield* parseInfo(substituted, filepath, found)
+        problems?.push(...found.map((problem) => `${path.basename(filepath)}: ${problem}`))
         if (!info) return
         return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
       })
@@ -328,11 +343,17 @@ export const layer = (settings?: Options) =>
       })
 
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
+        const problems: string[] = []
+        const documents = yield* Effect.forEach(ConfigDiscovery.names, (file) =>
+          loadFile(path.join(directory, file), references, problems),
+        )
         return [
-          ...(yield* Effect.forEach(ConfigDiscovery.names, (file) =>
-            loadFile(path.join(directory, file), references),
-          ).pipe(Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)))),
-          new Directory({ type: "directory", path: directory }),
+          ...documents.filter((config): config is Document => config !== undefined),
+          new Directory({
+            type: "directory",
+            path: directory,
+            ...(problems.length ? { experimental: { problems } } : {}),
+          }),
         ]
       })
 

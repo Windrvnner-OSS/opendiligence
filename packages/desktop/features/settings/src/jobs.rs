@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
 use crate::pages::extensions;
+use crate::pages::own_files::{self, OwnFiles};
 use crate::pages::plugin_update;
 use crate::pages::project::{access, qa_dialog};
 use crate::pages::project::Field as ProjectField;
@@ -35,6 +36,7 @@ pub enum SettingsJob {
 /// Off-thread server work executed by [`execute_request`].
 #[derive(Clone, Debug)]
 pub enum SettingsRequest {
+    LoadOwnFiles,
     LoadExtensions {
         server: ServerKey,
         active_dir: Option<String>,
@@ -183,6 +185,8 @@ pub enum PluginUpdateResult {
 /// Result of a [`SettingsRequest`], applied on the UI thread by [`apply_reply`].
 #[derive(Clone, Debug)]
 pub enum SettingsReply {
+    /// `None` while the service can't answer; what was read before stays.
+    OwnFilesLoaded(Option<OwnFiles>),
     ExtensionsLoaded {
         server: ServerKey,
         plugins: Result<Vec<PluginInfo>, ()>,
@@ -369,6 +373,9 @@ fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<Co
 /// Executes a [`SettingsRequest`] off the UI thread against `srv`.
 pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply {
     match request {
+        SettingsRequest::LoadOwnFiles => {
+            SettingsReply::OwnFilesLoaded(ep_ok(srv.config_entries(None)).ok().flatten().and_then(|entries| OwnFiles::parse(&entries)))
+        }
         SettingsRequest::LoadExtensions { server, active_dir } => {
             let plugins = load_plugins(srv, None);
             // 503 until the server's plugins load; a list that still fails keeps the last one.
@@ -567,6 +574,7 @@ fn apply_plugins_list(host: &mut dyn SettingsHost, plugins: Result<Vec<PluginInf
 /// Applies a completed [`SettingsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut Tx) {
     match reply {
+        SettingsReply::OwnFilesLoaded(own) => own.into_iter().for_each(|own| own_files::loaded(host, own, tx)),
         SettingsReply::ExtensionsLoaded { server, plugins, skills, sources } => {
             if !check_extensions_server(host, &server, tx) {
                 return;

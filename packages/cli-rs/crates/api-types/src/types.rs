@@ -15345,9 +15345,16 @@ pub struct ConfigEntryDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDirectoryExperimental {
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDirectory {
     pub r#type: tag::Directory,
     pub path: AbsolutePath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ConfigEntryDirectoryExperimental>,
 }
 
 /// `Config.Entry`, tagged by `type`.

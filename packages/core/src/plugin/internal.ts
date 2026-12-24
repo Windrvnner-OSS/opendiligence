@@ -358,6 +358,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
     post: resolve(
       Diligence.desktop
         ? [
+            ConfigInstructionPlugin.Plugin,
             ConfigAgentPlugin.Plugin,
             // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,

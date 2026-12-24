@@ -98,6 +98,7 @@ impl App {
         if ty == "config.updated" {
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
             crate::settings::pages::extensions::on_config_updated(self);
+            crate::settings::pages::own_files::load(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
             crate::automations::source::invalidate_commands(self, &server, None, true);
         }
