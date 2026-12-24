@@ -79,7 +79,18 @@ export const Plugin = {
                   : []),
                 ...leftOut(yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal))),
               ]
-              return { content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }) }
+              const incomplete = checked.unread.length > 0 || checked.links.length > 0
+              return {
+                content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }),
+                metadata: notes.length
+                  ? {
+                      warning: {
+                        summary: incomplete ? "Some files not checked" : "Earlier changes not known",
+                        details: notes,
+                      },
+                    }
+                  : undefined,
+              }
             }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
         }),
       )
