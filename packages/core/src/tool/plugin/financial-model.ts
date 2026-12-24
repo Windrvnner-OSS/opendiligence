@@ -95,6 +95,7 @@ export const Plugin = {
             "Run a read-only financial calculation in OpenCode Code Mode. Write JavaScript using Math, arrays and loops, then return a compact JSON result.",
             "Optional source is a selected relative file. It arrives whole, up to 16 MiB of text. A workbook, PDF, Word or PowerPoint file has one cell, page, paragraph or slide per line. A CSV, JSON or other text file arrives as it is. The program receives input as parsed JSON for .json, otherwise as text. Without source, input is null.",
             "For workbooks (.xlsx, .xlsm, .xltx, .xltm, .xls, .xlsb), numeric cells look like Sheet!A1: 1234.6 [display: 1,235]. Use parseFloat on the value after the cell label. Check units, dates and formula notes.",
+            "If you rebuild a workbook's formulas here, first run them with the unchanged inputs and return each result next to the value saved in the workbook. If they differ, the rebuilt model left something out, such as a link to another sheet: say so and give no figures from it.",
             "Estimates are returned as {source, approximate, partial, notice, result}. Label derived figures approximate and report any coverage notice.",
             "To total, compare or check figures across a large workbook or CSV, pass it as source here instead of paging through it with read.",
             "For larger inputs, use a smaller selected input or verified figures. Cite inputs and label assumptions.",
