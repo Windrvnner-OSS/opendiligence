@@ -1,0 +1,54 @@
+name: probe
+on:
+  push:
+    branches: [windows-folder-rename]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [semantics, server, dialog, vcs1, vcs2]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - if: matrix.kind != 'dialog'
+        uses: ./.github/actions/setup-bun
+      - if: matrix.kind != 'dialog'
+        run: |
+          git config --global user.email "bot@opencode.ai"
+          git config --global user.name "opencode"
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - if: matrix.kind == 'semantics'
+        run: bun probe/semantics.ts
+      - if: matrix.kind == 'dialog'
+        shell: powershell
+        run: ./probe/dialog.ps1
+      - if: matrix.kind == 'server'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          curl -sSfL -o "$RUNNER_TEMP/handle64.exe" https://live.sysinternals.com/handle64.exe || true
+          export PROBE_OUT="$RUNNER_TEMP\\out" PROBE_HANDLE="$RUNNER_TEMP\\handle64.exe"
+          cd packages/server
+          for i in 1 2 3; do bun run test test/probe-rename.test.ts 2>&1 | tail -30; done
+          cat "$RUNNER_TEMP"/out/*
+      - if: startsWith(matrix.kind, 'vcs')
+        run: |
+          cd packages/server
+          for i in 1 2 3; do bun test test/vcs.test.ts --timeout 30000 2>&1 | grep -E "\((pass|fail)\)|timed out|dangling"; done
+          echo "== under load"
+          bun -e 'for (let i = 0; i < 8; i++) Bun.spawn([process.execPath, "-e", "const end = Date.now() + 150000; while (Date.now() < end) {}"]); await Bun.sleep(150000)' &
+          for i in 1 2 3 4; do bun test test/vcs.test.ts --timeout 30000 2>&1 | grep -E "\((pass|fail)\)|timed out|dangling"; done
