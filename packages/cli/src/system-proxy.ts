@@ -21,14 +21,17 @@ export interface Settings {
   readonly script?: string
   /** Look for a setup script on the network. */
   readonly detect?: boolean
+  /** Some of the settings couldn't be read. */
+  readonly unread?: boolean
 }
 
 /** Sends each request the way the computer's settings say at that moment: a laptop changes networks while this runs. */
 export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
   const script = ProxyScript.make(send)
   const relay = SocksRelay.make()
+  let logged: string | undefined
   const through = async (proxy: string, login?: Login) => {
-    if (proxy.startsWith("socks")) return { url: await relay(proxy) }
+    if (proxy.startsWith("socks")) return relay(proxy)
     return login ? { url: origin(proxy), headers: { "Proxy-Authorization": basic(login) } } : { url: proxy }
   }
   return Object.assign(
@@ -38,11 +41,22 @@ export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof 
       const settings = await read()
       const find = await script(settings)
       const proxy = find ? await find(url) : choose(url, settings)
+      const unusable = find
+        ? undefined
+        : settings.script
+          ? `proxy setup script (${settings.script}) can't be used`
+          : settings.unread
+            ? "proxy settings can't be read"
+            : undefined
+      if (!proxy) {
+        if (unusable && unusable !== logged) console.warn(`Connecting without a proxy: this computer's ${unusable}.`)
+        logged = unusable
+      }
       const login = proxy
         ? await ProxyLogin.ready(origin(proxy), async (login) => accepts(await through(proxy, login), url))
         : undefined
       return send(input, proxy ? { ...init, proxy: await through(proxy, login) } : init).catch((error: unknown) => {
-        throw explain(error, url, proxy, find ? undefined : settings.script, login)
+        throw explain(error, url, proxy, unusable, login)
       })
     },
     { preconnect: send.preconnect },
@@ -110,15 +124,15 @@ function explain(
   error: unknown,
   url: URL,
   proxy: string | undefined,
-  script: string | undefined,
+  unusable: string | undefined,
   login: Login | undefined,
 ) {
   if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
   const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
   if (!proxy)
-    return script && unreachable.has(error.code)
+    return unusable && unreachable.has(error.code)
       ? failed(
-          `Can't connect directly, and this computer's proxy setup script (${script}) can't be used. Check the network connection and the proxy settings.`,
+          `Can't connect directly, and this computer's ${unusable}. Check the network connection and the proxy settings.`,
         )
       : error
   const address = origin(proxy).replace(/^\w+:\/\//, "")
@@ -143,19 +157,22 @@ function explain(
   )
 }
 
-/** The computer's settings now. Anything unreadable counts as no proxy. */
-export async function read(): Promise<Settings> {
+/** The computer's settings now. Without them, the app connects directly, as browsers do. */
+export const read = () => current().catch((): Settings => ({ bypass: [], unread: true }))
+
+async function current() {
   if (process.platform === "win32") return windows(registry())
   if (process.platform === "darwin") return mac(await output(["/usr/sbin/scutil", "--proxy"]))
   return gnome(await output(["/usr/bin/gsettings", "list-recursively", "org.gnome.system.proxy"]))
 }
 
-async function output(command: string[]) {
+export async function output(command: string[]) {
   // The desktop's settings live in the user's own config directory, not in this installation's.
   const env = { ...process.env, XDG_CONFIG_HOME: undefined }
-  const run = async () =>
-    new Response(Bun.spawn(command, { env, stdin: "ignore", stderr: "ignore", timeout: 2_000 }).stdout).text()
-  return run().catch(() => "")
+  const child = Bun.spawn(command, { env, stdin: "ignore", stderr: "ignore", timeout: 2_000 })
+  const text = await new Response(child.stdout).text()
+  if ((await child.exited) !== 0) throw new Error(`${command[0]} failed`)
+  return text
 }
 
 const address = (host: string | undefined, port?: string, scheme = "http") =>
@@ -213,6 +230,7 @@ export function windows(values: {
   readonly bypass?: string
   readonly script?: string
   readonly detect?: boolean
+  readonly unread?: boolean
 }): Settings {
   // Either one server for everything, or `http=server;https=server`.
   const servers = new Map(
@@ -229,6 +247,7 @@ export function windows(values: {
     bypass: (values.bypass ?? "").split(/[;\s]+/).filter(Boolean),
     script: values.script,
     detect: values.detect ?? false,
+    unread: values.unread,
   }
 }
 
@@ -238,6 +257,7 @@ const HKEY_LOCAL_MACHINE = -0x7ffffffe
 const RRF_RT_REG_SZ = 0x2
 const RRF_RT_REG_BINARY = 0x8
 const RRF_RT_REG_DWORD = 0x10
+const ERROR_FILE_NOT_FOUND = 2
 const SETTINGS = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 const POLICY = "Software\\Policies\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 
@@ -246,11 +266,14 @@ function registry() {
   const advapi32 = dlopen("advapi32.dll", {
     RegGetValueW: { args: ["i64", "ptr", "ptr", "u32", "ptr", "ptr", "ptr"], returns: "i32" },
   })
+  let unread = false
   const query = (root: number, key: string, name: string, type: number) => {
     const data = Buffer.alloc(16_384)
     const size = new Uint32Array([data.length])
     const wide = (text: string) => Buffer.from(text + "\0", "utf16le")
     const status = advapi32.symbols.RegGetValueW(root, wide(key), wide(name), type, null, data, size)
+    // Most of these are normally not set.
+    unread ||= status !== 0 && status !== ERROR_FILE_NOT_FOUND
     return status === 0 ? data.subarray(0, size[0]) : undefined
   }
   const number = (root: number, key: string, name: string) => query(root, key, name, RRF_RT_REG_DWORD)?.readUInt32LE()
@@ -269,6 +292,7 @@ function registry() {
       // https://learn.microsoft.com/en-us/archive/blogs/askie/what-is-defaultconnectionsettings-key
       detect:
         ((query(root, SETTINGS + "\\Connections", "DefaultConnectionSettings", RRF_RT_REG_BINARY)?.[8] ?? 0) & 8) !== 0,
+      unread,
     }
   } finally {
     advapi32.close()

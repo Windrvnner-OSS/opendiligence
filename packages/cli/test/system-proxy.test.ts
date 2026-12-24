@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test, spyOn } from "bun:test"
 import net from "node:net"
 import { Installation } from "@opencode/server/installation"
 import { SystemProxy } from "../src/system-proxy"
@@ -271,6 +271,40 @@ test("follows the computer's setup script", async () => {
     code: noName,
     message: `Can't connect directly, and this computer's proxy setup script (${page}) can't be used. Check the network connection and the proxy settings.`,
   })
+})
+
+test("says when the computer's proxy settings can't be used, once in the log", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  let settings: SystemProxy.Settings = { bypass: [], unread: true }
+  const send = SystemProxy.wrap(fetch, async () => settings)
+  expect(await failure(send("https://api.example.test/"))).toMatchObject({
+    code: noName,
+    message:
+      "Can't connect directly, and this computer's proxy settings can't be read. Check the network connection and the proxy settings.",
+  })
+  await failure(send("https://api.example.test/"))
+  settings = { bypass: [], script: "http://127.0.0.1:9/proxy.pac" }
+  await failure(send("https://api.example.test/"))
+  await failure(send("https://api.example.test/"))
+  settings = { bypass: [] }
+  expect(await failure(send("https://api.example.test/"))).not.toBeInstanceOf(Installation.ProxyError)
+  expect(warn.mock.calls).toEqual([
+    ["Connecting without a proxy: this computer's proxy settings can't be read."],
+    ["Connecting without a proxy: this computer's proxy setup script (http://127.0.0.1:9/proxy.pac) can't be used."],
+  ])
+  warn.mockRestore()
+})
+
+// On Linux, a computer without GNOME has no settings to read.
+test.skipIf(process.platform === "linux")("reads this computer's own settings", async () => {
+  expect((await SystemProxy.read()).unread).toBeFalsy()
+})
+
+test("tells settings it can't read from having no proxy", async () => {
+  expect(
+    await failure(SystemProxy.output([process.execPath, "-e", "console.log('mode'); process.exit(1)"])),
+  ).toBeInstanceOf(Error)
+  expect(await failure(SystemProxy.output(["/no/such/program"]))).toBeInstanceOf(Error)
 })
 
 test("looks for a setup script on the network once, and does without when there is none", async () => {
