@@ -393,7 +393,7 @@ def extract_cells(office, data, notes=(CACHED_NOTE,)):
 
 def workbook_request(cell, before, value, data):
     return json.dumps({
-        "sheet": SHEET, "header": 1, "append": 0, "own": [],
+        "sheet": SHEET, "header": 1, "append": 0, "own": [], "asked": [],
         "changes": [{"cell": cell, "before": before, "value": value}],
     }).encode("utf-8") + b"\n" + data
 
