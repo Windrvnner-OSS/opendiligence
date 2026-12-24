@@ -1,0 +1,66 @@
+name: probe-start
+# Temporary: measures the first start of an already built package on Windows. Removed before the PR.
+on:
+  push:
+    branches: [restore-app-basics]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: OpenDiligence-windows-x64-0a0b31232d800702248ca6ef9915f85a3085dfd5
+          path: ${{ runner.temp }}/packages
+          github-token: ${{ github.token }}
+          run-id: 51673887497
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Status($label) {
+            $s = Get-MpComputerStatus
+            Write-Host "$label realtime=$($s.RealTimeProtectionEnabled) onaccess=$($s.OnAccessProtectionEnabled) exclusions=$((Get-MpPreference).ExclusionPath -join ',')"
+          }
+          function Time-Version($exe, $label, $affinity) {
+            $p = [Diagnostics.Process]::new()
+            $p.StartInfo.FileName = $exe; $p.StartInfo.Arguments = '--version'
+            $p.StartInfo.UseShellExecute = $false; $p.StartInfo.RedirectStandardOutput = $true; $p.StartInfo.CreateNoWindow = $true
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            [void]$p.Start(); $spawn = $w.ElapsedMilliseconds
+            if ($affinity) { try { $p.ProcessorAffinity = $affinity } catch {} }
+            $out = $p.StandardOutput.ReadToEnd().Trim(); $p.WaitForExit(); 
+            Write-Host ("RESULT {0,-38} spawn={1,6} ms total={2,6} ms exit={3} {4}" -f $label, $spawn, $w.ElapsedMilliseconds, $p.ExitCode, $out)
+          }
+          $setup = (Get-ChildItem "$env:RUNNER_TEMP/packages/*-setup.exe").FullName
+          Status 'initial'
+          function Install($root) { $w = [Diagnostics.Stopwatch]::StartNew(); $p = Start-Process $setup -ArgumentList '--silent','--dir',$root -PassThru -Wait; Write-Host "install exit=$($p.ExitCode) $($w.ElapsedMilliseconds) ms" }
+          $a = "$env:LOCALAPPDATA\Programs\od-a"
+          Install $a
+          Write-Host "cli size $((Get-Item $a\opencode-cli.exe).Length)"
+          Time-Version "$a\opencode-cli.exe" 'defender as found, first' 
+          Time-Version "$a\opencode-cli.exe" 'defender as found, second'
+          Get-MpPreference | Select-Object -ExpandProperty ExclusionPath -ErrorAction SilentlyContinue | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false -MAPSReporting Advanced -SubmitSamplesConsent NeverSend
+          Set-Service WinDefend -StartupType Automatic -ErrorAction SilentlyContinue
+          Start-Service WinDefend -ErrorAction SilentlyContinue
+          Start-Sleep 8
+          Status 'enabled'
+          $b = "$env:LOCALAPPDATA\Programs\od-b"
+          Install $b
+          Time-Version "$b\opencode-cli.exe" 'defender on, fresh install, first'
+          Time-Version "$b\opencode-cli.exe" 'defender on, fresh install, second'
+          # New files Windows and Defender have not seen: a copy with one byte more.
+          function Fresh($n) { $f = "$env:LOCALAPPDATA\Programs\od-b\cli-$n.exe"; Copy-Item "$b\opencode-cli.exe" $f; $s = [IO.File]::Open($f, 'Append'); $s.WriteByte($n); $s.Close(); $f }
+          1..6 | ForEach-Object { $f = Fresh $_; Time-Version $f "defender on, new file $_" }
+          $burn = 1..16 | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile','-Command','while($true){}' -PassThru -WindowStyle Hidden }
+          Start-Sleep 5
+          7..12 | ForEach-Object { $f = Fresh $_; Time-Version $f "defender on, 16 busy, 1 core, new $_" 1 }
+          $burn | Stop-Process -Force
+          # The app itself, up to its first window.
+          $w = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process "$b\opencode-desktop.exe" -PassThru
+          while ($w.Elapsed.TotalSeconds -lt 60) { $p.Refresh(); if ($p.HasExited) { Write-Host "RESULT app exited $($p.ExitCode)"; break }; if ($p.MainWindowTitle) { Write-Host "RESULT app window '$($p.MainWindowTitle)' after $($w.ElapsedMilliseconds) ms"; break }; Start-Sleep -Milliseconds 100 }
+          if (!$p.HasExited) { $p.Kill() }
