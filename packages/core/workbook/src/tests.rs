@@ -1226,6 +1226,8 @@ fn corrects_a_cell_with_a_real_date() {
         assert_eq!(shown(&moved, "L8"), json!({"days":20809}));
         let text = fix(&dated, "L8", json!("2026-12-21"), json!("To follow")).unwrap();
         assert_eq!(shown(&text, "L8"), "To follow");
+        let cleared = fix(&dated, "L8", json!("2026-12-21"), json!("")).unwrap();
+        assert_eq!(shown(&cleared, "L8"), Value::Null);
         // Someone changed it since.
         let error = fix(&moved, "L8", json!("2026-12-21"), json!({"days":20810})).unwrap_err();
         assert_eq!(error.to_string(), "Changed target");

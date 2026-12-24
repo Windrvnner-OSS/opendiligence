@@ -530,6 +530,8 @@ it.live("real log: changing a filled cell needs the banker's own approval, excep
       ],
     })
     expect(mixed.manual).toBe(true)
+    expect(yield* change("C2", "")).toEqual({ line: 'Requests!C2  "Third" → ""', manual: true })
+    expect((yield* room.inspect({})).working.rows[0][4]).toBe("")
     expect((yield* room.propose({ append: [{ question: "Any audits?" }] })).manual).toBe(false)
   }),
 )

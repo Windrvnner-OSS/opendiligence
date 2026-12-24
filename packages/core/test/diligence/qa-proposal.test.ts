@@ -329,6 +329,22 @@ test("a filled answer, date or question can be corrected, and only what was aske
   expect(prepare({ working: undated }, { edits: edits.slice(0, 1) }).changes).toHaveLength(1)
 })
 
+test("a filled cell can be cleared", () => {
+  const working = Workbook.log([
+    { ...sheet, cells: { ...sheet.cells, B3: "Please provide the schedule.", F4: "2026-12-18" } },
+  ])
+  const clear = (...cells: string[]) =>
+    prepare({ working }, { edits: cells.map((cell) => ({ cell, value: "" })) }).changes
+  expect(clear("C4", "F4")).toEqual([
+    { cell: "C4", value: "", before: "Already replied", source: undefined },
+    { cell: "F4", value: "", before: "2026-12-18", source: undefined },
+  ])
+  // Two that are cleared aren't the same question.
+  expect(clear("B3", "B4").map(({ source }) => source)).toEqual([undefined, undefined])
+  // Nothing to clear, so no answer to date either.
+  expect(clear("C3")).toEqual([])
+})
+
 test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {
   // The helper reads a merged cell without a value as null.
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null } }])

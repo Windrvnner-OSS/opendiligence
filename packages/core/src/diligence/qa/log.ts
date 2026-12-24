@@ -5,6 +5,8 @@ import { Schema } from "effect"
 import { Template } from "./template.js"
 
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(32767))
+// Empty clears the cell.
+const replacement = Schema.String.check(Schema.isMaxLength(32767))
 const row = Schema.Int.check(Schema.isGreaterThan(0))
 type Field = keyof typeof Template.columns
 export const fields = Object.keys(Template.columns) as Field[]
@@ -12,7 +14,7 @@ export const Proposal = Schema.Struct({
   project: Schema.optional(text),
   undated: Schema.optional(Schema.Boolean),
   headings: Schema.optional(Schema.Array(Schema.Literals(fields))),
-  edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: text }))),
+  edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: replacement }))),
   append: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -455,13 +457,18 @@ export function prepare(
   const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number | { formulaRow: number }, source?: string) => {
     const before = cells[cell] ?? ""
-    if (!cell || String(value).trim() === "" || cells[cell] === null || targets.has(cell))
+    if (!cell || (value !== "" && String(value).trim() === "") || cells[cell] === null || targets.has(cell))
       throw new Error(
         `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
       )
     targets.add(cell)
     if (before === value) return
-    changes.push({ cell, value: dates.includes(split(cell).col) ? { date: String(value) } : value, before, source })
+    changes.push({
+      cell,
+      value: value && dates.includes(split(cell).col) ? { date: `${value}` } : value,
+      before,
+      source,
+    })
   }
   if (input.project && !create)
     throw new Error("This log already has its title. Leave out project. The banker can change the title in Excel.")
@@ -478,9 +485,9 @@ export function prepare(
       throw new Error(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
-    if (field === "date") checkDate(edit.value, edit.cell)
+    if (field === "date" && edit.value) checkDate(edit.value, edit.cell)
     add(edit.cell, edit.value)
-    if (!fallback || field !== "answer" || w.get(field, row)) continue
+    if (!fallback || field !== "answer" || !edit.value || w.get(field, row)) continue
     const date = w.at("date", row)
     const blank = !w.get("date", row) && !formulas.has(date)
     if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
@@ -654,7 +661,7 @@ export function prepare(
   const asked = new Map(questions.map((row) => [row, w.get("question", row)]))
   const written = changes.filter(({ cell }) => split(cell).col === w.columns.question && split(cell).row > header)
   for (const { cell, value } of written) asked.set(split(cell).row, String(value))
-  for (const change of written) {
+  for (const change of written.filter(({ value }) => value !== "")) {
     const { row } = split(change.cell)
     // Two firms can ask the same question. Each needs its own answer.
     const twins = [...asked].filter(([n, text]) => n !== row && normalize(text) === normalize(asked.get(row)!))
