@@ -25,6 +25,7 @@ const modes = [
   "group-boundary",
   "merged-boundary",
   "disclosure",
+  "tab-return",
 ] as const
 
 // These whole-app cases share the package's budget for a cold app import and reconnect.
@@ -206,9 +207,16 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
         await app.waitForFrame(() => scroll.scrollHeight > height)
         expect(anchor()).toEqual(before)
       }
-      if (mode === "tab") {
+      if (mode === "tab" || mode === "tab-return") {
         app.mockInput.pressKey("2", { ctrl: true })
         await app.waitForFrame((frame) => frame.includes("OTHER SESSION MARKER"))
+      }
+      if (mode === "tab-return") {
+        app.mockInput.pressKey("1", { ctrl: true })
+        await app.waitForFrame((frame) => frame.includes(before!.text))
+        await app.waitForVisualIdle({ quietFrames: 3 })
+        expect(anchor()).toEqual(before)
+        expect(pages).toEqual([80])
       }
       if (mode === "end" || mode === "streaming-bottom") {
         app.mockInput.pressKey("END")
@@ -284,7 +292,7 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
           true,
         )
       }
-      if (mode === "tab" || mode === "tab-publish") expect(anchor()).toEqual(before)
+      if (mode === "tab" || mode === "tab-publish" || mode === "tab-return") expect(anchor()).toEqual(before)
       if (mode === "end" || mode === "end-publish" || mode === "streaming-bottom") {
         const current = find(app.renderer.root)!
         expect(current.scrollTop).toBe(Math.max(0, current.scrollHeight - current.viewport.height))
