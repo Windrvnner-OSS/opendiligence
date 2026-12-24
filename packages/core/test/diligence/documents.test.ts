@@ -560,7 +560,10 @@ it.live("reads a PDF again that was replaced by one of the same size and time, a
     const time = new Date("2026-01-05T10:00:00Z")
     const replace = (price: string) =>
       Effect.promise(async () => {
-        await Bun.write(file + ".new", pdfOf(1, () => `Price: EUR ${price}`))
+        await Bun.write(
+          file + ".new",
+          pdfOf(1, () => `Price: EUR ${price}`),
+        )
         await fs.utimes(file + ".new", time, time)
         await fs.rename(file + ".new", file)
       })
@@ -960,6 +963,12 @@ it.live("checks physical text and Slack lines on every click and skips the reade
     yield* files.write(file, new TextEncoder().encode("one"))
     expect(yield* Documents.locate(proc, files, file, "L3")).toEqual({ status: "stale" })
     expect(yield* Documents.locate(proc, files, file, "L1")).toEqual({ status: "available" })
+    // The passage may well be there.
+    const locked = {
+      ...files,
+      read: () => Effect.fail(new Environment.Failed({ path: file, cause: { code: "EBUSY" } })),
+    }
+    expect(yield* Documents.locate(proc, locked, file, "L1")).toEqual({ status: "unreadable" })
   }),
 )
 
@@ -993,7 +1002,7 @@ it.live("checks PDF page numbers against the current PDF, independent of extract
     expect(yield* Documents.locate(proc, files, file, "Page 2")).toEqual({ status: "stale" })
     expect(yield* Documents.locate(proc, files, file, "L1")).toEqual({ status: "stale" })
     yield* files.write(file, new TextEncoder().encode("Unreadable"))
-    expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "stale" })
+    expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "unreadable" })
   }),
 )
 
