@@ -14,7 +14,7 @@ on:
         type: string
         required: true
       tag:
-        description: Only for verify, to recheck another release
+        description: Only for verify. Leave empty for the version on dev, or give v0.1.0-beta
         type: string
         required: false
 

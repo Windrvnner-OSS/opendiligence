@@ -16,7 +16,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Approvals.** A quick second click can no longer approve something before you have read it, and an answered request no longer comes back.
 - **More providers.** Amazon Bedrock, Azure, Google Vertex, Databricks and GitHub Copilot can be connected. They have not been tested with real accounts yet. OpenCode Go can be chosen in Connect.
 - **Proxies.** The app uses your computer's own proxy settings. Setup scripts, SOCKS and proxies that need a sign-in are not supported yet.
-- **Updates.** Installing a new version replaces the background service of the old one.
+- **Updates.** Installing a new version replaces the background service of the old one. On Windows, the app no longer fails to start for up to a minute after an update.
 
 ## Download
 
@@ -26,7 +26,13 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 | Windows x64 | [Setup EXE](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-windows-x64-setup.exe) | Run setup for your account and launch OpenDiligence from Start. |
 | Linux x64 | [Debian package](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/OpenDiligence-{version}-linux-x64.deb) | On Ubuntu 24.04, run `sudo apt install ./OpenDiligence-{version}-linux-x64.deb` in the download folder. Launch from the app menu with an unlocked Secret Service keyring. |
 
-Compare your download with [SHA256SUMS](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/SHA256SUMS). Quit the previous version and back up your work before installing. The package checks use clean profiles. Upgrading from an earlier version has not been verified.
+Compare your download with [SHA256SUMS](https://github.com/Windrvnner-OSS/opendiligence/releases/download/{tag}/SHA256SUMS). Quit the previous version and back up your work before installing.
+
+**Updating from 0.1.2**
+
+- **Tested so far:** the new background service takes over from a running 0.1.2 service on Windows, Mac and Linux. These tests used builds made shortly before this release and did not cover the app window.
+- **On a Mac**, macOS may ask for your password when the new version starts. OpenDiligence reads its saved installation record, and macOS treats each version as a different app because the app has no Apple developer signature. Choose **Always Allow**.
+- **The first search in a deal can take longer.** Version 0.1.2 did not save the text of your documents, so the new version has to read each of them once.
 
 The Mac app is ad hoc signed without Apple Developer ID or notarization. The Windows installer has no publisher signature. Your browser or operating system may block installation. Leave security protections in place and report any warning that prevents launch.
 
