@@ -2,7 +2,7 @@ OpenDiligence 0.1.3 searches **every file of a large deal**, reads **Word contra
 
 OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them.
 
-**Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved.
+**Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved. It calculates a workbook itself only if a formula has no saved result or the file asks to be calculated when it opens, as files from some other programs do. The AI is then told that the figures are not Excel's. The preview doesn't show this.
 
 ## What's new
 
