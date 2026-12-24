@@ -351,7 +351,9 @@ fn reads_formula_values_and_merged_headings() {
     let mut loose = below.defined_names[0].clone();
     (loose.name, loose.formula) = ("Loose".into(), "'Q&A log'!B5:B8".into());
     loose.hidden = false;
-    below.defined_names.push(loose);
+    let mut whole = loose.clone();
+    (whole.name, whole.formula) = ("Whole".into(), "'Q&A log'!$5:$8".into());
+    below.defined_names.extend([loose, whole]);
     let below = catalog(&Workbook::open(&package(below)).unwrap()).unwrap();
     let log = json!([
         ["D8", 8, ["B", "B"]],
@@ -360,7 +362,8 @@ fn reads_formula_values_and_merged_headings() {
         ["C9", 8, ["A", "XFD"]],
         ["D9", 5, ["D", "D"]],
         ["Summary!A2", 8, ["B", "B"]],
-        ["Print_Area", 12, ["A", "F"]]
+        ["Print_Area", 12, ["A", "F"]],
+        ["Whole", 8, ["A", "XFD"]]
     ]);
     let other = json!([["Q&A log!D9", 2, ["A", "A"]]]);
     assert_eq!([&below[0]["totals"], &below[1]["totals"]], [&log, &other]);
@@ -1196,6 +1199,19 @@ fn only_addresses_in_the_moved_rows_change() {
             "'Q&amp;A log'!$B$9<",
             "'Q&amp;A log'!D5:D8,'Q&amp;A log'!$D$8<",
             "'Q&amp;A log'!D5:D8,'Q&amp;A log'!$D$8<",
+        ),
+        // Whole rows.
+        (
+            "workbook.xml",
+            "'Q&amp;A log'!$B$9<",
+            "'Q&amp;A log'!$5:$8<",
+            "'Q&amp;A log'!$5:$10<",
+        ),
+        (
+            "workbook.xml",
+            "'Q&amp;A log'!$B$9<",
+            "'Q&amp;A log'!5:8<",
+            "'Q&amp;A log'!5:8<",
         ),
         // The filter's hidden name has the range of the filter.
         ("workbook.xml", "$A$4:$F$8<", "$A$4:$F$8<", "$A$4:$F$8<"),

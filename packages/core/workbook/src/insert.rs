@@ -73,7 +73,8 @@ impl Address<'_> {
     }
 
     fn is_fixed(&self) -> bool {
-        self.text.trim_start_matches('$').contains('$')
+        let before_row = self.text.trim_end_matches(|c: char| c.is_ascii_digit());
+        before_row.ends_with('$')
     }
 }
 
