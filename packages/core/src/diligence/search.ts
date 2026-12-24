@@ -77,6 +77,18 @@ export const share = (found: readonly Found[], limit: number) =>
 const names = (files: readonly string[], maximum = MAX_NAMES) =>
   files.slice(0, maximum).join(", ") + (files.length > maximum ? ` and ${files.length - maximum} more files` : "")
 
+// Notes such as the list of a scan's pages can be long. They take at most half of the space, so that matches still fit.
+const shorten = (notes: readonly string[], maxBytes: number) => {
+  const cut = (chars: number) =>
+    notes.map((note) => (note.length > chars ? `${note.slice(0, chars)}… (cut to leave room for matches)` : note))
+  return cut(
+    largest(
+      Math.max(0, ...notes.map((note) => note.length)),
+      (chars) => Buffer.byteLength(cut(chars).join("\n")) <= maxBytes / 2,
+    ),
+  )
+}
+
 /** Model content with as many matches of each file as fit. The files with more are named. */
 export const render = (
   found: readonly Found[],
@@ -85,6 +97,7 @@ export const render = (
   maxBytes: number,
   show: (match: FileSystem.Match) => string,
 ) => {
+  const shortened = shorten(notes, maxBytes)
   const select = (files: number, each: number) => {
     const shown = found.slice(0, files).map((item) => ({ ...item, matches: item.matches.slice(0, each) }))
     const matches = shown.flatMap((item) => item.matches)
@@ -98,7 +111,7 @@ export const render = (
       ...(more.length ? [`More matches in ${names(more.map((item) => item.file))}.`] : []),
     ]
     const content = [
-      [...notes, found.length ? count : "No matches found"].join("\n"),
+      [...shortened, found.length ? count : "No matches found"].join("\n"),
       ...shown.map((item) => [`${item.file}:`, ...item.matches.map(show)].join("\n")),
       ...(truncated ? [`(${cut.join("\n")})`] : []),
     ].join("\n\n")
