@@ -1,10 +1,11 @@
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelRetry } from "@opencode/core/model-retry"
 import type { NorthOptions } from "@opencode/core/plugin/provider/cohere-north-chat"
+import { advance } from "../lib/clock"
 import { it, testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
 import { PluginTestLayer } from "./fixture"
-import { AI, ai, type LLMRequestInput, Message, tool } from "@opencode/ai/effect"
+import { AI, ai, type LLMRequestInput, Media, Message, tool } from "@opencode/ai/effect"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -16,8 +17,8 @@ import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
 import { agentTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
-import { FetchHttpClient, HttpClient } from "effect/http"
+import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 
 test("Connect includes Cohere North", () => {
   expect(DesktopProviders.some((plugin) => plugin.id === "opencode.provider.cohere-north")).toBe(true)
@@ -295,23 +296,29 @@ it.effect("fails closed on non-local calls, unusable IDs, redirects, API errors 
   }),
 )
 
-it.effect("cancelling a North request interrupts the in-flight HTTP call", () =>
+it.effect("cancelling a North request interrupts the in-flight HTTP call, also a file upload", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    const started = yield* Deferred.make<void>()
-    const stopped = yield* Deferred.make<void>()
-    const client = HttpClient.make(() =>
-      Deferred.succeed(started, undefined).pipe(
-        Effect.andThen(Effect.never),
-        Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
-      ),
-    )
-    const fiber = yield* ai
-      .generate({ model, prompt: "hello" })
-      .pipe(Effect.provide(AI.layer), Effect.provideService(HttpClient.HttpClient, client), Effect.forkChild)
-    yield* Deferred.await(started)
-    yield* Fiber.interrupt(fiber)
-    expect(yield* Deferred.isDone(stopped)).toBeTrue()
+    const scan = {
+      type: "media",
+      media: Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf"),
+    } as const
+    for (const content of [[], [scan]]) {
+      const started = yield* Deferred.make<string>()
+      const stopped = yield* Deferred.make<void>()
+      const client = HttpClient.make((request) =>
+        Deferred.succeed(started, request.url).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+        ),
+      )
+      const fiber = yield* ai
+        .generate({ model, messages: [Message.user([{ type: "text", text: "hello" }, ...content])] })
+        .pipe(Effect.provide(AI.layer), Effect.provideService(HttpClient.HttpClient, client), Effect.forkChild)
+      expect(yield* Deferred.await(started)).toEndWith(content.length ? "/v1/files" : "/v1/chat")
+      yield* Fiber.interrupt(fiber)
+      expect(yield* Deferred.isDone(stopped)).toBeTrue()
+    }
   }),
 )
 
@@ -350,6 +357,105 @@ testEffect(PluginTestLayer).effect(
       yield* integrations.connection.remove(resolved.credentialID!)
       expect(yield* models.available()).toHaveLength(0)
     }),
+)
+
+const askPdf = (...replies: (Response | Error)[]) =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const log = recording(...replies)
+    const content = [
+      { type: "text", text: "copy this" },
+      { type: "media", media: Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf") },
+    ] as const
+    const result = yield* ai
+      .generate({ model, messages: [Message.user(content)] })
+      .pipe(
+        Effect.provide(AI.layer),
+        Effect.provide(log.http),
+        Effect.result,
+        Effect.forkChild({ startImmediately: true }),
+      )
+    // Each check for the processed file waits a second.
+    yield* advance(() => result.pollUnsafe() !== undefined)
+    return { log, result: yield* Fiber.join(result) }
+  })
+const uploaded = (status: string, status_details?: string) =>
+  Response.json({ id: "file-1", filename: "scan.pdf", bytes: 9, created_at: 1, status, status_details })
+
+it.effect("asks about a PDF in North's documented form: uploaded, processed, named without a tool list, deleted", () =>
+  Effect.gen(function* () {
+    // North's own agent may look the file up. Only the answer counts.
+    const lookup = { tool_calls: [{ tool_call_id: "lookup", function: { name: "my_drive", arguments: "{}" } }] }
+    const { log, result } = yield* askPdf(
+      uploaded("uploaded"),
+      uploaded("processed"),
+      Response.json({ ...answer, messages: [lookup, { role: "tool", tool_call_id: "lookup" }, ...answer.messages] }),
+      Response.json({ id: "file-1", deleted: true }),
+    )
+    const base = "https://north.example/deployment/api"
+    expect(log.sent.map((r) => [r.method, r.url, r.headers.get("authorization"), r.redirect])).toEqual([
+      ["POST", base + "/v1/files", "Bearer synthetic", "error"],
+      ["GET", base + "/v1/files/file-1", "Bearer synthetic", "error"],
+      ["POST", base + "/v1/chat", "Bearer synthetic", "error"],
+      ["DELETE", base + "/v1/files/file-1", "Bearer synthetic", "error"],
+    ])
+    const file = (yield* Effect.promise(() => log.sent[0].formData())).get("file")
+    expect(file instanceof File && [file.type, yield* Effect.promise(() => file.text())]).toEqual([
+      "application/pdf",
+      "%PDF-scan",
+    ])
+    expect(yield* Effect.promise(() => log.sent[2].json())).toEqual({
+      model: "command-r-plus",
+      stream: false,
+      visibility: "hidden",
+      messages: [{ role: "user", content: "copy this" }],
+      file_ids: ["file-1"],
+    })
+    expect(Result.getOrThrow(Result.map(result, (reply) => Message.text(reply.message)))).toBe("hello")
+  }),
+)
+
+it.effect("stopping a question about a PDF deletes the upload", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const sent: string[] = []
+    const checking = yield* Deferred.make<void>()
+    const client = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        sent.push(request.method)
+        if (request.method === "GET") yield* Deferred.succeed(checking, undefined).pipe(Effect.andThen(Effect.never))
+        return HttpClientResponse.fromWeb(request, uploaded("uploaded"))
+      }),
+    )
+    const media = Media.bytes(new TextEncoder().encode("%PDF-scan"), "application/pdf")
+    const fiber = yield* ai
+      .generate({ model, messages: [Message.user([{ type: "media", media }])] })
+      .pipe(Effect.provide(AI.layer), Effect.provideService(HttpClient.HttpClient, client), Effect.forkChild)
+    yield* Deferred.await(checking)
+    yield* Fiber.interrupt(fiber)
+    expect(sent).toEqual(["POST", "GET", "DELETE"])
+  }),
+)
+
+it.effect("says why North could not take a PDF and leaves no upload behind", () =>
+  Effect.gen(function* () {
+    const failure = (result: Result.Result<unknown, { message: string }>) =>
+      Result.isFailure(result) ? result.failure.message : undefined
+    const refused = yield* askPdf(new Response(null, { status: 403 }))
+    expect(failure(refused.result)).toBe(
+      "North file upload failed (HTTP 403). Your account lacks permission for this operation.",
+    )
+    expect(refused.log.sent).toHaveLength(1)
+
+    const deleted = () => Response.json({ id: "file-1", deleted: true })
+    const unread = yield* askPdf(uploaded("uploaded"), uploaded("error", "No text layer"), deleted())
+    expect(failure(unread.result)).toBe("North could not process the file: No text layer")
+    expect(unread.log.sent.map((r) => r.method)).toEqual(["POST", "GET", "DELETE"])
+
+    const denied = yield* askPdf(uploaded("processed"), new Response(null, { status: 403 }), deleted())
+    expect(failure(denied.result)).toContain("North Chat failed (HTTP 403).")
+    expect(denied.log.sent.map((r) => r.method)).toEqual(["POST", "POST", "DELETE"])
+  }),
 )
 
 it.effect("preserves inline user and tool images locally without a file API or remote media fetch", () =>
