@@ -58,7 +58,7 @@ const begin = (qa: { file: string; sheet: string; create: boolean } | null) =>
     fs.mkdirSync(path.join(project.canonical, "room"))
     yield* projects.update({
       projectID: project.id,
-      selection: { files: [], folders: ["room"], experimental: { qa } },
+      selection: { files: [], folders: ["room"], experimental: { qa: qa ? [qa] : [] } },
     })
     const sessionID = Session.ID.make("ses_workbook_created")
     yield* db.insert(SessionTable).values({
@@ -73,7 +73,7 @@ const begin = (qa: { file: string; sheet: string; create: boolean } | null) =>
     const pins = [(yield* Effect.promise(() => WorkbookFiles.read(scope, file, true))).pin]
     const staged = yield* Effect.promise(() => WorkbookFiles.prepare(scope, pins, Buffer.from("approved")))
     const call = { sessionID, messageID: SessionMessage.ID.create(), id: "call_create" }
-    const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged))
+    const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged, scope.logs[0]))
     return { project, sessionID, scope, pins, staged, call, pending }
   })
 const finishes = (qa: Parameters<typeof begin>[0]) =>
@@ -105,9 +105,9 @@ const finishes = (qa: Parameters<typeof begin>[0]) =>
     expect(claimed).toEqual([])
     yield* WorkbookRestore.recover
     const current = yield* Diligence.check(db, sessionID)
-    expect(current.qa).toMatchObject({ file, sheet: "Q&A", create: false, columns: Template.columns })
+    expect(current.logs).toMatchObject([{ file, sheet: "Q&A", create: false, columns: Template.columns }])
     yield* Effect.yieldNow
-    expect(updates.map((info) => info.selection?.experimental?.qa)).toEqual([current.qa])
+    expect(updates.map((info) => info.selection?.experimental?.qa)).toEqual([current.logs])
     yield* WorkbookRestore.recover
     yield* Effect.yieldNow
     expect(updates).toHaveLength(1)
@@ -149,7 +149,7 @@ it.effect("a share that doesn't answer can't hold up the start after a save that
     const kv = yield* KV.Service
     const { scope, pending } = yield* begin({ file, sheet: "Requests", create: true })
     const { before: _, ...finished } = pending
-    const key = WorkbookFiles.backupKey(scope)
+    const key = WorkbookFiles.backupKey(scope, file)
     yield* kv.set(key, { ...finished, headings: ["status"] })
     const reached = Promise.withResolvers<void>()
     yield* Effect.acquireRelease(

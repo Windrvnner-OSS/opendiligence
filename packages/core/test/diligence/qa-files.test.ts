@@ -14,7 +14,7 @@ test("changed input, byte-identical replacement, competing save and lock leave t
   fs.mkdirSync(dir)
   const working = path.join(dir, "Working.xlsx")
   const returned = path.join(dir, "Response.xlsx")
-  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
+  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [], logs: [] }
   fs.writeFileSync(working, "old")
   fs.writeFileSync(returned, "first")
   const pins = [
@@ -56,7 +56,7 @@ test("a save refuses a workbook, source or staged copy whose content changed but
   fs.mkdirSync(dir)
   const working = path.join(dir, "Working.xlsx")
   const returned = path.join(dir, "Response.xlsx")
-  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
+  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [], logs: [] }
   fs.writeFileSync(working, "old")
   fs.writeFileSync(returned, "first")
   const target = (await WorkbookFiles.read(scope, "room/Working.xlsx")).pin
@@ -85,7 +85,7 @@ async function settled(root: string) {
   fs.mkdirSync(dir)
   const working = path.join(dir, "Working.xlsx")
   const returned = path.join(dir, "Response.xlsx")
-  const scope = { projectId: "Sample", revision: "1", root, folders: ["room"], files: [] }
+  const scope = { projectId: "Sample", revision: "1", root, folders: ["room"], files: [], logs: [] }
   fs.writeFileSync(working, "old")
   fs.writeFileSync(returned, "first")
   const pins = [
@@ -289,7 +289,14 @@ test("a restore works after a network share comes back with another device numbe
 
 test("Save As is exclusive inside a selected folder", async () => {
   await using temp = await tmpdir()
-  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: ["Working.xlsx"] }
+  const scope = {
+    projectId: "Sample",
+    revision: "1",
+    root: temp.path,
+    folders: ["room"],
+    files: ["Working.xlsx"],
+    logs: [],
+  }
   fs.mkdirSync(path.join(temp.path, "room"))
   await expect(WorkbookFiles.read(scope, "New.xlsx", true)).rejects.toThrow()
   await expect(WorkbookFiles.read(scope, "room/../New.xlsx", true)).rejects.toThrow()
@@ -305,7 +312,7 @@ test("Save As works on a Mac's SMB share, which has no hard links, and still nev
   await using temp = await tmpdir()
   const room = path.join(temp.path, "room")
   const file = path.join(room, "New.xlsx")
-  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [] }
+  const scope = { projectId: "Sample", revision: "1", root: temp.path, folders: ["room"], files: [], logs: [] }
   fs.mkdirSync(room)
   const { pin } = await WorkbookFiles.read(scope, "room/New.xlsx", true)
   const create = () => installWorkbook(scope, [pin], Buffer.from("new"), temp.path)
@@ -375,7 +382,7 @@ function workbook(root: string, file = "Working.xlsx") {
     files: [file],
     folders: [],
     revision: "1",
-    qa: { file, sheet: "Questions", create: false, revision: "2" },
+    logs: [{ file, sheet: "Questions", create: false, revision: "2" }],
   }
   const dest = path.join(root, file)
   const original = Buffer.from([0, 1, 2, 255, 252, 0])
@@ -417,7 +424,7 @@ test("another fiber keeps running while a large workbook saves", async () => {
   await using temp = await tmpdir()
   const { scope, dest } = workbook(temp.path)
   fs.writeFileSync(dest, Buffer.alloc(18 * 1024 * 1024, 7))
-  const pin = (await WorkbookFiles.read(scope, scope.qa.file)).pin
+  const pin = (await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin
   let ticks = 0
   const during = await Effect.runPromise(
     Effect.gen(function* () {
@@ -472,10 +479,10 @@ test("a workbook-only grant archives pre-save bytes without granting access to t
   fs.mkdirSync(path.join(temp.path, "Archive Policy"))
   const draft = await WorkbookFiles.prepare(
     scope,
-    [(await WorkbookFiles.read(scope, scope.qa.file)).pin],
+    [(await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin],
     Buffer.from("draft"),
   )
-  await WorkbookFiles.unstage(path.join(temp.path, scope.qa.file), draft)
+  await WorkbookFiles.unstage(path.join(temp.path, scope.logs[0]!.file), draft)
   expect(fs.existsSync(dir)).toBe(false)
   await save("first")
   const [file] = fs.readdirSync(dir)
@@ -518,8 +525,8 @@ test("an existing numbered Archive beside a nested log keeps its name and earlie
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, "old.xlsx"), "existing")
   const { original, scope } = workbook(folder)
-  const qa = { ...scope.qa, file: "room/work/Working.xlsx" }
-  const nested = { ...scope, qa, root: temp.path, folders: ["room"], files: [] }
+  const qa = { ...scope.logs[0]!, file: "room/work/Working.xlsx" }
+  const nested = { ...scope, logs: [qa], root: temp.path, folders: ["room"], files: [] }
   await installWorkbook(nested, [(await WorkbookFiles.read(nested, qa.file)).pin], Buffer.from("approved"), temp.path)
   expect(fs.readdirSync(folder).sort()).toEqual(["00 - ArChIvEs", "Working.xlsx"])
   expect(fs.readFileSync(path.join(dir, "old.xlsx"), "utf8")).toBe("existing")
@@ -535,7 +542,7 @@ test("a save that did not happen removes only the copies it wrote itself", async
   const dir = path.join(temp.path, "Archive")
   const [earlier] = fs.readdirSync(dir)
   const attempt = async () => {
-    const pins = [(await WorkbookFiles.read(scope, scope.qa.file)).pin]
+    const pins = [(await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin]
     const prepared = await WorkbookFiles.prepare(scope, pins, Buffer.from("second"))
     await WorkbookFiles.unstage(pins[0]!.absolute, prepared)
     const bytes = await WorkbookFiles.verify(scope, pins)
@@ -702,11 +709,11 @@ test("approval and restore refuse a workbook after its containing folder is repl
     files: [],
     folders: ["room"],
     revision: "1",
-    qa: { file: "room/Working.xlsx", sheet: "Questions", create: false, revision: "2" },
+    logs: [{ file: "room/Working.xlsx", sheet: "Questions", create: false, revision: "2" }],
   }
-  const original = (await WorkbookFiles.read(scope, scope.qa.file)).pin
+  const original = (await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin
   const saved = (await installWorkbook(scope, [original], Buffer.from("approved"), temp.path))!
-  const next = (await WorkbookFiles.read(scope, scope.qa.file)).pin
+  const next = (await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin
   const moved = path.join(temp.path, "moved")
   fs.renameSync(room, moved)
   fs.mkdirSync(room)
@@ -739,7 +746,7 @@ test("restore allows timestamp changes while approval still requires a fresh com
   await using temp = await tmpdir()
   const { scope, dest, original, save } = workbook(temp.path)
   const saved = await save("approved")
-  const pin = (await WorkbookFiles.read(scope, scope.qa.file)).pin
+  const pin = (await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin
   fs.utimesSync(dest, 100, 100)
 
   await expect(installWorkbook(scope, [pin], Buffer.from("stale"), temp.path)).rejects.toThrow("changed")
@@ -753,13 +760,15 @@ test("a save is recognized when Windows gives it the creation time of the workbo
   // Windows reuses the creation time of a file that lost its name up to 15 seconds ago, as when Excel saves.
   fs.renameSync(dest, dest + ".old")
   fs.renameSync(dest + ".old", dest)
-  const before = (await WorkbookFiles.read(scope, scope.qa.file)).pin.stamp
+  const before = (await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin.stamp
   const saved = await save("approved")
   // Not every drive does that, so also record another creation time. Linux keeps it, and still compares it.
   const birth = process.platform === "linux" ? [] : ["1"]
   const other = { ...saved, stamp: [...saved.stamp.split("/").slice(0, 7 - birth.length), ...birth].join("/") }
   for (const record of [saved, other])
-    expect(await WorkbookFiles.outcome(scope, { ...record, file: scope.qa.file, before }, temp.path)).toBe("saved")
+    expect(await WorkbookFiles.outcome(scope, { ...record, file: scope.logs[0]!.file, before }, temp.path)).toBe(
+      "saved",
+    )
   expect(await restoreWorkbook(scope, other, temp.path)).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
 })
@@ -896,9 +905,9 @@ test.skipIf(process.platform !== "win32")(
     const deal = path.join(data, "Deal")
     fs.mkdirSync(deal)
     const { scope, dest, original } = workbook(path.join(data, "deal"))
-    const pins = async () => [(await WorkbookFiles.read(scope, scope.qa.file)).pin]
+    const pins = async () => [(await WorkbookFiles.read(scope, scope.logs[0]!.file)).pin]
     const draft = await WorkbookFiles.prepare(scope, await pins(), Buffer.from("draft"))
-    await WorkbookFiles.unstage(path.join(scope.root, scope.qa.file), draft)
+    await WorkbookFiles.unstage(path.join(scope.root, scope.logs[0]!.file), draft)
     expect(fs.readdirSync(deal)).toEqual(["Working.xlsx"])
     const saved = (await installWorkbook(scope, await pins(), Buffer.from("approved"), data))!
     expect(fs.readFileSync(dest, "utf8")).toBe("approved")

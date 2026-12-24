@@ -8412,7 +8412,7 @@ pub struct ProjectColumns {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ProjectSavedSelectionExperimentalQa {
+pub struct ProjectSavedSelectionExperimentalQaItem {
     pub file: String,
     pub sheet: String,
     pub create: bool,
@@ -8423,7 +8423,7 @@ pub struct ProjectSavedSelectionExperimentalQa {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectSavedSelectionExperimental {
-    pub qa: ProjectSavedSelectionExperimentalQa,
+    pub qa: Vec<ProjectSavedSelectionExperimentalQaItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8466,7 +8466,7 @@ pub struct Project {
 pub type ProjectListOutput = Vec<Project>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ProjectUpdateInputSelectionExperimentalQa {
+pub struct ProjectUpdateInputSelectionExperimentalQaItem {
     pub file: String,
     pub sheet: String,
     pub create: bool,
@@ -8476,8 +8476,8 @@ pub struct ProjectUpdateInputSelectionExperimentalQa {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ProjectUpdateInputSelectionExperimental {
-    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
-    pub qa: Option<Option<ProjectUpdateInputSelectionExperimentalQa>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<Vec<ProjectUpdateInputSelectionExperimentalQaItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

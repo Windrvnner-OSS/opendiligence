@@ -31,7 +31,7 @@ export async function installWorkbook(
 
 export async function restoreWorkbook(
   scope: Diligence.Scope,
-  saved: Omit<WorkbookFiles.Prepared, "file" | "before">,
+  saved: Omit<WorkbookFiles.Prepared, "before">,
   data: string,
 ): Promise<"changed" | "locked" | "restored" | "unavailable"> {
   const staged = await WorkbookFiles.stageRestore(scope, saved, data)

@@ -36,15 +36,22 @@ const FIELDS: [(&str, &str); 10] = [
 pub(super) enum Dialog {
     #[default]
     Closed,
-    Loading { file: String, attempt: u64 },
-    Failed { file: String, message: String },
+    Loading { target: Target, attempt: u64 },
+    Failed { target: Target, message: String },
     Choosing { choice: Choice, error: Option<String> },
     Saving(Choice),
 }
 
+/// A workbook, and the sheet of the saved log that the choice takes the place of.
+#[derive(Clone)]
+pub(super) struct Target {
+    pub(super) file: String,
+    pub(super) sheet: Option<String>,
+}
+
 /// The workbook's sheets. Each keeps its heading row, and each row the columns chosen in it.
 pub(super) struct Choice {
-    file: String,
+    target: Target,
     attempt: u64,
     sheets: Vec<SheetCandidate>,
     current: usize,
@@ -59,8 +66,8 @@ enum Pick {
 }
 
 enum Event<'a> {
-    Open { file: String, attempt: u64 },
-    Loaded { attempt: u64, result: Result<Vec<SheetCandidate>, String>, saved: Option<&'a SelectedSheet> },
+    Open { target: Target, attempt: u64 },
+    Loaded { attempt: u64, result: Result<Vec<SheetCandidate>, String>, saved: &'a [SelectedSheet] },
     Pick(Pick),
     Submit,
     /// The save came back, with why it failed.
@@ -69,14 +76,14 @@ enum Event<'a> {
 }
 
 impl Dialog {
-    /// Moves the dialog on. A submitted choice comes back as the log to save, with its attempt.
-    fn step(&mut self, event: Event<'_>) -> Option<(u64, Value)> {
+    /// Moves the dialog on. A submitted choice comes back as the log to save, with its attempt and target.
+    fn step(&mut self, event: Event<'_>) -> Option<(u64, Target, Value)> {
         let mut save = None;
         *self = match (std::mem::take(self), event) {
-            (_, Event::Open { file, attempt }) => Self::Loading { file, attempt },
-            (Self::Loading { file, attempt: asked }, Event::Loaded { attempt, result, saved }) if asked == attempt => match result {
-                Ok(sheets) => Self::Choosing { choice: Choice::new(file, attempt, sheets, saved), error: None },
-                Err(message) => Self::Failed { file, message },
+            (_, Event::Open { target, attempt }) => Self::Loading { target, attempt },
+            (Self::Loading { target, attempt: asked }, Event::Loaded { attempt, result, saved }) if asked == attempt => match result {
+                Ok(sheets) => Self::Choosing { choice: Choice::new(target, attempt, sheets, saved), error: None },
+                Err(message) => Self::Failed { target, message },
             },
             (Self::Choosing { mut choice, .. }, Event::Pick(pick)) => {
                 choice.pick(pick);
@@ -85,12 +92,12 @@ impl Dialog {
             (Self::Choosing { choice, .. }, Event::Submit) if ready(choice.sheet()) => {
                 let sheet = choice.sheet();
                 let log = json!({
-                    "file": choice.file,
+                    "file": choice.target.file,
                     "sheet": sheet.name,
                     "create": false,
                     "columns": heading_row(sheet).map(|row| &row.columns),
                 });
-                save = Some((choice.attempt, log));
+                save = Some((choice.attempt, choice.target.clone(), log));
                 Self::Saving(choice)
             }
             (Self::Saving(choice), Event::Settled(Some(message))) => Self::Choosing { choice, error: Some(message) },
@@ -102,26 +109,24 @@ impl Dialog {
 }
 
 impl Choice {
-    /// Starts on the saved sheet of the same file, else on the first the app can read as a log.
-    fn new(file: String, attempt: u64, mut sheets: Vec<SheetCandidate>, saved: Option<&SelectedSheet>) -> Self {
-        let saved = saved.filter(|log| log.file == file);
+    /// Starts on the sheet of the log to change, else on the first other one the app can read as a log.
+    fn new(target: Target, attempt: u64, mut sheets: Vec<SheetCandidate>, saved: &[SelectedSheet]) -> Self {
+        let log = |sheet: &SheetCandidate| saved.iter().find(|log| log.file == target.file && log.sheet == sheet.name);
         let current = (0..sheets.len())
             .min_by_key(|&i| {
                 let sheet = &sheets[i];
-                let other = saved.is_none_or(|log| log.sheet != sheet.name);
+                let other = target.sheet.as_ref() != Some(&sheet.name);
                 // Many logs start with a cover sheet, which has no likely heading row.
-                (other, !sheet.usable, sheet.reason.is_some(), sheet.header.is_none())
+                (other, !sheet.usable, log(sheet).is_some(), sheet.reason.is_some(), sheet.header.is_none())
             })
             .unwrap_or_default();
         for sheet in &mut sheets {
             sheet.header = sheet.header.or(sheet.rows.first().map(|row| row.row));
+            if let Some(columns) = log(sheet).and_then(|log| log.columns.as_ref()) && sheet.usable {
+                restore(sheet, columns);
+            }
         }
-        let sheet = &mut sheets[current];
-        let columns = saved.filter(|log| log.sheet == sheet.name).and_then(|log| log.columns.as_ref());
-        if let Some(columns) = columns && sheet.usable {
-            restore(sheet, columns);
-        }
-        Self { file, attempt, sheets, current }
+        Self { target, attempt, sheets, current }
     }
 
     fn sheet(&self) -> &SheetCandidate {
@@ -198,7 +203,7 @@ fn ready(sheet: &SheetCandidate) -> bool {
 }
 
 /// Runs `event` and keeps the overlay stack in step with the dialog.
-fn dispatch(s: &mut dyn SettingsHost, event: Event<'_>) -> Option<(u64, Value)> {
+fn dispatch(s: &mut dyn SettingsHost, event: Event<'_>) -> Option<(u64, Target, Value)> {
     let dialog = &mut s.settings_pages_mut().project.qa_dialog;
     let was_open = !matches!(dialog, Dialog::Closed);
     let save = dialog.step(event);
@@ -211,11 +216,12 @@ fn dispatch(s: &mut dyn SettingsHost, event: Event<'_>) -> Option<(u64, Value)> 
     save
 }
 
-/// Opens on `file` and asks the server for its sheets.
-pub(super) fn open(s: &mut dyn SettingsHost, id: String, file: String) {
+/// Opens on the workbook of `target` and asks the server for its sheets.
+pub(super) fn open(s: &mut dyn SettingsHost, id: String, target: Target) {
     static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(0);
     let attempt = NEXT_ATTEMPT.fetch_add(1, Ordering::Relaxed);
-    dispatch(s, Event::Open { file: file.clone(), attempt });
+    let file = target.file.clone();
+    dispatch(s, Event::Open { target, attempt });
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadWorkbookSheets { id, file, attempt }));
 }
 
@@ -233,7 +239,7 @@ pub(crate) fn sheets_loaded(
     }
     tx.instant();
     let selection = project_meta(id).selection;
-    let saved = selection.as_ref().and_then(|selection| selection.experimental.qa.as_deref());
+    let saved = selection.as_ref().map_or(&[][..], |selection| &selection.experimental.qa);
     dispatch(s, Event::Loaded { attempt, result, saved });
 }
 
@@ -260,17 +266,17 @@ pub fn cancel(s: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn retry(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let Some((id, _)) = workbook::target(s) else { return };
-    let Dialog::Failed { file, .. } = &s.settings_pages().project.qa_dialog else { return };
-    let file = file.clone();
+    let Dialog::Failed { target, .. } = &s.settings_pages().project.qa_dialog else { return };
+    let target = target.clone();
     tx.instant();
-    open(s, id, file);
+    open(s, id, target);
 }
 
 fn submit(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let Some((id, selection)) = workbook::target(s) else { return };
-    let Some((attempt, qa)) = dispatch(s, Event::Submit) else { return };
+    let Some((attempt, target, log)) = dispatch(s, Event::Submit) else { return };
     tx.instant();
-    workbook::bind(s, &id, &selection, qa, Some(attempt), tx);
+    workbook::save_chosen(s, &id, &selection, &target, log, attempt, tx);
 }
 
 /// A labelled select that shows "Choose a column" until one of its `options` is `current`.
@@ -352,15 +358,15 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let dialog = &s.settings_pages().project.qa_dialog;
     let failed = |message: &str| text(message.to_owned()).font(COPY).color(p.danger).role("alert").wrap();
-    let (file, choice, status) = match dialog {
+    let (target, choice, status) = match dialog {
         Dialog::Closed => return Vec::new(),
-        Dialog::Loading { file, .. } => {
+        Dialog::Loading { target, .. } => {
             let checking = text("Checking worksheets…").font(COPY).color(p.muted).role("status");
-            (file, None, Some(checking))
+            (target, None, Some(checking))
         }
-        Dialog::Failed { file, message } => (file, None, Some(failed(message))),
-        Dialog::Choosing { choice, error } => (&choice.file, Some(choice), error.as_deref().map(failed)),
-        Dialog::Saving(choice) => (&choice.file, Some(choice), None),
+        Dialog::Failed { target, message } => (target, None, Some(failed(message))),
+        Dialog::Choosing { choice, error } => (&choice.target, Some(choice), error.as_deref().map(failed)),
+        Dialog::Saving(choice) => (&choice.target, Some(choice), None),
     };
     let on = matches!(dialog, Dialog::Choosing { .. }) && workbook::target(s).is_some();
     let k = &kit(p);
@@ -380,7 +386,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -
             .w_full()
             .px(16.0)
             .gap(10.0)
-            .child(text(file.clone()).font(COPY).color(p.text).wrap_anywhere())
+            .child(text(target.file.clone()).font(COPY).color(p.text).wrap_anywhere())
             .children(choice.map(|choice| choices(s, p, choice, on)).unwrap_or_default()),
     );
     let cancel_button = button(t!("common.cancel"), ButtonVariant::Neutral)

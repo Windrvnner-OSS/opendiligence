@@ -158,11 +158,11 @@ pub(crate) fn estimated_bytes() -> usize {
             let names = meta.selection.iter().flat_map(|s| s.files.iter().chain(&s.folders));
             meta.name.capacity().saturating_add(meta.start.capacity())
                 .saturating_add(names.map(String::capacity).sum::<usize>())
-                .saturating_add(meta.selection.as_ref().and_then(|s| s.experimental.qa.as_ref()).map_or(0, |target| {
+                .saturating_add(meta.selection.iter().flat_map(|s| &s.experimental.qa).map(|target| {
                     let columns = target.columns.iter().flatten();
                     size_of::<SelectedSheet>() + target.file.capacity() + target.sheet.capacity()
                         + columns.map(|(field, heading)| field.capacity() + heading.as_ref().map_or(0, String::capacity)).sum::<usize>()
-                }))
+                }).sum::<usize>())
         }))
 }
 
@@ -360,7 +360,8 @@ pub struct ProjectSelection {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct ProjectSelectionExperimental {
-    pub qa: Option<Box<SelectedSheet>>,
+    #[serde(default)]
+    pub qa: Vec<SelectedSheet>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -374,7 +375,7 @@ pub struct SelectedSheet {
 /// The heading text of each Q&A log field. `None` isn't in the sheet; a missing field isn't chosen yet.
 pub type LogColumns = BTreeMap<String, Option<String>>;
 
-/// One worksheet of a workbook, as the server describes it for use as the Q&A log.
+/// One worksheet of a workbook, as the server describes it for use as a Q&A log.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct SheetCandidate {
     pub name: String,

@@ -66,17 +66,19 @@ const selectionSources = {
 const SavedLog = Schema.Struct({ ...Log.fields, revision: Schema.String })
 const Selection = Schema.Struct({
   ...selectionSources,
-  experimental: optional(Schema.Struct({ qa: optional(Schema.NullOr(Log)) })),
+  experimental: optional(Schema.Struct({ qa: optional(Schema.Array(Log)) })),
 })
 // Keep the persisted selection format independent of its public projection.
 export const StoredSelection = Schema.Struct({
   ...selectionSources,
+  // The only log of a project that was saved before it could have several.
   qa: optional(SavedLog),
+  logs: optional(Schema.Array(SavedLog)),
   revision: Schema.String,
 })
 export const SavedSelection = Schema.Struct({
   ...selectionSources,
-  experimental: optional(Schema.Struct({ qa: SavedLog })),
+  experimental: optional(Schema.Struct({ qa: Schema.Array(SavedLog) })),
   revision: Schema.String,
 }).annotate({
   identifier: "Project.SavedSelection",

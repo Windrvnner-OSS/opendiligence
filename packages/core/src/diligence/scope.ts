@@ -20,8 +20,8 @@ import { SessionTable } from "../session/sql.js"
 // The backend binds its installation before importing the service graph.
 export const desktop = Installation.desktop
 type DB = Database.Interface["db"]
-type StoredSelection = typeof Project.StoredSelection.Type
-export type Scope = StoredSelection & { projectId: string; root: string }
+type Selection = NonNullable<ReturnType<typeof storedSelection>>
+export type Scope = Selection & { projectId: string; root: string }
 export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
 const sessionPrefix = "selection.session."
 const sessionKey = (id: string) => sessionPrefix + id
@@ -45,12 +45,16 @@ const get = (db: DB, key: string) =>
     )
 
 const decodeSelection = Schema.decodeUnknownSync(Project.StoredSelection)
-const storedSelection = (value: KV.Value | undefined) => (value === undefined ? undefined : decodeSelection(value))
+const storedSelection = (value: KV.Value | undefined) => {
+  if (value === undefined) return undefined
+  const { qa, logs = qa ? [qa] : [], ...selection } = decodeSelection(value)
+  return { ...selection, logs }
+}
 
-function selected(project: Project.Info, value: StoredSelection | undefined): Project.Info {
+function selected(project: Project.Info, value: Selection | undefined): Project.Info {
   if (value === undefined) return project
-  const { qa, ...selection } = value
-  return { ...project, selection: { ...selection, ...(qa && { experimental: { qa } }) } }
+  const { logs, ...selection } = value
+  return { ...project, selection: { ...selection, ...(logs.length && { experimental: { qa: logs } }) } }
 }
 
 export const selections = Effect.fn("Scope.selections")(function* (kv: KV.Interface, projects: Project.Info[]) {
@@ -74,32 +78,33 @@ export const update = Effect.fn("Scope.update")(function* (
   const same =
     isDeepStrictEqual(input.folders.toSorted(), old?.folders.toSorted() ?? []) &&
     isDeepStrictEqual(input.files.toSorted(), old?.files.toSorted() ?? [])
-  const proposed = input.experimental?.qa
-  const log = proposed === undefined ? old?.qa : proposed
-  const qa =
-    log && Workbook.allowedName(log.sheet) && WorkbookFiles.inAccess(input, log.file, log.create)
-      ? revised(old?.qa, log)
-      : undefined
-  if (same && isDeepStrictEqual(qa, old?.qa)) return { project: saved }
+  const logs = (input.experimental?.qa ?? old?.logs ?? [])
+    .filter((log) => Workbook.allowedName(log.sheet) && WorkbookFiles.inAccess(input, log.file, log.create))
+    .reduce<SavedLog[]>((logs, log) => withLog(logs, revised(old?.logs ?? [], log)), [])
+  if (same && isDeepStrictEqual(logs, old?.logs ?? [])) return { project: saved }
   // A log-only change does not change read access.
   const removed =
     old?.folders.some((name) => !input.folders.includes(name)) || old?.files.some((name) => !input.files.includes(name))
   const revision = removed ? crypto.randomUUID() : (old?.revision ?? key)
-  const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
+  const value = { folders: [...input.folders], files: [...input.files], revision, logs }
   yield* kv.set(key, value)
   // A withdrawn grant invalidates every old execution immediately, including
   // orphaned restart claims. Only the banker's next prompt can reopen a lead.
   if (desktop && removed && old) yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
-  const next = selected(project, value)
   // Keep Restore across unrelated source changes. Only removing or
-  // rebinding the log retires its private copy after commit.
-  if (old?.qa?.revision !== qa?.revision) {
-    const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
-    const previous = yield* kv.get(backupKey)
-    if (previous !== undefined) yield* kv.remove(backupKey)
-    return { project: next, previous }
-  }
-  return { project: next }
+  // rebinding a log retires its private copy after commit.
+  const retired = yield* Effect.forEach(
+    (old?.logs ?? []).filter((log) => !logs.some((kept) => kept.revision === log.revision)),
+    Effect.fnUntraced(function* (log) {
+      const backupKey = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical }, log.file)
+      const saved = yield* kv.get(backupKey)
+      // The last save can be of another log in the same workbook.
+      if (!Schema.is(Schema.Struct({ binding: Schema.Literal(log.revision) }))(saved)) return []
+      yield* kv.remove(backupKey)
+      return [saved]
+    }),
+  )
+  return { project: selected(project, value), retired: retired.flat() }
 })
 
 /** Lets a project's leads bound to one selection continue with another, from the banker's next prompt. */
@@ -128,18 +133,27 @@ export const pause = (
     .pipe(Effect.orDie)
 }
 
-type Log = NonNullable<NonNullable<NonNullable<Project.UpdateInput["selection"]>["experimental"]>["qa"]>
+export type SavedLog = Selection["logs"][number]
+type Log = NonNullable<NonNullable<NonNullable<Project.UpdateInput["selection"]>["experimental"]>["qa"]>[number]
+
+export const sameLog = (a: Log, b: Log) => a.file === b.file && a.sheet === b.sheet
 
 // The same log keeps its revision, because Restore finds its backup by it, and its column map if none is sent.
-const revised = (old: StoredSelection["qa"], log: Log) =>
-  old && old.file === log.file && old.sheet === log.sheet && old.create === log.create
-    ? { ...old, ...log }
-    : { ...log, revision: crypto.randomUUID() }
+const revised = (logs: readonly SavedLog[], log: Log) => ({
+  ...(logs.find((old) => sameLog(old, log) && old.create === log.create) ?? { revision: crypto.randomUUID() }),
+  ...log,
+})
+
+// It takes the place of the same log, or of the one that was to be created in its file.
+const withLog = (logs: readonly SavedLog[], log: SavedLog) => {
+  const place = logs.findIndex((old) => sameLog(old, log) || (old.create && old.file === log.file))
+  return place < 0 ? [...logs, log] : logs.with(place, log)
+}
 
 export const current = Effect.fn("Scope.current")(function* (db: DB, projectId: string, root: string) {
   const key = selectionKey(projectId, root)
   const value = projectId.startsWith("scratch-") || projectId === Project.ID.global ? undefined : yield* get(db, key)
-  const selected = storedSelection(value) ?? { folders: [], files: [], revision: key }
+  const selected = storedSelection(value) ?? { folders: [], files: [], revision: key, logs: [] }
   return { projectId, root, ...selected, revision: installedRevision(selected.revision) }
 })
 
@@ -255,14 +269,19 @@ export async function searchTargets(
   })
 }
 
-// Save a log from the chat only over the setting its approval was based on.
+// Save a log from the chat only over the settings its approval was based on.
 export const saveLog = Effect.fn("Scope.saveLog")(function* (kv: KV.Interface, scope: Scope, log: Log) {
   const key = selectionKey(scope.projectId, scope.root)
-  const value = decodeSelection(yield* kv.get(key))
-  if (!isDeepStrictEqual(value.qa, scope.qa)) return yield* Effect.interrupt
-  const qa = revised(value.qa, log)
-  yield* kv.set(key, { ...value, folders: [...value.folders], files: [...value.files], qa })
-  return qa.revision
+  const value = storedSelection(yield* kv.get(key))
+  if (!value || !isDeepStrictEqual(value.logs, scope.logs)) return yield* Effect.interrupt
+  const saved = revised(value.logs, log)
+  yield* kv.set(key, {
+    ...value,
+    folders: [...value.folders],
+    files: [...value.files],
+    logs: withLog(value.logs, saved),
+  })
+  return saved.revision
 })
 
 // Select a folder that the app created. The revision stays the same, so open chats continue. So does the
@@ -302,7 +321,6 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
       if (name === "question") return !reviewer
       if (["subagent", "deal_changes", "financial_model", "recalculate_workbook"].includes(name))
         return selected && !reviewer
-      if (name === "qa_select") return selected && !reviewer && workbook && !scope.qa
       if (name.startsWith("qa_")) return selected && !reviewer && workbook
       return selected
     }),

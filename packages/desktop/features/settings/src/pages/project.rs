@@ -61,7 +61,7 @@ pub enum Field {
     Icon,
     Startup,
     Access,
-    /// The Q&A log, with the number of the dialog that saves it.
+    /// The Q&A logs, with the number of the dialog that saves them.
     Workbook(Option<u64>),
 }
 
