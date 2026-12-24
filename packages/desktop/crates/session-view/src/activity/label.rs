@@ -365,7 +365,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        warnings.extend(sum.warning().map(|w| w.summary.as_ref()));
+        warnings.extend(sum.warning().filter(|w| !w.minor).map(|w| w.summary.as_ref()));
         progress = crate::tools::progress(t.status, true, sum).or(progress);
         if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
             failed_reads += 1;

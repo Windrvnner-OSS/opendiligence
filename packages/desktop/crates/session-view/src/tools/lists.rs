@@ -392,7 +392,7 @@ pub(super) fn warned<S: TimelineHost>(s: &S, p: &Pal, c: &Call, row_el: El, w: &
     let line = row().key("warning-line").self_start().min_w(0.0).min_h(28.0).gap(4.0).center_y()
         .role("button").label(w.summary.to_string()).expanded(open).radius(4.0).focus_default(p)
         .on_press(crate::disclosure::toggle::<S>(k, format!("tool-{}", c.id)))
-        .child(text(w.summary.to_string()).font(UI).color(p.warning).truncate_fade())
+        .child(text(w.summary.to_string()).font(UI).color(if w.minor { p.muted } else { p.warning }).truncate_fade())
         .child(arrow(p, open).mirror_in_rtl());
     let out = col().key("warned").w_full().child(row_el).child(line);
     if !open && !shutting {

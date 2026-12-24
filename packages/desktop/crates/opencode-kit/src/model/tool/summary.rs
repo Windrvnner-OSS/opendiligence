@@ -201,6 +201,9 @@ pub(crate) struct MetaFields {
 pub struct ToolWarning {
     pub summary: Box<str>,
     pub details: Box<[Box<str>]>,
+    /// Only such as pictures or formatting: shown on the row, and never in its group's label.
+    #[serde(default)]
+    pub minor: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

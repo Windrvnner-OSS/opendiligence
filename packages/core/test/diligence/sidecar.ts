@@ -869,6 +869,19 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(scan).toContain("No readable text on page 1")
       expect(scan).toContain("PDF attached for review")
       expect(yield* call("grep", { path: "VDR/scan.pdf", pattern: "PINEAPPLE" })).toContain("No readable text")
+      // The page was attached, so the headline doesn't say that it is missing. An excerpt has no attachment.
+      const headline = (input: unknown) =>
+        selected.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: session.id,
+            call: { type: "tool-call", name: "read", id: "headline", input },
+          })
+          .pipe(Effect.map((result) => result.metadata?.warning))
+      expect(yield* headline({ path: "VDR/scan.pdf" })).toMatchObject({ minor: true })
+      const cut = yield* headline({ path: "VDR/ranges/ranges.pdf", offset: 1 })
+      expect(cut).toMatchObject({ summary: "Some content not read" })
+      expect(cut).not.toHaveProperty("minor")
       const mixed = yield* call("read", { path: "VDR/mixed.pdf" })
       expect(mixed).toContain("Page 1: Q1")
       expect(mixed).toContain("application/pdf")

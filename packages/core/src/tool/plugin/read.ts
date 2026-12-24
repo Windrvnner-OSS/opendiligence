@@ -157,7 +157,9 @@ export const Plugin = {
                   path: resource,
                   metadata,
                   notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
-                  gaps: missing.map(ToolSearch.unavailable),
+                  warning: missing.length
+                    ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
+                    : undefined,
                 }
               }
               if (Skill.isUri(input.path)) {
@@ -273,7 +275,7 @@ export const Plugin = {
                 const content = toModelContent(result.path, input.offset, result.output)
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
-                const gaps = "gaps" in result ? result.gaps : undefined
+                const warning = "warning" in result ? result.warning : undefined
                 const attachment = "attachment" in result && result.attachment
                 const old = scoped && inArchive(result.path + (result.output.type === "directory" ? "/" : ""))
                 const body = (text: string, attached?: string) =>
@@ -294,7 +296,7 @@ export const Plugin = {
                         : body(content),
                   metadata: {
                     ...(notice && { extractionNotice: notice }),
-                    ...(gaps?.length && { warning: { summary: "Some content not read", details: gaps } }),
+                    ...(warning && { warning }),
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
                   },

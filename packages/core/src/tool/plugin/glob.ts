@@ -119,6 +119,7 @@ export const Plugin = {
               return {
                 notices: [...ToolSearch.shown(notices), ...archives],
                 left: [...new Set(notices), ...archives],
+                partial: notices.length > 0,
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
                     ...entry,
@@ -145,7 +146,12 @@ export const Plugin = {
                 metadata: {
                   count: result.entries.length,
                   truncated: result.truncated,
-                  ...(result.left.length && { warning: { summary: "Some files not listed", details: result.left } }),
+                  ...(result.left.length && {
+                    warning: {
+                      summary: result.partial ? "Some files not listed" : "Archive folders not listed",
+                      details: result.left,
+                    },
+                  }),
                 },
               })),
               Effect.mapError((error) =>

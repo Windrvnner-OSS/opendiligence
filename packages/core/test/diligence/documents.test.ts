@@ -218,7 +218,11 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     const rest = yield* Documents.read(proc, files, file, "long.pdf", { offset: result.output.next })
     if (rest.output.type !== "text") throw new Error("Expected continued PDF text")
     expect(rest.notice).toContain("Vector drawings on page 1")
-    expect(rest.gaps).toEqual([expect.stringContaining("Vector drawings on page 1")])
+    expect(rest.warning).toEqual({
+      summary: "Some details not read",
+      details: [expect.stringContaining("Vector drawings on page 1")],
+      minor: true,
+    })
     expect(rest.attachment).toBeUndefined()
     expect(rest.output.offset).toBe(result.output.next)
     expect(rest.output.next).toBeUndefined()

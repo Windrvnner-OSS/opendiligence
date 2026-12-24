@@ -187,9 +187,16 @@ export const unavailable = (file: string): Note => ({
   text: "It changed, became unavailable or was removed from the deal.",
 })
 
-// Nearly every deal has these. Any other warning means that a search can miss text.
+// Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
-  /^(?:Images|Vector drawings|Unverified visual content|Drawings, charts|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+
+/** What the user is told on a tool's row. A minor one, such as only pictures or formatting, stays out of the headline. */
+export interface Warning {
+  readonly summary: string
+  readonly details: readonly string[]
+  readonly minor?: true
+}
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
@@ -242,13 +249,32 @@ export const notes = (input: readonly Note[], whole = false) => {
 }
 
 /** What the user sees on a search that left something out: a few words, and every file by name. */
-export const warning = (input: readonly Note[], others: readonly string[] = []) => {
-  const details = [...others, ...notes(input, true)]
+export const warning = (
+  input: readonly Note[],
+  general: readonly string[] = [],
+  archives: readonly string[] = [],
+): Warning | undefined => {
+  const details = [...general, ...notes(input, true), ...archives]
   if (!details.length) return
   const count = (kinds: readonly Note["kind"][]) =>
     new Set(input.flatMap((note) => (kinds.includes(note.kind) ? [note.file] : []))).size
   const files = (count: number) => (count === 1 ? "1 file" : `${count} files`)
   const [missed, part] = [count(["unread", "type"]), count(["part"])]
   if (missed) return { summary: `${files(missed)} not searched${part ? `, ${part} in part` : ""}`, details }
-  return { summary: part ? `${files(part)} searched in part` : "Some content not searched", details }
+  if (part) return { summary: `${files(part)} searched in part`, details }
+  if (general.length) return { summary: "Some files not searched", details }
+  if (archives.length) return { summary: "Archive folders not searched", details }
+  return { summary: "Some details not searched", details, minor: true }
+}
+
+/** The same for a document that was read. `seen` means that the model was given its pages to look at. */
+export const partial = (
+  warnings: readonly string[],
+  details: readonly string[],
+  seen: boolean,
+): Warning | undefined => {
+  if (!details.length) return
+  if (seen || warnings.every((warning) => routine.test(warning)))
+    return { summary: "Some details not read", details, minor: true }
+  return { summary: "Some content not read", details }
 }

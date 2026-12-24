@@ -12,6 +12,7 @@ import { Environment } from "../environment/index.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
+import { DealSearch } from "./search.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 import { PageReader } from "./page-reader.js"
 import type { SavedText } from "./saved-text.js"
@@ -630,11 +631,12 @@ export const extract = Effect.fn("Documents.extract")(function* (...input: Param
   return pairs(yield* text(...input))
 })
 
-function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "visual"> & { readonly notice?: string }) {
+function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "warnings" | "visual"> & { readonly notice?: string }) {
   const names = lines(doc.labels)
   return {
     lines: lines(doc.values).map((value, index) => [names[index]!, value] as const),
     notice: doc.notice,
+    warnings: doc.warnings,
     visual: doc.visual,
   }
 }
@@ -669,12 +671,12 @@ const look = Effect.fnUntraced(function* (
       .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
     const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
     const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
-    const merged = blocks(rows)
+    const merged = { ...blocks(rows), warnings: visual.length ? doc.warnings : [] }
     yield* saved.store.set({
       deal: saved.deal,
       file,
       stamp,
-      text: { ...merged, warnings: visual.length ? doc.warnings : [], visual, dated: false },
+      text: { ...merged, visual, dated: false },
       removals,
     })
     return pairs({ ...merged, notice: visual.length ? doc.notice : undefined, visual })
@@ -770,12 +772,16 @@ export const read = Effect.fn("Documents.read")(function* (
     ),
   }
   // What the user is told as well. The rest of the notice only helps the model read.
-  const gaps = [
-    doc.notice,
-    left.length && `Not reviewed visually: ${pageRanges(left)}.`,
-    missing.length &&
-      `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."}`,
-  ].filter((gap) => typeof gap === "string")
+  const warning = DealSearch.partial(
+    doc.warnings,
+    [
+      doc.notice,
+      left.length && `Not reviewed visually: ${pageRanges(left)}.`,
+      missing.length &&
+        `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."}`,
+    ].filter((detail) => typeof detail === "string"),
+    !!attachment && !left.length,
+  )
   const pdfNotice = [
     doc.notice,
     attachment &&
@@ -788,7 +794,7 @@ export const read = Effect.fn("Documents.read")(function* (
     .filter(Boolean)
     .join("\n")
   const selected = doc.lines.some(([label]) => !range || inRange(pageNumber(label)))
-  if (!selected && attachment) return { output: attachment, notice: pdfNotice, gaps }
+  if (!selected && attachment) return { output: attachment, notice: pdfNotice, warning }
   if (!selected && range)
     return yield* new ToolFailure({
       message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
@@ -844,5 +850,5 @@ export const read = Effect.fn("Documents.read")(function* (
           : undefined
       : undefined
   const notice = [pdfNotice, more].filter(Boolean).join("\n") || undefined
-  return { output, notice, gaps, attachment }
+  return { output, notice, warning, attachment }
 })

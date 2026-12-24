@@ -407,7 +407,7 @@ export const Plugin = {
                     maxBytes ?? ToolOutput.MAX_BYTES,
                     (match) => show({ ...match, text: match.text.trimEnd() }),
                   ),
-                  warning: DealSearch.warning(notes, [...general, ...archives]),
+                  warning: DealSearch.warning(notes, [...general], archives),
                 }
               }
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
