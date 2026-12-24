@@ -99,7 +99,7 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
         };
         if let Err(e) = std::io::Write::write_all(&mut file, json.as_bytes()) {
             drop(file);
-            let _ = std::fs::remove_file(&path);
+            std::fs::remove_file(&path).ok();
             return Err(format!("{}: {e}", path.display()));
         }
         return Ok(path.display().to_string());
