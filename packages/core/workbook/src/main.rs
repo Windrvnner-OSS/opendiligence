@@ -38,6 +38,8 @@ struct Batch {
     append: u32,
     // The cells of the log's own headings.
     own: Vec<String>,
+    // The rows of the questions so far. If some have a number, only those.
+    asked: Vec<u32>,
     changes: Vec<Change>,
 }
 #[derive(Deserialize)]
@@ -190,11 +192,9 @@ fn catalog(book: &Workbook) -> Result<Value> {
             sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
             continue;
         }
-        // Each cell in a merged area, and whether it is the first.
+        // The merged area of each cell.
         let areas = (model.merges.iter())
-            .flat_map(|&range| {
-                (model.cells_in_range(range)).map(move |(at, _)| (at, at == range.start))
-            })
+            .flat_map(|area| (model.cells_in_range(*area)).map(move |(at, _)| (at, area)))
             .collect::<HashMap<_, _>>();
         let totals = (book.model().tables.iter())
             .filter(|table| table.sheet.0 == index)
@@ -218,11 +218,13 @@ fn catalog(book: &Workbook) -> Result<Value> {
             }
             let blank = cell.formula.is_none() && cell.value == CellValue::Empty;
             let shown = !model.row_hidden(at.row) && !model.col_hidden(at.col);
-            if blank && !(shown && areas.contains_key(&at)) {
+            let area = areas.get(&at).filter(|_| shown);
+            // An area in one row is like a single cell.
+            if blank && area.is_none_or(|area| area.start.row == area.end.row) {
                 continue;
             }
             let value = match cell.value {
-                _ if shown && areas.get(&at) == Some(&false) => Value::Null,
+                _ if area.is_some_and(|area| area.start != at) => Value::Null,
                 CellValue::Text { ref value } => json!(value),
                 CellValue::Number { value } => {
                     let date = shown
@@ -317,15 +319,9 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let mut ranges = Vec::new();
     for change in &batch.changes {
         let at = change.at()?;
-        if sheet.col_hidden(at.col)
-            || sheet.merges.iter().any(|r| r.contains(at))
-            || sheet.hyperlinks.iter().any(|l| l.range.contains(at))
-        {
-            refuse!(
-                "{}!{} is hidden, merged or linked",
-                batch.sheet,
-                change.cell
-            );
+        let whole = |area: &CellRange| area.start == at && area.end.row == at.row;
+        if sheet.col_hidden(at.col) || (sheet.merges.iter()).any(|r| r.contains(at) && !whole(r)) {
+            refuse!("{}!{} is hidden or merged", batch.sheet, change.cell);
         }
         let copied = change.value.get("formulaRow").is_some();
         if !copied
@@ -341,11 +337,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         if at.row + 1 == batch.header && change.before == "" {
             let column = CellRange::new(at, CellRef::new(u32::MAX, at.col));
             if let Some(merge) = sheet.merges.iter().find(|r| r.overlaps(&column)) {
-                refuse!(
-                    "{}!{} is hidden, merged or linked",
-                    batch.sheet,
-                    merge.to_a1()
-                );
+                refuse!("{}!{} is merged", batch.sheet, merge.to_a1());
             }
             // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
             let mut tables = (book.model().tables.iter())

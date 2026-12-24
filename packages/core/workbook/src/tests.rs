@@ -16,6 +16,7 @@ fn batch() -> Batch {
         header: 1,
         append: 0,
         own: Vec::new(),
+        asked: Vec::new(),
         changes: vec![Change {
             cell: "A1".into(),
             before: json!(1),
@@ -389,6 +390,25 @@ fn reads_formula_values_and_merged_headings() {
         cells(&Workbook::open(&package(model)).unwrap(), 0),
         json!({"A1": 1.0, "B1": null})
     );
+    // Without a value, only an area over several rows is not blank.
+    let mut model = log.model().clone();
+    for (first, last) in [("Q6", "R6"), ("Q7", "R8")] {
+        let [start, end] = [first, last].map(|a1| CellRef::parse_a1(a1).unwrap());
+        model.sheets[1].merges.push(CellRange::new(start, end));
+        for at in [start, end] {
+            let style = model.sheets[1].effective_style(CellRef::parse_a1("F6").unwrap());
+            model.sheets[1].set_cell(
+                at,
+                Cell {
+                    style,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    let blank = cells(&Workbook::open(&package(model)).unwrap(), 1);
+    let read = ["Q6", "R6", "Q7", "R8"].map(|a1| blank.get(a1));
+    assert_eq!(read, [None, None, Some(&Value::Null), Some(&Value::Null)]);
     // A date formula over a blank cell saves 0. Neither that nor a day past 9999 is a date.
     for value in [0., 2_026_122_101.] {
         let mut model = Workbook::open(LOG).unwrap().model().clone();
@@ -469,7 +489,7 @@ fn names_the_cell_it_cannot_write() {
         inside the table or filter, then check the columns in Project Settings";
     // O5 is merged into N5 and has no entry in the file.
     for (filter, cell, append, reason) in [
-        ("E5:E7", "O5", 0, "O5 is hidden, merged or linked"),
+        ("E5:E7", "O5", 0, "O5 is hidden or merged"),
         (
             "E5:E7",
             "E7",
@@ -482,7 +502,7 @@ fn names_the_cell_it_cannot_write() {
         // The filter starts above the headings.
         ("E4:N7", "P5", 0, heading),
         // A merged area below the new heading.
-        ("E5:R7", "Q5", 0, "Q7:R7 is hidden, merged or linked"),
+        ("E5:R7", "Q5", 0, "Q7:R7 is merged"),
     ] {
         let error = write(filter, cell, append).unwrap_err();
         assert_eq!(error.to_string(), format!("Refused: Q&A!{reason}"));
@@ -515,7 +535,8 @@ fn ask(
         sheet: sheet.into(),
         header,
         append: rows.clone().count() as u32,
-        own: Vec::new(),
+        own: vec!["A1".into(), "C1".into(), "E1".into()],
+        asked: (header + 1..*rows.start()).collect(),
         changes: (rows.flat_map(cells))
             .map(|(cell, value)| Change {
                 cell,
@@ -659,6 +680,157 @@ fn new_questions_extend_tables_and_filters() {
     ask(&log, "Log", 1, 2..=2).unwrap();
 }
 
+#[test]
+fn new_questions_get_the_dropdowns_and_colour_rules_of_the_ones_above() {
+    // Colour rules, dropdowns, and the elements in which Excel keeps the newer kinds and small charts.
+    let xml = |rules: &[&str], lists: &[&str], [rule, list, chart]: [&str; 3]| {
+        let rule_xml = |cells: &&str| {
+            format!(
+                r#"<conditionalFormatting sqref="{cells}"><cfRule type="expression" priority="1"><formula>$E2="Open"</formula></cfRule></conditionalFormatting>"#
+            )
+        };
+        let list_xml = |cells: &&str| {
+            format!(
+                r#"<dataValidation type="list" sqref="{cells}"><formula1>"Open,Closed"</formula1></dataValidation>"#
+            )
+        };
+        let rules = rules.iter().map(rule_xml).collect::<String>();
+        let lists = lists.iter().map(list_xml).collect::<String>();
+        format!(
+            r#"</sheetData>{rules}<dataValidations>{lists}</dataValidations><extLst><ext xmlns:x="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" uri="test"><x:conditionalFormattings><x:conditionalFormatting><x:cfRule type="expression"><xm:f>$E2="Open"</xm:f></x:cfRule><xm:sqref>{rule}</xm:sqref></x:conditionalFormatting></x:conditionalFormattings><x:dataValidations><x:dataValidation type="list"><xm:sqref>{list}</xm:sqref></x:dataValidation></x:dataValidations><x:sparklineGroups><x:sparklineGroup><x:sparklines><x:sparkline><xm:sqref>{chart}</xm:sqref></x:sparkline></x:sparklines></x:sparklineGroup></x:sparklineGroups></ext></extLst>"#
+        )
+    };
+    let sheet = |file: &[u8]| {
+        let parts = unzip_parts(file).unwrap();
+        let mut sheets = parts.into_iter();
+        let (_, sheet) = sheets
+            .find(|(part, _)| part.ends_with("sheet1.xml"))
+            .unwrap();
+        String::from_utf8(sheet).unwrap()
+    };
+    // Two new questions below these.
+    let add = |questions: u32, rules: String| {
+        let mut log = Sheet::new("Log");
+        for at in (0..=questions).flat_map(|row| [0, 2, 4].map(|col| CellRef::new(row, col))) {
+            log.set_calculated_value(at, literal(&json!("Text")).unwrap());
+        }
+        let sheets = vec![log];
+        let mut parts = unzip_parts(&package(WorkbookModel {
+            sheets,
+            ..Default::default()
+        }))
+        .unwrap();
+        let (_, xml) = (parts.iter_mut())
+            .find(|(part, _)| part.ends_with("sheet1.xml"))
+            .unwrap();
+        *xml = String::from_utf8_lossy(xml)
+            .replace("</sheetData>", &rules)
+            .into_bytes();
+        let rows = questions + 2..=questions + 3;
+        sheet(&ask(&rezip_parts(&parts).unwrap(), "Log", 1, rows).unwrap())
+    };
+    // The third rule is only for the last question, and columns A and C have another dropdown below.
+    let saved = add(
+        3,
+        xml(
+            &["A2:E4", "C2:C3 C4", "A4:E4", "A1:E3", "A2:E99", "A2:E5"],
+            &["E2:E4", "C2:C4", "C5:C9", "A2:A4", "A6"],
+            ["B2:E4", "D2:D4", "F4"],
+        ),
+    );
+    let expected = xml(
+        &["A2:E6", "C2:C3 C4:C6", "A4:E4", "A1:E3", "A2:E99", "A2:E6"],
+        &["E2:E6", "C2:C4", "C5:C9", "A2:A5", "A6"],
+        ["B2:E6", "D2:D6", "F4"],
+    );
+    assert!(saved.contains(&expected), "{saved}");
+    // A log with one question.
+    let saved = add(1, xml(&["A2:E2"], &["E2"], ["B2:E2", "D2", "F2"]));
+    let expected = xml(&["A2:E4"], &["E2:E4"], ["B2:E4", "D2:D4", "F2"]);
+    assert!(saved.contains(&expected), "{saved}");
+    // Questions in rows 3 and 5, with a blank row between them. A rule for the last one can start there, and E7 has
+    // another dropdown.
+    let [new, other] = ["A6:E8", "E7"].map(|area| CellRange::parse_a1(area).unwrap());
+    for (areas, next) in [
+        ("C3 C5", "C3 C5:C8"),
+        ("C4:C5", "C4:C8"),
+        ("C2 C5", "C2 C5"),
+        ("C5", "C5"),
+        ("C3:E5", "C3:E6 C7:D7 C8:E8"),
+    ] {
+        let saved = package::lengthen_areas(areas, (Some(2), 4), new, &[other]);
+        assert_eq!(saved, next, "{areas}");
+    }
+}
+
+#[test]
+fn new_headings_go_into_the_table_or_filter_beside_them() {
+    let part = |file: &[u8], name: &str| {
+        let parts = unzip_parts(file).unwrap();
+        let (_, xml) = parts.into_iter().find(|(part, _)| part == name).unwrap();
+        String::from_utf8(xml).unwrap()
+    };
+    let add = |file: &[u8], sheet: &str, header, append, own: &str, cells: &[(&str, &str)]| {
+        let change = |&(cell, value): &(&str, &str)| Change {
+            cell: cell.into(),
+            before: json!(""),
+            value: json!(value),
+        };
+        let mut batch = Batch {
+            sheet: sheet.into(),
+            header,
+            append,
+            asked: Vec::new(),
+            own: vec![own.into()],
+            changes: cells.iter().map(change).collect(),
+        };
+        edit(file, &mut batch, false)
+    };
+    // Two, together with a question that moves the totals row down.
+    let cells = [
+        ("K3", "Priority"),
+        ("L3", "Q&A"),
+        ("C7", "New?"),
+        ("L7", "High"),
+    ];
+    let file = add(TABLES, "Q&A", 3, 1, "A3", &cells).unwrap();
+    let table = part(TABLES, "xl/tables/table1.xml")
+        .replace("A3:J7", "A3:L8")
+        .replace("A3:J6", "A3:L7")
+        .replace("count=\"10\"", "count=\"12\"")
+        .replace(
+            "</tableColumns>",
+            r#"<tableColumn id="11" name="Priority"/><tableColumn id="12" name="Q&amp;A"/></tableColumns>"#,
+        );
+    assert_eq!(part(&file, "xl/tables/table1.xml"), table);
+    // Some apps write each tag with a prefix.
+    let prefixed = |xml: &str| {
+        (xml.replace("</", "\n").replace('<', "<x:"))
+            .replace('\n', "</x:")
+            .replace("<x:?", "<?")
+            .replacen("xmlns=", "xmlns:x=", 1)
+    };
+    let mut parts = unzip_parts(TABLES).unwrap();
+    for (_, xml) in (parts.iter_mut()).filter(|(part, _)| part == "xl/tables/table1.xml") {
+        *xml = prefixed(std::str::from_utf8(xml).unwrap()).into_bytes();
+    }
+    let file = add(&rezip_parts(&parts).unwrap(), "Q&A", 3, 1, "A3", &cells).unwrap();
+    assert_eq!(part(&file, "xl/tables/table1.xml"), prefixed(&table));
+    let file = add(
+        TABLES,
+        "Sorted & filtered",
+        1,
+        0,
+        "A1",
+        &[("H1", "Priority")],
+    )
+    .unwrap();
+    let sheet = part(&file, "xl/worksheets/sheet2.xml");
+    assert!(sheet.contains(r#"<autoFilter ref="A1:H4"><sortState ref="A1:G4">"#));
+    let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$H$4");
+    assert_eq!(part(&file, "xl/workbook.xml"), names);
+}
+
 // The numbers are a table's formula column. Status and the dates are beside the table and formatted cell by cell.
 #[test]
 fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
@@ -673,7 +845,8 @@ fn new_questions_continue_the_formulas_and_date_formats_of_the_last_one() {
             sheet: "Requests".into(),
             header: 1,
             append,
-            own: Vec::new(),
+            own: vec!["A1".into()],
+            asked: Vec::new(),
             changes: (cells.into_iter())
                 .map(|(cell, value)| Change {
                     cell,
@@ -918,7 +1091,8 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        own: Vec::new(),
+        own: vec!["E5".into()],
+        asked: Vec::new(),
         changes: [
             ("F8", json!({"days":days})),
             ("L8", json!({"days":days})),
@@ -979,7 +1153,8 @@ fn the_template_matches_the_app_and_takes_a_first_question() {
         sheet: "Q&A".into(),
         header: 5,
         append: 1,
-        own: Vec::new(),
+        own: vec!["E5".into()],
+        asked: Vec::new(),
         changes: [
             ("E3", "Project []", json!("Project Alder")),
             ("E6", "", json!(1)),

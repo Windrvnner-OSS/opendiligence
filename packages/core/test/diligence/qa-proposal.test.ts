@@ -147,7 +147,8 @@ test("a missing Status heading is added first and used by the same batch", () =>
   // A hidden column is passed over.
   const columns = (...hiddenColumns: Sheet["hiddenColumns"]) => added({ D2: "" }, status, { hiddenColumns })
   expect(columns(["G", "H"], ["K", "XFD"])[0]).toEqual(["I2", "Status"])
-  const none = "There is no visible free column to the right of the log. Unhide one in Excel to add a heading."
+  const none =
+    "There is no free column to the right of the log. In Excel, unhide one or unmerge the cells that go across it."
   expect(() => columns(["G", "XFD"])).toThrow(none)
   expect(() => added({ D2: "", XFD4: "Notes", XFC2: "Notes" }, status)).toThrow(none)
   // The log doesn't need either column.
@@ -210,6 +211,12 @@ test("new rows, headings and numbers go around hidden content, and the banker is
     ["B8", question],
   ])
   expect(batch.notes).toEqual(["Hidden in this sheet: rows 5 and 7, columns H–I"])
+  // An answer can be merged across the next columns. The title above it doesn't count.
+  const merged = [
+    ["A1", "K1"],
+    ["G3", "I3"],
+  ] as const
+  expect(add({ D2: "" }, status, { merged }).changes[0]).toMatchObject({ cell: "J2" })
   // Row 5 is hidden and free.
   expect(add({}, {}, { hiddenRows: [[5, 6]] }).notes).toEqual(["New question in hidden row 5"])
   expect(() => add({ D2: "" }, status, { hidden: { H2: "status" } })).toThrow(
@@ -222,6 +229,7 @@ test("new rows, headings and numbers go around hidden content, and the banker is
     ["A5", 3],
     ["A8", 4],
   ])
+  expect(added({ A3: "", A4: "" }, {}, { merged: [["A3", "A4"]] })[0]).toEqual(["A5", 3])
   const many = Array.from({ length: 20 }, (_, i) => i * 2 + 5)
   const rows = {
     hidden: Object.fromEntries(many.map((n) => [`B${n}`, "Hidden."])),
@@ -316,6 +324,10 @@ test("an answer beside a merged Response Date needs the banker to leave the date
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null } }])
   expect(() => prepare({ working }, { edits: [answer] })).toThrow("Requests!F3 can't be written. It may be merged")
   expect(prepare({ working }, { edits: [answer], undated: true }).changes).toMatchObject([answer])
+  // The file can leave out the cell.
+  const across = Workbook.log([{ ...sheet, merged: [["E3", "F3"]] }])
+  expect(() => prepare({ working: across }, { edits: [answer] })).toThrow("Requests!F3 can't be written.")
+  expect(prepare({ working: across }, { edits: [answer], undated: true }).changes).toMatchObject([answer])
 })
 
 test.each([
@@ -325,7 +337,7 @@ test.each([
   ["9999-12-31", 2932896],
 ])("the helper gets %s as days and it reads back the same", (date, days) => {
   const change = (value: string | { date: string }) => ({ cell: "F6", before: "", value })
-  const batch = { sheet: "Q&A", header: 5, own: [], append: 1, changes: [change({ date }), change(date)] }
+  const batch = { sheet: "Q&A", header: 5, own: [], asked: [], append: 1, changes: [change({ date }), change(date)] }
   expect(WorkbookEngine.encode()).toBe("null")
   const sent = JSON.parse(WorkbookEngine.encode({ ...batch, notes: ["For the banker"] }))
   expect(sent).toEqual({ ...batch, changes: [{ ...change(date), value: { days } }, change(date)] })
@@ -469,6 +481,9 @@ test("a new question goes into the next prepared row and keeps its number and st
     { ...questions, D5: "Open", D6: "Open" },
     ["Hidden in this sheet: rows 5–6", "New question in hidden row 5", "New question in hidden row 6"],
   ])
+  // Not with other hidden content below them, so that the questions can be seen.
+  const old = { hidden: { A5: 3, A6: 4, B7: "Old" }, hiddenRows: [[5, 7]] as const }
+  expect(fill({ A3: 1, A4: 2 }, old, "5")[0]).toMatchObject({ A8: "5", B8: question, A9: "6" })
   expect(fill({ A3: "", A4: "", A5: 3 })[0]).toEqual({ A3: 1, A4: 2, ...questions, D5: "Open", A6: 4, D6: "Open" })
   // The number can be a formula that is filled down.
   const formulas = [["A3", "A4", "A5", "A6"]]
@@ -479,7 +494,30 @@ test("a new question goes into the next prepared row and keeps its number and st
   // In an empty log, the number directly below the headings shows how it is numbered.
   const empty = { ...{ B3: "", C3: "", D3: "", E3: "" }, ...{ A4: "", B4: "", C4: "", D4: "", E4: "" }, A3: "Q1" }
   expect(fill({ ...empty, A4: "Q2", D4: "New", A5: "Q3" })).toEqual([{ B3: question, D3: "Open", B4: "Other" }, []])
-  expect(fill({ A6: 9, A7: 10 })[0]).toEqual({ B6: question, D6: "Open", B7: "Other", D7: "Open" })
+  const later = { B6: question, D6: "Open", B7: "Other", D7: "Open" }
+  expect(fill({ A6: 9, A7: 10 })[0]).toEqual(later)
+  // So do two alike further down. A title can end in a number too.
+  expect(fill({ ...empty, A3: "", A6: "Q1", A7: "Q2" })[0]).toEqual(later)
+  expect(fill({ ...empty, A3: "Section 1", A6: "1.1", A7: "1.2", A8: "Section 2", A9: "2.1" })[0]).toEqual(later)
+  // The next section can have a title, also in the question column. What is below the new questions doesn't matter.
+  const sections = { A3: "1.1", A4: "1.2" }
+  expect(fill({ ...sections, A5: "2.1", A6: "2.2" })[0]).toEqual({ ...questions, D5: "Open", D6: "Open" })
+  expect(fill({ ...sections, A5: "Tax", A6: "2.1", A7: "2.2", A8: "Total 4" })[0]).toEqual(later)
+  expect(fill({ ...sections, B5: "Tax", A6: "2.1", A7: "2.2", B8: "HR", A9: "3.1", A10: "3.2" })[0]).toEqual(later)
+  // They don't skip a section, or go on to just above a total.
+  const fewer = (cell: string) =>
+    `Requests!${cell} has content below the last question. Add fewer questions at a time, or move or delete it in Excel first.`
+  expect(() => fill({ ...sections, A5: "1.3", A6: "Tax", A7: "2.1", A8: "2.2" })).toThrow(fewer("A6"))
+  expect(() => fill({ ...sections, A5: "Tax", A6: "2.1", C8: "Total" })).toThrow(fewer("C8"))
+  // Fewer don't help if the first row has other content.
+  expect(() => fill({ A5: 8, C5: "Corp", A6: 9, C6: "Corp" })).toThrow(
+    "Requests!C5 has content below the last question. Move or delete it",
+  )
+  // A hidden section stays as it is, and its numbers stay hidden.
+  const tax = { hidden: { A5: "2.1", A6: "2.2" }, hiddenRows: [[5, 6]] as const }
+  expect(fill(sections, tax, "1.3")[0]).toMatchObject({ A7: "1.3", B7: question, A8: "1.4", B8: "Other" })
+  const next = { cells: { ...sheet.cells, A3: 1.1, A4: 1.2 }, hidden: { A5: 1.3 }, hiddenRows: [[5, 5]] as const }
+  expect(() => fill({ A3: 1.1, A4: 1.2 }, next)).toThrow("The last question number is in hidden row 5, so")
   // Anything else in the row is content.
   for (const [cells, cell] of [
     [{ A5: 8, C5: "See above." }, "C5"],
@@ -492,12 +530,17 @@ test("a new question goes into the next prepared row and keeps its number and st
     [{ A3: "Q1", A4: "Q2", A5: "Total 12" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: 3 }, "A5"],
     [{ A3: "", A4: "", A5: "Q3" }, "A5"],
-    [{ ...empty, A4: "Q2", A5: "Total 2" }, "A5"],
+    [{ ...empty, A4: "Total 2" }, "A4"],
+    [{ ...empty, A3: "", A8: "Version 1", A9: "Version 2" }, "A8"],
+    // Titles in the question column of a log without questions.
+    [{ ...empty, B3: "Corporate", A3: "", A4: 1, A5: 2, B6: "Tax", A7: 3 }, "A4"],
     [{ ...empty, A3: "", A12: "Version 1.2" }, "A12"],
+    [{ ...empty, A3: "Section 1", A4: "Q 1", A5: "Q 2" }, "A3"],
     // A question has the number, or gets it now.
     [{ A3: 11, A4: 12, A5: "12" }, "A5"],
     [{ A3: "Q1", A4: "Q2", A5: "q1" }, "A5"],
     [{ A3: "", A4: "", A5: 2 }, "A5"],
+    [{ A3: "", A4: "", A5: 2, A6: 3, A7: 4 }, "A5"],
   ] as const)
     expect(() => fill(cells)).toThrow(`Requests!${cell} has content below the last question.`)
 })

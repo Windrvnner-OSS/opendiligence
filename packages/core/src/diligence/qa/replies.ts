@@ -353,7 +353,7 @@ export function prepare(
     return { ...item, sides: original ? [...item.sides, original] : item.sides }
   })
   const answered = asked.filter(({ reply }) => reply)
-  const own = { header, own: Object.values(working.columns).map((col) => col + header), append: 0 }
+  const own = { header, own: Object.values(working.columns).map((col) => col + header), asked: [], append: 0 }
 
   const parties = Map.groupBy(entries, (entry) => entry.values.party ?? "")
   parties.delete("")
