@@ -105,8 +105,9 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       }
     }
     for (const file of input.files ?? []) {
-      // What the user pastes comes as its own bytes, not from a file on disk.
-      if (file.uri.startsWith("data:")) continue
+      // What the user pastes comes as its own bytes, not from a file on disk. Editing a queued prompt sends them
+      // again as the `media:` ref they were stored under.
+      if (file.uri.startsWith("data:") || Schema.is(SessionStored.Ref)(file.uri)) continue
       yield* Effect.tryPromise({
         try: () => Diligence.attachment(scope, file.uri),
         catch: denied,

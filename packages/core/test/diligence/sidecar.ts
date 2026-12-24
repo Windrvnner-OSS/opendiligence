@@ -8,7 +8,9 @@ import { afterAll, expect } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
+import { BlobStore } from "@opencode/core/blob-store"
 import { Database } from "@opencode/core/database/database"
+import { Flag } from "@opencode/core/flag"
 import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
@@ -27,6 +29,7 @@ import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -77,6 +80,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
+      BlobStore.node,
       SessionInbox.node,
       Bus.node,
       Skill.node,
@@ -759,9 +763,8 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
       files: [{ uri: pathToFileURL(file).href, name: "teaser.pdf" }],
       resume: false,
     })
-    // Bytes that the user pastes go with the message. A file outside the selection and a stored blob don't.
-    const png =
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    // Bytes that the user pastes go with the message. A file outside the selection doesn't.
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
     yield* sessions.prompt({
       sessionID: session.id,
       text: "And these",
@@ -771,11 +774,35 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
       ],
       resume: false,
     })
+    // With `media_blob` on, an edited queued prompt names the pasted image by its stored ref.
+    const queued = yield* sessions.create({ location })
+    const edited = yield* Effect.forEach(
+      [`data:image/png;base64,${png}`, `media:${BlobStore.Bytes.of(Buffer.from(png, "base64")).hash}`],
+      (uri) =>
+        sessions.prompt({
+          sessionID: queued.id,
+          text: "Look",
+          files: [{ uri, name: "pasted-image-1.png" }],
+          resume: false,
+        }),
+    ).pipe(
+      Effect.provide(
+        Flag.testLayer([
+          new Document({
+            type: "document",
+            info: new Info({ experimental: new ConfigExperimental.Info({ media_blob: true }) }),
+          }),
+        ]),
+      ),
+    )
+    expect(edited).toMatchObject([
+      { payload: { files: [{ mime: "image/png", data: png }] } },
+      { payload: { files: [{ mime: "image/png", data: png }] } },
+    ])
     const outside = path.join(location.directory, "Private.png")
     yield* Effect.promise(() => fs.writeFile(outside, Buffer.from(png, "base64")))
     for (const input of [
       { files: [{ uri: pathToFileURL(outside).href, name: "Private.png" }] },
-      { files: [{ uri: `media:${"0".repeat(64)}`, name: "stored.png" }] },
       { metadata: { attachments: [{ name: "Private.png", mime: "image/png", path: outside }] } },
     ]) {
       const refused = yield* sessions
