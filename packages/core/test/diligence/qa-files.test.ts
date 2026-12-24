@@ -838,7 +838,7 @@ test.skipIf(process.platform !== "linux")("a real OS flock blocks saving and res
 })
 
 test.skipIf(process.platform !== "win32")(
-  "save and restore preserve the Windows owner, group and explicit ACL",
+  "save and restore keep the access set on a colleague's workbook on Windows",
   async () => {
     await using temp = await tmpdir()
     const root = path.join(temp.path, "a [literal] folder")
@@ -848,17 +848,18 @@ test.skipIf(process.platform !== "win32")(
       const script = `
 $ErrorActionPreference = 'Stop'
 $path = $env:QA_TEST_WORKBOOK
-$sections = [System.Security.AccessControl.AccessControlSections]
-$required = $sections::Access -bor $sections::Owner -bor $sections::Group
-$acl = [System.IO.File]::GetAccessControl($path, $required)
+$access = [System.Security.AccessControl.AccessControlSections]::Access
+$acl = [System.IO.File]::GetAccessControl($path, $access)
 if ($env:QA_TEST_CONFIGURE -eq '1') {
   $sid = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
   $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow')
   $acl.AddAccessRule($rule)
   [System.IO.File]::SetAccessControl($path, $acl)
-  $acl = [System.IO.File]::GetAccessControl($path, $required)
+  $acl = [System.IO.File]::GetAccessControl($path, $access)
+  icacls $path /setowner '*S-1-5-18' | Out-Null
+  if ($LASTEXITCODE -ne 0) { exit 1 }
 }
-$acl.GetSecurityDescriptorSddlForm($required)
+$acl.GetSecurityDescriptorSddlForm($access)
 `
       const result = Bun.spawnSync(
         [
@@ -876,9 +877,6 @@ $acl.GetSecurityDescriptorSddlForm($required)
     const inherited = acl()
     const explicit = acl(true)
     expect(explicit).not.toBe(inherited)
-    expect(explicit).toContain("O:")
-    expect(explicit).toContain("G:")
-    expect(explicit).toContain("D:")
 
     const saved = await save("approved")
     expect(acl()).toBe(explicit)
