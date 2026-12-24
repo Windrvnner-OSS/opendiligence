@@ -48,7 +48,10 @@ export const accountModels = Effect.fn("AccountModels.list")(
       const target = {
         baseURL: new URL(base),
         source: { format: router ? ("openrouter" as const) : ("openai" as const) },
-        url: base + (router ? "/models/user?output_modalities=all" : "/models"),
+        // MiniMax lists models for a Bearer key only at its OpenAI-style address, not beside its chat address.
+        url: providerID.startsWith("minimax")
+          ? base.replace(/(?:\/anthropic)?(?:\/v1)?$/, "/v1/models")
+          : base + (router ? "/models/user?output_modalities=all" : "/models"),
       }
       const listed = yield* fetchModels(
         yield* HttpClient.HttpClient,
