@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use vello::Scene;
-use vello::kurbo::{Affine, BezPath, Cap, Line, Rect, Stroke};
+use vello::kurbo::{Affine, BezPath, Cap, Line, Rect, Shape, Stroke};
 use vello::peniko::{Blob, Color, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, PatternType, Rect as DisplayRect, RunUnderline, border_dash};
 
@@ -94,7 +94,7 @@ fn translate_command(
             let brush = ImageBrush::new(tiles.tile(*pattern, fg, bg)?)
                 .with_extend(Extend::Repeat)
                 .with_quality(ImageQuality::Low);
-            paint_clipped(scene, clip.as_ref(), |scene| {
+            paint_clipped(scene, clip.as_ref(), rect, |scene| {
                 scene.fill(Fill::NonZero, Affine::IDENTITY, &brush, Some(origin), &rect);
             })
         }
@@ -137,7 +137,7 @@ fn translate_command(
         } => {
             let line =
                 PreparedLine::new(*x1, *y1, *x2, *y2, *width, color, style.as_deref(), *rail)?.snapped(ratio);
-            paint_clipped(scene, clip.as_ref(), |scene| line.paint(scene))
+            paint_clipped(scene, clip.as_ref(), line.bounds(), |scene| line.paint(scene))
         }
         DrawCmd::Path {
             commands,
@@ -156,7 +156,8 @@ fn translate_command(
                     ))
                 })
                 .transpose()?;
-            paint_clipped(scene, clip.as_ref(), |scene| {
+            let edge = 1.0 + stroke.as_ref().map_or(0.0, |(stroke, _)| stroke.width);
+            paint_clipped(scene, clip.as_ref(), path.bounding_box().inflate(edge, edge), |scene| {
                 scene.fill(Fill::NonZero, Affine::IDENTITY, fill, None, &path);
                 if let Some((stroke, color)) = &stroke {
                     scene.stroke(stroke, Affine::IDENTITY, *color, None, &path);
@@ -256,19 +257,30 @@ fn translate_command(
     }
 }
 
+/// Paints something that covers `bounds`, inside `clip`. Vello has room for about 1,000 layers the size of a chart and
+/// draws nothing at all when a frame needs more, so a layer is only opened where `clip` cuts something off, and no larger.
 fn paint_clipped(
     scene: &mut Scene,
     clip: Option<&DisplayRect>,
+    bounds: Rect,
     paint: impl FnOnce(&mut Scene),
 ) -> Result<(), String> {
     let Some(clip) = clip else {
         paint(scene);
         return Ok(());
     };
-    let Some(rect) = clip_rectangle(*clip)? else {
+    let Some(clip) = clip_rectangle(*clip)? else {
         return Ok(());
     };
-    with_clip_layers(scene, &[(Affine::IDENTITY, rect)], |scene| {
+    let visible = bounds.intersect(clip);
+    if visible == bounds {
+        paint(scene);
+        return Ok(());
+    }
+    if visible.width() <= 0.0 || visible.height() <= 0.0 {
+        return Ok(());
+    }
+    with_clip_layers(scene, &[(Affine::IDENTITY, visible)], |scene| {
         paint(scene);
         Ok(())
     })
@@ -342,6 +354,12 @@ impl PreparedLine {
             self.stroke = device / ratio;
         }
         self
+    }
+
+    fn bounds(&self) -> Rect {
+        let ends = Rect::new(f64::from(self.x1), f64::from(self.y1), f64::from(self.x2), f64::from(self.y2)).abs();
+        let edge = 1.0 + 2.0 * f64::from(self.width.max(self.stroke));
+        ends.inflate(edge, edge)
     }
 
     fn paint(&self, scene: &mut Scene) {

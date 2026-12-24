@@ -7,6 +7,8 @@
 # - Labels under a plot don't run into one another: a long one continues on the next line, and where that is not enough,
 #   some are left out.
 # - A series has the colour of its own number (`c:idx`), so a line over bars doesn't have the colour of the bars.
+# - A line through more points than fit side by side leaves out those that can't be seen: 75,000 points, as in 30 charts of
+#   ten years of daily prices, were more than a frame can have, and the sheet stayed empty.
 # `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
@@ -63,7 +65,7 @@ index 044cb00..48c486a 100644
 -tiff = { version = "0.11" }
 +[workspace]
 diff --git a/src/chart/geometry.rs b/src/chart/geometry.rs
-index 0b01c66..dadea2a 100644
+index 0b01c66..02d8065 100644
 --- a/src/chart/geometry.rs
 +++ b/src/chart/geometry.rs
 @@ -7,6 +7,7 @@ use crate::GeometryPathCommand;
@@ -215,7 +217,38 @@ index 0b01c66..dadea2a 100644
  /// The bands a family's drawn axis labels need.
  fn axis_bands<S: PlotSink + ?Sized>(
      ops: &mut Emitter<'_, S>,
-@@ -3969,18 +4090,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -2224,6 +2345,30 @@ fn push_line<S: PlotSink + ?Sized>(
+     });
+ }
+ 
++/// A line through `points`. Of those within the same half pixel across, only the first, the lowest, the highest and the
++/// last show, so years of daily prices don't use up the lines a frame can have.
++fn push_polyline<S: PlotSink + ?Sized>(
++    ops: &mut Emitter<'_, S>,
++    points: &[(f64, f64)],
++    color: &str,
++    width: f64,
++) {
++    let mut shown = Vec::with_capacity(points.len());
++    for column in points.chunk_by(|a, b| (a.0 * 2.0).floor() == (b.0 * 2.0).floor()) {
++        let by_height = |a: &usize, b: &usize| column[*a].1.total_cmp(&column[*b].1);
++        let low = (0..column.len()).min_by(by_height).unwrap_or(0);
++        let high = (0..column.len()).max_by(by_height).unwrap_or(0);
++        let mut kept = vec![0, low.min(high), low.max(high), column.len() - 1];
++        kept.dedup();
++        shown.extend(kept.into_iter().map(|index| column[index]));
++    }
++    for pair in shown.windows(2) {
++        push_line(
++            ops, pair[0].0, pair[0].1, pair[1].0, pair[1].1, color, width,
++        );
++    }
++}
++
+ fn has_legend(chart: &PlotChart<'_>) -> bool {
+     chart
+         .legend
+@@ -3969,18 +4114,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
      let scale = value_scale(family);
      let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
      let category_style = &family.category_text();
@@ -243,7 +276,7 @@ index 0b01c66..dadea2a 100644
              for (line, text) in label.split('\n').enumerate() {
                  if horizontal {
                      let text = text.trim();
-@@ -4007,10 +4135,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4007,10 +4159,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
                      push_text_aligned(
                          ops,
                          text.trim(),
@@ -256,7 +289,7 @@ index 0b01c66..dadea2a 100644
                          category_style,
                          TextAnchor::Center,
                      );
-@@ -4163,14 +4291,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4163,14 +4315,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
      let style = &family.category_text();
      // A category name carries its own line breaks, and PowerPoint stacks the
      // lines under the tick, each centred on the band the category occupies.
@@ -275,7 +308,7 @@ index 0b01c66..dadea2a 100644
          for (line, text) in label.split('\n').enumerate() {
              push_text_aligned(
                  ops,
-@@ -4178,7 +4306,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4178,7 +4330,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
                  x,
                  category_baseline(family, plot, style, label.split('\n').count())
                      + step * line as f64,
@@ -284,7 +317,68 @@ index 0b01c66..dadea2a 100644
                  style,
                  TextAnchor::Center,
              );
-@@ -4440,7 +4568,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
+@@ -4204,21 +4356,22 @@ fn emit_line<S: PlotSink + ?Sized>(
+         let color = series_color(Some(series.series), ser_idx);
+         let width = series_line_width(series.series);
+         let markers = family.group.and_then(|group| group.markers) != Some(false);
+-        let mut prev: Option<(f64, f64)> = None;
++        let mut points = Vec::with_capacity(cat_count);
+         for i in 0..cat_count {
+-            if ops.exhausted() {
+-                return;
+-            }
+             let value = if stacking == Stacking::None {
+                 series.value(i)
+             } else {
+                 stacked_spans(family, i, spans);
+                 spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
+             };
+-            let x = line_x(family, plot, i, cat_count);
+-            let y = scale.y(plot, value);
+-            if let (Some(width), Some((prev_x, prev_y))) = (width, prev) {
+-                push_line(ops, prev_x, prev_y, x, y, &color, width);
++            points.push((line_x(family, plot, i, cat_count), scale.y(plot, value)));
++        }
++        if let Some(width) = width {
++            push_polyline(ops, &points, &color, width);
++        }
++        for (i, (x, y)) in points.into_iter().enumerate() {
++            if ops.exhausted() {
++                return;
+             }
+             if markers {
+                 push_marker(
+@@ -4241,7 +4394,6 @@ fn emit_line<S: PlotSink + ?Sized>(
+                 if visible { series.marker_size(i) } else { 0.0 },
+                 category_total(family, i),
+             );
+-            prev = Some((x, y));
+         }
+     }
+ }
+@@ -4292,20 +4444,7 @@ fn emit_area<S: PlotSink + ?Sized>(
+         commands.push(GeometryPathCommand::Close);
+         let color = series_color(Some(series.series), ser_idx);
+         push_path(ops, plot, commands, &color, None);
+-        for window in upper.windows(2) {
+-            if ops.exhausted() {
+-                return;
+-            }
+-            push_line(
+-                ops,
+-                window[0].0,
+-                window[0].1,
+-                window[1].0,
+-                window[1].1,
+-                &color,
+-                1.5,
+-            );
+-        }
++        push_polyline(ops, &upper, &color, 1.5);
+         for (i, (x, y)) in upper.iter().enumerate() {
+             push_point_label(
+                 ops,
+@@ -4440,7 +4579,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
          return;
      }
      let format = family.x_axis.and_then(|axis| axis.number_format);
@@ -299,7 +393,50 @@ index 0b01c66..dadea2a 100644
          if ops.exhausted() {
              return;
          }
-@@ -5443,242 +5577,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
+@@ -4489,20 +4634,23 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+     for (ser_idx, series) in family.series.iter().enumerate() {
+         let color = series_color(Some(series.series), ser_idx);
+         let width = series_line_width(series.series);
+-        let mut prev: Option<(f64, f64)> = None;
+-        for i in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
++        let points: Vec<_> = (0..series.length().min(MAX_PLOT_DATA_SCAN))
++            .map(|i| {
++                let (x, y) = series.xy_value(i)?;
++                Some((x_scale.x(plot, x), y_scale.y(plot, y)))
++            })
++            .collect();
++        if lines && let Some(width) = width {
++            for run in points.split(Option::is_none) {
++                let run: Vec<_> = run.iter().flatten().copied().collect();
++                push_polyline(ops, &run, &color, width);
++            }
++        }
++        for (i, point) in points.into_iter().enumerate() {
+             if ops.exhausted() {
+                 return;
+             }
+-            let Some((x_value, y_value)) = series.xy_value(i) else {
+-                prev = None;
+-                continue;
+-            };
+-            let x = x_scale.x(plot, x_value);
+-            let y = y_scale.y(plot, y_value);
+-            if lines && let (Some(width), Some((prev_x, prev_y))) = (width, prev) {
+-                push_line(ops, prev_x, prev_y, x, y, &color, width);
+-            }
++            let Some((x, y)) = point else { continue };
+             if markers {
+                 push_marker(
+                     ops,
+@@ -4524,7 +4672,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+                 if visible { series.marker_size(i) } else { 0.0 },
+                 category_total(family, i),
+             );
+-            prev = Some((x, y));
+         }
+     }
+ }
+@@ -5443,242 +5590,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
          .unwrap_or_else(|| format_number(value))
  }
  

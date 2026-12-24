@@ -2345,6 +2345,30 @@ fn push_line<S: PlotSink + ?Sized>(
     });
 }
 
+/// A line through `points`. Of those within the same half pixel across, only the first, the lowest, the highest and the
+/// last show, so years of daily prices don't use up the lines a frame can have.
+fn push_polyline<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    points: &[(f64, f64)],
+    color: &str,
+    width: f64,
+) {
+    let mut shown = Vec::with_capacity(points.len());
+    for column in points.chunk_by(|a, b| (a.0 * 2.0).floor() == (b.0 * 2.0).floor()) {
+        let by_height = |a: &usize, b: &usize| column[*a].1.total_cmp(&column[*b].1);
+        let low = (0..column.len()).min_by(by_height).unwrap_or(0);
+        let high = (0..column.len()).max_by(by_height).unwrap_or(0);
+        let mut kept = vec![0, low.min(high), low.max(high), column.len() - 1];
+        kept.dedup();
+        shown.extend(kept.into_iter().map(|index| column[index]));
+    }
+    for pair in shown.windows(2) {
+        push_line(
+            ops, pair[0].0, pair[0].1, pair[1].0, pair[1].1, color, width,
+        );
+    }
+}
+
 fn has_legend(chart: &PlotChart<'_>) -> bool {
     chart
         .legend
@@ -4332,21 +4356,22 @@ fn emit_line<S: PlotSink + ?Sized>(
         let color = series_color(Some(series.series), ser_idx);
         let width = series_line_width(series.series);
         let markers = family.group.and_then(|group| group.markers) != Some(false);
-        let mut prev: Option<(f64, f64)> = None;
+        let mut points = Vec::with_capacity(cat_count);
         for i in 0..cat_count {
-            if ops.exhausted() {
-                return;
-            }
             let value = if stacking == Stacking::None {
                 series.value(i)
             } else {
                 stacked_spans(family, i, spans);
                 spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
             };
-            let x = line_x(family, plot, i, cat_count);
-            let y = scale.y(plot, value);
-            if let (Some(width), Some((prev_x, prev_y))) = (width, prev) {
-                push_line(ops, prev_x, prev_y, x, y, &color, width);
+            points.push((line_x(family, plot, i, cat_count), scale.y(plot, value)));
+        }
+        if let Some(width) = width {
+            push_polyline(ops, &points, &color, width);
+        }
+        for (i, (x, y)) in points.into_iter().enumerate() {
+            if ops.exhausted() {
+                return;
             }
             if markers {
                 push_marker(
@@ -4369,7 +4394,6 @@ fn emit_line<S: PlotSink + ?Sized>(
                 if visible { series.marker_size(i) } else { 0.0 },
                 category_total(family, i),
             );
-            prev = Some((x, y));
         }
     }
 }
@@ -4420,20 +4444,7 @@ fn emit_area<S: PlotSink + ?Sized>(
         commands.push(GeometryPathCommand::Close);
         let color = series_color(Some(series.series), ser_idx);
         push_path(ops, plot, commands, &color, None);
-        for window in upper.windows(2) {
-            if ops.exhausted() {
-                return;
-            }
-            push_line(
-                ops,
-                window[0].0,
-                window[0].1,
-                window[1].0,
-                window[1].1,
-                &color,
-                1.5,
-            );
-        }
+        push_polyline(ops, &upper, &color, 1.5);
         for (i, (x, y)) in upper.iter().enumerate() {
             push_point_label(
                 ops,
@@ -4623,20 +4634,23 @@ fn emit_scatter<S: PlotSink + ?Sized>(
     for (ser_idx, series) in family.series.iter().enumerate() {
         let color = series_color(Some(series.series), ser_idx);
         let width = series_line_width(series.series);
-        let mut prev: Option<(f64, f64)> = None;
-        for i in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
+        let points: Vec<_> = (0..series.length().min(MAX_PLOT_DATA_SCAN))
+            .map(|i| {
+                let (x, y) = series.xy_value(i)?;
+                Some((x_scale.x(plot, x), y_scale.y(plot, y)))
+            })
+            .collect();
+        if lines && let Some(width) = width {
+            for run in points.split(Option::is_none) {
+                let run: Vec<_> = run.iter().flatten().copied().collect();
+                push_polyline(ops, &run, &color, width);
+            }
+        }
+        for (i, point) in points.into_iter().enumerate() {
             if ops.exhausted() {
                 return;
             }
-            let Some((x_value, y_value)) = series.xy_value(i) else {
-                prev = None;
-                continue;
-            };
-            let x = x_scale.x(plot, x_value);
-            let y = y_scale.y(plot, y_value);
-            if lines && let (Some(width), Some((prev_x, prev_y))) = (width, prev) {
-                push_line(ops, prev_x, prev_y, x, y, &color, width);
-            }
+            let Some((x, y)) = point else { continue };
             if markers {
                 push_marker(
                     ops,
@@ -4658,7 +4672,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                 if visible { series.marker_size(i) } else { 0.0 },
                 category_total(family, i),
             );
-            prev = Some((x, y));
         }
     }
 }
