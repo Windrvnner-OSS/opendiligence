@@ -35,6 +35,9 @@ export function unreachable(error: unknown, message: string): Error {
   return error instanceof Error && error.cause !== undefined ? unreachable(error.cause, message) : new Error(message)
 }
 
+/** What the user reads when a web page arrives where the provider should refuse a request. */
+export const blocked = "Something on your network blocked the request."
+
 export function credentialRecovery(saved: (Pick<Connection, "method"> & { providerID?: string }) | undefined) {
   if (saved?.method === "external") return "Sign in to your cloud account again on this computer, then retry."
   return saved?.method === "key" && saved.providerID !== "cohere-north" ? replaceKey : restore

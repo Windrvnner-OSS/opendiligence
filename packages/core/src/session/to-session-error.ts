@@ -9,6 +9,7 @@ import { EnvironmentPath } from "../environment/path.js"
 import { Machine } from "../machine/index.js"
 import { Machines } from "../machine/machines.js"
 import { Permission } from "../permission.js"
+import { Installation } from "../diligence/installation.js"
 import { Integration } from "../integration.js"
 import { AgentNotFoundError, StepFailedError } from "./error.js"
 import { ModelResolver } from "../model-resolver.js"
@@ -72,7 +73,11 @@ export function toSessionError(cause: unknown): SessionError.Error {
       if (reason.body?.includes("GoUsageLimitError")) return goLimit(reason)
     }
     if (reason._tag === "Network" && ModelRetry.isUnreachable(cause)) return unreachable(reason)
-    return providerError(legacyNames(reason).type, reason)
+    const error = providerError(legacyNames(reason).type, reason)
+    const connection = Installation.current()?.connection
+    // Only a 401 is about the login. A 403 can be a model that isn't enabled, and a web page isn't the provider's.
+    if (!connection || reason.http?.status !== 401 || reason.body?.includes(Installation.blocked)) return error
+    return { ...error, message: `${error.message}\n\n${Installation.credentialRecovery(connection)}` }
   }
   if (cause instanceof Permission.BlockedError) return { type: "permission.rejected", message: cause.message }
   if (cause instanceof Permission.CorrectedError) return { type: "permission.rejected", message: cause.feedback }

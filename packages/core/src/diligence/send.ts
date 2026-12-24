@@ -162,6 +162,29 @@ function signed(headers: Headers, token: string, region?: string) {
   return region ? auth.startsWith("AWS4-HMAC-SHA256 ") && auth.includes(`/${region}/`) : /^Bearer \S/.test(auth)
 }
 
+/** Removes logins from what a provider says, also where it repeats them encoded. */
+export function redact(text: string, secrets: Iterable<string>) {
+  return [...secrets]
+    .flatMap((secret) => {
+      const bytes = Buffer.from(secret)
+      // The last characters of Base64 depend on what follows, such as the colon of a Basic login.
+      const whole = bytes.subarray(0, bytes.length - (bytes.length % 3))
+      return [
+        secret,
+        JSON.stringify(secret).slice(1, -1),
+        encodeURIComponent(secret),
+        whole.toString("base64"),
+        whole.toString("base64url"),
+      ]
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .reduce((said, form) => said.replaceAll(form, "[redacted]"), text)
+}
+
+/** An AI provider's API never answers with a web page. Something on the way, such as a web filter, does. */
+export const webPage = (response: Response) => /^text\/html\b/i.test(response.headers.get("content-type") ?? "")
+
 // Both session preparation and direct generation pass Resolved.fetch to the HTTP executor.
 // Re-read authorization here: a prepared background request can outlive its login or entitlement.
 export function guarded(
@@ -188,6 +211,8 @@ export function guarded(
   // A North token from the desktop's browser can expire at any time and be replaced for the same account.
   const renewable = Installation.renewable(credential)
   const issued = new Set(credential?.type === "key" ? ["Bearer " + credential.key] : [])
+  // Every login this connection had while its requests ran. None may come back in a provider's error.
+  const secrets = new Set<string>()
   // Checked against the bundled catalog, not the address the model was prepared with.
   const known =
     item?.models.find((entry) => entry.id === selected.id) ??
@@ -205,6 +230,8 @@ export function guarded(
     if (entry?.type !== "credential" || entry.id !== id) return
     const value = yield* integrations.connection.resolve(entry)
     if (!value || !Installation.matches(selected.providerID, entry.id, value)) return
+    if (value.type === "key") secrets.add(value.key)
+    if (value.type === "oauth") secrets.add(value.access).add(value.refresh)
     if (value.type === "key") return value.key
     if (value.type === "oauth" && (!value.expires || value.expires > Date.now())) return value.access
     if (value.type === "external") return external
@@ -268,7 +295,8 @@ export function guarded(
           (await read(Effect.promise(Installation.verified), request.signal))
         login.throwIfAborted()
         if (request.signal.aborted || !verified) throw new Error(Installation.restore)
-        return { token: token === external ? bearer(headers) : token, response }
+        if (token === external) secrets.add(bearer(headers)).add(headers.get("x-amz-security-token") ?? "")
+        return { token, response }
       }
       const first = await exchange(request)
       // North rejects an expired token before it reads the question, so sending it again can't run it twice.
@@ -282,7 +310,7 @@ export function guarded(
             })
           : undefined
       if (renewed) await first.response.body?.cancel().catch(() => undefined)
-      const { token, response } = renewed
+      const { response } = renewed
         ? await exchange(
             new Request(request.url, {
               method: request.method,
@@ -299,20 +327,15 @@ export function guarded(
       const headersOut = new Headers()
       for (const name of ["content-type", "retry-after", "retry-after-ms", "x-should-retry"]) {
         const value = response.headers.get(name)
-        if (value && !value.includes(token)) headersOut.set(name, value)
+        if (value && redact(value, secrets) === value) headersOut.set(name, value)
       }
-      const status = response.status
-      // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
-      // A cloud answers 403 for a model the account hasn't enabled, and only its own message says so.
-      if (status === 401 || (status === 403 && !saved.account)) {
+      if ((response.status === 401 || response.status === 403) && webPage(response)) {
         await response.body?.cancel().catch(() => undefined)
-        return Response.json(
-          { error: { message: Installation.credentialRecovery(saved) } },
-          { status, headers: headersOut },
-        )
+        return Response.json({ error: { message: Installation.blocked } }, { status: response.status })
       }
+      // A broken diagnostic body must not turn a definite rejection into uncertain delivery.
       const message = await response.text().catch(() => "")
-      return new Response(message.replaceAll(token, "[redacted]"), { status, headers: headersOut })
+      return new Response(redact(message, secrets), { status: response.status, headers: headersOut })
     },
     { preconnect: send.preconnect },
   )

@@ -18,7 +18,7 @@ import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Document, Info } from "@opencode/schema/config"
-import { AI, ai, Media, Message, ToolDefinition } from "@opencode/ai/effect"
+import { AI, ai, AIError, HttpContext, Media, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
@@ -30,6 +30,7 @@ import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelChoices } from "@opencode/core/diligence/model-choices"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
@@ -449,8 +450,16 @@ const it = testEffect(
               messages: [{ role: "assistant", content: "done" }],
               finish_reason: "COMPLETE",
             })
+          if (req.headers.has("web-filter"))
+            return new Response("<!DOCTYPE html><title>Blocked</title>", {
+              status: Number(req.headers.get("web-filter")),
+              headers: { "content-type": "text/html; charset=utf-8" },
+            })
           if (req.headers.has("echo-error"))
-            return Response.json({ error: { message: "Incorrect API key provided: fixture-key" } }, { status: 401 })
+            return Response.json(
+              { error: { message: `Key fixture-key (${btoa("fixture-key")}) is out of credit` } },
+              { status: Number(req.headers.get("echo-error")) },
+            )
           if (req.headers.has("redirect-test")) return Response.redirect("https://elsewhere.example", 307)
           return Response.json({})
         }),
@@ -2646,17 +2655,30 @@ it.live("sidecar connection: " + scenario, () =>
       expect(result._tag).toBe("Failure")
     }
     expect(sent).toHaveLength(beforeTools)
-    const rejected = yield* Effect.promise(() =>
-      resolved.fetch!(url, {
-        method: "POST",
-        headers: { authorization: "Bearer fixture-key", "echo-error": "yes" },
-        body: JSON.stringify({ model: resolved.model.id }),
-      }),
-    )
-    expect(rejected.status).toBe(401)
-    expect(yield* Effect.promise(() => rejected.json())).toEqual({
-      error: { message: Installation.replaceKey },
-    })
+    // The provider's own reason comes without the key. Only a 401 is about the key, unless the network answered.
+    const reason = /^Key \[redacted\] \(\[redacted\].{0,4}\) is out of credit$/
+    const blocked = /^Something on your network blocked the request\.$/
+    for (const [header, status, expected, advice] of [
+      ["echo-error", 401, reason, `\n\n${Installation.replaceKey}`],
+      ["echo-error", 403, reason, ""],
+      ["web-filter", 401, blocked, ""],
+      ["web-filter", 403, blocked, ""],
+    ] as const) {
+      const rejected = yield* Effect.promise(() =>
+        resolved.fetch!(url, {
+          method: "POST",
+          headers: { authorization: "Bearer fixture-key", [header]: String(status) },
+          body: JSON.stringify({ model: resolved.model.id }),
+        }),
+      )
+      expect(rejected.status).toBe(status)
+      const body = yield* Effect.promise(() => rejected.text())
+      const { message } = JSON.parse(body).error
+      expect(message).toMatch(expected)
+      const http = new HttpContext({ url, status, headers: {} })
+      const refused = new AIError({ reason: new AIError.Authentication({ message, body, http }) })
+      expect(toSessionError(refused).message).toBe(message + advice)
+    }
     const altered = { ...choices[0], settings: { baseURL: "https://elsewhere.example" } }
     expect((yield* resolver.resolveModel(altered).pipe(Effect.result))._tag).toBe("Failure")
     for (const bad of [
@@ -2711,7 +2733,7 @@ it.live("sidecar connection: " + scenario, () =>
     expect((yield* connect("openai").pipe(Effect.result))._tag).toBe("Failure")
     yield* Effect.promise(() => Bun.write(file, locked))
     const posts = sent.filter((r) => r.method === "POST")
-    expect(posts).toHaveLength(5)
+    expect(posts).toHaveLength(8)
     expect(
       posts.every(
         (r) => r.url === url && r.redirect === "error" && r.headers.get("authorization") === "Bearer fixture-key",
