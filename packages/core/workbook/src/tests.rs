@@ -1032,6 +1032,7 @@ fn a_save_with_broken_xml_fails() {
         ("<sheet ", "<sheet name=\"x\" "),
         ("</sheets>", "a & b</sheets>"),
         ("</sheets>", "\u{b}</sheets>"),
+        ("</sheets>", "\u{fffe}</sheets>"),
     ] {
         let broken = change(LOG, book, from, to);
         assert!(package::check_xml(LOG, &broken).is_err(), "{to}");

@@ -561,6 +561,11 @@ pub fn preserve(source: &[u8], saved: Vec<u8>) -> Result<Vec<u8>> {
     rezip_parts_preserving(&original, source).map_err(|e| anyhow!(e))
 }
 
+// The characters that XML can't hold. Excel has codes for them, such as _x000B_.
+pub fn needs_code(c: char) -> bool {
+    matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
 // The library also opens a file with broken XML, which Excel would refuse or repair.
 pub fn check_xml(source: &[u8], saved: &[u8]) -> Result<()> {
     let source = BTreeMap::from_iter(unpack(source)?);
@@ -568,9 +573,9 @@ pub fn check_xml(source: &[u8], saved: &[u8]) -> Result<()> {
         if source.get(&part) == Some(&data) {
             continue;
         }
-        let control = |b: &u8| b.is_ascii_control() && !b"\t\r\n\x7f".contains(b);
-        ensure!(!data.iter().any(control), "{part} has a control character");
-        let mut reader = Reader::from_reader(data.as_slice());
+        let text = std::str::from_utf8(&data)?;
+        ensure!(!text.contains(needs_code), "{part} has a broken character");
+        let mut reader = Reader::from_str(text);
         reader.config_mut().expand_empty_elements = true;
         let (mut open, mut roots) = (0, 0);
         loop {
