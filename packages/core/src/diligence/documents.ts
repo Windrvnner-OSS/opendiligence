@@ -339,9 +339,9 @@ async function pdf(media: ReadToolFileSystem.Media, signal: AbortSignal) {
   }
 }
 
-// A file version is its path, number mode, local day and the size and time from stat. The day is part of it
+// A file version is its path, number mode, local day, stamp and size. The day is part of it
 // because TODAY() and NOW() are evaluated at extraction; NOW() keeps the first read's time until the key changes.
-type Version = readonly [absolute: AbsolutePath, numbers: Numbers, day: number, size: number, mtimeMs: number]
+type Version = readonly [absolute: AbsolutePath, numbers: Numbers, day: number, stamp: string, size: number]
 
 const originalPdf = Effect.fnUntraced(function* (files: Environment.Files, absolute: AbsolutePath) {
   const input = yield* ReadToolFileSystem.read(files, absolute, absolute)
@@ -373,7 +373,7 @@ function blocks(rows: readonly Row[]) {
 
 // Files are read inside the permit, so files waiting for their turn take no memory.
 const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
-  const [absolute, numbers, , size] = version
+  const [absolute, numbers, , , size] = version
   const ext = path.extname(absolute).toLowerCase()
   // Large PDFs wait for their own turn, so they never hold up the other readers.
   if (ext === ".pdf") {
@@ -482,9 +482,9 @@ export interface Saved {
   readonly removals?: number
 }
 
-// The saved text of a file is current while its size and time are, and the day where the workbook uses it.
-const stamps = (info: { readonly size: number; readonly mtimeMs: number }, day: number) => {
-  const always = `${VERSION}:${info.size}:${info.mtimeMs}`
+// The saved text of a file is current while its stamp is, and the day where the workbook uses it.
+const stamps = (info: Environment.FileInfo, day: number) => {
+  const always = `${VERSION}:${Environment.versionOf(info)}`
   return { always, today: `${always}:${day}` }
 }
 
@@ -602,7 +602,7 @@ export const text = Effect.fn("Documents.text")(function* (
     const existing = caches.get(files)
     const snapshotOf = existing ?? (yield* snapshots(proc, files))
     if (!existing) caches.set(files, snapshotOf)
-    const text = found ?? (yield* snapshotOf([absolute, numbers, day, info.size, info.mtimeMs]))
+    const text = found ?? (yield* snapshotOf([absolute, numbers, day, Environment.versionOf(info), info.size]))
     if (keeping && !found)
       yield* keeping.store.set({
         deal: keeping.deal,

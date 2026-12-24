@@ -1,6 +1,5 @@
 export * as DealChanges from "./changes.js"
 
-import type { BigIntStats } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Project } from "@opencode/schema/project"
@@ -10,11 +9,13 @@ import { Clock, Effect, FiberMap, Queue, Schedule, Schema, Semaphore, Stream } f
 import { Bus } from "../bus.js"
 import { Watcher } from "../filesystem/watcher.js"
 import { Database } from "../database/database.js"
+import { Environment } from "../environment/index.js"
 import { KV } from "../kv.js"
 import { Diligence } from "./scope.js"
 import { ignored, inArchive, isArchiveFolder, isScratchFile } from "./archive.js"
 
 const Observation = Schema.Struct({
+  // From Environment.stampOf. SameDeal recognises a file by it, and relies on a copy never having the same one.
   stamp: Schema.String,
   change: Schema.NullOr(Schema.Literals(["added", "revised", "newly_accessible"])),
   at: Schema.Number,
@@ -45,9 +46,6 @@ export const inventory = Effect.fn("DealChanges.inventory")(function* (kv: KV.In
 // Folder contents from the last scan, keyed by selected path, with the folder's own times.
 type Listings = Map<string, { stamp: string; names: readonly string[] }>
 
-// SameDeal recognises a file by this stamp, and relies on a copy never having the same one.
-export const stampOf = (stat: BigIntStats) => `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`
-
 // Only metadata goes into the deal's local inventory. Directory traversal never follows links.
 // With `reuse`, a folder whose own times are unchanged since the last scan is not listed again,
 // so checking a network share costs one stat per file and folder.
@@ -63,7 +61,7 @@ async function scan(scope: Diligence.Scope, signal: AbortSignal, listings: Listi
         const absolute = item.absolute ?? (await Diligence.resolveRead(scope, item.file).catch(() => undefined))
         if (!absolute) return
         const stat = await fs.lstat(absolute, { bigint: true }).catch(() => undefined)
-        if (stat?.isFile()) seen.set(item.file, stampOf(stat))
+        if (stat?.isFile()) seen.set(item.file, Environment.stampOf(stat))
         if (!stat?.isDirectory()) return
         visited.add(item.file)
         const stamp = `${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`

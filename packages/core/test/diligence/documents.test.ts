@@ -529,6 +529,57 @@ it.live("reads a saved document again after a restart only if it changed", () =>
   }),
 )
 
+it.live("reads a PDF again that was replaced by one of the same size and time, also after a restart", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    const data = (yield* tmpdirScoped()).path
+    const file = AbsolutePath.make(path.join(root, "Offer.pdf"))
+    const time = new Date("2026-01-05T10:00:00Z")
+    const replace = (price: string) =>
+      Effect.promise(async () => {
+        await Bun.write(file + ".new", pdfOf(1, () => `Price: EUR ${price}`))
+        await fs.utimes(file + ".new", time, time)
+        await fs.rename(file + ".new", file)
+      })
+    const read = Effect.gen(function* () {
+      const store = yield* SavedText.Service
+      const proc = yield* AppProcess.Service
+      // A new file system has no extraction in memory, as after a restart.
+      const files = { ...Environment.localFiles }
+      const price = Documents.extract(proc, files, file, "Offer.pdf", { store, deal: "atlas" }).pipe(
+        Effect.map((doc) => doc.lines[0]?.[1]),
+      )
+      return { price, stat: files.stat(file) }
+    })
+    const app = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+      use.pipe(
+        Effect.provide(AppNodeBuilder.build(SavedText.node, [Global.node.replace(Global.layerWith({ data }))])),
+        Effect.scoped,
+      )
+
+    yield* replace("10m")
+    const before = yield* app(
+      Effect.gen(function* () {
+        const { price, stat } = yield* read
+        expect(yield* price).toBe("Price: EUR 10m")
+        const before = yield* stat
+        yield* replace("90m")
+        expect(yield* price).toBe("Price: EUR 90m")
+        return before
+      }),
+    )
+    yield* replace("45m")
+    yield* app(
+      Effect.gen(function* () {
+        const { price, stat } = yield* read
+        expect(yield* price).toBe("Price: EUR 45m")
+        const { size, mtimeMs } = yield* stat
+        expect({ size, mtimeMs }).toEqual({ size: before.size, mtimeMs: before.mtimeMs })
+      }),
+    )
+  }),
+)
+
 it.live("deletes the saved text of a removed deal and keeps the others", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
