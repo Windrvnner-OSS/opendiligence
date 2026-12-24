@@ -22,3 +22,6 @@ jobs:
       - if: always()
         working-directory: packages/core
         run: bun test --timeout 60000 -t "colleague's workbook" ./test/diligence/qa-files.test.ts
+      - if: matrix.code == 'after'
+        working-directory: packages/core
+        run: bun test --timeout 60000 ./test/diligence/qa-files.test.ts ./test/diligence/qa-save.test.ts ./test/diligence/qa-restore.test.ts
