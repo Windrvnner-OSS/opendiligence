@@ -4,7 +4,7 @@ import { WorkbookFiles } from "@opencode/core/diligence/qa/files"
 import { installWorkbook, restoreWorkbook } from "./qa-file-steps"
 const [dir, data, text, restore] = process.argv.slice(2)
 fs.mkdirSync(data!, { recursive: true })
-const scope = { projectId: "Sample", revision: "1", root: path.dirname(dir!), folders: [path.basename(dir!)], files: [] }
+const scope = { projectId: "Sample", revision: "1", root: path.dirname(dir!), folders: [path.basename(dir!)], files: [], qa: { file: path.basename(dir!) + "/Working.xlsx" } } as never
 const file = path.basename(dir!) + "/Working.xlsx"
 try {
   const saved = await installWorkbook(scope, [(await WorkbookFiles.read(scope, file)).pin], Buffer.from(text!), data!)
