@@ -7,7 +7,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { DateTime, Effect, Exit, Record, Schema } from "effect"
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { Agent } from "../../agent.js"
@@ -272,7 +272,19 @@ export const Plugin = {
           created: SessionMessageTable.time_created,
         })
         .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, call.sessionID), eq(SessionMessageTable.type, "user")))
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, call.sessionID),
+            // The banker's /goal is a request too. Only the goal plugin writes these notices, one per round.
+            or(
+              eq(SessionMessageTable.type, "user"),
+              and(
+                eq(SessionMessageTable.type, "synthetic"),
+                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'goal'`,
+              ),
+            ),
+          ),
+        )
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
