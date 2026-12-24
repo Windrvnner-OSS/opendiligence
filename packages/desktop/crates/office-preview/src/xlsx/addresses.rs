@@ -18,16 +18,11 @@ pub fn add(file: &[u8]) -> Result<Cow<'_, [u8]>> {
     if changed.is_empty() {
         return Ok(Cow::Borrowed(file));
     }
-    replace(file, &changed).map(Cow::Owned)
-}
-
-/// The same file with other contents for some of its parts.
-pub fn replace(file: &[u8], changed: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut parts = unzip_parts(file).map_err(|e| anyhow!(e))?;
     for (part, data) in changed {
-        parts.iter_mut().filter(|(name, _)| name == part).for_each(|(_, old)| old.clone_from(data));
+        parts.iter_mut().filter(|(name, _)| *name == part).for_each(|(_, old)| old.clone_from(&data));
     }
-    rezip_parts_preserving(&parts, file).map_err(|e| anyhow!(e))
+    rezip_parts_preserving(&parts, file).map(Cow::Owned).map_err(|e| anyhow!(e))
 }
 
 // Nothing if no address is missing.

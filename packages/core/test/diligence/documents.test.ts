@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
+import fs from "node:fs/promises"
 import path from "node:path"
 import { Documents } from "@opencode/core/diligence/documents"
+import { PageReader } from "@opencode/core/diligence/page-reader"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
@@ -39,11 +41,15 @@ function shown(doc: { readonly lines: ReadonlyArray<readonly [string, string]> }
 
 // Writes a generated workbook into a memory file system and extracts it.
 function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>, names?: string) {
+  return extractFile(name, workbook(sheets, names))
+}
+
+function extractFile(name: string, data: Uint8Array) {
   return Effect.gen(function* () {
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make(`/${name}`)
-    yield* files.write(file, workbook(sheets, names))
+    yield* files.write(file, data)
     return yield* Documents.extract(proc, files, file, name)
   })
 }
@@ -77,11 +83,12 @@ function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
+// Cells with s="1" take the first of the number formats, and so on.
 function workbook(
   sheets: ReadonlyArray<readonly [string, string]>,
   names = "",
   calculation = "",
-  formats: ReadonlyArray<string> = [],
+  formats: readonly string[] = [],
 ) {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -103,12 +110,11 @@ function workbook(
     ],
     [
       "xl/_rels/workbook.xml.rels",
-      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}<Relationship Id="styles" Type="${office}/styles" Target="styles.xml"/></Relationships>`,
+      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}<Relationship Id="rId0" Type="${office}/styles" Target="styles.xml"/></Relationships>`,
     ],
-    // Cell style 1 has the first format, and so on.
     [
       "xl/styles.xml",
-      `<styleSheet xmlns="${main}"><numFmts count="${formats.length}">${formats.map((format, i) => `<numFmt numFmtId="${i + 164}" formatCode="${format.replaceAll('"', "&quot;")}"/>`).join("")}</numFmts><cellXfs count="${formats.length + 1}"><xf/>${formats.map((_, i) => `<xf numFmtId="${i + 164}" applyNumberFormat="1"/>`).join("")}</cellXfs></styleSheet>`,
+      `<styleSheet xmlns="${main}"><numFmts>${formats.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join("")}</numFmts><cellXfs><xf/>${formats.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join("")}</cellXfs></styleSheet>`,
     ],
     ...sheets.map(
       ([, rows], i) =>
@@ -1152,6 +1158,30 @@ office("leaves out formula text of a binary workbook that is wrong and marks the
   }),
 )
 
+office("shows figures in thousands and millions as Excel does", () =>
+  Effect.gen(function* () {
+    const formats = ["$#,##0.0,,&quot;m&quot;", "#,##0.0,", "0,,", "0.0,,;(0.0,,)", "0.00%"]
+    const figures = [2_500_000, 1_234_500, 2_600_000, -2_500_000, 0.125]
+    const doc = yield* extractFile(
+      "millions.xlsx",
+      workbook(
+        [
+          [
+            "Model",
+            figures
+              .map((value, i) => `<row r="${i + 1}"><c r="A${i + 1}" s="${i + 1}"><v>${value}</v></c></row>`)
+              .join(""),
+          ],
+        ],
+        "",
+        "",
+        formats,
+      ),
+    )
+    expect(doc.lines.map(([, text]) => text)).toEqual(["$2.5m", "1,234.5", "3", "(2.5)", "12.50%"])
+  }),
+)
+
 office("shows a negative date or duration as its number, and reads around a stray far-away cell", () =>
   Effect.gen(function* () {
     const doc = yield* extractFixture(Environment.makeFiles(Environment.makeMemoryDriver()), "edges.xlsb")
@@ -1210,34 +1240,6 @@ office("shows what Excel saved for formulas that the engine reads differently", 
       Effect.provideService(Documents.WorkbookNumbers, "full"),
     )
     expect(full.lines.slice(3)).toEqual(formulas)
-  }),
-)
-
-office("scales a number that a cell shows in thousands or millions with decimals", () =>
-  Effect.gen(function* () {
-    const proc = yield* AppProcess.Service
-    const files = Environment.makeFiles(Environment.makeMemoryDriver())
-    const file = AbsolutePath.make("/model.xlsx")
-    const cells = [
-      ['$#,##0.0,,"m"', 20500000, "$20.5m"],
-      ["#,##0.0,;(#,##0.0,)", -1234567, "(1,234.6)"],
-      ["#,##0,", 1234567, "1,235"],
-      ["#,##0.0", 1234.56, "1,234.6"],
-    ] as const
-    const rows = cells.map(
-      ([, number], i) => `<row r="${i + 1}"><c r="A${i + 1}" s="${i + 1}"><v>${number}</v></c></row>`,
-    )
-    yield* files.write(
-      file,
-      workbook(
-        [["Model", rows.join("")]],
-        "",
-        "",
-        cells.map(([format]) => format),
-      ),
-    )
-    const doc = yield* Documents.extract(proc, files, file, "model.xlsx")
-    expect(doc.lines.map(([, text]) => text)).toEqual(cells.map(([, , text]) => text))
   }),
 )
 
@@ -1739,13 +1741,26 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ['SEARCH("*"&B4&"*","a banana")', 1, 1, 1, 1, 1],
   ['SEARCH("a*n",B4,3)', 4, 4, 4, 4, 4],
   ['SEARCH("~*","2*3")', 2, 2, 2, 2, 2],
+  ['SEARCH("*",B4,2)', 2, 2, 2, 2, 2],
+  ['SEARCH("*",1/0)', "#DIV/0!", "#DIV/0!", "#DIV/0!", "#DIV/0!", "#DIV/0!"],
+  ['SEARCH("*",B4,9)', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
+  ['SEARCH("n?n",B4)', 3, 3, 3, 3, 3],
+  ['SEARCH("a?a",B4,3)', 4, 4, 4, 4, 4],
+  ['SEARCH("?",B4,9)', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
   ['SUMPRODUCT(ISNUMBER(SEARCH("a*e",K1:K5))*L1:L5)', 70, 70, 70, 70, 70],
+  // Both the texts to find and those to look in are several cells.
+  ["SUMPRODUCT(ISNUMBER(SEARCH(C20:D20,K1:K5))*L1:L5)", 40, 40, 40, 30, 60],
+  ["ROUND(F20,0)", 1521, 1521, 1521, 1521, 1521],
+  ['TEXT(F20,"0,000.0")', "1,520.5", "1,520.5", "1,520.5", "1,520.5", "1,520.5"],
+  ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,I1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["SUM(IF(B20>20,CHOOSE(B20-23,A1:E1,A2:E2)))", 0, 17.5, 0, 0, 0],
   // PICK is INDEX(Data!$A$1:$E$1,0,Data!$D$20) and FIND_B is MATCH("b*",Data!$K$1:$K$5,0).
   ["PICK+B20", 50, 55, 35, 50, 50],
   ["FIND_B", 2, 2, 2, 2, 2],
   ['TEXT(B20*1000000,"$#,##0.0,,")&"m"', "$20.0m", "$25.0m", "$5.0m", "$20.0m", "$20.0m"],
-  // A formula that reads its own column of a row, here B.
+  // Two formulas that read their own column of a row, here B.
   ["IF(XLOOKUP(B20,A1:E1,A2:E2,,1)>3,A1:E1,0)", 0, 20, 0, 0, 0],
+  ["IF(ISNUMBER(SEARCH(C20,B4)),A1:E1,0)", 20, 20, 20, 0, 20],
 ]
 const value = (cell: string, text: string, saved: number | string | boolean) =>
   typeof saved === "string" && saved.startsWith("#")
@@ -1948,6 +1963,146 @@ it.live("attaches a long scan 100 pages at a time and names the pages left out",
 
     const short = pdfOf(100)
     expect(Buffer.from((yield* readPdf(short, {})).attachedBytes!).equals(short)).toBe(true)
+  }),
+)
+
+// Reads a PDF for a model that is shown its pages by a reader, and says what the reader was given each time.
+const readerOf = (
+  bytes: Uint8Array,
+  look: PageReader.Interface = (_, pages) => Effect.succeed(pages.map((page) => [page, `Seen\n${page}`] as const)),
+) =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const data = (yield* tmpdirScoped()).path
+    const file = AbsolutePath.make("/deal.pdf")
+    const asked: { readonly pages: readonly number[]; readonly known: readonly number[]; readonly given?: number }[] =
+      []
+    const reader: PageReader.Interface = (pdf, pages, known) =>
+      Effect.promise(() => Pdf.pageCount(pdf)).pipe(
+        Effect.tap((given) => Effect.sync(() => asked.push({ pages, known, given }))),
+        Effect.andThen(look(pdf, pages, known)),
+      )
+    // Every read is a new run of the app, so only saved text is found again.
+    const open = <A, E, R>(use: (files: Environment.Files, saved: Documents.Saved) => Effect.Effect<A, E, R>) =>
+      launch(data, ({ files, store }) =>
+        files.write(file, bytes).pipe(Effect.andThen(use(files, { store, deal: "atlas" }))),
+      )
+    const together = (inputs: readonly Documents.PageInput[]) =>
+      open((files, saved) =>
+        Effect.forEach(
+          inputs,
+          (input) =>
+            Documents.read(proc, files, file, "deal.pdf", input, saved, reader).pipe(
+              Effect.map((doc) => ({ ...doc, text: doc.output.type === "text" ? doc.output.content : undefined })),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      )
+    return {
+      asked,
+      data,
+      together,
+      read: (input: Documents.PageInput) => together([input]).pipe(Effect.map((docs) => docs[0]!)),
+      search: open((files, saved) => Documents.text(proc, files, file, "deal.pdf", saved)),
+    }
+  })
+
+it.live("adds what a reader sees on scans and pictures to the document's text, once", () =>
+  Effect.gen(function* () {
+    // Page 2 is a scan. Page 3 has text and a picture.
+    const app = yield* readerOf(
+      pdfOf(
+        3,
+        (page) => (page === 2 ? undefined : `Clause ${page}`),
+        (page) => page === 3,
+      ),
+    )
+    const doc = yield* app.read({})
+    const text = `Page 1: Clause 1\nPage 2: ${PageReader.mark} Seen 2\nPage 3: Clause 3 ${PageReader.mark} Seen 3`
+    expect(doc.text).toBe(text)
+    expect(doc.attachment).toBeUndefined()
+    expect(doc.notice).toBeUndefined()
+    const found = yield* app.search
+    expect(Documents.lines(found.values)[1]).toBe(`${PageReader.mark} Seen 2`)
+    // Every page was seen, so a search no longer calls the document partly unread.
+    expect(found.warnings).toEqual([])
+    expect((yield* app.read({})).text).toBe(text)
+    expect((yield* app.read({ offset: 2, limit: 1 })).text).toBe(`Page 2: ${PageReader.mark} Seen 2`)
+    expect(app.asked).toEqual([{ pages: [2, 3], known: [3], given: 2 }])
+  }),
+)
+
+it.live("shows a reader ten pages at a time and names the pages left out", () =>
+  Effect.gen(function* () {
+    const app = yield* readerOf(pdfOf(25))
+    const first = yield* app.read({})
+    expect(first.text?.split("\n")).toHaveLength(10)
+    expect(first.notice).toContain(
+      "Not reviewed visually: pages 11–25. Read them with the pages option, up to 10 pages",
+    )
+    expect((yield* app.search).warnings).toContain("No readable text on pages 1–25")
+    expect((yield* app.read({ pages: "21-25" })).text).toStartWith(`Page 21: ${PageReader.mark} Seen 21\n`)
+    const rest = yield* app.read({ pages: "11-20" })
+    expect(rest.text).toStartWith(`Page 11: ${PageReader.mark} Seen 11\n`)
+    expect(rest.notice).toBeUndefined()
+    expect(Documents.lines((yield* app.search).labels)).toEqual(
+      Array.from({ length: 25 }, (_, index) => `Page ${index + 1}`),
+    )
+    expect(app.asked.map((item) => item.given)).toEqual([10, 5, 10])
+  }),
+)
+
+it.live("keeps what reads at the same time saw, each page once", () =>
+  Effect.gen(function* () {
+    const all = yield* Deferred.make<void>()
+    const app = yield* readerOf(pdfOf(4), (_, pages) =>
+      Effect.gen(function* () {
+        if (app.asked.length === 3) yield* Deferred.succeed(all, undefined)
+        yield* Deferred.await(all)
+        return pages.map((page) => [page, `Seen ${page}`] as const)
+      }),
+    )
+    yield* app.together([{ pages: "1-2" }, { pages: "2-3" }, { pages: "4" }])
+    const found = yield* app.search
+    expect(Documents.lines(found.values)).toEqual([1, 2, 3, 4].map((page) => `${PageReader.mark} Seen ${page}`))
+    expect(found.visual).toEqual([])
+  }),
+)
+
+it.live("gives what a reader saw even if it can't be saved", () =>
+  Effect.gen(function* () {
+    const app = yield* readerOf(pdfOf(1))
+    yield* app.search
+    // A folder in its place keeps the database from opening.
+    const [saved] = [...new Bun.Glob("**/*.db").scanSync(app.data)].map((file) => path.join(app.data, file))
+    yield* Effect.promise(() => fs.rm(saved!).then(() => fs.mkdir(saved!)))
+    const doc = yield* app.read({})
+    expect(doc.text).toBe(`Page 1: ${PageReader.mark} Seen 1`)
+    expect(doc.notice).toBeUndefined()
+  }),
+)
+
+it.live("names the file and pages that a reader could not see", () =>
+  Effect.gen(function* () {
+    const refuse: PageReader.Interface = () => Effect.fail({ message: "North file upload failed (HTTP 403)." })
+    const problem = (pages: string) =>
+      `Not reviewed visually: ${pages} of deal.pdf. North file upload failed (HTTP 403). Tell the user.`
+    const scan = yield* readerOf(pdfOf(2), refuse)
+    expect((yield* scan.read({}).pipe(Effect.flip)).message).toBe(problem("pages 1–2"))
+    expect((yield* scan.read({ pages: "2" }).pipe(Effect.flip)).message).toBe(problem("page 2"))
+
+    const mixed = yield* readerOf(
+      pdfOf(2, (page) => (page === 2 ? undefined : "Clause 1")),
+      refuse,
+    )
+    const doc = yield* mixed.read({})
+    expect(doc.text).toBe("Page 1: Clause 1")
+    expect(doc.notice).toContain(problem("page 2"))
+
+    const half = yield* readerOf(pdfOf(2), () => Effect.succeed([[1, "Signed"]]))
+    const partial = yield* half.read({})
+    expect(partial.text).toBe(`Page 1: ${PageReader.mark} Signed`)
+    expect(partial.notice).toContain("Not reviewed visually: page 2 of deal.pdf. Nothing came back. Tell the user.")
   }),
 )
 

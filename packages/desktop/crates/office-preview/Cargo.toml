@@ -19,18 +19,18 @@ vello = { version = "0.11", default-features = false }
 # BetterOffice (Apache-2.0), pinned to a `main` commit: its font packs and the engines that use them
 # are not on crates.io yet. The Latin and international packs are compiled in; the CJK pack is
 # fetched on first need (`FontPacks::with_cjk`), so it never ships in the binary.
-betteroffice-base-latin = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
-betteroffice-docx-edit = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", features = ["base-latin"] }
-betteroffice-docx-layout = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", features = ["base-latin", "font-registration"] }
-betteroffice-docx-parse = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", features = ["tiff"] }
-betteroffice-docx-raster = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
-betteroffice-drawingml = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", features = ["tiff"] }
-betteroffice-fonts = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", features = ["manager", "fonts-latin", "fonts-intl"] }
-betteroffice-ooxml-text = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", features = ["base-latin"] }
-betteroffice-opc = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
-betteroffice-pptx = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", default-features = false, features = ["raster", "fonts", "fonts-latin", "fonts-intl"] }
-betteroffice-pptx-render = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
-betteroffice-xlsx = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd", default-features = false, features = ["raster", "fonts", "fonts-latin", "fonts-intl"] }
-betteroffice-xlsx-calc = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
-betteroffice-xlsx-parse = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
-betteroffice-xlsx-render = { git = "https://github.com/openooxml/betteroffice", rev = "ed0a3cea5bd24119c4f2e144a978849177e06fcd" }
+betteroffice-base-latin = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-docx-edit = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", features = ["base-latin"] }
+betteroffice-docx-layout = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", features = ["base-latin", "font-registration"] }
+betteroffice-docx-parse = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", features = ["tiff"] }
+betteroffice-docx-raster = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-drawingml = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", features = ["tiff"] }
+betteroffice-fonts = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", features = ["manager", "fonts-latin", "fonts-intl"] }
+betteroffice-ooxml-text = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", features = ["base-latin"] }
+betteroffice-opc = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-pptx = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", default-features = false, features = ["raster", "fonts", "fonts-latin", "fonts-intl"] }
+betteroffice-pptx-render = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-xlsx = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689", default-features = false, features = ["raster", "fonts", "fonts-latin", "fonts-intl"] }
+betteroffice-xlsx-calc = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-xlsx-parse = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }
+betteroffice-xlsx-render = { git = "https://github.com/openooxml/betteroffice", rev = "9b6e233bc8c422b0ccd7152898093cdacb6f6689" }

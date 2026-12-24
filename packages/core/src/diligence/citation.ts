@@ -41,20 +41,9 @@ export const make = Effect.gen(function* () {
       const result = input.location
         ? yield* Documents.locate(proc, target.environment.files, target.absolute, input.location)
         : { status: "available" as const }
-      // A document reader can run while the user changes the selection.
-      const current = yield* Diligence.scopeFor(db, sessionID, "chat")
-      if (
-        !current ||
-        current.root !== scope.root ||
-        current.projectId !== scope.projectId ||
-        current.revision !== scope.revision ||
-        Installation.active()?.state !== "locked"
-      )
-        return unavailable
-      yield* Effect.tryPromise(() => Diligence.resolveRead(current, input.file, "file"))
       // The viewer keeps an open copy while this is unchanged, so a citation on a share is not downloaded again.
       const info = yield* target.environment.files.stat(target.absolute)
-      return { ...result, directory: current.root, version: `${info.size}:${info.mtimeMs}` }
+      return { ...result, directory: scope.root, version: `${info.size}:${info.mtimeMs}` }
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => unavailable)),
   )

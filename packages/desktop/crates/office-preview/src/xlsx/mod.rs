@@ -18,7 +18,7 @@ use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
 use crate::fonts::{FontPacks, cjk_text};
-use crate::rewrite::{rewritten, scaled};
+use crate::rewrite::rewritten;
 use crate::shared::PageScene;
 
 pub use betteroffice_xlsx::GridMeta;
@@ -67,27 +67,10 @@ pub struct SheetFrame {
     pub links: Vec<HyperlinkRegion>,
 }
 
-/// `bytes` with the addresses that some apps leave out, and with number formats that BetterOffice reads as Excel does. It
-/// opens some odd files that `addresses::add` refuses, so those stay as they are.
-pub(crate) fn readable(bytes: &[u8]) -> Cow<'_, [u8]> {
-    let bytes = addresses::add(bytes).unwrap_or(Cow::Borrowed(bytes));
-    let formatted = with_scaled_formats(&bytes);
-    formatted.map_or(bytes, Cow::Owned)
-}
-
-fn with_scaled_formats(bytes: &[u8]) -> Option<Vec<u8>> {
-    let (part, styles) = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part == "xl/styles.xml").ok()?.pop()?;
-    let styles = String::from_utf8(styles).ok()?;
-    let mut pieces = styles.split("formatCode=\"");
-    let mut next = pieces.next()?.to_owned();
-    for piece in pieces {
-        let (format, rest) = piece.split_once('"')?;
-        next.extend(["formatCode=\"", scaled(format).as_deref().unwrap_or(format), "\"", rest]);
-    }
-    if next == styles {
-        return None;
-    }
-    addresses::replace(bytes, &[(part, next.into_bytes())]).ok()
+/// `bytes` with the addresses that some apps leave out. BetterOffice opens some odd files that `addresses::add` refuses, so
+/// those stay as they are.
+pub(crate) fn addressed(bytes: &[u8]) -> Cow<'_, [u8]> {
+    addresses::add(bytes).unwrap_or(Cow::Borrowed(bytes))
 }
 
 /// Where the formula results that a workbook shows come from.
@@ -152,7 +135,7 @@ fn asks_for_calculation(bytes: &[u8]) -> Result<bool> {
 impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let (workbook, ..) = open_workbook(&readable(bytes), now_serial)?;
+        let (workbook, ..) = open_workbook(&addressed(bytes), now_serial)?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());

@@ -13,6 +13,10 @@ use xlsx_calc::{BinaryOp, Expr, UnaryOp, parse_formula};
 const LEFT_EMPTY: &str = "_left_empty";
 /// A form can repeat its parts, so a long formula could grow without end.
 const LONGEST: usize = 32_768;
+/// Functions that calculate with each argument as a number, even one that is a text such as `1,520`.
+const OF_NUMBERS: [&str; 21] = [
+    "ABS", "CEILING", "EVEN", "EXP", "FLOOR", "FV", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PMT", "POWER", "PV", "ROUND", "ROUNDDOWN", "ROUNDUP", "SQRT", "TRUNC",
+];
 
 /// Each formula in `book` that the engine reads differently from Excel, written for the engine.
 pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)> {
@@ -65,6 +69,15 @@ impl Cells<'_> {
         if let CellValue::Text { value } = &cell.value { Some(value) } else { None }
     }
 
+    /// It may stand for several cells or values.
+    fn several(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::ArrayLiteral { .. } => true,
+            Expr::Name { scope, name } => !self.sheet(scope).and_then(|sheet| parse_formula(&self.book.defined_name(sheet, name)?.formula).ok()).is_some_and(|named| matches!(named, Expr::Ref { .. })),
+            _ => reference(expr) || children(&mut expr.clone()).iter().any(|part| self.several(part)),
+        }
+    }
+
     /// No number in these cells can have more than 15 digits, if those that hold a text now are `labels` that keep one.
     fn short(&self, cells: &Expr, labels: bool) -> bool {
         let (name, rows, columns) = match cells {
@@ -110,18 +123,23 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
 }
 
 fn correct(formula: &mut Expr, cells: &Cells) {
-    visit(formula, &mut |expr| replace(expr, choice_outside));
+    visit(formula, &mut |expr| replace(expr, |expr| choice_outside(expr, cells)));
     visit(formula, &mut |expr| {
         replace(expr, |expr| {
+            // How many of its parts have to be numbers.
+            let numbers = match expr {
+                Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow, .. } | Expr::Unary { op: UnaryOp::Neg, .. } | Expr::Percent(_) => 2,
+                Expr::FuncCall { name, args, .. } if OF_NUMBERS.contains(&bare(name)) => args.len(),
+                Expr::FuncCall { name, .. } if bare(name) == "TEXT" => 1,
+                _ => 0,
+            };
+            let mut read = expr.clone();
+            let written = |part: &Expr| cells.text(part).filter(|text| separated(text)).and_then(|_| call("VALUE", std::slice::from_ref(part), cells));
+            children(&mut read).into_iter().take(numbers).for_each(|part| replace(part, written));
             let form = match expr {
-                Expr::Binary { op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow, .. } | Expr::Unary { op: UnaryOp::Neg, .. } | Expr::Percent(_) => {
-                    let mut numbers = expr.clone();
-                    let written = |side: &Expr| cells.text(side).filter(|text| separated(text)).and_then(|_| call("VALUE", std::slice::from_ref(side)));
-                    children(&mut numbers).into_iter().for_each(|side| replace(side, written));
-                    (numbers != *expr).then_some(numbers)
-                }
+                _ if read != *expr => Some(read),
                 Expr::Binary { op, lhs, rhs } => comparison(*op, lhs, rhs, cells),
-                Expr::FuncCall { name, args, .. } => call(bare(name), args),
+                Expr::FuncCall { name, args, .. } => call(bare(name), args, cells),
                 _ => None,
             };
             form.filter(|form| form.to_formula().len() <= LONGEST)
@@ -130,19 +148,18 @@ fn correct(formula: &mut Expr, cells: &Cells) {
 }
 
 /// `SUM(CHOOSE(n,A1:A9,B1:B9))` as `CHOOSE(n,SUM(A1:A9),SUM(B1:B9))`: the engine's `CHOOSE` gives one cell, not a range.
-fn choice_outside(expr: &Expr) -> Option<Expr> {
-    let ranges = |expr: &Expr| match expr {
-        Expr::FuncCall { name, args, .. } if bare(name) == "CHOOSE" => matches!(&args[..], [at, choices @ ..] if !matches!(at, Expr::ArrayLiteral { .. }) && choices.iter().any(reference)),
-        _ => false,
-    };
+fn choice_outside(expr: &Expr, cells: &Cells) -> Option<Expr> {
     match expr {
         Expr::FuncCall { name, .. } if !["CHOOSE", "IF", "IFERROR"].contains(&bare(name)) => {}
         Expr::Binary { .. } => {}
         _ => return None,
     }
     let mut outer = expr.clone();
-    let at = children(&mut outer).iter().position(|child| ranges(child))?;
+    let at = children(&mut outer).iter().position(|child| chooses_range(child, cells))?;
     let Expr::FuncCall { name, mut args, .. } = children(&mut outer)[at].clone() else { return None };
+    if bare(&name) == "IF" && args.len() == 2 {
+        args.push(Expr::Bool(false));
+    }
     // Several of them multiply the text.
     if args.len() * expr.to_formula().len() > LONGEST {
         return None;
@@ -150,10 +167,20 @@ fn choice_outside(expr: &Expr) -> Option<Expr> {
     for choice in &mut args[1..] {
         let mut inner = outer.clone();
         *children(&mut inner)[at] = choice.clone();
-        replace(&mut inner, choice_outside);
+        replace(&mut inner, |expr| choice_outside(expr, cells));
         *choice = inner;
     }
     Some(Expr::func_call(name, args))
+}
+
+/// A `CHOOSE` among ranges, or an `IF` with one in it.
+fn chooses_range(expr: &Expr, cells: &Cells) -> bool {
+    let Expr::FuncCall { name, args, .. } = expr else { return false };
+    match (bare(name), &args[..]) {
+        ("CHOOSE", [at, choices @ ..]) => !matches!(at, Expr::ArrayLiteral { .. }) && choices.iter().any(|choice| reference(choice) || chooses_range(choice, cells)),
+        ("IF", [test, choices @ ..]) => !cells.several(test) && choices.iter().any(|choice| chooses_range(choice, cells)),
+        _ => false,
+    }
 }
 
 /// Excel gives 0 for a formula that ends by subtracting nearly the same amount, such as `1.333+1.225-1.333-1.225`.
@@ -188,51 +215,58 @@ fn comparison(op: BinaryOp, lhs: &Expr, rhs: &Expr, cells: &Cells) -> Option<Exp
     form(&if unsure.is_empty() { rounded } else { format!("IF({},{rounded},LHS{op}RHS)", unsure.join("*")) }, &sides)
 }
 
-fn call(function: &str, args: &[Expr]) -> Option<Expr> {
+fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
     match (function, args) {
         // An argument left empty counts as 0.
         ("AND" | "AVERAGE" | "COUNT" | "COUNTA" | "MAX" | "MEDIAN" | "MIN" | "PRODUCT", args) if args.iter().any(empty) => {
             Some(Expr::func_call(function, args.iter().map(|argument| if empty(argument) { Expr::Number(0.0) } else { argument.clone() }).collect()))
         }
         // 0 or nothing means the whole row or column. Of a single one, the engine wants its number.
-        ("INDEX", [cells, row, column]) if reference(cells) && zero(row) && !zero(column) => {
-            form("INDEX(CELLS,IF(ROWS(CELLS)=1,1,0),AT)", &[("CELLS", cells), ("AT", column)])
+        ("INDEX", [table, row, column]) if reference(table) && zero(row) && !zero(column) => {
+            form("INDEX(CELLS,IF(ROWS(CELLS)=1,1,0),AT)", &[("CELLS", table), ("AT", column)])
         }
-        ("INDEX", [cells, row, column]) if reference(cells) && zero(column) && !zero(row) => {
-            form("INDEX(CELLS,AT,IF(COLUMNS(CELLS)=1,1,0))", &[("CELLS", cells), ("AT", row)])
+        ("INDEX", [table, row, column]) if reference(table) && zero(column) && !zero(row) => {
+            form("INDEX(CELLS,AT,IF(COLUMNS(CELLS)=1,1,0))", &[("CELLS", table), ("AT", row)])
         }
-        ("MATCH", [key, cells, mode]) if reference(cells) && zero(mode) => wildcards(key, "FOUND", "MATCH(KEY,CELLS,0)", &[("CELLS", cells)]),
-        ("VLOOKUP", [key, cells, at, mode]) if reference(cells) && zero(mode) => {
-            wildcards(key, "INDEX(TABLE,FOUND,AT)", "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", cells)])?), ("TABLE", cells), ("AT", at)])
+        ("MATCH", [key, table, mode]) if reference(table) && zero(mode) => wildcards(key, "FOUND", "MATCH(KEY,CELLS,0)", &[("CELLS", table)]),
+        ("VLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
+            wildcards(key, "INDEX(TABLE,FOUND,AT)", "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
-        ("HLOOKUP", [key, cells, at, mode]) if reference(cells) && zero(mode) => {
-            wildcards(key, "INDEX(TABLE,AT,FOUND)", "HLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,1,0)", &[("TABLE", cells)])?), ("TABLE", cells), ("AT", at)])
+        ("HLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
+            wildcards(key, "INDEX(TABLE,AT,FOUND)", "HLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,1,0)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
         // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its table is written out already.
         ("VLOOKUP", [key, Expr::FuncCall { name, args, .. }, at, mode @ ..]) if bare(name) == "HSTACK" => {
             let mode = mode.first().map_or(Expr::Number(1.0), Expr::clone);
             let look = vec![key.clone(), args.first()?.clone(), mode];
-            let found = call("MATCH", &look).unwrap_or_else(|| Expr::func_call("MATCH", look));
+            let found = call("MATCH", &look, cells).unwrap_or_else(|| Expr::func_call("MATCH", look));
             let columns = args.iter().map(|column| Expr::func_call("INDEX", vec![column.clone(), found.clone()]));
             Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(columns).collect()))
         }
         // `CHOOSE({1,2},A1:A9,B1:B9)` and `IF({1,0},A1:A9,B1:B9)` put two columns side by side.
         ("CHOOSE" | "IF", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => {
-            let picked = values.iter().map(|value| {
+            let picked = values.iter().zip(1..).map(|(value, at)| {
                 let value = number(value)?;
-                choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? }).cloned()
+                let choice = choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? })?;
+                let wide = match choice {
+                    Expr::Range { range: CellRange { start, end }, .. } => start.col < end.col,
+                    Expr::ColumnRange { range, .. } => range.start < range.end,
+                    _ => false,
+                };
+                // Of several columns, the second place takes the second.
+                if wide && *cols > 1 { call("INDEX", &[choice.clone(), Expr::Number(0.0), Expr::Number(at.into())], cells) } else { Some(choice.clone()) }
             });
             Some(Expr::func_call(if *cols == 1 { "VSTACK" } else { "HSTACK" }, picked.collect::<Option<_>>()?))
         }
-        ("XMATCH", [key, cells, mode, search @ ..]) if reference(cells) && number(mode) == Some(2.0) => {
+        ("XMATCH", [key, table, mode, search @ ..]) if reference(table) && number(mode) == Some(2.0) => {
             let form_text = format!("IF(ISNUMBER(KEY),XMATCH(KEY,CELLS,0,SEARCH),{})", FOUND.replace(",,2)", ",,2,SEARCH)"));
-            form(&form_text, &[("KEY", key), ("CELLS", cells), ("SEARCH", search.first().unwrap_or(&Expr::Number(1.0)))])
+            form(&form_text, &[("KEY", key), ("CELLS", table), ("SEARCH", search.first().unwrap_or(&Expr::Number(1.0)))])
         }
         // The engine reads the match and search mode, and a fourth argument left empty, only for calculated cells.
-        ("XLOOKUP", [key, cells, values, missing, modes @ ..]) if reference(cells) && (empty(missing) || !modes.is_empty()) => {
+        ("XLOOKUP", [key, table, values, missing, modes @ ..]) if reference(table) && (empty(missing) || !modes.is_empty()) => {
             let search = modes.get(1).cloned().unwrap_or(Expr::Number(1.0));
             let mode = modes.first().filter(|mode| !empty(mode)).cloned().unwrap_or(Expr::Number(0.0));
-            let parts = [("KEY", key), ("CELLS", cells), ("VALUES", values), ("MISSING", missing), ("MODE", &mode), ("SEARCH", &search)];
+            let parts = [("KEY", key), ("CELLS", table), ("VALUES", values), ("MISSING", missing), ("MODE", &mode), ("SEARCH", &search)];
             let plain = "XLOOKUP(KEY,IF(ISBLANK(CELLS),\"\",CELLS),VALUES,MISSING,MODE,SEARCH)";
             let texts = "XLOOKUP(\"x\"&KEY,IF(ISTEXT(CELLS),\"x\"&CELLS,\"\"),VALUES,MISSING,2,SEARCH)";
             let wild = number(&mode) == Some(2.0);
@@ -245,9 +279,11 @@ fn call(function: &str, args: &[Expr]) -> Option<Expr> {
             Some(turn(&Expr::func_call("SORTBY", turned.collect())))
         }
         ("TEXT", [value, format]) if empty(format) => form("IF(ISTEXT(KEY),KEY,TEXT(KEY,\"\"))", &[("KEY", value)]),
-        ("TEXT", [value, Expr::Text(format)]) => Some(Expr::func_call("TEXT", vec![value.clone(), Expr::Text(scaled(format)?)])),
         ("VALUE", [text]) => form("IFERROR(VALUE(KEY),VALUE(SUBSTITUTE(SUBSTITUTE(KEY,\",\",\"\"),\"$\",\"\")))", &[("KEY", text)]),
-        ("SEARCH", [key, text, start @ ..]) => search(key, text, start),
+        ("SEARCH", [key, text, start @ ..]) => {
+            let place = if args.iter().any(|arg| cells.several(arg)) { format!("MAP(KEY,WITHIN,FROM,LAMBDA(k,w,f,{}))", place("k", "w", "f")) } else { place("KEY", "WITHIN", "FROM") };
+            wildcards(key, &place, "SEARCH(KEY,WITHIN,FROM)", &[("WITHIN", text), ("FROM", start.first().unwrap_or(&Expr::Number(1.0)))])
+        }
         _ => None,
     }
 }
@@ -255,6 +291,13 @@ fn call(function: &str, args: &[Expr]) -> Option<Expr> {
 /// The place of a text with `*`, `?` or `~` in it among `CELLS`, of which only texts count. The engine reads those signs
 /// only in this lookup.
 const FOUND: &str = "XLOOKUP(\"x\"&KEY,IF(ISTEXT(CELLS),\"x\"&CELLS,\"\"),ROW(CELLS)-MIN(ROW(CELLS))+COLUMN(CELLS)-MIN(COLUMN(CELLS))+1,,2)";
+
+/// Where a text with such a sign begins in `text`: it is looked for among what follows from each character on. The rows of the
+/// last column number the characters, because `SEQUENCE` is only for arrays.
+fn place(key: &str, text: &str, from: &str) -> String {
+    let count = format!("ROW(XFD1:INDEX(XFD1:XFD32768,LEN({text})+1))");
+    format!("IF(SEARCH(\"\",{text},{from}),XLOOKUP(\"x\"&{key}&\"*\",IF({count}<{from},\"\",\"x\"&MID({text},{count},LEN({text}))),{count},VALUE(\"x\"),2))")
+}
 
 /// `with` for a key that holds such a sign, and `without` for any other.
 fn wildcards(key: &Expr, with: &str, without: &str, parts: &[(&str, &Expr)]) -> Option<Expr> {
@@ -267,70 +310,10 @@ fn wildcards(key: &Expr, with: &str, without: &str, parts: &[(&str, &Expr)]) -> 
     form(&text, &[parts, &[("KEY", key)]].concat())
 }
 
-/// `SEARCH("a*b",TEXT)` as `IF(SEARCH("b",TEXT,SEARCH("a",TEXT,1)+LEN("a")),SEARCH("a",TEXT,1))`: the engine looks for the `*`
-/// itself. If no `b` follows the first `a`, none follows a later one. There is no such form for a `?`.
-fn search(key: &Expr, text: &Expr, start: &[Expr]) -> Option<Expr> {
-    let mut parts = vec![vec![]];
-    for piece in joined(key) {
-        let Expr::Text(signs) = piece else {
-            parts.last_mut()?.push(piece.clone());
-            continue;
-        };
-        // `~*` and `~?` stand for the signs themselves.
-        let signs = signs.replace("~*", "\u{1}").replace("~?", "\u{2}");
-        if signs.contains('?') {
-            return None;
-        }
-        for (i, plain) in signs.split('*').enumerate() {
-            if i > 0 {
-                parts.push(vec![]);
-            }
-            if !plain.is_empty() {
-                parts.last_mut()?.push(Expr::Text(plain.replace('\u{1}', "*").replace('\u{2}', "?")));
-            }
-        }
-    }
-    let parts: Vec<_> = parts.into_iter().map(|part| part.into_iter().reduce(|lhs, rhs| Expr::Binary { op: BinaryOp::Concat, lhs: lhs.into(), rhs: rhs.into() })).collect();
-    if let [part] = &parts[..] {
-        return Some(Expr::func_call("SEARCH", [&[part.clone()?, text.clone()], start].concat()));
-    }
-    let start = start.first().cloned().unwrap_or(Expr::Number(1.0));
-    let mut places = vec![];
-    let mut from = start.clone();
-    for part in parts.iter().flatten() {
-        let place = form("SEARCH(PART,WITHIN,FROM)", &[("PART", part), ("WITHIN", text), ("FROM", &from)])?;
-        from = form("PLACE+LEN(PART)", &[("PLACE", &place), ("PART", part)])?;
-        places.push(place);
-    }
-    let first = if parts[0].is_none() { &start } else { places.first()? };
-    form("IF(LAST,FIRST)", &[("LAST", places.last().unwrap_or(&start)), ("FIRST", first)])
-}
-
-/// The texts that `a&b&c` puts together.
-fn joined(expr: &Expr) -> Vec<&Expr> {
-    match expr {
-        Expr::Binary { op: BinaryOp::Concat, lhs, rhs } => [joined(lhs), joined(rhs)].concat(),
-        _ => vec![expr],
-    }
-}
-
 /// A number such as `$1,520.50`, which Excel calculates with though it is a text.
 fn separated(text: &str) -> bool {
     let groups = text.split('.').next().unwrap_or(text).split(',').skip(1);
     text.contains([',', '$']) && text.replace([',', '$'], "").trim().parse::<f64>().is_ok() && groups.into_iter().all(|group| group.trim_end().len() == 3)
-}
-
-/// The number format `#,##0.0,,` as `#,##0,,.0`, which means the same: the engine divides by a thousand only for commas
-/// before the decimal point.
-pub(crate) fn scaled(format: &str) -> Option<String> {
-    let mut parts = format.split('.');
-    let mut moved = parts.next()?.to_owned();
-    for part in parts {
-        let (decimals, rest) = part.split_at(part.find(|char| !"0#?".contains(char)).unwrap_or(part.len()));
-        let after = if decimals.is_empty() { rest } else { rest.trim_start_matches(',') };
-        moved.extend([&rest[..rest.len() - after.len()], ".", decimals, after]);
-    }
-    (moved != format).then_some(moved)
 }
 
 /// `pattern` with each name in it replaced by its part.

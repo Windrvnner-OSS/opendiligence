@@ -142,6 +142,12 @@ export function destinations(providerID: string, base: string, model: LanguageMo
   return []
 }
 
+/** Whether a request uploads a scan to North, checks on it or deletes it. A question then names it by its ID. */
+const northFile = (base: string, request: Request) =>
+  request.method === "POST"
+    ? request.url === base + "/v1/files"
+    : ["GET", "DELETE"].includes(request.method) && request.url.startsWith(base + "/v1/files/")
+
 const external = "external"
 const bearer = (headers: Headers) => (headers.get("authorization") ?? external).replace(/^Bearer /, "")
 
@@ -222,14 +228,18 @@ export function guarded(
   const guarded: typeof globalThis.fetch = Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const request = input instanceof Request ? new Request(input, init) : new Request(String(input), init)
-      if (request.method !== "POST" || !urls.includes(request.url)) throw new Error(Installation.restore)
+      const file = saved.providerID === "cohere-north" && northFile(saved.baseURL, request)
+      if (!file && (request.method !== "POST" || !urls.includes(request.url))) throw new Error(Installation.restore)
       // Inspect a decoded copy and forward the AI transport's original compressed bytes.
       const encoding = request.headers.get("content-encoding")
       if (encoding && (encoding !== "zstd" || saved.method !== "oauth")) throw new Error(Installation.restore)
       const body = encoding
         ? new TextDecoder().decode(await Zstd.decompress(await request.clone().bytes()))
-        : await request.clone().text()
-      if (!validBody(model, body)) throw new Error("Choose a model available on the saved connection.")
+        : file
+          ? await request.clone().arrayBuffer()
+          : await request.clone().text()
+      if (typeof body === "string" && !validBody(model, body))
+        throw new Error("Choose a model available on the saved connection.")
       const exchange = async (request: Request) => {
         login.throwIfAborted()
         const token = await read(authorized, request.signal)
@@ -277,7 +287,7 @@ export function guarded(
             new Request(request.url, {
               method: request.method,
               headers: request.headers,
-              body,
+              body: request.method === "POST" ? body : undefined,
               signal: request.signal,
             }),
           )

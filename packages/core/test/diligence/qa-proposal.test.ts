@@ -19,6 +19,7 @@ const sheet = {
   tables: [],
   merged: [],
   formulas: [],
+  reads: [],
   cells: {
     A1: "Project Alder",
     A2: "Number",
@@ -151,6 +152,39 @@ test("a missing Status heading is added first and used by the same batch", () =>
   expect(() => added({ D2: "", XFD4: "Notes", XFC2: "Notes" }, status)).toThrow(none)
   // The log doesn't need either column.
   expect(added({ A2: "", D2: "" })).toEqual([["B5", question]])
+})
+
+test("the banker is told which formulas miss a new question", () => {
+  const notes = (reads: Sheet["reads"], change: Partial<Sheet> = {}) => add({}, {}, { reads, ...change }).notes
+  const summary = ["Summary!A1", "the name Questions"]
+  const missed = "Formulas that will miss new questions: Summary!A1, the name Questions"
+  expect(
+    notes([
+      ["B3", "B4", summary],
+      ["A3", "D4", ["Summary!A1"]],
+    ]),
+  ).toEqual([missed])
+  const many = Array.from({ length: 10 }, (_, i) => `A!A${i + 1}`)
+  expect(notes([["B3", "B4", many]])).toEqual([
+    "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9 and others",
+  ])
+  // One reads the new row already, one ends above the last question, and one reads a column beside the log.
+  expect(
+    notes([
+      ["B3", "B9", summary],
+      ["B2", "B3", summary],
+      ["J3", "J4", summary],
+    ]),
+  ).toEqual([])
+  // An empty log. A range that ends at the headings is a title.
+  const reads = [
+    ["B3", "B5", summary],
+    ["A1", "F2", ["the name Title"]],
+  ] as const
+  const working = Workbook.log([{ ...sheet, cells: { A2: "Number", B2: "Question" }, reads }])
+  const append = Array.from({ length: 4 }, (_, i) => ({ question: `${question} ${i}` }))
+  expect(prepare({ working }, { append }).notes).toEqual([missed])
+  expect(prepare({ working }, { append: append.slice(1) }).notes).toEqual([])
 })
 
 test("new rows, headings and numbers go around hidden content, and the banker is told where it is", () => {

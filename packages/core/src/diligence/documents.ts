@@ -7,16 +7,18 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { AppProcess } from "@opencode/util/process"
 import { Cache, Context, Duration, Effect, Exit, Fiber, Schema, Semaphore } from "effect"
 import { ChildProcess } from "effect/process"
+import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { AbsolutePath } from "../schema.js"
 import { ReadToolFileSystem } from "../tool/read-filesystem.js"
+import { PageReader } from "./page-reader.js"
 import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 7
+const VERSION = 8
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -354,6 +356,10 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
   version: Version,
 ) {
   const { rows, warnings, visual, dated } = yield* extracted(proc, files, version)
+  return { ...blocks(rows), warnings, visual, dated }
+})
+
+function blocks(rows: readonly Row[]) {
   // A byte order mark would keep `^` from matching: ripgrep skips it only at the start of all documents it is given.
   const block = (column: 0 | 1) =>
     Buffer.from(
@@ -362,8 +368,8 @@ const snapshot = Effect.fn("Documents.snapshot")(function* (
         .join("")
         .replace(/^\uFEFF/, ""),
     )
-  return { labels: block(0), values: block(1), warnings, visual, dated }
-})
+  return { labels: block(0), values: block(1) }
+}
 
 // Files are read inside the permit, so files waiting for their turn take no memory.
 const extracted = Effect.fnUntraced(function* (proc: AppProcess.Interface, files: Environment.Files, version: Version) {
@@ -622,9 +628,58 @@ export const text = Effect.fn("Documents.text")(function* (
 
 /** The same text, as pairs of source label and value. */
 export const extract = Effect.fn("Documents.extract")(function* (...input: Parameters<typeof text>) {
-  const { labels, values, notice, visual } = yield* text(...input)
-  const names = lines(labels)
-  return { lines: lines(values).map((value, index) => [names[index]!, value] as const), notice, visual }
+  return pairs(yield* text(...input))
+})
+
+function pairs(doc: Pick<SavedText.Text, "labels" | "values" | "visual"> & { readonly notice?: string }) {
+  const names = lines(doc.labels)
+  return {
+    lines: lines(doc.values).map((value, index) => [names[index]!, value] as const),
+    notice: doc.notice,
+    visual: doc.visual,
+  }
+}
+
+const looks = KeyedMutex.makeUnsafe<string>()
+
+// Saves what a reader sees on pages with their text, so that each page is looked at once and searches find it.
+const look = Effect.fnUntraced(function* (
+  reader: PageReader.Interface,
+  pages: readonly number[],
+  known: readonly number[],
+  saved: Saved,
+  ...input: [AppProcess.Interface, Environment.Files, AbsolutePath, string]
+) {
+  const [, files, file] = input
+  const removals = saved.store.removals(saved.deal)
+  const stamp = stamps(yield* files.stat(file), 0).always
+  const original = yield* originalPdf(files, file)
+  const seen = yield* Effect.tryPromise({
+    try: () => Pdf.selectPages(original.bytes, pages),
+    catch: () => ({ message: "These pages could not be taken out of the PDF." }),
+  }).pipe(
+    Effect.flatMap((pdf) => reader(pdf, pages, known)),
+    Effect.mapError((error) => new ToolFailure({ message: error.message })),
+  )
+  // Another read can have added pages in the meantime, or be adding some now.
+  return yield* Effect.gen(function* () {
+    const doc = yield* text(...input, saved)
+    const texts = new Map(pairs(doc).lines.map(([label, value]) => [pageNumber(label), value]))
+    seen
+      .filter(([page]) => doc.visual.includes(page))
+      .forEach(([page, value]) => texts.set(page, [texts.get(page), PageReader.mark, value].filter(Boolean).join(" ")))
+    const rows = [...texts].toSorted(([a], [b]) => a - b).map(([page, value]) => [`Page ${page}`, value] as const)
+    const visual = doc.visual.filter((page) => !seen.some(([number]) => number === page))
+    const merged = blocks(rows)
+    yield* saved.store.set({
+      deal: saved.deal,
+      file,
+      stamp,
+      text: { ...merged, warnings: visual.length ? doc.warnings : [], visual, dated: false },
+      removals,
+    })
+    return pairs({ ...merged, notice: visual.length ? doc.notice : undefined, visual })
+  }).pipe(looks.withLock(file))
 })
 
 function reason(error: unknown) {
@@ -662,8 +717,10 @@ export const read = Effect.fn("Documents.read")(function* (
   resource: string,
   input: PageInput,
   saved?: Saved,
+  pageReader?: PageReader.Interface,
 ) {
   const ext = path.extname(absolute).toLowerCase()
+  const reader = (yield* WholeText) ? undefined : pageReader
   const range = yield* pageRange(input, ext)
   const inRange = (page: number) => !range || (page >= range.first && page <= range.last)
   const request = yield* Recalculation
@@ -672,10 +729,26 @@ export const read = Effect.fn("Documents.read")(function* (
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: 1 }
     return { output }
   }
-  const doc = yield* extract(proc, files, absolute, resource, saved)
+  const extracted = yield* extract(proc, files, absolute, resource, saved)
   const excerpt = ReadToolFileSystem.isExcerpt(input)
-  if (!doc.lines.length && excerpt)
-    return yield* new ToolFailure({ message: doc.notice ?? `No readable text in ${resource}.` })
+  const visual = excerpt ? [] : extracted.visual.filter(inRange)
+  const most = reader ? PageReader.limit : attachedPages
+  const shown = visual.slice(0, most).toSorted((a, b) => a - b)
+  const left = visual.slice(most).toSorted((a, b) => a - b)
+  const known = shown.filter((page) => extracted.lines.some(([label]) => pageNumber(label) === page))
+  // A reader stands in for the attachment, which its model can't be given.
+  const doc: typeof extracted & { readonly failure?: string } =
+    reader && saved && shown.length
+      ? yield* look(reader, shown, known, saved, proc, files, absolute, resource).pipe(
+          Effect.catch((error) => Effect.succeed({ ...extracted, failure: reason(error) })),
+        )
+      : extracted
+  const missing = reader ? shown.filter((page) => doc.visual.includes(page)) : []
+  const problem =
+    missing.length &&
+    `Not reviewed visually: ${pageRanges(missing)} of ${resource}. ${doc.failure ?? "Nothing came back."} Tell the user.`
+  if (!doc.lines.length && (excerpt || problem))
+    return yield* new ToolFailure({ message: problem || (doc.notice ?? `No readable text in ${resource}.`) })
   // Without any text, the original below tells the modeling tool that this is no input for it.
   if (doc.lines.length && (yield* WholeText)) {
     const content = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
@@ -684,14 +757,12 @@ export const read = Effect.fn("Documents.read")(function* (
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: doc.lines.length }
     return { output, notice: doc.notice }
   }
-  const visual = excerpt ? [] : doc.visual.filter(inRange)
-  const shown = visual.slice(0, attachedPages).toSorted((a, b) => a - b)
-  const left = visual.slice(attachedPages).toSorted((a, b) => a - b)
-  const original = shown.length
-    ? yield* originalPdf(files, absolute).pipe(
-        Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
-      )
-    : undefined
+  const original =
+    !reader && shown.length
+      ? yield* originalPdf(files, absolute).pipe(
+          Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })),
+        )
+      : undefined
   // A PDF that can't be cut is attached whole. The request leaves it out if it has too many pages.
   const attachment = original && {
     ...original,
@@ -705,14 +776,17 @@ export const read = Effect.fn("Documents.read")(function* (
       attachment.bytes !== original.bytes &&
       `Attached: ${pageRanges(shown)}, in that order. Cite these page numbers, not positions in the attachment.`,
     left.length &&
-      `Not reviewed visually: ${pageRanges(left)}. Read them with the pages option, up to ${attachedPages} pages at a time, or tell the user they were not reviewed visually.`,
+      `Not reviewed visually: ${pageRanges(left)}. Read them with the pages option, up to ${most} pages at a time, or tell the user they were not reviewed visually.`,
+    problem,
   ]
     .filter(Boolean)
     .join("\n")
   const selected = doc.lines.some(([label]) => !range || inRange(pageNumber(label)))
   if (!selected && attachment) return { output: attachment, notice: pdfNotice }
   if (!selected && range)
-    return yield* new ToolFailure({ message: `${resource} has no pages ${input.pages}, or nothing to read on them.` })
+    return yield* new ToolFailure({
+      message: problem || `${resource} has no pages ${input.pages}, or nothing to read on them.`,
+    })
   const maximum = ReadToolFileSystem.MAX_READ_BYTES
   const encoder = new TextEncoder()
   let scratch: Uint8Array<ArrayBuffer> | undefined
