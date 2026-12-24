@@ -165,14 +165,21 @@ fn advance(app: &mut App, mut folder: Folder, found: &Value, tx: &mut Tx) {
         match effect {
             Effect::SayMoved => {
                 hide_joined(app, found, tx);
-                status_toast::say(app, format!("{name} is now at {kept}"), "");
+                // Without the user's answer, a deal moves only when its old address couldn't be reached.
+                let reason = if folder.answer.is_none() {
+                    format!("{old} couldn't be reached. If the folder is there again later, both addresses open this deal.")
+                } else {
+                    String::new()
+                };
+                status_toast::say(app, format!("{name} is now at {kept}"), reason);
             }
             Effect::SayCombined => {
                 hide_joined(app, found, tx);
+                let stays = deal_name(app, &kept);
                 status_toast::say(
                     app,
-                    format!("{name}: chats from both addresses are together"),
-                    format!("The deal is at {kept}, with the file access and Q&A setup you changed last."),
+                    combined_title(found, &stays),
+                    format!("All chats are in {stays} at {kept}, with the file access and Q&A setup you changed last."),
                 );
             }
             Effect::SayWaiting => status_toast::say(
@@ -198,6 +205,28 @@ fn advance(app: &mut App, mut folder: Folder, found: &Value, tx: &mut Tx) {
                 look(app, Folder { shown, ..folder.clone() }, RETRY);
             }
         }
+    }
+}
+
+fn deal_name(app: &App, directory: &str) -> String {
+    let project = app.projects.iter().find(|p| path::same(&p.directory, directory));
+    project.map_or_else(|| path::basename(directory).to_owned(), crate::settings::pages::projects::name)
+}
+
+/// Names every deal that is now part of the one called `stays`.
+fn combined_title(found: &Value, stays: &str) -> String {
+    let mut names = Vec::new();
+    for deal in found["previous"].as_array().into_iter().flatten() {
+        let name = deal["name"].as_str().unwrap_or_else(|| path::basename(deal["canonical"].as_str().unwrap_or_default()));
+        if name != stays && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    match names.as_slice() {
+        // The same folder name at several addresses.
+        [] => format!("{stays}: chats from all its addresses are together"),
+        [name] => format!("{name} and {stays} are now one deal"),
+        [first @ .., last] => format!("{}, {last} and {stays} are now one deal", first.join(", ")),
     }
 }
 
