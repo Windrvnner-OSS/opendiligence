@@ -46,7 +46,8 @@ export const Sheet = Schema.Struct({
   merged: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
   // Every formula cell. The cells of a column that have the same formula, as if it were filled down, are together.
   formulas: Schema.Array(Schema.Array(Schema.String)),
-  // The first and last cell of each range that formulas or names read, and the first 10 of their cells or names.
+  // The first and last cell of each range that formulas or names read, and their cells or names. Neighbours in a
+  // column are together, such as "Summary!B2:B40".
   reads: Schema.Array(Schema.Tuple([Schema.String, Schema.String, Schema.Array(Schema.String)])),
   // The cells with content in a hidden row or column. They only help to find free rows, columns and numbers and to
   // compare questions, and the model never sees them.
