@@ -76,6 +76,11 @@ fn replace_installation(id: &str, profile: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes this installation's record from the credential store. The service does it only once the
+/// data folder is gone.
+#[cfg(windows)]
+pub(crate) fn reset() -> Result<(), String> { run(&resolve()?, &["--reset"]).map(drop) }
+
 pub(crate) fn reinstall() -> Result<bool, String> {
     let id = crate::dirs::installation_id().ok_or(ERR_CLI_NOT_FOUND)?;
     let profile = crate::dirs::installation_data().ok_or(ERR_CLI_NOT_FOUND)?;

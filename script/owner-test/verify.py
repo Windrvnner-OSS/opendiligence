@@ -38,7 +38,7 @@ UNVERIFIED = [
     "Browser publisher checks and production signature policy",
     "Installer repair and update",
     "Interactive Windows uninstall",
-    "Quiet Windows uninstall and local profile retention",
+    "Windows uninstall with the data deleted",
     "Linux package uninstall",
     "Interactive workbook proposal, approval and restore through the desktop, and reopen in Microsoft Excel",
 ]
@@ -543,40 +543,6 @@ def verify_launch(desktop, cli, system):
     return observed
 
 
-def verify_windows_uninstall(desktop, work):
-    root = work / "installed"
-    require(desktop == root / "opencode-desktop.exe" and root.resolve() == root and desktop.is_file(),
-            "Windows uninstall requires the fresh setup inside the verifier directory")
-    home = work / "uninstall-home"
-    data = home / ".opendiligence"
-    profile = "00000000-0000-4000-8000-000000000001"
-    # These files stand in for profile data without creating an OS credential.
-    files = {
-        data / "installation.json": json.dumps({"id": profile, "state": "setup"}).encode("utf-8"),
-        data / profile / "config" / "opencode.json": b'{"synthetic": "settings"}',
-        data / profile / "opendiligence.db": b"synthetic local chat history",
-    }
-    for path, contents in files.items():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(contents)
-
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
-    log = work / "uninstall-refusal.log"
-    refused = invoke("Windows uninstall deletion refusal", desktop, "--uninstall", "--plan", "--quiet",
-                     "--delete-data", "--log", log, cwd=work, env=env)
-    require(refused.returncode == 2 and log.is_file() and b"Windows uninstall keeps local data" in log.read_bytes(),
-            "Windows uninstall did not explicitly refuse the retired data deletion option")
-    require(desktop.is_file(), "Windows uninstall refusal changed the setup directory")
-
-    run("Windows quiet uninstall", desktop, "--uninstall", "--quiet", cwd=work, env=env)
-    deadline = time.monotonic() + 60
-    while root.exists() and time.monotonic() < deadline:
-        time.sleep(0.25)
-    require(not root.exists(), "Windows uninstall did not remove the setup directory")
-    require(all(path.is_file() and path.read_bytes() == contents for path, contents in files.items()),
-            "Windows uninstall changed the synthetic local profile")
-
-
 def main():
     output = Path(os.environ.get("OD_OUTPUT", ""))
     require(output.is_absolute() and output.is_dir(), "OD_OUTPUT must be the absolute download directory")
@@ -660,9 +626,13 @@ def main():
             if "window_failure" in status:
                 raise ValueError(status["window_failure"])
             if sys.platform == "win32" and os.environ.get("OD_TEST_RUNNER") == "github-hosted":
-                verify_windows_uninstall(desktop, work)
-                status["checks"].append("Windows uninstall refused data deletion, removed the setup, and preserved synthetic profile files")
-                status["unverified"].remove("Quiet Windows uninstall and local profile retention")
+                import windows_uninstall
+
+                windows_uninstall.check(package, desktop, work, require, invoke, run)
+                status["checks"].append("Windows update and uninstall kept the data; with the box ticked all of it went, "
+                                        "and the deal folder stayed")
+                for item in ("Interactive Windows uninstall", "Windows uninstall with the data deleted"):
+                    status["unverified"].remove(item)
     except (OSError, ValueError) as error:
         status["failure"] = str(error)
         print(error, file=sys.stderr)

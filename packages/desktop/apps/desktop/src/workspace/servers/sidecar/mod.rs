@@ -21,6 +21,8 @@ mod service;
 mod shell_env;
 pub(crate) use cli::{prepare, reinstall, resolve};
 #[cfg(windows)]
+pub(crate) use cli::reset;
+#[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;
 

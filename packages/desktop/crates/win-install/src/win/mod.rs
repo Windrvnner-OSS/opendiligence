@@ -17,7 +17,9 @@ mod electron;
 mod location;
 
 pub use location::InstallLocation;
-pub use ru::folders::{documents, downloads, local_app_data, protected_folders, roaming_app_data};
+pub use ru::folders::{
+    documents, downloads, local_app_data, profile, protected_folders, roaming_app_data,
+};
 use ru::scheme::same_path;
 pub use ru::{
     Identity, LEGACY_READY_GRACE, RECEIPT, ReadyOwner, ReadySweepContext, StageReceipt,

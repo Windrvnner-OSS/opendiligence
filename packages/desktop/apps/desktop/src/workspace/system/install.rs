@@ -3,16 +3,19 @@
 //! uninstaller, as it is its own update helper, so an update never leaves a stale one behind.
 //!
 //! ```text
-//! opencode-desktop.exe --uninstall [--quiet] [--plan] [--log <file>]
+//! opencode-desktop.exe --uninstall [--quiet] [--delete-data] [--plan] [--log <file>]
 //! %TEMP%\opencode-rune-uninstall-<pid>.exe --uninstall-cleanup --wait <pid> --root <install>
 //!     [--log <file>]
 //! ```
 //!
-//! Without `--quiet` it asks first. It closes the copies running from the install, removes
-//! the shortcuts, the uninstall entry, the URL schemes and the notification identity, then
-//! starts a temp copy. That copy waits for this process to exit and deletes the install
-//! folder, the updater's files and folders beside it, then itself. Local data stays.
+//! Without `--quiet` it asks first, with the box that also deletes the user's data unticked. It
+//! closes the copies running from the install, removes the shortcuts, the uninstall entry, the URL
+//! schemes and the notification identity, then starts a temp copy. That copy waits for this process
+//! to exit and deletes the install folder, the updater's files and folders beside it, then itself.
 //! `--plan` prints what would go without changing the installation.
+//!
+//! Local data stays unless the box is ticked or `--delete-data` is given. Then the whole
+//! `.opendiligence` folder goes first ([`delete_data`]). An update passes neither.
 //!
 //! The install folder must hold the app and be none of the user's own folders. The updater's
 //! folders beside it are allow-listed by name.
@@ -39,19 +42,14 @@ pub fn run_if_asked() {
         Some("--uninstall-cleanup") => cleanup,
         _ => return,
     };
-    let args = Args::parse(&args[1..]);
-    if args.requested_data_removal {
-        args.log("Windows uninstall keeps local data. The --delete-data and --caches options are unsupported.");
-        std::process::exit(2);
-    }
-    std::process::exit(run(&args));
+    std::process::exit(run(&Args::parse(&args[1..])));
 }
 
 #[derive(Default)]
 struct Args {
     quiet: bool,
     plan: bool,
-    requested_data_removal: bool,
+    delete_data: bool,
     wait: u32,
     root: PathBuf,
     log: Option<PathBuf>,
@@ -65,7 +63,7 @@ impl Args {
             match flag.as_str() {
                 "--quiet" => a.quiet = true,
                 "--plan" => a.plan = true,
-                "--caches" | "--delete-data" => a.requested_data_removal = true,
+                "--delete-data" => a.delete_data = true,
                 "--wait" => a.wait = it.next().and_then(|p| p.parse().ok()).unwrap_or(0),
                 "--root" => a.root = it.next().map(PathBuf::from).unwrap_or_default(),
                 "--log" => a.log = it.next().map(PathBuf::from),
@@ -103,22 +101,42 @@ fn uninstall(a: &Args) -> i32 {
         }
         return 1;
     }
+    // Every build keeps its data in the same folder, so another installed one keeps it.
+    let others = win_install::other_installs(&p);
+    let data = if others.is_empty() { data_folder() } else { Err(format!("{} also uses it", others.join(", "))) };
     // `--plan`: what the cleanup would delete, one path a line, and nothing done.
     if a.plan {
         let plan = plan(&root);
         for path in plan.delete.iter().chain(&plan.files) {
             println!("delete {}", path.display());
         }
+        match &data {
+            Ok(Some(data)) if a.delete_data => println!("delete {}", data.display()),
+            Err(why) if a.delete_data => println!("keep the app's data: {why}"),
+            _ => {}
+        }
         return 0;
     }
-    if !a.quiet && !dialog::confirm(&p) {
-        return 2;
-    }
+    let delete = if a.quiet {
+        a.delete_data
+    } else {
+        match dialog::confirm(&p, !matches!(data, Ok(None)) && others.is_empty()) {
+            Some(delete) => delete,
+            None => return 2,
+        }
+    };
     a.log(&format!("uninstalling {} {} from {}", p.name(), p.version(), root.display()));
     if !win_install::close_running(&root, CLOSE_GRACE) {
         a.log("a running copy didn't close; nothing removed");
         if !a.quiet {
             dialog::error(&p, &format!("Close {} and try again.", p.name()));
+        }
+        return 1;
+    }
+    if delete && let Err(why) = data.and_then(|data| data.map_or(Ok(()), |data| delete_data(a, &data))) {
+        a.log(&format!("couldn't delete the app's data: {why}; the app stays installed"));
+        if !a.quiet {
+            dialog::error(&p, &format!("Your data couldn't be deleted: {why}.\n\nTry again, or uninstall without deleting your data."));
         }
         return 1;
     }
@@ -135,6 +153,50 @@ fn uninstall(a: &Args) -> i32 {
         }
     }
     0
+}
+
+/// The folder with all data of this and earlier installations, `.opendiligence` in the user's
+/// profile (`packages/cli/src/backend.ts`), or none. The profile is the folder Windows names, so no
+/// environment variable steers a delete. Refuses a junction or link, and a folder that holds
+/// anything else than installations: that could be the user's own.
+fn data_folder() -> Result<Option<PathBuf>, String> {
+    let data = win_install::profile().ok_or("the user's folder isn't known")?.join(".opendiligence");
+    if std::fs::symlink_metadata(&data).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    for path in std::iter::once(Ok(data.clone())).chain(std::fs::read_dir(&data).map_err(|e| format!("{}: {e}", data.display()))?.map(|e| e.map(|e| e.path()))) {
+        let path = path.map_err(|e| format!("{}: {e}", data.display()))?;
+        if is_link(&path) {
+            return Err(format!("{} is a junction or link", path.display()));
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path != data && !(if path.is_dir() { is_installation(&name) } else { name.starts_with("installation.json") }) {
+            return Err(format!("{} isn't part of the app's data", path.display()));
+        }
+    }
+    Ok(Some(data))
+}
+
+/// An installation's folder is named by its random ID (`parse_installation`).
+fn is_installation(name: &str) -> bool {
+    name.len() == 36
+        && name.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// Deletes the data folder, then the installation's record in the credential store. Windows refuses
+/// to rename a folder while a file in it is open, so a copy that still runs keeps all its data
+/// rather than half of it. A link inside goes without what it leads to (`remove_dir`).
+fn delete_data(a: &Args, data: &Path) -> Result<(), String> {
+    let gone = data.with_file_name(format!(".opendiligence.removed-{}", std::process::id()));
+    std::fs::rename(data, &gone).map_err(|e| format!("{} is in use ({e})", data.display()))?;
+    a.log(&format!("deleting the app's data, {}", data.display()));
+    if let Err(why) = crate::servers::sidecar::reset() {
+        a.log(&format!("the sign-in record stays: {why}"));
+    }
+    if win_install::remove_dir(&gone) {
+        return Ok(());
+    }
+    Err(format!("some files are still in {}. Delete that folder yourself", gone.display()))
 }
 
 /// Copies this executable to the temp folder and starts it to delete the install, which a
@@ -323,6 +385,7 @@ mod dialog {
         TD_ERROR_ICON, TaskDialogIndirect,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::IDCANCEL;
+    use windows_sys::core::BOOL;
 
     use win_install::Product;
 
@@ -332,11 +395,17 @@ mod dialog {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    pub fn confirm(p: &Product) -> bool {
+    /// Asks before uninstalling: Some(whether to delete the user's data), or None to keep it all.
+    /// `has_data`: there is data, and no other build of the app uses it.
+    pub fn confirm(p: &Product, has_data: bool) -> Option<bool> {
         let title = wide(&format!("Uninstall {}", p.name()));
         let instruction = wide(&format!("Uninstall {}?", p.name()));
-        let content = wide(
-            "This removes the app and its Start menu and desktop shortcuts. Your local settings, chat history, and connection data will be kept.",
+        let content = wide(&format!(
+            "This removes the app and its Start menu and desktop shortcuts. Your chats, settings and login stay on this computer{}.",
+            if has_data { " unless you tick the box below" } else { "" },
+        ));
+        let verification = wide(
+            "Also delete all my data: chats, saved document text, the app's own copies of Q&A logs, settings and login, including those of earlier installations. Deal folders and the Q&A logs in them stay.",
         );
         let label = wide("Uninstall");
         let buttons = [TASKDIALOG_BUTTON { nButtonID: UNINSTALL, pszButtonText: label.as_ptr() }];
@@ -356,10 +425,11 @@ mod dialog {
         config.cButtons = buttons.len() as u32;
         config.pButtons = buttons.as_ptr();
         config.nDefaultButton = UNINSTALL;
-        let mut button = IDCANCEL;
-        // SAFETY: every string and the button array outlive the modal call, which writes the button ID.
-        let hr = unsafe { TaskDialogIndirect(&config, &mut button, std::ptr::null_mut(), std::ptr::null_mut()) };
-        hr == S_OK && button == UNINSTALL
+        config.pszVerificationText = if has_data { verification.as_ptr() } else { std::ptr::null() };
+        let (mut button, mut checked): (i32, BOOL) = (IDCANCEL, 0);
+        // SAFETY: every string and the button array outlive the modal call, which writes the two out-values.
+        let hr = unsafe { TaskDialogIndirect(&config, &mut button, std::ptr::null_mut(), &mut checked) };
+        (hr == S_OK && button == UNINSTALL).then_some(checked != 0)
     }
 
     pub fn error(p: &Product, message: &str) {
