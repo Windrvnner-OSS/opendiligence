@@ -362,7 +362,7 @@ const layer = Layer.effect(
         .orderBy(asc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
-      const idle = row && (yield* SessionHistory.decodeMessageRow(row).pipe(Effect.orDie))
+      const idle = row && (yield* SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined)))
       if (idle?.type !== "idle" || idle.outcome !== "failed") return info(record)
       return { ...info(record), lastOutcome: "failed" as const, lastOutput: idle.error?.message }
     })
