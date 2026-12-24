@@ -66,15 +66,22 @@ export function configureEnvironment(env: NodeJS.ProcessEnv, profile: string) {
 
 // One service at a time may use a profile. One that crashed, or that the Windows installer ended, leaves its lock behind,
 // and Flock takes that for a running owner for another minute. The desktop gives up on the first refusal, so date the lock
-// of an owner that is gone back: Flock then replaces it at once, for only one new service.
-export async function lockProfile(profile: string) {
-  const lock = path.join(profile, Hash.fast("backend") + ".lock")
-  const owner = await Bun.file(path.join(lock, "meta.json"))
-    .json()
-    .catch(() => undefined)
-  if (owner?.hostname === hostname() && Number.isInteger(owner.pid) && gone(owner.pid))
-    await utimes(path.join(lock, "heartbeat"), 0, 0).catch(() => undefined)
-  return Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+// of an owner that is gone back: Flock then replaces it at once. New services do this in turn, so that none dates back the
+// lock another has just taken over.
+export function lockProfile(profile: string) {
+  return Flock.withLock(
+    "backend-start",
+    async () => {
+      const lock = path.join(profile, Hash.fast("backend") + ".lock")
+      const owner = await Bun.file(path.join(lock, "meta.json"))
+        .json()
+        .catch(() => undefined)
+      if (owner?.hostname === hostname() && Number.isInteger(owner.pid) && gone(owner.pid))
+        await utimes(path.join(lock, "heartbeat"), 0, 0).catch(() => undefined)
+      return Flock.acquire("backend", { dir: profile, timeoutMs: 1000 })
+    },
+    { dir: profile, timeoutMs: 5000 },
+  )
 }
 
 // Windows reuses process IDs, so one in use may not be the owner's. Then the lock runs out as before.
