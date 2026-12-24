@@ -7,6 +7,7 @@ import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+import { Installation } from "../../diligence/installation.js"
 import { Environment } from "../../environment/index.js"
 import { Permission } from "../../permission.js"
 import PROMPT_AUTOMATION from "../../plugin/command/automation.txt"
@@ -94,8 +95,9 @@ export const Plugin = {
         })
         editor.add({
           name: "create",
-          description:
-            "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
+          description: Installation.desktop
+            ? "Create an automation that runs a prompt once at a set time, on an interval or on a cron. It runs while OpenDiligence is open or in the background; a missed run happens once, late, at the next start. Only prompt actions work: the app has no command line, so if asked for a script, say so and offer a prompt."
+            : "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
           input: Automation.Request,
           output: View,
           options: { namespace: "automation", codemode: true },

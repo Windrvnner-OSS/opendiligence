@@ -687,7 +687,7 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
-        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(["question"])
+        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(withoutFiles)
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -1321,7 +1321,7 @@ it.live("sidecar connection: " + scenario, () =>
         ])
         expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
-        expect(names(parallel.turn)).toEqual(["question"])
+        expect(names(parallel.turn)).toEqual(withoutFiles)
         expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
         start = turns.length
         yield* ask(beacon.id, "Beacon follow-up")
@@ -1359,7 +1359,7 @@ it.live("sidecar connection: " + scenario, () =>
         expect((yield* sessions.resume(scoped.id).pipe(Effect.exit))._tag).toBe("Failure")
         onReply = undefined
         const narrowed = yield* ask(scoped.id, "New Atlas")
-        expect(names(narrowed.turn)).toEqual(["question"])
+        expect(names(narrowed.turn)).toEqual(withoutFiles)
         expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
         expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
         expect(narrowed.last).not.toContainEqual(user("Queued"))
@@ -2742,6 +2742,16 @@ const uploads: string[] = []
 const lookups: unknown[] = []
 // A tool that North runs for the account's default agent.
 const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
+// The tools of a lead whose deal has no selected files.
+const withoutFiles = [
+  "automation_create",
+  "automation_delete",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_update",
+  "question",
+]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>

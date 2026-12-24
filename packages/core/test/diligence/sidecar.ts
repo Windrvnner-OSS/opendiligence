@@ -59,6 +59,17 @@ import { toolIdentity } from "../lib/tool"
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
 
+// The tools of a lead whose deal has no selected files.
+const withoutFiles = [
+  "automation_create",
+  "automation_delete",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_update",
+  "question",
+]
+
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
 const release = Deferred.makeUnsafe<void>()
@@ -173,7 +184,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const project = yield* projects.resolve(root)
     const lead = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
-    expect(yield* names(lead.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(withoutFiles)
     yield* sessions.prompt({
       sessionID: lead.id,
       text: "Reply",
@@ -252,6 +263,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
+        ...withoutFiles.slice(0, -1),
         "deal_changes",
         "financial_model",
         "glob",
@@ -318,7 +330,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
     const general = yield* sessions.create({ location: scratch })
     expect(general.projectID.startsWith("scratch-")).toBe(true)
-    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)]).toEqual(["question"])
+    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)].toSorted()).toEqual(withoutFiles)
     expect((yield* quote(general.id, path.join(root, "VDR/claim.txt")))._tag).toBe("Failure")
     expect((yield* prompt(general.id, "VDR/claim.txt"))._tag).toBe("Failure")
     yield* sessions.prompt({ sessionID: general.id, text: "Hello", resume: false })
@@ -379,9 +391,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       message: expect.stringContaining("Start a new chat"),
     })
     yield* sessions.prompt({ sessionID: lead.id, text: "Follow up", resume: false })
-    expect(yield* names(lead.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(withoutFiles)
     const current = yield* sessions.create({ location, permissions: rules })
-    expect(yield* names(current.id)).toEqual(["question"])
+    expect(yield* names(current.id)).toEqual(withoutFiles)
     expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
       "Atlas unique phrase",
     )

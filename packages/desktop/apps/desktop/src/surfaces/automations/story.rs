@@ -11,7 +11,7 @@ use crate::{App, Route};
 
 use super::source;
 
-const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6)];
+const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6), ("Skipped", 7)];
 
 const KEYS: &[Trigger] = &[
     replay(open),
@@ -60,7 +60,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
         sample_automation(
             "aut_brief", "Morning release brief", lumen, AutomationTrigger::Cron { cron: "0 9 * * 1-5".into(), tz: None },
             AutomationAction::Prompt { prompt: "Summarize release activity since yesterday.".into(), to: AutomationTarget::Session("ses_fx0003aaaaaaaaaaaaaaaaaa".into()) },
-            AutomationStatus::Active, Some(now_ms + 86_400_000), (1, Some(now_ms - 86_400_000), Some(AutomationOutcome::Fired), None), (now_ms - 172_800_000, now_ms - 120_000),
+            AutomationStatus::Active, Some(now_ms + 86_400_000), (1, Some(now_ms - 86_400_000), Some(AutomationOutcome::Skipped), Some("The last run's message is still waiting in the chat")), (now_ms - 172_800_000, now_ms - 120_000),
         ),
         sample_automation(
             "aut_smoke", "Nightly smoke test", harbor, AutomationTrigger::Cron { cron: "0 2 * * *".into(), tz: None },
@@ -70,7 +70,7 @@ fn sample_rows(now_ms: i64) -> Vec<AutomationInfo> {
         sample_automation(
             "aut_triage", "Issue triage sweep", lumen, AutomationTrigger::Cron { cron: "30 */6 * * *".into(), tz: None },
             AutomationAction::Prompt { prompt: "Label and route new issues.".into(), to: AutomationTarget::Session("ses_fx0009aaaaaaaaaaaaaaaaaa".into()) },
-            AutomationStatus::Active, Some(now_ms + 2 * 3_600_000), (8, Some(now_ms - 4 * 3_600_000), Some(AutomationOutcome::Fired), None), (now_ms - 172_800_000, now_ms - 150_000),
+            AutomationStatus::Active, Some(now_ms + 2 * 3_600_000), (8, Some(now_ms - 4 * 3_600_000), Some(AutomationOutcome::Late), None), (now_ms - 172_800_000, now_ms - 150_000),
         ),
         sample_automation(
             "aut_flaky", "Flaky test report", (harbor.0, harbor.1, None), AutomationTrigger::Every { every: "15 minutes".into(), tz: None },
@@ -159,6 +159,7 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
         4 => setup_long_open(s),
         5 => setup_failed(s),
         6 => setup_workbench(s),
+        7 => setup_skipped(s),
         _ => setup_default(s),
     }
 }
@@ -183,12 +184,23 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("automations-long-prompt", setup_long),
     ("automations-long-prompt-open", setup_long_open),
     ("automations-failed", setup_failed),
+    ("automations-skipped", setup_skipped),
 ]);
 
 /// Selects the paused-after-failure automation to show the failure alert card and Fix in session.
 fn setup_failed(s: &mut App) {
     setup_default(s);
-    if let Some(entry) = source::entries(s).into_iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
+    select_outcome(s, AutomationOutcome::Failed);
+}
+
+/// Selects the automation whose last run was skipped.
+fn setup_skipped(s: &mut App) {
+    setup_default(s);
+    select_outcome(s, AutomationOutcome::Skipped);
+}
+
+fn select_outcome(s: &mut App, outcome: AutomationOutcome) {
+    if let Some(entry) = source::entries(s).into_iter().find(|e| e.row.last_outcome == Some(outcome)) {
         s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key);
     }
 }

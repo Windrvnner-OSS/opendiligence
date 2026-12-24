@@ -286,6 +286,12 @@ export const toolNames = [
   "glob",
   "grep",
   "question",
+  "automation_create",
+  "automation_update",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_delete",
   "subagent",
   "qa_inspect",
   "qa_select",
@@ -299,7 +305,7 @@ export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(
     toolNames.filter((name) => {
-      if (name === "question") return !reviewer
+      if (name === "question" || name.startsWith("automation_")) return !reviewer
       if (["subagent", "deal_changes", "financial_model", "recalculate_workbook"].includes(name))
         return selected && !reviewer
       if (name === "qa_select") return selected && !reviewer && workbook && !scope.qa

@@ -7,7 +7,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { DateTime, Effect, Exit, Record, Schema } from "effect"
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { Agent } from "../../agent.js"
@@ -77,6 +77,8 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
     }
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
+const lost =
+  "The app no longer holds this draft, for example because it restarted. Tell the banker, then inspect the workbooks again."
 const archivedLog = "Files in an Archive folder are old. Use a current workbook as the Q&A log."
 const bound = "This project already has a Q&A log. The banker can change it in Project Settings."
 const failure = (message: string) => new ToolFailure({ message })
@@ -265,14 +267,27 @@ export const Plugin = {
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
+      // The banker wrote an automation's prompt too, so a scheduled run is a request of its own.
       const user = yield* db
         .select({
           id: SessionMessageTable.id,
           seq: SessionMessageTable.seq,
+          type: SessionMessageTable.type,
           created: SessionMessageTable.time_created,
         })
         .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, call.sessionID), eq(SessionMessageTable.type, "user")))
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, call.sessionID),
+            or(
+              eq(SessionMessageTable.type, "user"),
+              and(
+                eq(SessionMessageTable.type, "synthetic"),
+                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'automation'`,
+              ),
+            ),
+          ),
+        )
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
@@ -291,7 +306,7 @@ export const Plugin = {
         !(yield* stillAnswering(call.sessionID, user.seq))
       )
         return yield* onlyLead()
-      return { scope, banker: user.id }
+      return { scope, banker: user.id, scheduled: user.type === "synthetic" }
     })
     const authorize = Effect.fnUntraced(function* (
       scope: Diligence.Scope,
@@ -595,12 +610,13 @@ export const Plugin = {
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
-              if (state?.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
+              if (!state) return yield* failure(lost)
+              if (state.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
               current.delete(call.sessionID)
               const { scope, pins, sheet, staged } = state
               const target = pins[0]!
               return yield* Effect.gen(function* () {
-                const { banker } = yield* active(call, scope)
+                const { banker, scheduled } = yield* active(call, scope)
                 yield* attempt(() => WorkbookFiles.verify(scope, pins))
                 const shown = (value: (typeof state.changes)[number]["value"]) => {
                   if (typeof value !== "object") return JSON.stringify(value)
@@ -613,7 +629,8 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
-                  ...(target.create && { metadata: { required: true } }),
+                  // Auto-accept can't answer for the banker: a scheduled run may start with nobody there.
+                  ...((target.create || scheduled) && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template · Use as the Q&A log" : ""}`,
