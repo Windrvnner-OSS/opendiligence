@@ -205,6 +205,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn reinstall(&mut self, tx: &mut Tx);
+    /// Opens the sign-in for this computer's proxy at `address`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_proxy(&mut self, address: &str, tx: &mut Tx);
     /// Saves pending state and relaunches the app (`Tx::relaunch`).
     fn relaunch(&mut self, tx: &mut Tx) {
         tx.relaunch();

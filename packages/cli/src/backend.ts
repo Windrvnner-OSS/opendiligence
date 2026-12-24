@@ -7,7 +7,7 @@ import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
 import { Flock } from "@opencode/util/flock"
-import { Installation } from "@opencode/server/installation"
+import { Installation, ProxyLogin } from "@opencode/server/installation"
 import { SystemProxy } from "./system-proxy"
 import { OPENCODE_VERSION } from "./version"
 
@@ -19,6 +19,7 @@ const officePin = typeof OPENDILIGENCE_OFFICE_SHA256 === "string" ? OPENDILIGENC
 const root = path.join(realpathSync(homedir()), ".opendiligence")
 const file = path.join(root, "installation.json")
 const key = { service: "app.opendiligence.desktop", name: "installation" }
+const proxyKey = { service: key.service, name: "proxy" }
 // The desktop tells a locked or refused credential store apart from missing installation data by
 // this exit status (packages/desktop/apps/desktop/src/workspace/servers/sidecar/cli.rs).
 const CREDENTIAL_STORE_EXIT = 3
@@ -124,6 +125,7 @@ async function main(args: string[]) {
       if (!receipt || !/^[0-9a-f]{64}$/.test(receipt)) throw new Error(Installation.restore)
       if (command === "--installation") return console.log("orphaned")
       if (lstatSync(root, { throwIfNoEntry: false })) throw new Error(Installation.restore)
+      await secret(Bun.secrets.delete(proxyKey))
       await secret(Bun.secrets.delete(key))
       return console.log("new")
     }
@@ -158,6 +160,7 @@ async function main(args: string[]) {
     if (args[1] !== marker.id) throw new Error(Installation.restore)
     const lease = await lockProfile(profile)
     try {
+      await secret(Bun.secrets.delete(proxyKey))
       return await Installation.reinstall(marker.id)
     } finally {
       await lease.release()
@@ -168,6 +171,10 @@ async function main(args: string[]) {
 
   process.chdir(profile)
   configureEnvironment(process.env, profile)
+  await ProxyLogin.open({
+    read: async () => (await Bun.secrets.get(proxyKey)) ?? undefined,
+    save: (value) => secret(Bun.secrets.set({ ...proxyKey, value })),
+  })
   // Every request to a provider goes through this, and none can take its proxy from the environment.
   globalThis.fetch = SystemProxy.wrap(globalThis.fetch, SystemProxy.read)
   const engine = await officeEngine(process.execPath)

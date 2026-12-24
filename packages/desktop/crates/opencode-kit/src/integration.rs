@@ -19,8 +19,31 @@ pub struct Installation {
     /// The sign-in the server waits for because North stopped accepting the saved token.
     #[serde(default)]
     pub renewal: Option<String>,
+    /// This computer's proxies that ask for a sign-in or have one saved.
+    #[serde(default)]
+    pub proxies: Vec<Proxy>,
     #[serde(flatten)]
     pub state: InstallationState,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct Proxy {
+    pub address: String,
+    /// The saved sign-in's name.
+    pub username: Option<String>,
+    pub refused: bool,
+    /// Numbers the question while the server waits for the user.
+    pub asks: Option<u64>,
+}
+
+impl Proxy {
+    pub fn host(&self) -> &str {
+        self.address.split_once("://").map_or(&self.address, |(_, host)| host)
+    }
+
+    pub fn encrypted(&self) -> bool {
+        self.address.starts_with("https://")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]

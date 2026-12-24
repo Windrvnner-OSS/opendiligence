@@ -3,6 +3,8 @@ export * as ServerProcess from "./process"
 import { NodeHttpServer } from "@effect/platform-node"
 import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ProxyLogin } from "@opencode/core/diligence/proxy-login"
+import { Integration } from "@opencode/core/integration"
 import { Bus } from "@opencode/core/bus"
 import { Automation } from "@opencode/core/automation"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
@@ -153,6 +155,9 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     yield* Ref.set(application, Option.some(Context.get(context, HttpRouter.HttpRouter).asHttpEffect()))
     yield* status.ready
     const bus = Context.get(context, Bus.Service)
+    // The desktop reads the installation again on this event, and with it a proxy that asks for a sign-in.
+    const run = Effect.runForkWith(context)
+    if (Installation.desktop) ProxyLogin.listen(() => run(bus.publish(Integration.Event.Updated, {}, { global: true })))
     return {
       address: bound.http.address,
       shutdown: shutdown.await,

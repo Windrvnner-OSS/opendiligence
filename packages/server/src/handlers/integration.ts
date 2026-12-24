@@ -14,7 +14,9 @@ import { response } from "../location"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Config } from "@opencode/core/config"
 import { ManagedPolicy } from "@opencode/core/managed-policy"
+import { Installation } from "@opencode/core/diligence/installation"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
+import { ProxyLogin } from "@opencode/core/diligence/proxy-login"
 
 const statements = Effect.fnUntraced(function* () {
   const config = yield* Config.Service
@@ -28,6 +30,7 @@ const isMcp = (integration: { readonly metadata?: { readonly source?: unknown } 
 
 // `integration.connect` decides which integrations are listed and can be connected. Credential creation shares it.
 export const requireConnectable = Effect.fnUntraced(function* (integrationID: Integration.ID) {
+  ProxyLogin.reopen()
   const integrations = yield* Integration.Service
   if (isMcp(yield* integrations.get(integrationID))) return
   const policies = yield* statements()
@@ -108,6 +111,14 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
       .handle(
         "integration.connect.key",
         Effect.fnUntraced(function* (ctx) {
+          if (Installation.desktop && ctx.params.integrationID === ProxyLogin.id) {
+            yield* Effect.tryPromise({
+              try: () => ProxyLogin.answer(ctx.payload.key, ctx.payload.answer),
+              catch: () =>
+                new InvalidRequestError({ message: "This computer's credential store can't be used.", kind: "proxy" }),
+            })
+            return HttpApiSchema.NoContent.make()
+          }
           yield* requireConnectable(ctx.params.integrationID)
           const service = yield* Integration.Service
           if (!(yield* service.get(ctx.params.integrationID)))

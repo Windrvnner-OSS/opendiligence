@@ -174,6 +174,11 @@ impl SettingsHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn open_proxy(&mut self, address: &str, tx: &mut Tx) {
+        crate::connect::proxy::open(self, address, tx);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn reinstall(&mut self, tx: &mut Tx) {
         if !self.persists() || self.sessions.iter().any(|session| self.busy(&session.id)) {
             crate::status_toast::say(self, "Reinstall OpenDiligence", "Finish active chats and use the main window to reinstall.");

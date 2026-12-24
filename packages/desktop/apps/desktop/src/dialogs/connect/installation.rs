@@ -21,6 +21,12 @@ pub(super) fn connection(s: &App) -> Option<(&Integration, &InstallationState)> 
     (installation.id == id).then_some((provider, &installation.state))
 }
 
+/// Whether this is the main window in use, the only one where a dialog opens by itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn in_front(s: &App) -> bool {
+    s.can_write() && !s.window.is_settings() && crate::windows::focused_main().is_none_or(|(id, ..)| id == s.window.id)
+}
+
 pub(crate) fn applies(s: &App) -> bool {
     cfg!(not(target_arch = "wasm32")) && s.live() && s.fixture_run.stage.is_none()
 }

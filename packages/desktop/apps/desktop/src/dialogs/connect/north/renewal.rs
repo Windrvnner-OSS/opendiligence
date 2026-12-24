@@ -188,10 +188,7 @@ pub(super) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
 /// Only one window renews: the one in use, where a page that needs the user is seen.
 fn ready(s: &App) -> bool {
-    s.can_write()
-        && !super::claimed()
-        && !s.window.is_settings()
-        && crate::windows::focused_main().is_none_or(|(id, ..)| id == s.window.id)
+    !super::claimed() && installation::in_front(s)
 }
 
 /// Connect is about to sign in to North in this window.

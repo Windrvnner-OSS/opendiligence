@@ -347,7 +347,7 @@ test("connects through a SOCKS proxy", async () => {
     says(`This computer's proxy (${open}) refused to connect to refused.example.test.`),
   )
   expect(await failure(through(`socks5://${signIn}`)("https://api.example.test/"))).toMatchObject(
-    says(`This computer's proxy (${signIn}) asks for a sign-in`),
+    says(`This computer's proxy (${signIn}) asks for a name and password.`),
   )
   expect(await failure(through("socks5://127.0.0.1:9")("https://api.example.test/"))).toMatchObject(
     says("Can't connect to this computer's proxy (127.0.0.1:9)."),

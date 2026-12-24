@@ -1,8 +1,11 @@
 export * as SystemProxy from "./system-proxy"
 
 import { dlopen } from "bun:ffi"
+import { once } from "node:events"
+import http from "node:http"
+import https from "node:https"
 import { BlockList, isIP } from "node:net"
-import { Installation } from "@opencode/server/installation"
+import { Installation, ProxyLogin } from "@opencode/server/installation"
 import { ProxyScript } from "./proxy-script"
 import { SocksRelay } from "./socks-relay"
 
@@ -24,6 +27,10 @@ export interface Settings {
 export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
   const script = ProxyScript.make(send)
   const relay = SocksRelay.make()
+  const through = async (proxy: string, login?: Login) => {
+    if (proxy.startsWith("socks")) return { url: await relay(proxy) }
+    return login ? { url: origin(proxy), headers: { "Proxy-Authorization": basic(login) } } : { url: proxy }
+  }
   return Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input)
@@ -31,13 +38,40 @@ export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof 
       const settings = await read()
       const find = await script(settings)
       const proxy = find ? await find(url) : choose(url, settings)
-      const via = proxy?.startsWith("socks") ? await relay(proxy) : proxy
-      return send(input, via ? { ...init, proxy: via } : init).catch((error: unknown) => {
-        throw explain(error, url, proxy, find ? undefined : settings.script)
+      const login = proxy
+        ? await ProxyLogin.ready(origin(proxy), async (login) => accepts(await through(proxy, login), url))
+        : undefined
+      return send(input, proxy ? { ...init, proxy: await through(proxy, login) } : init).catch((error: unknown) => {
+        throw explain(error, url, proxy, find ? undefined : settings.script, login)
       })
     },
     { preconnect: send.preconnect },
   )
+}
+
+/** A proxy's address as the user sees it and as its login is kept: no path, and no name before an `@`. */
+const origin = (proxy: string) => {
+  const url = URL.parse(proxy)
+  return url ? `${url.protocol}//${url.host}` : proxy
+}
+
+type Login = NonNullable<ReturnType<typeof ProxyLogin.get>>
+
+const basic = (login: Login) => "Basic " + Buffer.from(`${login.username}:${login.password}`).toString("base64")
+
+/** Signs in on a connection of its own, as a request would. */
+async function accepts(via: { url: string; headers?: Record<string, string> }, url: URL) {
+  const host = `${url.hostname}:${url.port || 443}`
+  const options = {
+    method: "CONNECT",
+    path: host,
+    headers: { ...via.headers, host },
+    signal: AbortSignal.timeout(10_000),
+  }
+  const request = (via.url.startsWith("https:") ? https : http).request(via.url, options)
+  const [response, socket] = await once(request.end(), "connect")
+  socket.destroy()
+  return response.statusCode !== 407
 }
 
 export function choose(url: URL, settings: Settings) {
@@ -72,7 +106,13 @@ function within(host: string, network: string, prefix: number) {
 
 const unreachable = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH"])
 
-function explain(error: unknown, url: URL, proxy: string | undefined, script: string | undefined) {
+function explain(
+  error: unknown,
+  url: URL,
+  proxy: string | undefined,
+  script: string | undefined,
+  login: Login | undefined,
+) {
   if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
   const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
   if (!proxy)
@@ -81,7 +121,7 @@ function explain(error: unknown, url: URL, proxy: string | undefined, script: st
           `Can't connect directly, and this computer's proxy setup script (${script}) can't be used. Check the network connection and the proxy settings.`,
         )
       : error
-  const address = proxy.replace(/^\w+:\/\//, "")
+  const address = origin(proxy).replace(/^\w+:\/\//, "")
   // Through a proxy, the only connection this computer makes is to the proxy. A mistyped address is an invalid argument.
   const relayed = proxy.startsWith("socks") && error.message.includes("504")
   if (unreachable.has(error.code) || error.code === "ERR_INVALID_ARG_VALUE" || relayed)
@@ -89,9 +129,18 @@ function explain(error: unknown, url: URL, proxy: string | undefined, script: st
       `Can't connect to this computer's proxy (${address}). Check the network connection and the proxy settings.`,
     )
   if (error.code !== "ERR_PROXY_TUNNEL") return error
-  if (error.message.includes("407"))
-    return failed(`This computer's proxy (${address}) asks for a sign-in, which OpenDiligence doesn't support.`)
-  return failed(`This computer's proxy (${address}) refused to connect to ${url.hostname}.`)
+  if (!error.message.includes("407"))
+    return failed(`This computer's proxy (${address}) refused to connect to ${url.hostname}.`)
+  const methods = "headers" in error && error.headers instanceof Headers ? error.headers.get("proxy-authenticate") : ""
+  if (!/(^|,)\s*basic\b/i.test(methods ?? ""))
+    return failed(
+      `This computer's proxy (${address}) asks for a ${/\b(negotiate|ntlm)\b/i.test(methods ?? "") ? "Windows " : ""}sign-in, which OpenDiligence doesn't support.`,
+    )
+  return failed(
+    ProxyLogin.refuse(origin(proxy), login)
+      ? `This computer's proxy (${address}) didn't accept your name and password. Change them when OpenDiligence asks, or in Settings → Providers.`
+      : `This computer's proxy (${address}) asks for a name and password. Enter them when OpenDiligence asks, or in Settings → Providers.`,
+  )
 }
 
 /** The computer's settings now. Anything unreadable counts as no proxy. */

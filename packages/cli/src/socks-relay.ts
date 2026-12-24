@@ -3,6 +3,7 @@ export * as SocksRelay from "./socks-relay"
 import { lookup } from "node:dns/promises"
 import { createServer } from "node:net"
 import { pipeline } from "node:stream"
+import { ProxyLogin } from "@opencode/server/installation"
 import { SocksClient } from "socks"
 
 /**
@@ -25,7 +26,9 @@ async function start(proxy: URL) {
       .once("data", async (head) => {
         const [, host, port] = head.toString().match(/^CONNECT (\S+):(\d+) /) ?? []
         const opened = host ? await open(proxy, plain(host), Number(port)) : 400
-        if (typeof opened === "number") return client.end(`HTTP/1.1 ${opened} No connection\r\n\r\n`)
+        // SOCKS 5 has one kind of sign-in with a name and password.
+        const asks = opened === 407 ? "Proxy-Authenticate: Basic\r\n" : ""
+        if (typeof opened === "number") return client.end(`HTTP/1.1 ${opened} No connection\r\n${asks}\r\n`)
         client.write("HTTP/1.1 200 Connection established\r\n\r\n")
         pipeline(client, opened, client, () => {})
       }),
@@ -48,9 +51,16 @@ async function open(proxy: URL, host: string, port: number) {
           () => undefined,
         )
   if (!target) return 502
+  const login = type === 5 ? ProxyLogin.get(`${proxy.protocol}//${proxy.host}`) : undefined
   return SocksClient.createConnection({
     command: "connect",
-    proxy: { host: plain(proxy.hostname), port: Number(proxy.port) || 1080, type },
+    proxy: {
+      host: plain(proxy.hostname),
+      port: Number(proxy.port) || 1080,
+      type,
+      userId: login?.username,
+      password: login?.password,
+    },
     destination: { host: target, port },
   }).then(
     (opened) => opened.socket,
