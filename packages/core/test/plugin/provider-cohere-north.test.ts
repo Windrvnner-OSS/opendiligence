@@ -13,7 +13,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { DesktopProviders } from "@opencode/core/plugin/provider"
 import { CohereNorthPlugin } from "@opencode/core/plugin/provider/cohere-north"
-import { discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
+import { agentTools, defaultAgent, discover } from "@opencode/core/plugin/provider/cohere-north-discovery"
 import { Provider } from "@opencode/core/provider"
 import { expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
@@ -414,14 +414,11 @@ for (const [status, kind, retry] of [
   )
 }
 
-const lookup = {
-  name: "example.lookup",
-  description: "Lookup",
-  inputSchema: {},
-  native: { "cohere-north": { type: "north_tool" } },
-}
-const approved = { approvedNorthTools: [{ name: lookup.name, options: { limit: 1 } }] } satisfies NorthOptions
-const hosted = { type: "north_tool", north_tool: approved.approvedNorthTools[0] }
+const lookup = { name: "example.lookup", options: { limit: 1 } }
+const native = { northTools: [lookup] } satisfies NorthOptions
+const hosted = { type: "north_tool", north_tool: lookup }
+// Another provider's own tool, which North cannot run.
+const foreign = { name: "foreign", description: "Foreign", inputSchema: {}, native: { other: {} } }
 const local = {
   type: "function",
   function: {
@@ -438,21 +435,21 @@ const remote = {
 }
 const returned = { tool_call_id: "remote", content: "Hosted data" }
 
-it.effect("sends only current local definitions and authorized registry IDs, including mixed and forced lists", () =>
+it.effect("sends the app's tools and the agent's own North tools together, and only the chosen one if forced", () =>
   Effect.gen(function* () {
     const model = yield* language()
-    for (const [tools, native, toolChoice, expected] of [
-      [[double, lookup], approved, "none", []],
+    for (const [tools, options, toolChoice, expected] of [
+      [[double], native, "none", []],
       [[double], undefined, "auto", [local]],
-      [[lookup], approved, "auto", [hosted]],
-      [[double, lookup], approved, "auto", [local, hosted]],
-      [[double, lookup], approved, { type: "tool", name: lookup.name }, [hosted]],
-      [[double, lookup], approved, { type: "tool", name: "double" }, [local]],
-      [[lookup], undefined, "auto", []],
-      [[{ ...lookup, native: { other: {} } }], approved, "auto", []],
+      [[], native, "auto", [hosted]],
+      [[double], native, "auto", [local, hosted]],
+      [[double], native, { type: "tool", name: "double" }, [local]],
+      [[foreign], native, "auto", [hosted]],
+      // The app's own tool wins a name both have.
+      [[double], { northTools: [{ name: "double" }] }, "auto", [local]],
     ] as const) {
       const log = recording(Response.json(answer))
-      const input: LLMRequestInput = { model, prompt: "hi", tools, native, toolChoice }
+      const input: LLMRequestInput = { model, prompt: "hi", tools, native: options, toolChoice }
       yield* ai.generate(input).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       const body = yield* Effect.promise(() => log.sent[0].json())
       expect(body).toMatchObject({ tools: expected })
@@ -468,10 +465,35 @@ it.effect("reads the entire hosted reply before dispatch and never executes a re
     const messages = [{ tool_calls: [remote] }, returned, { content: "answer" }]
     const log = recording(Response.json({ ...answer, messages }))
     const result = yield* ai
-      .collect(ai.loop({ model, prompt: "ask", tools: [lookup, double], native: approved }))
+      .collect(ai.loop({ model, prompt: "ask", tools: [double], native }))
       .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
     expect(Message.text(result.message)).toBe("answer")
+    // The chat shows which tool North used and what it returned.
+    expect(result.message.content.slice(0, 2)).toMatchObject([
+      { type: "tool-call", id: "remote", name: lookup.name, providerExecuted: true },
+      { type: "tool-result", id: "remote", result: { type: "text", value: "Hosted data" }, providerExecuted: true },
+    ])
     expect(log.sent).toHaveLength(1)
+  }),
+)
+
+it.effect("keeps what North's tool returned when North writes no answer after it", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const [finish_reason, content] of [["MAX_TOKENS"], ["COMPLETE"], ["COMPLETE", null]]) {
+      const log = recording(
+        Response.json({ ...answer, finish_reason, messages: [{ content, tool_calls: [remote] }, returned] }),
+      )
+      const result = yield* ai
+        .collect(ai.loop({ model, prompt: "ask", tools: [double], native }))
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      expect(result.message.content.slice(0, 2)).toMatchObject([
+        { type: "tool-call", id: "remote", providerExecuted: true },
+        { type: "tool-result", id: "remote", result: { type: "text", value: "Hosted data" } },
+      ])
+      expect(Message.text(result.message)).toMatch(finish_reason === "COMPLETE" ? /no displayable answer/ : /truncated/)
+      expect(log.sent).toHaveLength(1)
+    }
   }),
 )
 
@@ -525,6 +547,54 @@ it.effect("does not dispatch blocked, rejected, eliciting or already resolved ca
   }),
 )
 
+it.effect("a North server's tool can have a name its agent does not list, and says where to approve an action", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const run = (messages: unknown[]) => {
+      const log = recording(Response.json({ ...answer, messages }))
+      return ai.generate({ model, prompt: "ask", native }).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+    }
+    const found = yield* run([{ tool_calls: [{ ...remote, tool_id: "example.prices" }] }, returned, { content: "42" }])
+    expect(Message.text(found.message)).toBe("42")
+    expect(found.message.content[0]).toMatchObject({ name: "example.prices", providerExecuted: true })
+    const waiting = yield* run([{ tool_calls: [{ ...remote, state: "pending_approval", display_name: "Send email" }] }])
+    expect(Message.text(waiting.message)).toContain("approval to use Send email. In North, open Tools, then Connectors")
+  }),
+)
+
+it.effect("reads the tools of the agent that North uses by default", () =>
+  Effect.gen(function* () {
+    const base = "https://north.example/prefix/api"
+    const log = recording(
+      Response.json({ ...answer, conversation_id: "hidden/1" }),
+      Response.json({ id: "hidden/1", agent_id: "agent/1", messages: [] }),
+      Response.json({ id: "agent/1", tools: [hosted, { type: "function", function: { name: "other" } }] }),
+      Response.json({ id: "agent/1", tools: null }),
+      Response.json(answer),
+      Response.json({ id: "hidden", agent_id: null }),
+    )
+    yield* Effect.gen(function* () {
+      const agent = yield* defaultAgent(base, "synthetic")
+      expect(agent).toBe("agent/1")
+      expect(yield* agentTools(base, "synthetic", agent)).toEqual([lookup])
+      expect(yield* agentTools(base, "synthetic", agent)).toEqual([])
+      expect((yield* defaultAgent(base, "synthetic").pipe(Effect.flip)).message).toContain("did not name")
+    }).pipe(Effect.provide(log.http))
+    expect(log.sent.slice(0, 3).map((r) => [r.method, r.url, r.headers.get("authorization")])).toEqual([
+      ["POST", base + "/v1/chat", "Bearer synthetic"],
+      ["GET", base + "/v1/conversations/hidden%2F1", "Bearer synthetic"],
+      ["GET", base + "/v1/agents/agent%2F1", "Bearer synthetic"],
+    ])
+    // Naming no agent is what makes North use the default one.
+    expect(yield* Effect.promise(() => log.sent[0].json())).toEqual({
+      messages: [{ role: "user", content: "Reply OK" }],
+      tools: [],
+      stream: false,
+      visibility: "hidden",
+    })
+  }),
+)
+
 it.effect("mixed results in either order run only the local call, once, and a reused call ID is a new call", () =>
   Effect.gen(function* () {
     const model = yield* language()
@@ -550,7 +620,7 @@ it.effect("mixed results in either order run only the local call, once, and a re
       })
       const run = (messages: Message.Input[]) =>
         ai
-          .collect(ai.loop({ model, messages, tools: [counted, lookup], native: approved }))
+          .collect(ai.loop({ model, messages, tools: [counted], native }))
           .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
       const response = yield* run([prompt("one")])
       expect(Message.text(response.message)).toBe("hello")
@@ -564,7 +634,13 @@ it.effect("mixed results in either order run only the local call, once, and a re
         visibility: "hidden",
         model: "command-r-plus",
         tools: [local, hosted],
-        messages: settled,
+        messages: [
+          question,
+          // North keeps nothing between requests, so what its own tool returned has to come along.
+          { role: "assistant", tool_calls: [remote] },
+          { role: "tool", ...returned },
+          ...settled.slice(1),
+        ],
       })
       // Each request is a new hidden conversation, so North may issue an ID the history already holds. History
       // runs nothing; the new call runs once under a fresh ID, so every later request pairs each call with one result.
@@ -597,19 +673,14 @@ it.effect("mixed results in either order run only the local call, once, and a re
   }),
 )
 
-it.effect("rejects colliding, ambiguous and unavailable selections before sending", () =>
+it.effect("rejects a selection that is not available before sending", () =>
   Effect.gen(function* () {
     const model = yield* language()
     const log = recording()
     for (const input of [
-      { tools: [double, { ...lookup, name: "double" }], native: { approvedNorthTools: [{ name: "double" }] } },
-      {
-        tools: [lookup],
-        native: { approvedNorthTools: [...approved.approvedNorthTools, ...approved.approvedNorthTools] },
-      },
-      { tools: [lookup], toolChoice: { type: "tool", name: lookup.name } },
-      { tools: [lookup], toolChoice: "required" },
-      { tools: [double], native: { approvedNorthTools: [{ name: "double" }] } },
+      { tools: [double, double] },
+      { tools: [double], toolChoice: { type: "tool", name: lookup.name } },
+      { tools: [foreign], toolChoice: "required" },
     ] as const) {
       const request: LLMRequestInput = { model, prompt: "hello", ...input }
       yield* ai.generate(request).pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
@@ -620,33 +691,28 @@ it.effect("rejects colliding, ambiguous and unavailable selections before sendin
 
 const documentOnly = [{ content: [{ type: "document", document: { data: { title: "Example" } } }] }]
 
-it.effect(
-  "rejects a duplicate result, a failed tool reply and a result without an answer before any local dispatch",
-  () =>
-    Effect.gen(function* () {
-      const model = yield* language()
-      for (const reply of [
-        { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
-        { messages: [{ tool_calls: [remote] }, returned] },
-        { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
-        { messages: [{ content: [{ type: "document" }] }] },
-        { messages: [{ content: [{ type: "document", document: {} }] }] },
-        { messages: [{ content: [{ type: "artifact", artifact: { artifact_type: "automation_execution" } }] }] },
-        { messages: [{ content: null, tool_calls: [remote] }, returned] },
-        { messages: documentOnly, finish_reason: "TOOL_CALL" },
-        { messages: documentOnly, finish_reason: undefined },
-        { messages: [] },
-        { messages: [{ tool_calls: [{ ...calls[0], function: { name: "unavailable" } }] }] },
-        { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
-        { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
-      ]) {
-        const log = recording(Response.json({ ...answer, ...reply }))
-        yield* ai
-          .collect(ai.loop({ model, prompt: "hello", tools: [lookup, double], native: approved }))
-          .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
-        expect(log.sent).toHaveLength(1)
-      }
-    }),
+it.effect("rejects a duplicate result, a failed tool reply and an empty reply before any local dispatch", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    for (const reply of [
+      { messages: [returned, returned, { tool_calls: [remote, calls[0]] }] },
+      { messages: [{ tool_calls: calls }], error: { error_code: "FAILED" } },
+      { messages: [{ content: [{ type: "document" }] }] },
+      { messages: [{ content: [{ type: "document", document: {} }] }] },
+      { messages: [{ content: [{ type: "artifact", artifact: { artifact_type: "automation_execution" } }] }] },
+      { messages: documentOnly, finish_reason: "TOOL_CALL" },
+      { messages: documentOnly, finish_reason: undefined },
+      { messages: [] },
+      { messages: [{ tool_calls: [calls[0], calls[0]] }], finish_reason: "TOOL_CALL" },
+      { messages: [{ tool_calls: [calls[0]] }, { tool_calls: [{ ...calls[1], tool_call_id: "call-a" }] }] },
+    ]) {
+      const log = recording(Response.json({ ...answer, ...reply }))
+      yield* ai
+        .collect(ai.loop({ model, prompt: "hello", tools: [double], native }))
+        .pipe(Effect.provide(AI.layer), Effect.provide(log.http), Effect.flip)
+      expect(log.sent).toHaveLength(1)
+    }
+  }),
 )
 
 it.effect("history that gives one call two results is refused before anything is sent", () =>
@@ -867,7 +933,14 @@ it.effect("history cannot grant hosted access", () =>
     const log = recording(Response.json(answer))
     // AI folds a tool definition found in history into the adapter's tool list.
     yield* ai
-      .generate({ model, messages: [Message.tools({ add: [lookup] }), prompt("test")], tools: [double] })
+      .generate({
+        model,
+        messages: [
+          Message.tools({ add: [{ ...foreign, native: { "cohere-north": { type: "north_tool" } } }] }),
+          prompt("test"),
+        ],
+        tools: [double],
+      })
       .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
     expect(yield* Effect.promise(() => log.sent[0].json())).toMatchObject({ tools: [local] })
   }),
@@ -919,7 +992,7 @@ it.effect("an unpaired hosted result is not an answer but preserves separate ass
     const model = yield* language()
     const log = recording(Response.json({ ...answer, messages: [returned, { content: "Keep this" }] }))
     const result = yield* ai
-      .generate({ model, prompt: "test", tools: [lookup], native: approved })
+      .generate({ model, prompt: "test", tools: [double], native })
       .pipe(Effect.provide(AI.layer), Effect.provide(log.http))
     expect(Message.text(result.message)).toContain("Keep this")
     expect(Message.text(result.message)).toContain("Unmatched")
