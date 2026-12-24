@@ -642,6 +642,9 @@ fn parse_series<E: ChartXml>(
                 .and_then(E::solid_fill_hex);
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
+            // Its own number, also where another kind of chart has the series before it.
+            let index =
+                parse_index(val_attr(child(series, "idx"))).map_or(index, |own| own as usize);
             let series_fill = explicit_fill(series);
             let varied = varies && series_fill.is_none();
             let points = take_points(children(series, "dPt"), budget, |point| {

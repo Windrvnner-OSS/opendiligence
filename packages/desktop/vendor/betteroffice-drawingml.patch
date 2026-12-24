@@ -1,8 +1,13 @@
 # BetterOffice's `crates/ooxml-drawingml` (Apache-2.0) at 9b6e233bc8c422b0ccd7152898093cdacb6f6689, without its tests,
-# plus one fix: charts write their numbers with the formatter that cells use (`xlsx_model::numfmt`), not one of their own
-# that knew neither thousands and millions (`#,##0,`) nor dates. The labels of a category axis follow a number format too:
-# they were the bare numbers, such as 46023 for a month. An axis that is linked to the cells and says `General` has the
-# format kept with its data, as in Excel. `Cargo.toml` names what it takes from the workspace.
+# plus these fixes, all to show a chart as Excel and PowerPoint do:
+# - Charts write their numbers with the formatter that cells use (`xlsx_model::numfmt`), not one of their own that knew
+#   neither thousands and millions (`#,##0,`) nor dates.
+# - The labels of a category axis follow a number format too: they were the bare numbers, such as 46023 for a month. An
+#   axis that is linked to the cells and says `General` has the format kept with its data.
+# - Labels under a plot don't run into one another: a long one continues on the next line, and where that is not enough,
+#   some are left out.
+# - A series has the colour of its own number (`c:idx`), so a line over bars doesn't have the colour of the bars.
+# `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
 #   rm -r betteroffice-drawingml && mkdir betteroffice-drawingml
@@ -58,7 +63,7 @@ index 044cb00..48c486a 100644
 -tiff = { version = "0.11" }
 +[workspace]
 diff --git a/src/chart/geometry.rs b/src/chart/geometry.rs
-index 0b01c66..4769b2c 100644
+index 0b01c66..dadea2a 100644
 --- a/src/chart/geometry.rs
 +++ b/src/chart/geometry.rs
 @@ -7,6 +7,7 @@ use crate::GeometryPathCommand;
@@ -69,7 +74,232 @@ index 0b01c66..4769b2c 100644
  
  pub const CHART_AXIS_COLOR: &str = "#666666";
  pub const CHART_GRID_COLOR: &str = "#D9D9D9";
-@@ -5443,242 +5444,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
+@@ -1169,11 +1170,16 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+                 0.0
+             };
+             let plot_y = plot_y.min(y + height);
++            let plot_w = (region_w - gutter - right_margin - secondary_w).max(MIN_PLOT);
++            let broken = families
++                .iter()
++                .map(|family| LabelFit::new(ops, *family, plot_w).broken_height)
++                .fold(0.0, f64::max);
+             PlotArea {
+                 x: plot_x,
+                 y: plot_y,
+-                w: (region_w - gutter - right_margin - secondary_w).max(MIN_PLOT),
+-                h: (y + height - bottom - bands.bottom - plot_y).max(0.0),
++                w: plot_w,
++                h: (y + height - bottom - bands.bottom - broken - plot_y).max(0.0),
+                 gutter,
+             }
+         }
+@@ -1343,6 +1349,121 @@ fn category_baseline(
+     }
+ }
+ 
++/// How the labels under a plot fit side by side, as in Excel: one that is wider
++/// than its category continues on the next line, and where that is not enough,
++/// only every so manieth category has its label.
++struct LabelFit {
++    slot: f64,
++    every: usize,
++    /// What the lines that this adds take below the plot.
++    broken_height: f64,
++}
++
++impl LabelFit {
++    fn new<S: PlotSink + ?Sized>(
++        ops: &mut Emitter<'_, S>,
++        family: PlotFamily<'_>,
++        plot_w: f64,
++    ) -> Self {
++        let count = category_count(family.series).max(1);
++        let slot = plot_w / count as f64;
++        let mut fit = LabelFit {
++            slot,
++            every: 1,
++            broken_height: 0.0,
++        };
++        if family.suppress_category_labels
++            || family.transposed()
++            || matches!(family.chart_type, "scatter" | "bubble")
++            || axis_labels_hidden(family.category_axis)
++        {
++            return fit;
++        }
++        let style = &family.category_text();
++        let (mut widths, mut added) = (Vec::new(), 0);
++        // A sample is enough for a chart with thousands of points.
++        let sampled = count / 500 + 1;
++        for index in (0..count).step_by(sampled) {
++            let own = category_label(family.series, index);
++            let label = fit.broken(ops, &own, style);
++            added = added.max(label.split('\n').count() - own.split('\n').count());
++            let lines = label.split('\n');
++            widths.push(
++                lines
++                    .map(|line| drawn_width(line, style, ops))
++                    .fold(0.0, f64::max),
++            );
++        }
++        fit.every = labels_apart(&widths, slot, sampled);
++        fit.broken_height = added as f64 * style.font.size_px * LABEL_LINE_EM;
++        fit
++    }
++
++    fn broken<S: PlotSink + ?Sized>(
++        &self,
++        ops: &mut Emitter<'_, S>,
++        label: &str,
++        style: &ResolvedText,
++    ) -> String {
++        let mut lines: Vec<String> = Vec::new();
++        for own in label.split('\n') {
++            let mut line = String::new();
++            for word in own.split_whitespace() {
++                let longer = format!("{line} {word}").trim().to_owned();
++                if line.is_empty() || drawn_width(&longer, style, ops) + LABELS_GAP <= self.slot {
++                    line = longer;
++                } else {
++                    lines.push(std::mem::replace(&mut line, word.to_owned()));
++                }
++            }
++            lines.push(line);
++        }
++        lines.join("\n")
++    }
++
++    /// The room for a label, centred on its category.
++    fn room(&self) -> f64 {
++        2.0 * self.slot * self.every as f64
++    }
++}
++
++const LABELS_GAP: f64 = 4.0;
++
++/// How many places of this width to go from one label to the next, so that none touches it.
++fn labels_apart(widths: &[f64], slot: f64, sampled: usize) -> usize {
++    let fits = |every: &usize| {
++        let next = widths.iter().skip((every / sampled).max(1));
++        widths
++            .iter()
++            .zip(next)
++            .all(|(a, b)| (a + b) / 2.0 + LABELS_GAP <= slot * *every as f64)
++    };
++    (1..widths.len() * sampled)
++        .find(fits)
++        .unwrap_or(widths.len() * sampled)
++        .max(1)
++}
++
++/// The width of a label as it is drawn, for charts that can't measure it too.
++fn drawn_width<S: PlotSink + ?Sized>(
++    label: &str,
++    style: &ResolvedText,
++    ops: &mut Emitter<'_, S>,
++) -> f64 {
++    let calibri = |c: char| match FALLBACK_ADVANCES.get((c as usize).wrapping_sub(0x20)) {
++        Some(advance) => f64::from(*advance) / 1000.0,
++        None => fallback_advance(c),
++    };
++    // Other fonts are mostly wider.
++    let advance = if style.font.family.contains("Calibri") {
++        calibri
++    } else {
++        fallback_advance
++    };
++    measured_text_width(label, style, ops)
++        .unwrap_or_else(|| estimated_width(label, &style.font, advance))
++}
++
+ /// The bands a family's drawn axis labels need.
+ fn axis_bands<S: PlotSink + ?Sized>(
+     ops: &mut Emitter<'_, S>,
+@@ -3969,18 +4090,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
+     let scale = value_scale(family);
+     let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
+     let category_style = &family.category_text();
++    let fit = LabelFit::new(ops, family, plot.w);
+     let spans = &mut Vec::with_capacity(family.series.len());
+     for cat_idx in 0..cat_count {
+         if ops.exhausted() {
+             return;
+         }
+         let slot = bands.slot * category_position(family, cat_idx, cat_count) as f64;
+-        let label = category_label(family.series, cat_idx);
++        let mut label = category_label(family.series, cat_idx);
++        if !horizontal {
++            label = fit.broken(ops, &label, category_style);
++        }
+         // A category name carries its own line breaks, and PowerPoint stacks
+         // the lines under the band rather than running them together.
+         let step = category_style.font.size_px * LABEL_LINE_EM;
+         let lift = step * (label.split('\n').count() - 1) as f64 / 2.0;
+-        if !family.suppress_category_labels && !axis_labels_hidden(family.category_axis) {
++        if !family.suppress_category_labels
++            && !axis_labels_hidden(family.category_axis)
++            && cat_idx % fit.every == 0
++        {
+             for (line, text) in label.split('\n').enumerate() {
+                 if horizontal {
+                     let text = text.trim();
+@@ -4007,10 +4135,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
+                     push_text_aligned(
+                         ops,
+                         text.trim(),
+-                        plot.x + slot + 2.0,
++                        plot.x + slot + bands.slot / 2.0 - fit.room() / 2.0,
+                         category_baseline(family, plot, category_style, label.split('\n').count())
+                             + step * line as f64,
+-                        bands.slot - 4.0,
++                        fit.room(),
+                         category_style,
+                         TextAnchor::Center,
+                     );
+@@ -4163,14 +4291,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+     let style = &family.category_text();
+     // A category name carries its own line breaks, and PowerPoint stacks the
+     // lines under the tick, each centred on the band the category occupies.
+-    let slot = (plot.w / count.max(1) as f64).max(32.0);
++    let fit = LabelFit::new(ops, family, plot.w);
+     let step = style.font.size_px * LABEL_LINE_EM;
+-    for index in 0..count {
++    for index in (0..count).step_by(fit.every) {
+         if ops.exhausted() {
+             return;
+         }
+-        let label = category_label(family.series, index);
+-        let x = line_x(family, plot, index, count) - slot / 2.0;
++        let label = fit.broken(ops, &category_label(family.series, index), style);
++        let x = line_x(family, plot, index, count) - fit.room() / 2.0;
+         for (line, text) in label.split('\n').enumerate() {
+             push_text_aligned(
+                 ops,
+@@ -4178,7 +4306,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+                 x,
+                 category_baseline(family, plot, style, label.split('\n').count())
+                     + step * line as f64,
+-                slot,
++                fit.room(),
+                 style,
+                 TextAnchor::Center,
+             );
+@@ -4440,7 +4568,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
+         return;
+     }
+     let format = family.x_axis.and_then(|axis| axis.number_format);
+-    for value in axis_ticks(scale, family.x_axis.and_then(|axis| axis.major_unit)) {
++    let ticks = axis_ticks(scale, family.x_axis.and_then(|axis| axis.major_unit));
++    let widths: Vec<f64> = ticks
++        .iter()
++        .map(|value| drawn_width(&scale.format(*value, format), family.label(), ops))
++        .collect();
++    let every = labels_apart(&widths, plot.w / (ticks.len().max(2) - 1) as f64, 1);
++    for value in ticks.into_iter().step_by(every) {
+         if ops.exhausted() {
+             return;
+         }
+@@ -5443,242 +5577,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
          .unwrap_or_else(|| format_number(value))
  }
  
@@ -328,7 +558,7 @@ index 0b01c66..4769b2c 100644
 +        .to_owned()
  }
 diff --git a/src/chart/parse.rs b/src/chart/parse.rs
-index 4e92d80..ea36f14 100644
+index 4e92d80..dbfedab 100644
 --- a/src/chart/parse.rs
 +++ b/src/chart/parse.rs
 @@ -2,6 +2,9 @@
@@ -445,7 +675,17 @@ index 4e92d80..ea36f14 100644
  /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
  /// plot from the frame edges — the mode PowerPoint writes and the one this
  /// layout can honour without re-deriving the axis gutters.
-@@ -599,14 +683,7 @@ fn parse_series<E: ChartXml>(
+@@ -558,6 +642,9 @@ fn parse_series<E: ChartXml>(
+                 .and_then(E::solid_fill_hex);
+             // Varied colours only replace automatic ones: a series that paints
+             // itself lends that fill to every point without its own.
++            // Its own number, also where another kind of chart has the series before it.
++            let index =
++                parse_index(val_attr(child(series, "idx"))).map_or(index, |own| own as usize);
+             let series_fill = explicit_fill(series);
+             let varied = varies && series_fill.is_none();
+             let points = take_points(children(series, "dPt"), budget, |point| {
+@@ -599,14 +686,7 @@ fn parse_series<E: ChartXml>(
                  order: parse_index(val_attr(child(series, "order"))),
                  category_formula: child_formula(category.or(x_value)),
                  value_formula: child_formula(value),
