@@ -1,5 +1,6 @@
 export * as SessionModelRequest from "./model-request.js"
 
+import path from "path"
 import { Diligence } from "../diligence/scope.js"
 import { Database } from "../database/database.js"
 import {
@@ -333,13 +334,18 @@ export const unsupportedParts = (
   )
 
 /**
- * OpenDiligence's read tool gets the text out of a PDF for any model. Every PDF in a user message is a selected file
- * whose path is already in the text beside it, so the model is left to read it instead of being told it can't.
+ * OpenDiligence's read tool gets the text out of a PDF for any model. A selected PDF in a user message has its path in
+ * the text before it, so the model is left to read it instead of being told it can't.
  */
 const withoutAttachedPdfs = (messages: LLMRequest["messages"]) =>
   mapChanged(messages, (message) => {
     if (message.role !== "user") return message
-    const content = message.content.filter((part) => part.type !== "media" || mediaKind(part.media.mediaType) !== "pdf")
+    const content = message.content.filter((part, index) => {
+      if (part.type !== "media" || mediaKind(part.media.mediaType) !== "pdf") return true
+      const label = message.content[index - 1]
+      if (label?.type !== "text" || !label.text.startsWith("Attached file: ")) return true
+      return !path.isAbsolute(label.text.slice("Attached file: ".length))
+    })
     return content.length === message.content.length ? message : new UserMessage({ ...message, content })
   })
 

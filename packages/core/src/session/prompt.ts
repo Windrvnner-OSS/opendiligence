@@ -105,6 +105,8 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
       }
     }
     for (const file of input.files ?? []) {
+      // What the user pastes comes as its own bytes, not from a file on disk.
+      if (file.uri.startsWith("data:")) continue
       yield* Effect.tryPromise({
         try: () => Diligence.attachment(scope, file.uri),
         catch: denied,
