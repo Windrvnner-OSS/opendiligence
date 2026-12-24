@@ -331,9 +331,12 @@ fn a_session_below_a_worktree_root_is_named_by_the_worktree() {
 
 fn evented() -> (Harness, opencode_api::memory::Memory) {
     use opencode_api::memory::{Memory, Route as MemoryRoute};
-    let session = session("ses_r1", Some("Review the plan"), 1.0, json!({}));
+    let sessions = [
+        session("ses_r1", Some("Review the plan"), 2.0, json!({})),
+        session("ses_r2", Some("Write the notes"), 1.0, json!({})),
+    ];
     let mut routes = vec![
-        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [session], "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
         MemoryRoute::json("GET", "/api/project", 200, &projects()),
         MemoryRoute::json(
             "GET",
@@ -344,7 +347,7 @@ fn evented() -> (Harness, opencode_api::memory::Memory) {
         MemoryRoute::json("GET", "/api/worktree", 200, &json!([{ "directory": "/tmp/opencode/app-feature" }])),
         MemoryRoute::body("POST", "/api/worktree/refresh", 204, None, ""),
     ];
-    routes.extend(support::session_routes(&session));
+    routes.extend(sessions.iter().flat_map(support::session_routes));
     let memory = Memory::new(routes);
     let deps = Deps {
         directory: DIRECTORY.into(),
@@ -408,6 +411,45 @@ fn open_and_session_list_follow_project_updated() {
     harness.wait_for("Search sessions in Renamed");
     rename("Again");
     harness.wait_for("Search sessions in Again");
+}
+
+#[test]
+fn open_and_session_list_follow_what_sessions_do() {
+    for keys in [["ctrl+x", "l"].as_slice(), &["ctrl+o"]] {
+        let (harness, memory) = evented();
+        let emit = |seq: u64, kind: &str, data: Value| {
+            memory.emit(&json!({
+                "id": format!("evt_{seq}"), "created": seq, "type": kind, "data": data,
+                "durable": { "aggregateID": "ses_r2", "seq": seq, "version": 1 },
+            }));
+        };
+        let row =
+            |title: &str| harness.app.text().lines().find(|line| line.contains(title)).unwrap_or_default().to_owned();
+        for key in keys {
+            harness.app.press(key);
+        }
+        harness.wait_for_all(&["Review the plan", "Write the notes"]);
+        harness.app.press("down");
+
+        let id = json!({ "sessionID": "ses_r2" });
+        emit(1, "session.execution.started", id.clone());
+        harness.wait("a session that starts gets a spinner", || row("Write the notes").contains('⋯'));
+        let ask = json!({ "id": "per_1", "sessionID": "ses_r2", "action": "bash", "resources": ["ls"] });
+        emit(2, "permission.asked", ask);
+        harness.wait("a session that asks gets a mark", || row("Write the notes").contains('!'));
+        emit(3, "permission.replied", json!({ "sessionID": "ses_r2", "requestID": "per_1", "reply": "once" }));
+        harness.wait("the answer takes the mark away", || row("Write the notes").contains('⋯'));
+        emit(4, "session.execution.succeeded", id);
+        harness.wait("a session that finishes loses its spinner", || !row("Write the notes").contains('⋯'));
+        assert!(!row("Review the plan").contains('⋯'));
+
+        // The rows can move, but the selection stays on its session.
+        harness.app.press("return");
+        harness.wait(
+            "the selected session opens",
+            || matches!(&*harness.tui.route(), Route::Session { id } if id.0 == "ses_r2"),
+        );
+    }
 }
 
 #[test]

@@ -204,9 +204,9 @@ impl List {
         tui.app.spawn(reads, bind!(self, |list, _, _| list.fetch()));
     }
 
-    /// Repaints after each store flush that touched the projects or the picker location.
+    /// Repaints after each store flush that touched the sessions, the projects or the picker location.
     fn sync(&self, tui: &Tui, changes: &Changes) {
-        if changes.projects() || changes.location(&picker_location(tui)) {
+        if rows_changed(changes) || changes.projects() || changes.location(&picker_location(tui)) {
             self.refresh();
         }
     }
@@ -674,6 +674,11 @@ pub fn attention(store: &Store, id: &SessionID) -> Option<char> {
 pub fn running(store: &Store, id: &SessionID) -> bool {
     store.status(id) == SessionStatus::Running
         || store.family(id).iter().any(|member| store.status(member) == SessionStatus::Running)
+}
+
+/// Whether something a session's row shows may have changed: its info, or what [`attention`] and [`running`] read.
+pub fn rows_changed(changes: &Changes) -> bool {
+    changes.any(Touched::INFO | Touched::STATUS | Touched::PERMISSIONS | Touched::FORMS)
 }
 
 pub fn status_gutter(
