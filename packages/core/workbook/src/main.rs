@@ -155,7 +155,8 @@ fn catalog(book: &Workbook) -> Result<Value> {
     let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
     // Each range in a formula or name, by sheet, and the cells or names that read it.
     let mut reads = vec![BTreeMap::<_, Vec<_>>::new(); book.model().sheets.len()];
-    for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| text.contains(':')) {
+    let ranges = |text: &str| text.contains(':') || text.contains("OFFSET(");
+    for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| ranges(text)) {
         for (sheet, range) in parse_formula(formula)
             .map(|formula| references(&formula))
             .unwrap_or_default()
