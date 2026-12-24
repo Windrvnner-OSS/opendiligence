@@ -10,11 +10,11 @@ defaults:
 jobs:
   probe:
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        kind: [git1, git2, git3, git4, git5, git6]
+        kind: [unit1, unit2, unit3, unit4, unit5, unit6]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - if: matrix.kind != 'dialog'
@@ -71,3 +71,18 @@ jobs:
           for lane in 1 2 3; do PROBE_MS=420000 bun run script/test.ts test/probe-git.test.ts --timeout=900000 > "$RUNNER_TEMP/g-$lane.txt" 2>&1 & done
           wait
           grep -ahE "GITPROBE|timed out|dangling|^\(fail|error" "$RUNNER_TEMP"/g-*.txt | head -120
+      - if: startsWith(matrix.kind, 'unit')
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - if: startsWith(matrix.kind, 'unit')
+        shell: pwsh
+        run: |
+          Set-Service StorSvc -StartupType Disabled
+          Stop-Service StorSvc -Force
+          powershell -NoProfile -NonInteractive -Command 'exit 0'
+      - if: startsWith(matrix.kind, 'unit')
+        run: |
+          rm packages/core/test/probe-git.test.ts packages/server/test/probe-rename.test.ts
+          GITHUB_ACTIONS=false bun turbo test --concurrency=3 > "$RUNNER_TEMP/unit.txt" 2>&1 || true
+          grep -aE "PHASE|EBUSY|dangling|^\(fail|timed out|Time:" "$RUNNER_TEMP/unit.txt" | head -100
