@@ -35,7 +35,7 @@ export const Plugin = {
           name,
           options: { codemode: false },
           description:
-            "Only when asked for changes, list the last locally observed change per path since tracking began. Times are observations, including offline changes detected on reopening. Use next as offset for another page. Newly accessible files may predate access. Verify revisions by reading current evidence.",
+            "Only when asked for changes, list the last locally observed change per path since tracking began. Times are observations, including offline changes detected on reopening. Use next as offset for another page. Newly accessible files may predate access. Verify revisions by reading current evidence. Tell the user what the notes say.",
           input: Schema.Struct({ offset: Schema.optional(NonNegativeInt) }),
           execute: (input, call) =>
             Effect.gen(function* () {
@@ -49,8 +49,8 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "Only the current deal is available on request." })
               const requester = Permission.invocation(call)
               yield* permission.assert({ action: name, resources: ["*"], ...requester })
-              const found = yield* refresh
-              const entries = found.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
+              const checked = yield* refresh
+              const entries = checked.entries.filter((entry) => entry.change).sort((a, b) => b.at - a.at)
               const offset = input.offset ?? 0
               const page = entries.slice(offset, offset + 100)
               const changes = []
@@ -68,10 +68,18 @@ export const Plugin = {
                 changes.push({ path: item.path, change: item.change, observedAt: new Date(item.at).toISOString() })
               }
               const next = offset + page.length
-              const [skipped] = leftOut(
-                yield* Effect.promise((signal) => DealChanges.count(scope, found.archives, signal)),
-              )
-              return { content: JSON.stringify({ changes, next: next < entries.length ? next : undefined, skipped }) }
+              const notes = [
+                ...(checked.since === undefined
+                  ? []
+                  : [
+                      `This deal was first checked at ${new Date(checked.since).toISOString()}. What changed before then isn't known.`,
+                    ]),
+                ...(checked.unread.length
+                  ? [`Not checked, because they are missing, links or can't be read: ${checked.unread.join(", ")}.`]
+                  : []),
+                ...leftOut(yield* Effect.promise((signal) => DealChanges.count(scope, checked.archives, signal))),
+              ]
+              return { content: JSON.stringify({ notes, changes, next: next < entries.length ? next : undefined }) }
             }).pipe(Effect.mapError(toolFailure("Could not list changes for this deal."))),
         }),
       )
