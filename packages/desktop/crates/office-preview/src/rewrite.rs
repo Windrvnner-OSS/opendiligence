@@ -40,6 +40,12 @@ impl Cells<'_> {
         name.as_ref().map_or(Some(self.sheet), |name| Some(self.book.sheet_by_name(name)?.0))
     }
 
+    /// What a defined name stands for.
+    fn meaning(&self, expr: &Expr) -> Option<Expr> {
+        let Expr::Name { scope, name } = expr else { return None };
+        parse_formula(&self.book.defined_name(self.sheet(scope)?, name)?.formula).ok()
+    }
+
     /// The formula of a defined name, if the engine reads it differently.
     fn named(&self, expr: &Expr) -> Option<Expr> {
         let Expr::Name { scope, name } = expr else { return None };
@@ -49,7 +55,7 @@ impl Cells<'_> {
         }
         // A name that leads back to itself finds this.
         self.names.borrow_mut().insert(key.clone(), None);
-        let before = parse_formula(&self.book.defined_name(key.0, name)?.formula).ok()?;
+        let before = self.meaning(expr)?;
         let mut formula = before.clone();
         visit(&mut formula, &mut |expr| replace(expr, |expr| self.named(expr)));
         let mut after = formula.clone();
@@ -73,9 +79,23 @@ impl Cells<'_> {
     fn several(&self, expr: &Expr) -> bool {
         match expr {
             Expr::ArrayLiteral { .. } => true,
-            Expr::Name { scope, name } => !self.sheet(scope).and_then(|sheet| parse_formula(&self.book.defined_name(sheet, name)?.formula).ok()).is_some_and(|named| matches!(named, Expr::Ref { .. })),
+            Expr::Name { .. } => !matches!(self.meaning(expr), Some(Expr::Ref { .. })),
             _ => reference(expr) || children(&mut expr.clone()).iter().any(|part| self.several(part)),
         }
+    }
+
+    /// How many columns it has, as far as the formula tells.
+    fn width(&self, expr: &Expr) -> u32 {
+        match self.meaning(expr).as_ref().unwrap_or(expr) {
+            Expr::Range { range: CellRange { start, end }, .. } => end.col - start.col + 1,
+            Expr::ColumnRange { range, .. } => range.end - range.start + 1,
+            _ => 1,
+        }
+    }
+
+    /// Column `at` of a range, or a single column itself.
+    fn column(&self, expr: &Expr, at: u32) -> Option<Expr> {
+        if self.width(expr) == 1 { Some(expr.clone()) } else { call("INDEX", &[expr.clone(), Expr::Number(0.0), Expr::Number(at.into())], self) }
     }
 
     /// No number in these cells can have more than 15 digits, if those that hold a text now are `labels` that keep one.
@@ -237,24 +257,19 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
         }
         // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its table is written out already.
         ("VLOOKUP", [key, Expr::FuncCall { name, args, .. }, at, mode @ ..]) if bare(name) == "HSTACK" => {
-            let mode = mode.first().map_or(Expr::Number(1.0), Expr::clone);
-            let look = vec![key.clone(), args.first()?.clone(), mode];
+            let columns = args.iter().flat_map(|arg| (1..=cells.width(arg)).map(|at| cells.column(arg, at))).collect::<Option<Vec<_>>>()?;
+            let look = vec![key.clone(), columns.first()?.clone(), mode.first().map_or(Expr::Number(1.0), Expr::clone)];
             let found = call("MATCH", &look, cells).unwrap_or_else(|| Expr::func_call("MATCH", look));
-            let columns = args.iter().map(|column| Expr::func_call("INDEX", vec![column.clone(), found.clone()]));
-            Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(columns).collect()))
+            let values = columns.into_iter().map(|column| Expr::func_call("INDEX", vec![column, found.clone()]));
+            Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(values).collect()))
         }
         // `CHOOSE({1,2},A1:A9,B1:B9)` and `IF({1,0},A1:A9,B1:B9)` put two columns side by side.
         ("CHOOSE" | "IF", [Expr::ArrayLiteral { cols, values }, choices @ ..]) => {
             let picked = values.iter().zip(1..).map(|(value, at)| {
                 let value = number(value)?;
                 let choice = choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? })?;
-                let wide = match choice {
-                    Expr::Range { range: CellRange { start, end }, .. } => start.col < end.col,
-                    Expr::ColumnRange { range, .. } => range.start < range.end,
-                    _ => false,
-                };
                 // Of several columns, the second place takes the second.
-                if wide && *cols > 1 { call("INDEX", &[choice.clone(), Expr::Number(0.0), Expr::Number(at.into())], cells) } else { Some(choice.clone()) }
+                if *cols > 1 { cells.column(choice, at) } else { Some(choice.clone()) }
             });
             Some(Expr::func_call(if *cols == 1 { "VSTACK" } else { "HSTACK" }, picked.collect::<Option<_>>()?))
         }
@@ -279,7 +294,12 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             Some(turn(&Expr::func_call("SORTBY", turned.collect())))
         }
         ("TEXT", [value, format]) if empty(format) => form("IF(ISTEXT(KEY),KEY,TEXT(KEY,\"\"))", &[("KEY", value)]),
-        ("VALUE", [text]) => form("IFERROR(VALUE(KEY),VALUE(SUBSTITUTE(SUBSTITUTE(KEY,\",\",\"\"),\"$\",\"\")))", &[("KEY", text)]),
+        ("VALUE", [text]) => {
+            let number = form("VALUE(SUBSTITUTE(SUBSTITUTE(KEY,\",\",\"\"),\"$\",\"\"))", &[("KEY", text)])?;
+            // Its signs are in the right places if its whole part, written with them, is in the text.
+            let whole = form("IF(ISNUMBER(FIND(\"$\",KEY)),\"$\",\"\")&TEXT(TRUNC(ABS(NUMBER)),IF(ISNUMBER(FIND(\",\",KEY)),\"#,##0\",\"0\"))", &[("KEY", text), ("NUMBER", &number)])?;
+            form("IFERROR(VALUE(KEY),IF(ISNUMBER(FIND(WHOLE,KEY)),NUMBER,VALUE(KEY)))", &[("KEY", text), ("NUMBER", &number), ("WHOLE", &whole)])
+        }
         ("SEARCH", [key, text, start @ ..]) => {
             let place = if args.iter().any(|arg| cells.several(arg)) { format!("MAP(KEY,WITHIN,FROM,LAMBDA(k,w,f,{}))", place("k", "w", "f")) } else { place("KEY", "WITHIN", "FROM") };
             wildcards(key, &place, "SEARCH(KEY,WITHIN,FROM)", &[("WITHIN", text), ("FROM", start.first().unwrap_or(&Expr::Number(1.0)))])

@@ -1717,6 +1717,7 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ["VLOOKUP(C20,K1:L5,2,FALSE)", 40, 40, 40, 30, 40],
   ["VLOOKUP(C20,CHOOSE({1,2},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
   ["VLOOKUP(C20,IF({1,0},K1:K5,J1:J5),2,FALSE)", 2.5, 2.5, 2.5, 3.5, 2.5],
+  ["VLOOKUP(B20,_xlfn.HSTACK(I1:I5,J1:L5),4,FALSE)", 40, "#N/A", "#N/A", 40, 40],
   ["SUM(IF({1,0},I1:I5,J1:J5))", 167.5, 167.5, 167.5, 167.5, 167.5],
   ["HLOOKUP(C20,A4:E5,2,0)", 20, 20, 20, 30, 20],
   ['IF(B20*1.1=27.5,"OK","Error")', "Error", "OK", "Error", "Error", "Error"],
@@ -1731,6 +1732,7 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ['VALUE("1,520")+B20', 1540, 1545, 1525, 1540, 1540],
   // Microsoft's example: https://support.microsoft.com/en-us/office/value-function-257d0108-07dc-437d-ae1c-bc2d3953d8c2
   ['VALUE("$1,000")', 1000, 1000, 1000, 1000, 1000],
+  ['VALUE("1$2")', "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!", "#VALUE!"],
   // F20 holds the text $1,520.50, and G20 one, two.
   ['F20*2+"1,000"', 4041, 4041, 4041, 4041, 4041],
   ["-F20", -1520.5, -1520.5, -1520.5, -1520.5, -1520.5],
