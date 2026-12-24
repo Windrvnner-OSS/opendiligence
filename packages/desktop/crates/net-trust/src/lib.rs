@@ -280,6 +280,7 @@ mod native {
             .clone()
     }
 
+    #[allow(clippy::expect_used, reason = "the crypto provider always supports the default TLS versions")]
     fn finish_client_config(store: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
         let provider = rustls::crypto::CryptoProvider::get_default()
             .cloned()
@@ -321,6 +322,7 @@ mod native {
         // corporate anchors sharing `(subject, spki)` with distinct constraints are never dropped
         // order-dependently, while skipping unconstrained OS copies of Mozilla-constrained roots
         // so Mozilla's explicit restrictions stay intact.
+        #[allow(clippy::type_complexity)]
         let mut seen_anchors: std::collections::HashSet<(&[u8], &[u8], Option<&[u8]>)> =
             std::collections::HashSet::with_capacity(
                 webpki_roots::TLS_SERVER_ROOTS.len() + os_store.roots.len(),

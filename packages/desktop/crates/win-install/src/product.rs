@@ -19,7 +19,7 @@ pub const STABLE_ID: &str = "app.opendiligence.desktop";
 pub const DEV_ID: &str = "app.opendiligence.desktop.dev";
 pub const LOCAL_ID: &str = "app.opendiligence.desktop.local";
 pub(crate) const FAMILY: &str = STABLE_ID;
-#[cfg(feature = "runtime")]
+#[cfg(all(windows, feature = "runtime"))]
 pub(crate) const LEGACY_RUNE_ID: &str = "app.opendiligence.desktop.legacy";
 
 /// The release channel `channel` names when it is an app of its own beside dev's: `stable` or

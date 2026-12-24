@@ -3,6 +3,7 @@ include!("delay_loaded.rs");
 // Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
 include!("host_chunks.rs");
 
+#[allow(clippy::expect_used, reason = "a build without its backend must stop")]
 fn main() {
     use sha2::{Digest, Sha256};
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_CLI_BIN");

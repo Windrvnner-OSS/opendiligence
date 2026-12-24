@@ -61,6 +61,7 @@ pub fn removable_versions<V: Copy + Ord>(versions: &[V], keep: V, rev: impl Fn(V
     versions.iter().copied().filter(|&v| { let r = rev(v); r < keep_rev || (r == keep_rev && v < keep) }).collect()
 }
 
+#[allow(clippy::permissions_set_readonly_false, reason = "only entries that are deleted next")]
 fn clear_readonly_bit(path: &Path, meta: &std::fs::Metadata) {
     let mut perms = meta.permissions();
     if perms.readonly() {
