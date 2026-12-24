@@ -1282,6 +1282,31 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             (font.name.as_deref(), font.size_pt),
             (Some("Arial"), Some(10.))
         );
+        // The app sends the date in a cell as text. It can be corrected, cleared, filled in again and
+        // replaced by other text.
+        let steps = [
+            ("2026-12-21", json!({"days":20809})),
+            ("2026-12-22", json!("")),
+            ("", json!({"days":20810})),
+            ("2026-12-23", json!("30 June 2026")),
+        ];
+        (steps.into_iter()).fold(bytes.clone(), |bytes, (before, value)| {
+            let change = |before: &str| {
+                let changes = [("F8", value.clone())].map(|(cell, value)| Change {
+                    cell: cell.into(),
+                    before: json!(before),
+                    value,
+                });
+                let mut batch = append(0);
+                (batch.append, batch.changes) = (0, changes.into());
+                edit(&bytes, &mut batch, value == "30 June 2026")
+            };
+            assert!(change("2026-12-20").is_err());
+            let saved = change(before).unwrap();
+            let cells = &catalog(&Workbook::open(&saved).unwrap()).unwrap()[1]["cells"];
+            assert_eq!(cells.get("F8").unwrap_or(&json!("")), &value);
+            saved
+        });
         assert_eq!(sheet.freeze_pane.unwrap().rows, 5);
         // 1899-12-31 and 10000-01-01.
         for days in [-25_568, 2_932_897] {

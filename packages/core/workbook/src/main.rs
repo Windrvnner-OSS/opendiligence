@@ -400,7 +400,11 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             CellValue::Text { value } if value.is_empty() => &CellValue::Empty,
             value => value,
         };
-        ensure!(*value == literal(&change.before)?, "Changed target");
+        // It also shows a date as text.
+        let system = book.model().date_system;
+        let date = matches!(value, CellValue::Number { .. })
+            && change.before == format_value(value, "yyyy-mm-dd", system).text;
+        ensure!(date || *value == literal(&change.before)?, "Changed target");
     }
     let mut version = read.version;
     for steps in steps.chunks(128) {
@@ -417,7 +421,8 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
             .version;
     }
     ensure!(book.save_warnings().is_empty(), "Unsafe export");
-    let staged = if text_only {
+    let mut before = read.ranges.iter().map(|range| &range.cells[0][0].value);
+    let staged = if text_only && before.all(|value| matches!(value, CellValue::Text { .. })) {
         package::replace_text(&bytes, &part(&book, id.0)?, texts)?
     } else {
         package::preserve(&bytes, book.save()?)?

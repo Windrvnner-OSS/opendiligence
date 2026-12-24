@@ -12,7 +12,9 @@ export const Proposal = Schema.Struct({
   project: Schema.optional(text),
   undated: Schema.optional(Schema.Boolean),
   headings: Schema.optional(Schema.Array(Schema.Literals(fields))),
-  edits: Schema.optional(Schema.Array(Schema.Struct({ cell: text, value: text }))),
+  edits: Schema.optional(
+    Schema.Array(Schema.Struct({ cell: text, value: Schema.String.check(Schema.isMaxLength(32767)) })),
+  ),
   append: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -466,13 +468,15 @@ export function prepare(
   const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number | { formulaRow: number }, source?: string) => {
     const before = cells[cell] ?? ""
-    if (!cell || String(value).trim() === "" || cells[cell] === null || isMerged(sheet, cell) || targets.has(cell))
+    const spaces = value !== "" && String(value).trim() === ""
+    if (!cell || spaces || cells[cell] === null || isMerged(sheet, cell) || targets.has(cell))
       throw new Error(
-        `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
+        `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is only spaces. Confirm one writable cell for each change.`,
       )
     targets.add(cell)
     if (before === value) return
-    changes.push({ cell, value: dates.includes(split(cell).col) ? { date: String(value) } : value, before, source })
+    const dated = value !== "" && dates.includes(split(cell).col)
+    changes.push({ cell, value: dated ? { date: String(value) } : value, before, source })
   }
   if (input.project && !create)
     throw new Error("This log already has its title. Leave out project. The banker can change the title in Excel.")
@@ -489,14 +493,16 @@ export function prepare(
       throw new Error(
         `${edit.cell} is outside an existing request or supported heading. Confirm the sheet row and column.`,
       )
-    if (field === "date") checkDate(edit.value, edit.cell)
-    if ((field === "answer" || field === "date") && w.get(field, row) && w.get(field, row) !== edit.value)
-      throw new Error(`${edit.cell} already records an exchange. Preserve it and append a follow-up.`)
+    if (field === "date" && edit.value) checkDate(edit.value, edit.cell)
+    if (field === "question" && !edit.value)
+      throw new Error(`${edit.cell} is a question, which can't be left empty. To remove it, delete its row in Excel.`)
     add(edit.cell, edit.value)
-    if (!fallback || field !== "answer" || w.get(field, row)) continue
     const date = w.at("date", row)
-    const blank = !w.get("date", row) && !formulas.has(date)
-    if (date && blank && !edits.some((other) => other.cell === date)) add(date, fallback)
+    if (field !== "answer" || !date || formulas.has(date) || edits.some((other) => other.cell === date)) continue
+    const [answered, dated] = [w.get(field, row), w.get("date", row)]
+    // A cleared answer takes its date with it, but not one that it shares with other rows.
+    if (!edit.value && answered && dated && !isMerged(sheet, date)) add(date, "")
+    if (edit.value && !answered && !dated && fallback) add(date, fallback)
   }
   const questions = w.asked(header)
   const numbered = questions.filter((row) => w.get("number", row))

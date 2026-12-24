@@ -48,7 +48,6 @@ test("append uses the mapped headings under a title, takes the next number and p
     { cell: "D5", value: "Open" },
     { cell: "B5", value: "=New question" },
   ])
-  expect(() => prepare({ working }, { edits: [{ cell: "C4", value: "Overwrite" }] })).toThrow()
   expect(() => prepare({ working }, { edits: [{ cell: "J4", value: "Other" }] })).toThrow()
   expect(() => Workbook.log([{ ...sheet, cells: { ...sheet.cells, G2: "Response" } }], sheet.name)).toThrow()
 })
@@ -311,12 +310,39 @@ test.each([
   ["only spaces", { F3: "  " }, [answer], [answer, { ...dated(today), before: "  " }]],
   ["not in the log", { F2: "" }, [answer], [answer]],
   ["blank, and the answer is there", { C3: "Included." }, [answer], []],
+  ["blank, and so is the answer", {}, [{ cell: "C3", value: "" }], []],
 ])("answers from the chat are dated today (Response Date %s)", (name, cells, edits, changes) => {
   const formulas = name.includes("formula") ? [["F3"]] : []
   const working = Workbook.log([{ ...sheet, formulas, cells: { ...sheet.cells, ...cells } }])
   expect(prepare({ working }, { edits }).changes).toMatchObject(changes)
   const supplied = changes.filter((change) => edits.some((edit) => edit.cell === change.cell))
   expect(prepare({ working }, { edits, undated: true }).changes).toMatchObject(supplied)
+})
+
+test.each([
+  ["replaced, and its date stays", { C3: "Included." }, {}],
+  ["replaced with its date", { C3: "Included.", F3: "2026-12-19" }, { F3: { date: "2026-12-19" } }],
+  ["cleared, and its date with it", { C3: "" }, { F3: "" }],
+  ["cleared, and its date corrected", { C3: "", F3: "2026-12-19" }, { F3: { date: "2026-12-19" } }],
+])("a recorded answer can be %s", (_, cells, dates) => {
+  const recorded = { C3: "Excluded.", F3: "2026-12-18" }
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, ...recorded } }])
+  const edits = Object.entries(cells).map(([cell, value]) => ({ cell, value }))
+  const { changes } = prepare({ working }, { edits })
+  expect(Object.fromEntries(changes.map(({ cell, value }) => [cell, value]))).toEqual({ ...cells, ...dates })
+  expect(changes.map(({ before }) => before)).toEqual(Object.values(recorded).slice(0, changes.length))
+  expect(() => prepare({ working }, { edits: [{ cell: "B3", value: "" }] })).toThrow("delete its row in Excel")
+})
+
+test.each([
+  ["that other rows share", { C3: "Excluded.", F3: "2026-12-18" }, [["F3", "F4"]], ["C3"]],
+  ["without an answer", { F3: "2026-12-18" }, [], []],
+])("clearing an answer leaves a date %s", (_, cells, merged, cleared) => {
+  const working = Workbook.log([
+    { ...sheet, cells: { ...sheet.cells, ...cells }, merged: merged as [string, string][] },
+  ])
+  const { changes } = prepare({ working }, { edits: [{ cell: "C3", value: "" }] })
+  expect(changes.map(({ cell }) => cell)).toEqual(cleared)
 })
 
 test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {

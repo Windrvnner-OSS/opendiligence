@@ -63,6 +63,7 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
       sheet: string
       changes: WorkbookEngine.Batch["changes"]
       notes: string[]
+      required: boolean
       headings: typeof Workbook.Proposal.Type.headings
       staged: Buffer
     }
@@ -430,7 +431,7 @@ export const Plugin = {
               yield* permission.assert({
                 ...Permission.invocation(call),
                 action: "qa_write",
-                // Auto-accept can't answer for the banker, here or for a new log.
+                // Auto-accept can't answer for the banker.
                 metadata: { required: true },
                 resources: [
                   pin.file,
@@ -463,7 +464,7 @@ export const Plugin = {
           options: { codemode: false },
           input: Schema.Struct({ inspection: Schema.NonEmptyString, ...Workbook.Proposal.fields }),
           description:
-            "Prepare a private batch without saving. For a returned copy supply only inspection. The app matches every reply itself, asks the banker about the unclear ones and lists those it doesn't copy. For direct requests use edits at exact A1 cells or append questions. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change status only if instructed. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Questions don't need a Number or Status column, but you may offer to add one. If the sheet's headings have it under another name, tell the banker to choose it in Project Settings. If a column without a heading (null) could be it, ask the banker. If not, name its field in headings (raised is Date of Question, date is Response Date). Tell the banker what the notes and sources in the result say.",
+            "Prepare a private batch without saving. For a returned copy supply only inspection. The app matches every reply itself, asks the banker about the unclear ones and lists those it doesn't copy. For direct requests use edits at exact A1 cells or append questions. The app picks their rows and continues the numbering. Supply number only if the banker gave it. Change a status, or a question, answer or date that is already there, only if instructed. An empty value clears an answer with its date, a date or a status. New questions and answers are dated today unless you supply another date as YYYY-MM-DD. Set undated only if the banker wants those dates left blank. If a date cell is refused, tell the banker which cell and why, and ask before leaving it blank. If qa_inspect says the log is new, also supply project, the name for its title. Questions don't need a Number or Status column, but you may offer to add one. If the sheet's headings have it under another name, tell the banker to choose it in Project Settings. If a column without a heading (null) could be it, ask the banker. If not, name its field in headings (raised is Date of Question, date is Response Date). Tell the banker what the notes and sources in the result say.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
@@ -500,6 +501,13 @@ export const Plugin = {
                 sheet: batch.sheet,
                 changes: batch.changes,
                 notes: batch.notes,
+                // Auto-accept can't answer for the banker for a new log, or when a filled cell other than a status changes.
+                required:
+                  logs.create ||
+                  batch.changes.some(
+                    ({ cell, before }) =>
+                      String(before).trim() !== "" && Workbook.split(cell).col !== logs.working.columns.status,
+                  ),
                 headings: input.headings,
                 staged,
               })
@@ -534,7 +542,7 @@ export const Plugin = {
                 yield* permission.assert({
                   ...Permission.invocation(call),
                   action: "qa_write",
-                  ...(target.create && { metadata: { required: true } }),
+                  ...(state.required && { metadata: { required: true } }),
                   resources: [
                     target.file,
                     `${path.basename(scope.root)} · ${sheet}${target.create ? " · Create from the standard template · Use as the Q&A log" : ""}`,

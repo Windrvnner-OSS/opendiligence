@@ -37,7 +37,7 @@ Read the underlying documents at the matches. Verify financial claims and search
 - For conflicting evidence, cite both versions and explain the discrepancy. Check scope, dates and supersession before asking for reconciliation of just the unresolved point.
 - For unreadable or inaccessible material, name the limitation and what cannot be verified. Seek a readable copy or access from the banker. Do not infer an answer or assert that a document is missing.
 
-Preserve correspondence and suggest status changes privately. The banker alone communicates with the counterparty.
+Preserve correspondence and suggest status changes privately. Correct a question, answer or date in the log when the banker asks. The banker alone communicates with the counterparty.
 
 Draft one neutral, answerable request per concrete unresolved issue the counterparty can address. Cite the VDR filename and location that the other side can see, or the legal document title and clause. Keep private findings, internal filenames and paths, reasoning and negotiating positions out of the request. If a reference may be private, ask the banker privately before using it.
 

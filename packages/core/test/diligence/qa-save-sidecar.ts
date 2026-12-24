@@ -163,7 +163,7 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     Effect.filterOrFail((requests) => requests.length > 0),
     Effect.retry(Schedule.spaced("5 millis")),
     Effect.flatMap(([request]) =>
-      permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!.resources)),
+      permission.reply({ requestID: request!.id, reply: "once" }).pipe(Effect.as(request!)),
     ),
   )
   // Waits for the next question to the banker and answers it, or dismisses it.
@@ -181,8 +181,10 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
   })
   const propose = Effect.fnUntraced(function* (input: object, roles = {}) {
     const { proposal, notes } = yield* draft(input, roles)
-    const prompt = yield* Effect.forkScoped(approve)
-    return { ...(yield* call("qa_write", { proposal })), notes, prompt: yield* Fiber.join(prompt) }
+    const approving = yield* Effect.forkScoped(approve)
+    const saved = yield* call("qa_write", { proposal })
+    const { resources, metadata } = yield* Fiber.join(approving)
+    return { ...saved, notes, prompt: resources, required: metadata?.required }
   })
   return {
     select,
@@ -269,6 +271,29 @@ it.live("adds a question from the banker after reading only the first page of a 
     expect((yield* room.inspect({})).working.next).toBe(37)
     const { prompt } = yield* room.propose({ append: [{ question: "Provide the tax return." }] })
     expect(prompt.slice(2)).toContain('Requests!B42  "" → "Provide the tax return."')
+  }),
+)
+
+it.live("only the banker can approve a change to a filled cell, except a status", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    for (const [cell, value, required] of [
+      ["C2", "Uploaded.", undefined],
+      ["D2", "Answered", undefined],
+      ["C2", "See VDR 1.4.", true],
+      ["B2", "Provide the schedules.", true],
+      ["C2", "", true],
+    ] as const)
+      expect((yield* room.save(cell, value)).required).toBe(required)
+    expect((yield* room.inspect({})).working.rows[0]).toEqual([
+      2,
+      "1",
+      "Provide the schedules.",
+      "",
+      "",
+      "",
+      "Answered",
+    ])
   }),
 )
 
@@ -518,6 +543,9 @@ it.live("real log: copies the good replies from a return with few headings and n
       'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
     ])
+    const corrected = yield* room.save("E3", "2026-12-19")
+    expect(corrected.prompt.slice(2)).toEqual(['Requests!E3  "2026-12-18" → "2026-12-19"'])
+    expect(corrected.required).toBe(true)
   }),
 )
 
