@@ -1010,6 +1010,39 @@ fn numbers_many_questions_in_one_save() {
     number((1..=1000).map(|i| i * 2).collect()).unwrap();
 }
 
+#[test]
+fn a_save_with_broken_xml_fails() {
+    let change = |source: &[u8], part: &str, from: &str, to: &str| {
+        let mut parts = unzip_parts(source).unwrap();
+        let (_, xml) = parts.iter_mut().find(|(name, _)| name == part).unwrap();
+        let text = String::from_utf8(xml.clone()).unwrap();
+        assert!(text.contains(from), "{from}");
+        *xml = text.replacen(from, to, 1).into_bytes();
+        rezip_parts(&parts).unwrap()
+    };
+    let book = "xl/workbook.xml";
+    for (from, to) in [
+        ("</sheets>", "</sheet>"),
+        ("</sheets>", ""),
+        ("</workbook>", ""),
+        ("</workbook>", "</workbook"),
+        ("</workbook>", "</workbook>k>"),
+        ("</workbook>", "</workbook><workbook/>"),
+        ("<calcPr ", "<definedName<calcPr "),
+        ("<sheet ", "<sheet name=\"x\" "),
+        ("</sheets>", "a & b</sheets>"),
+        ("</sheets>", "\u{b}</sheets>"),
+        ("</sheets>", "\u{fffe}</sheets>"),
+    ] {
+        let broken = change(LOG, book, from, to);
+        assert!(package::check_xml(LOG, &broken).is_err(), "{to}");
+        // The app didn't write this part.
+        let saved = change(&broken, "xl/styles.xml", "<fonts ", "<fonts  ");
+        package::check_xml(&broken, &saved).unwrap();
+    }
+    package::check_xml(LOG, &change(LOG, book, "<sheets>", "<sheets >")).unwrap();
+}
+
 // Some apps start each XML file with a byte order mark.
 #[test]
 fn saves_a_log_with_byte_order_marks() {

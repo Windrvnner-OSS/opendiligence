@@ -58,6 +58,12 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
     for (source, cell, before, refusal) in [
         (fixture("", "", ""), "A1", "Wrong", "Changed target"),
         (
+            fixture("", "", r#"<pageSetup scale="1" scale="1"/>"#),
+            "A1",
+            "Original",
+            "duplicated attribute",
+        ),
+        (
             rezip_parts(&signed).unwrap(),
             "A1",
             "Original",
@@ -191,4 +197,19 @@ fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
             file = output.stdout;
         }
     }
+}
+
+// Such as a manual line break from Word.
+#[test]
+fn text_that_xml_cannot_hold_can_replace_other_text() {
+    let (source, value) = (fixture("", "", ""), "Yes\u{b}see\u{fffe} _x0041_");
+    let saved = edit(&source, "A1", "Original", value).stdout;
+    let text = (unzip_parts(&saved).unwrap().into_iter())
+        .map(|(_, data)| String::from_utf8(data).unwrap())
+        .collect::<String>();
+    assert!(
+        text.contains(">Yes_x000B_see_xFFFE_ _x005F_x0041_<"),
+        "{text}"
+    );
+    assert!(edit(&saved, "A1", value, "Yes").status.success());
 }
