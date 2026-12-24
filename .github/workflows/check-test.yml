@@ -89,11 +89,11 @@ jobs:
           git config --global user.email "bot@opencode.ai"
           git config --global user.name "opencode"
 
-      - name: Install ripgrep for search tests
+      - name: Install search and file permission tools for tests
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ripgrep
+          sudo apt-get install -y --no-install-recommends ripgrep acl
 
       - name: Install pinned ripgrep for Windows search tests
         if: runner.os == 'Windows'

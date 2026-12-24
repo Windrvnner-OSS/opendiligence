@@ -5,7 +5,7 @@
 pub const VERSION: &str = "0.4.2";
 
 /// Upstream BetterOffice raw assets base URL at the pinned commit.
-pub const BASE_URL: &str = "https://raw.githubusercontent.com/openooxml/betteroffice/ed0a3cea5bd24119c4f2e144a978849177e06fcd/packages/fonts-cjk/assets";
+pub const BASE_URL: &str = "https://raw.githubusercontent.com/openooxml/betteroffice/9b6e233bc8c422b0ccd7152898093cdacb6f6689/packages/fonts-cjk/assets";
 
 /// Every file of the pack, its exact byte size, and its SHA-256 hex digest (manifest last so a
 /// complete folder is the only one that reads as installed).

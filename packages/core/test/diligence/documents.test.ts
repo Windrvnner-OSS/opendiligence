@@ -41,11 +41,15 @@ function shown(doc: { readonly lines: ReadonlyArray<readonly [string, string]> }
 
 // Writes a generated workbook into a memory file system and extracts it.
 function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>, names?: string) {
+  return extractFile(name, workbook(sheets, names))
+}
+
+function extractFile(name: string, data: Uint8Array) {
   return Effect.gen(function* () {
     const proc = yield* AppProcess.Service
     const files = Environment.makeFiles(Environment.makeMemoryDriver())
     const file = AbsolutePath.make(`/${name}`)
-    yield* files.write(file, workbook(sheets, names))
+    yield* files.write(file, data)
     return yield* Documents.extract(proc, files, file, name)
   })
 }
@@ -79,7 +83,13 @@ function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
 
 // A minimal .xlsx with one worksheet per sheet name and <sheetData> rows, so that large workbooks need no committed
 // fixture.
-function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "", calculation = "") {
+// Cells with s="1" take the first of the number formats, and so on.
+function workbook(
+  sheets: ReadonlyArray<readonly [string, string]>,
+  names = "",
+  calculation = "",
+  formats: readonly string[] = [],
+) {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
   const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -100,7 +110,11 @@ function workbook(sheets: ReadonlyArray<readonly [string, string]>, names = "", 
     ],
     [
       "xl/_rels/workbook.xml.rels",
-      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}</Relationships>`,
+      `<Relationships xmlns="${relationships}">${each((i) => `<Relationship Id="rId${i}" Type="${office}/worksheet" Target="worksheets/sheet${i}.xml"/>`)}<Relationship Id="rId0" Type="${office}/styles" Target="styles.xml"/></Relationships>`,
+    ],
+    [
+      "xl/styles.xml",
+      `<styleSheet xmlns="${main}"><numFmts>${formats.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join("")}</numFmts><cellXfs><xf/>${formats.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join("")}</cellXfs></styleSheet>`,
     ],
     ...sheets.map(
       ([, rows], i) =>
@@ -1141,6 +1155,30 @@ office("leaves out formula text of a binary workbook that is wrong and marks the
     expect(doc.notice).toContain(
       "Formula text is approximate: a link to another workbook can look like one inside this workbook, a sum across sheets can show only the first sheet, and a table or array can be missing",
     )
+  }),
+)
+
+office("shows figures in thousands and millions as Excel does", () =>
+  Effect.gen(function* () {
+    const formats = ["$#,##0.0,,&quot;m&quot;", "#,##0.0,", "0,,", "0.0,,;(0.0,,)", "0.00%"]
+    const figures = [2_500_000, 1_234_500, 2_600_000, -2_500_000, 0.125]
+    const doc = yield* extractFile(
+      "millions.xlsx",
+      workbook(
+        [
+          [
+            "Model",
+            figures
+              .map((value, i) => `<row r="${i + 1}"><c r="A${i + 1}" s="${i + 1}"><v>${value}</v></c></row>`)
+              .join(""),
+          ],
+        ],
+        "",
+        "",
+        formats,
+      ),
+    )
+    expect(doc.lines.map(([, text]) => text)).toEqual(["$2.5m", "1,234.5", "3", "(2.5)", "12.50%"])
   }),
 )
 

@@ -1,4 +1,4 @@
-import type { GoogleAuthOptions } from "google-auth-library"
+import type { GoogleAuth, GoogleAuthOptions } from "google-auth-library"
 
 const SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
@@ -23,6 +23,14 @@ export const loadClient = async (project?: string) => {
       const file = join(directory, "application_default_credentials.json")
       if (!existsSync(file)) return null
       return this._getApplicationCredentialsFromFilePath(file, options)
+    }
+
+    // Sign-in requests go the way of model requests, which an app can change by replacing `fetch`. Google's client
+    // options don't reach a login that acts as a service account, so set this on each client.
+    override fromJSON(...input: Parameters<GoogleAuth["fromJSON"]>) {
+      const client = super.fromJSON(...input)
+      client.transporter.defaults.fetchImplementation = globalThis.fetch
+      return client
     }
   }
   return new CloudSDKAuth({ projectId: project, scopes: [SCOPE] }).getClient()

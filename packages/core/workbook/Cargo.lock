@@ -48,7 +48,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-drawingml"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "indexmap",
  "libm",
@@ -58,7 +58,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-fonts"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "cc",
  "ruzstd",
@@ -68,7 +68,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-opc"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "js-sys",
  "quick-xml",
@@ -78,7 +78,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-xlsx"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
@@ -97,7 +97,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-xlsx-calc"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "betteroffice-xlsx-model",
  "libm",
@@ -106,7 +106,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-xlsx-model"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "libm",
  "serde",
@@ -115,7 +115,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-xlsx-ops"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
@@ -127,7 +127,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-xlsx-parse"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",
@@ -138,7 +138,7 @@ dependencies = [
 [[package]]
 name = "betteroffice-xlsx-render"
 version = "0.5.1"
-source = "git+https://github.com/openooxml/betteroffice?rev=ed0a3cea5bd24119c4f2e144a978849177e06fcd#ed0a3cea5bd24119c4f2e144a978849177e06fcd"
+source = "git+https://github.com/openooxml/betteroffice?rev=9b6e233bc8c422b0ccd7152898093cdacb6f6689#9b6e233bc8c422b0ccd7152898093cdacb6f6689"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-xlsx-model",
@@ -790,7 +790,7 @@ dependencies = [
 [[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=e785c00611ebce79ece115defa25295982cac165#e785c00611ebce79ece115defa25295982cac165"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=5349f4e11ec46a5ad842f08415b315cb6d5c53af#5349f4e11ec46a5ad842f08415b315cb6d5c53af"
 dependencies = [
  "arc-swap",
  "async-lock",
