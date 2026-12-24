@@ -301,7 +301,8 @@ pub fn prepare(
     if batch.append > 0 {
         let asked = (batch.asked.iter().map(|row| row - 1)).filter(|&row| row <= prior);
         let asked = asked.collect::<Vec<_>>();
-        let [first, end] = [asked.first(), asked.last()].map(|row| *row.unwrap_or(&(prior + 1)));
+        let above = asked.iter().rev().nth(1).copied();
+        let end = asked.last().copied().unwrap_or(prior + 1);
         // The log's columns: from the first to the last heading that the app knows, and the headings next to them.
         let headed = |&col: &u32| {
             (sheet.cell(CellRef::new(batch.header - 1, col))).is_some_and(|cell| !blank(cell))
@@ -317,7 +318,7 @@ pub fn prepare(
             CellRef::new(last, (to + 1..).take_while(headed).last().unwrap_or(to)),
         );
         let longer =
-            |areas: &str, others: &[CellRange]| lengthen_areas(areas, (first, end), new, others);
+            |areas: &str, others: &[CellRange]| lengthen_areas(areas, (above, end), new, others);
         let (_, xml) = (parts.iter_mut())
             .find(|(key, _)| *key == part)
             .context("Missing worksheet")?;
@@ -568,10 +569,11 @@ fn lengthen_rules(xml: &str, longer: impl Fn(&str, &[CellRange]) -> String) -> R
 }
 
 // Areas that end at the last question, or between it and the last new row, go on to that row, except where they or these
-// others are already. One that starts at the last question is only for that question, unless it is the only one.
-fn lengthen_areas(
+// others are already. One that starts at the last question is only for that question, unless the one above has it too or
+// there is none.
+pub fn lengthen_areas(
     sqref: &str,
-    (first, last): (u32, u32),
+    (above, last): (Option<u32>, u32),
     new: CellRange,
     others: &[CellRange],
 ) -> String {
@@ -580,10 +582,13 @@ fn lengthen_areas(
         .collect::<Vec<_>>();
     let ranges = (areas.iter().filter_map(|&(_, range)| range)).collect::<Vec<_>>();
     let goes_on = |range: &CellRange| {
-        let above = CellRef::new(last.saturating_sub(1), range.start.col);
+        let shared = |row| {
+            let [from, to] = [row, last - 1].map(|row| CellRef::new(row, range.start.col));
+            (ranges.iter()).any(|range| range.overlaps(&CellRange::new(from, to)))
+        };
         range.start.row <= last
             && (last..new.end.row).contains(&range.end.row)
-            && (first == last || ranges.iter().any(|range| range.contains(above)))
+            && above.is_none_or(shared)
             && range.start.col <= new.end.col
             && new.start.col <= range.end.col
     };
@@ -592,17 +597,20 @@ fn lengthen_areas(
             let Some(range) = range.filter(goes_on) else {
                 return area.into();
             };
-            let end = CellRef::new(new.end.row, range.end.col);
-            let rows = (new.start.row.max(range.end.row + 1)..=end.row)
-                .map(|row| CellRange::new(CellRef::new(row, range.start.col), end))
-                .find(|rows| !(ranges.iter().chain(others)).any(|range| range.overlaps(rows)));
-            match rows {
-                None => area.into(),
-                Some(rows) if rows.start.row == range.end.row + 1 => {
-                    CellRange::new(range.start, end).to_a1()
+            let mut next = vec![range];
+            for row in new.start.row.max(range.end.row + 1)..=new.end.row {
+                let [from, to] = [range.start.col, range.end.col].map(|col| CellRef::new(row, col));
+                let cells = CellRange::new(from, to);
+                if (ranges.iter().chain(others)).any(|range| range.overlaps(&cells)) {
+                    continue;
                 }
-                Some(rows) => format!("{area} {}", rows.to_a1()),
+                match next.last_mut() {
+                    Some(area) if area.end.row + 1 == row => area.end = to,
+                    _ => next.push(cells),
+                }
             }
+            let next = next.iter().map(CellRange::to_a1).collect::<Vec<_>>();
+            next.join(" ")
         })
         .collect::<Vec<_>>()
         .join(" ")
