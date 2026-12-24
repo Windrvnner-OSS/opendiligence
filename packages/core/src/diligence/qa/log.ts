@@ -396,9 +396,8 @@ export function whereHidden(sheet: Sheet, hidden: ReturnType<typeof split>[]) {
   const places = Object.entries({ row, column }).flatMap(([name, spans]) => {
     if (!spans.length) return []
     const all = spans.map(([first, last]) => (first === last ? `${first}` : `${first}–${last}`))
-    const shown = all.length > 9 ? [...all.slice(0, 8), `${all.length - 8} more`] : all
     const several = all.length > 1 || all[0]!.includes("–")
-    return `${name}${several ? "s" : ""} ${new Intl.ListFormat("en-GB").format(shown)}`
+    return `${name}${several ? "s" : ""} ${new Intl.ListFormat("en-GB").format(all)}`
   })
   return places.join(", ")
 }
@@ -593,10 +592,7 @@ export function prepare(
       .filter(({ from, to }) => from.row <= start && Math.max(last, header + 1) <= to.row && to.row < end)
       .flatMap(({ readers }) => readers)
     const named = [...new Set(readers)]
-    if (named.length)
-      notes.push(
-        `Formulas that will miss new questions: ${named.slice(0, 9).join(", ")}${named.length > 9 ? " and others" : ""}`,
-      )
+    if (named.length) notes.push(`Formulas that will miss new questions: ${named.join(", ")}`)
     used.unshift(...numbers(prepared))
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {

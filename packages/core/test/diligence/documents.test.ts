@@ -391,7 +391,7 @@ it.live("frees dropped extractions and what readers made of kept ones", () =>
 )
 
 // Stands in for an Office engine that takes long: each run waits for `release`.
-const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42") {
+const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42", warnings: string[] = []) {
   const proc = yield* AppProcess.Service
   const release = yield* Deferred.make<void>()
   const state = { runs: 0 }
@@ -402,7 +402,7 @@ const slowEngine = Effect.fnUntraced(function* (dated = false, value = "42") {
       return {
         command: "engine",
         exitCode: 0,
-        stdout: Buffer.from(JSON.stringify([[["Model!A1", value]], [], dated])),
+        stdout: Buffer.from(JSON.stringify([[["Model!A1", value]], warnings, dated])),
         stderr: Buffer.alloc(0),
         stdoutTruncated: false,
         stderrTruncated: false,
@@ -428,6 +428,21 @@ it.live("finishes and keeps a slow workbook after the search that started it giv
       expect((yield* Fiber.join(next)).lines).toEqual([["Model!A1", "42"]])
       expect((yield* extract).lines).toEqual([["Model!A1", "42"]])
       expect(engine.state.runs).toBe(1)
+    }),
+  ),
+)
+
+it.live("names everything that could not be read in a document, however much", () =>
+  withEnv({ OPENDILIGENCE_OFFICE_ENGINE: import.meta.path }, () =>
+    Effect.gen(function* () {
+      const warnings = Array.from({ length: 12 }, (_, index) => `Sheet${index + 1}: Not supported`)
+      const engine = yield* slowEngine(false, "42", warnings)
+      const files = Environment.makeFiles(Environment.makeMemoryDriver())
+      const file = AbsolutePath.make("/model.xlsx")
+      yield* files.write(file, new Uint8Array([1]))
+      yield* engine.release
+      const doc = yield* Documents.extract(engine.proc, files, file, "model.xlsx")
+      expect(doc.notice).toBe(`Partial review of model.xlsx: ${warnings.join(", ")}`)
     }),
   ),
 )
@@ -1206,6 +1221,25 @@ office("names every sheet of a binary workbook it could not read, however many",
     ])
     expect(doc.notice).toStartWith(
       "Partial review of lost-sheets.xlsb: Sheets that could not be read, or only in part: Assumptions, P&L, Balance Sheet, Cash Flow, Debt, DCF, LBO, Comps, Returns, Sensitivities",
+    )
+  }),
+)
+
+office("names every place in a Word document it could not read, with neighbours together", () =>
+  Effect.gen(function* () {
+    const proc = yield* AppProcess.Service
+    const files = Environment.makeFiles(Environment.makeMemoryDriver())
+    const file = AbsolutePath.make("/contract.docx")
+    const missing =
+      '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF a</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+    const lost = new Set([1, 3, 4, 5, 6, 8, 10, 12, 13])
+    const body = Array.from({ length: 14 }, (_, index) =>
+      lost.has(index + 1) ? missing : `<w:p><w:r><w:t>Clause</w:t></w:r></w:p>`,
+    )
+    yield* files.write(file, word(body.join(""), []))
+    const doc = yield* Documents.extract(proc, files, file, "contract.docx")
+    expect(doc.notice).toBe(
+      "Partial review of contract.docx: Cross-references or other fields without saved text: Paragraph 1, 3–6, 8, 10, 12–13",
     )
   }),
 )

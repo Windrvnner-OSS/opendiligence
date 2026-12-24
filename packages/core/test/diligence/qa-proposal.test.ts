@@ -166,7 +166,7 @@ test("the banker is told which formulas miss a new question", () => {
   ).toEqual([missed])
   const many = Array.from({ length: 10 }, (_, i) => `A!A${i + 1}`)
   expect(notes([["B3", "B4", many]])).toEqual([
-    "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9 and others",
+    "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9, A!A10",
   ])
   // One reads the new row already, one ends above the last question, and one reads a column beside the log.
   expect(
@@ -227,7 +227,7 @@ test("new rows, headings and numbers go around hidden content, and the banker is
     hidden: Object.fromEntries(many.map((n) => [`B${n}`, "Hidden."])),
     hiddenRows: many.map((n) => [n, n] as const),
   }
-  expect(add({}, {}, rows).notes).toEqual(["Hidden in this sheet: rows 5, 7, 9, 11, 13, 15, 17, 19 and 12 more"])
+  expect(add({}, {}, rows).notes).toEqual([`Hidden in this sheet: rows ${many.slice(0, -1).join(", ")} and 43`])
   const edits = [{ cell: "D3", value: "Closed" }]
   expect(prepare({ working: Workbook.log([{ ...sheet, hidden }]) }, { edits }).notes).toEqual([])
 })
