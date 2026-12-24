@@ -1,7 +1,13 @@
 //! Runs the service packaged with this app.
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::Duration;
+
+/// The first --version after an update can take several seconds while antivirus scans it
+/// (desktop-cli.ts:17). Only --version has a limit: the other commands can wait for a person who
+/// unlocks the Keychain or keyring.
+const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) const ERR_CLI_NOT_FOUND: &str =
     "The matching OpenDiligence service is missing or damaged. Repair the installation.";
@@ -12,6 +18,9 @@ const ERR_CREDENTIAL_STORE: &str = "OpenDiligence cannot use the system credenti
     Unlock it, allow OpenDiligence access, then open OpenDiligence again.";
 const ERR_INSTALLATION: &str = "OpenDiligence cannot open its installation data. Close other OpenDiligence \
     windows and try again, or restore the .opendiligence folder in your home folder from a backup.";
+
+const ERR_TIMED_OUT: &str = "The OpenDiligence service did not answer within 30 seconds. A virus scanner may still be \
+    checking it. Wait a minute, then open OpenDiligence again.";
 
 pub(super) fn version() -> Option<&'static str> {
     option_env!("OPENCODE_CLI_VERSION").filter(|v| !v.is_empty())
@@ -25,15 +34,28 @@ fn bundled() -> Option<PathBuf> {
     (recorded.trim() == version()? && file.is_file()).then_some(file)
 }
 
-fn run(file: &Path, args: &[&str]) -> Result<String, String> {
+fn run(file: &Path, args: &[&str], limit: Option<Duration>) -> Result<String, String> {
     let mut cmd = Command::new(file);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let output = cmd.env_clear().envs(super::shell_env::service_env()).args(args).output()
+    let mut child = cmd.env_clear().envs(super::shell_env::service_env()).args(args)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
         .map_err(|_| ERR_CLI_NOT_FOUND)?;
+    if let Some(limit) = limit {
+        let deadline = rune::time::Instant::now() + limit;
+        while child.try_wait().map_err(|_| ERR_CLI_NOT_FOUND)?.is_none() {
+            if rune::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ERR_TIMED_OUT.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let output = child.wait_with_output().map_err(|_| ERR_CLI_NOT_FOUND)?;
     if !output.status.success() {
         let store = output.status.code() == Some(CREDENTIAL_STORE_EXIT);
         return Err((if store { ERR_CREDENTIAL_STORE } else { ERR_INSTALLATION }).into());
@@ -49,7 +71,7 @@ pub(crate) fn resolve() -> Result<PathBuf, String> {
         let os = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
         let expected = format!("OpenDiligence {} {os}-{arch}", version().ok_or(ERR_CLI_NOT_FOUND)?);
-        if run(&path, &["--version"])? != expected {
+        if run(&path, &["--version"], Some(RUN_TIMEOUT))? != expected {
             return Err(ERR_CLI_NOT_FOUND.into());
         }
         VERIFIED.set(path.clone()).ok();
@@ -70,7 +92,7 @@ fn confirm_reinstall() -> bool {
 fn replace_installation(id: &str, profile: &Path) -> Result<(), String> {
     let file = profile.join("opencode/service.json");
     super::service::stop(&file, super::service::PtyMode::Clear, super::service::DEFAULT_TIMING)?;
-    run(&resolve()?, &["--reinstall", id])?;
+    run(&resolve()?, &["--reinstall", id], None)?;
     // A new installation doesn't start with the old one's company login.
     crate::connect::forget_north_login();
     Ok(())
@@ -90,27 +112,27 @@ pub(crate) fn reinstall() -> Result<bool, String> {
 pub(crate) fn prepare(reinstall: bool) -> Result<bool, String> {
     use opencode_feature_updater::dialog::confirm;
     let file = resolve()?;
-    let mut raw = run(&file, &["--installation"])?;
+    let mut raw = run(&file, &["--installation"], None)?;
     if raw == "orphaned" {
         // The credential store still holds a receipt for a data folder that no longer exists, for
         // example after the folder was deleted by hand. Only a confirmed reset removes it.
         if !confirm("Reset OpenDiligence", "This computer has an OpenDiligence sign-in record, but its data folder is missing. Reset it and set up a new installation? You will choose a connection in Connect.", "Reset", "Cancel") {
             return Ok(false);
         }
-        run(&file, &["--reset"])?;
-        raw = run(&file, &["--install"])?;
+        run(&file, &["--reset"], None)?;
+        raw = run(&file, &["--install"], None)?;
     } else if raw == "new" {
         if reinstall || !confirm("Set up OpenDiligence", "Create a new installation for this account? You will choose a connection in Connect.", "Set up", "Cancel") {
             return Ok(false);
         }
-        raw = run(&file, &["--install"])?;
+        raw = run(&file, &["--install"], None)?;
     } else if reinstall {
         if !confirm_reinstall() {
             return Ok(false);
         }
         let (id, profile) = crate::dirs::parse_installation(&raw)?;
         replace_installation(&id, &profile)?;
-        raw = run(&file, &["--installation"])?;
+        raw = run(&file, &["--installation"], None)?;
     }
     crate::dirs::set_installation(&raw)?;
     Ok(true)
