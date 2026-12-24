@@ -143,7 +143,7 @@ def artifact(output, system):
             f"Verification requires a native {arch} runner")
     manifest = json.loads((output / "result.json").read_text(encoding="utf-8-sig"))
     require(isinstance(manifest, dict), "Artifact manifest must be a JSON object")
-    sha = os.environ.get("OD_BUILD_SHA") or os.environ.get("GITHUB_SHA", "")
+    sha = os.environ.get("GITHUB_SHA", "")
     require(re.fullmatch("[0-9a-f]{40}", sha) and manifest.get("sha") == sha,
             "Artifact commit does not match the selected build SHA")
     require(manifest.get("arch") == arch, "Manifest architecture does not match runner")
@@ -250,7 +250,17 @@ def verify_binaries(desktop, resources, metadata):
         browser_dir = engines / "browser" / "OpenCode Browser Engine"
     office = office_dir / f"opencode-office-engine{extension}"
     browser = browser_dir / f"opencode-browser-engine{extension}"
-    for binary in (desktop, cli, office, browser):
+    if system == "darwin":
+        frameworks = browser_dir.parent / "Frameworks"
+        helpers = [f"opencode-browser-engine Helper{kind}"
+                   for kind in ("", " (GPU)", " (Renderer)", " (Plugin)", " (Alerts)")]
+        parts = [frameworks / "Chromium Embedded Framework.framework/Chromium Embedded Framework",
+                 *(frameworks / f"{name}.app/Contents/MacOS/{name}" for name in helpers)]
+    elif system == "win32":
+        parts = [browser_dir / name for name in ("opencode-browser-engine.dll", "chrome_elf.dll", "libcef.dll")]
+    else:
+        parts = [browser_dir / name for name in ("opencode-browser-engine-helper", "libcef.so")]
+    for binary in (desktop, cli, office, browser, *parts):
         check_arch(binary, system)
 
     require(run("desktop version", desktop, "--version") == f"opencode-rune {version} (stable)",
