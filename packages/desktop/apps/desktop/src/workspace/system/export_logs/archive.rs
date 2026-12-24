@@ -61,27 +61,9 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// Resolves deduplicated local server log folders: `$XDG_DATA_HOME/opencode/log`,
-/// `<home>/.local/share/opencode/log`, and `<data>/opencode/log` (isolated server runs).
-pub(super) fn server_log_roots(data_dir: Option<&Path>, home: &str) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    let mut push = |candidate: PathBuf| {
-        if !roots.iter().any(|existing| existing == &candidate) {
-            roots.push(candidate);
-        }
-    };
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
-        && !xdg.is_empty()
-    {
-        push(PathBuf::from(xdg).join("opencode").join("log"));
-    }
-    if !home.is_empty() {
-        push(Path::new(home).join(".local").join("share").join("opencode").join("log"));
-    }
-    if let Some(data) = data_dir {
-        push(data.join("opencode").join("log"));
-    }
-    roots
+/// The service's own log folder. The logs of an OpenCode on the same computer aren't ours to export.
+fn server_log_root(data_dir: Option<&Path>) -> Vec<PathBuf> {
+    data_dir.map(|data| data.join("opencode").join("log")).into_iter().collect()
 }
 
 /// Creates a brand-new owner-private file (`create_new(true)` + Unix `0o600`), never overwriting
@@ -201,7 +183,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let logs_dir = logs_dir.as_deref();
     let updates_dir = updates_dir.as_deref();
     let data_logs_dir = data_dir.map(|d| d.join("logs"));
-    let server_logs = server_log_roots(data_dir, &home);
+    let server_logs = server_log_root(data_dir);
 
     let cutoff = now - WINDOW_MS;
     let mut files = Vec::new();

@@ -294,7 +294,7 @@ mod native {
                 let (title, description) = status_toast::noted(
                     s,
                     t!("rune.exportLogs.done").to_owned(),
-                    path.display().to_string(),
+                    format!("{}\n{}", t!("rune.exportLogs.contents"), path.display()),
                 );
                 let entry = status_toast::Entry {
                     icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
