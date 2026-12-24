@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { Project } from "@opencode/schema/project"
 import { comparablePathKey } from "@opencode/util/path"
 import type { Session } from "@opencode/schema/session"
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, like, or, sql } from "drizzle-orm"
 import { Effect, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
@@ -25,6 +25,7 @@ export type Scope = StoredSelection & { projectId: string; root: string }
 export const selectionKey = (id: string, root: string) => JSON.stringify(["selection", id, root])
 const sessionPrefix = "selection.session."
 const sessionKey = (id: string) => sessionPrefix + id
+// A lead whose deal lost a file. Its old work stays fenced until it has ended, then Reopen lifts this.
 const paused = (revision: string) => "paused:" + revision
 
 // Never transfer a conversation across installations, logins or initial setup.
@@ -88,7 +89,7 @@ export const update = Effect.fn("Scope.update")(function* (
   const value = { folders: [...input.folders], files: [...input.files], revision, ...(qa && { qa }) }
   yield* kv.set(key, value)
   // A withdrawn grant invalidates every old execution immediately, including
-  // orphaned restart claims. Only the banker's next prompt can reopen a lead.
+  // orphaned restart claims. Reopen moves each lead to the new selection once that work has ended.
   if (desktop && removed && old) yield* pause(db, project, installedRevision(old.revision), installedRevision(revision))
   const next = selected(project, value)
   // Keep Restore across unrelated source changes. Only removing or
@@ -102,7 +103,7 @@ export const update = Effect.fn("Scope.update")(function* (
   return { project: next }
 })
 
-/** Lets a project's leads bound to one selection continue with another, from the banker's next prompt. */
+/** Lets a project's leads bound to one selection continue with another, once their old work has ended. */
 export const pause = (
   db: DB,
   project: { readonly id: Project.ID; readonly canonical: string },
@@ -127,6 +128,22 @@ export const pause = (
     .run()
     .pipe(Effect.orDie)
 }
+
+/** The leads that still have to move to their deal's current selection, in one project or all. */
+export const waiting = (db: DB, project?: { readonly id: Project.ID; readonly canonical: string }) =>
+  db
+    .select({ id: SessionTable.id })
+    .from(SessionTable)
+    .innerJoin(KVTable, eq(KVTable.key, sql`${sessionPrefix} || ${SessionTable.id}`))
+    .where(
+      and(
+        // The stored value is JSON, so it starts with a quote.
+        like(sql`${KVTable.value}`, `"${paused("")}%`),
+        project && and(eq(SessionTable.project_id, project.id), eq(SessionTable.directory, project.canonical)),
+      ),
+    )
+    .all()
+    .pipe(Effect.orDie)
 
 type Log = NonNullable<NonNullable<NonNullable<Project.UpdateInput["selection"]>["experimental"]>["qa"]>
 
@@ -161,7 +178,7 @@ export const bind = Effect.fn("Scope.bind")(function* (
     .pipe(Effect.orDie)
 })
 
-// Only explicit banker actions (a fresh prompt or Restore) can use a paused chat.
+// Work needs the chat's own selection. What the user does in a chat ("chat") also works while old work still ends.
 export const scopeFor = Effect.fn("Scope.scopeFor")(function* (db: DB, id: Session.ID, purpose?: "chat") {
   const row = yield* db
     .select({ projectId: SessionTable.project_id, root: SessionTable.directory, workspace: SessionTable.workspace_id })
@@ -194,6 +211,12 @@ export const requireCurrent = (db: DB, scope: Scope) =>
   isCurrent(db, scope).pipe(Effect.flatMap((ok) => (ok ? Effect.void : Effect.interrupt)))
 
 export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.join(scope.root, name))
+
+/** Whether the selection covers a path, without looking at the disk. */
+export function selects(scope: Scope, input: string) {
+  const relative = path.relative(scope.root, path.resolve(scope.root, input))
+  return scope.files.includes(relative) || scope.folders.includes(relative.split(path.sep)[0]!)
+}
 
 export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)

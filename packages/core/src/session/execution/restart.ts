@@ -11,6 +11,7 @@ import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
+import { Reopen } from "../../diligence/reopen.js"
 import { Diligence } from "../../diligence/scope.js"
 import { WorkbookEngine } from "../../diligence/qa/engine.js"
 import { WorkbookRestore } from "../../diligence/qa/restore.js"
@@ -136,6 +137,7 @@ export const layer = (options?: Options) =>
       const snapshots = yield* CodeModeSnapshots.Service
       const repl = yield* CodeModeRepl.Service
       const db = (yield* Database.Service).db
+      const reopen = Reopen.make({ db, bus, inbox: yield* SessionInbox.Service, store })
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
@@ -1239,6 +1241,7 @@ export const layer = (options?: Options) =>
           // Suspended sessions a dead worker owns: none of their calls can resume, so Code Mode recovery skips them
           // and the sweep below cleans them.
           const deadSessions = new Map<SessionSchema.ID, SessionSchema.Info>()
+          const stopped = new Set<SessionSchema.ID>()
           for (const sessionID of yield* store.listSuspended()) {
             if (active.has(sessionID)) continue
             // A grant removal may have committed just before the service died,
@@ -1249,12 +1252,17 @@ export const layer = (options?: Options) =>
                 { sessionID, reason: "user" },
                 { commit: (seq) => store.release(sessionID, seq) },
               )
+              // A helper's stop is told in its chat.
+              stopped.add((yield* store.get(sessionID))?.parentID ?? sessionID)
               continue
             }
             if (!(yield* isDeadWorkerTree(sessionID))) continue
             const session = yield* store.get(sessionID)
             if (session) deadSessions.set(sessionID, session)
           }
+          // Also lifts the hold that versions before 0.1.3 left on a chat.
+          if (Diligence.desktop)
+            for (const { id } of yield* Diligence.waiting(db)) if (!active.has(id)) yield* reopen(id, stopped.has(id))
           const suspendedClaims = new Set(yield* store.listSuspended())
           const children = new Set<SessionSchema.ID>()
           for (const background of pending) {
@@ -1664,6 +1672,7 @@ export const node = makeGlobalNode({
   layer: layer(),
   deps: [
     SessionStore.node,
+    SessionInbox.node,
     SessionExecution.node,
     Bus.node,
     CodeModeRepl.node,

@@ -45,6 +45,8 @@ import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SessionStore } from "@opencode/core/session/store"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
@@ -403,7 +405,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
   }),
 )
 
-it.live("withdrawal discards a mid-read result and queued work but keeps the conversation across regrant", () =>
+it.live("withdrawal discards a mid-read result and what waits from the removed file, but keeps the conversation", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const location = yield* Location.Service
@@ -424,6 +426,22 @@ it.live("withdrawal discards a mid-read result and queued work but keeps the con
     const history = yield* sessions.messages({ sessionID })
     expect(history.some((item) => item.type === "user" && item.text === "Initial request")).toBe(true)
     yield* prompt("Old queued request")
+    const attach = (name: string) =>
+      sessions.prompt({
+        sessionID,
+        text: `Attached ${name}`,
+        files: [{ uri: pathToFileURL(path.join(location.directory, name)).href }],
+        resume: false,
+      })
+    yield* attach("kept.txt")
+    yield* attach("held.txt")
+    yield* sessions.prompt({
+      sessionID,
+      text: "Quoted held.txt",
+      metadata: { comments: [{ type: "quote", text: "withdrawn", source: { icon: "file", subject: "held.txt" } }] },
+      resume: false,
+    })
+    yield* sessions.synthetic({ sessionID, text: "Old report", metadata: { source: "subagent" }, resume: false })
     const read = Effect.fnUntraced(function* (path: string) {
       const snapshot = yield* context.select(sessionID)
       return yield* snapshot.tools.execute({
@@ -436,8 +454,19 @@ it.live("withdrawal discards a mid-read result and queued work but keeps the con
     yield* Deferred.await(reading)
     yield* select(["kept.txt"])
     yield* prompt("Continue here")
-    expect(yield* sessions.messages({ sessionID })).toEqual(history)
-    expect(yield* sessions.inbox(sessionID)).toMatchObject([{ payload: { text: "Continue here" } }])
+    const messages = yield* sessions.messages({ sessionID })
+    expect<unknown[]>(messages.filter((item) => item.type !== "synthetic")).toEqual([...history])
+    // The chat says what it dropped, with the words of a message that was not sent.
+    expect(messages.flatMap((item) => (item.type === "synthetic" ? [item.description] : [])).toSorted()).toEqual([
+      "A helper agent's work was dropped: a file or folder was removed.",
+      "A waiting message was not sent, because it uses a removed file: Attached held.txt",
+      "A waiting message was not sent, because it uses a removed file: Quoted held.txt",
+    ])
+    expect((yield* sessions.inbox(sessionID)).map((item) => "text" in item.payload && item.payload.text)).toEqual([
+      "Old queued request",
+      "Attached kept.txt",
+      "Continue here",
+    ])
     expect(JSON.stringify((yield* read("kept.txt")).content)).toContain("retained contents")
     expect(Exit.isFailure(yield* read("held.txt").pipe(Effect.exit))).toBe(true)
     yield* select(["held.txt", "kept.txt"])
@@ -640,25 +669,36 @@ withWorkbooks("capped question evidence cannot authorize a workbook append", () 
 )
 
 const running = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Database.node, Session.node, SessionExecution.node, Project.node]), [
-    Bus.node.replace(Bus.configured({ persist: true })),
-    LocationServiceMap.node.replace(
-      Layer.effect(
-        LocationServiceMap.Service,
-        makeLocationServiceMap(
-          () =>
-            // Only the runner is used during a drain. Leave it running until the real coordinator interrupts it.
-            Layer.succeed(SessionRunner.Service, { drain: () => Effect.never }) as unknown as Layer.Layer<
-              LocationServices,
-              FileSystem.DirectoryNotFoundError
-            >,
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      KV.node,
+      Session.node,
+      SessionExecution.node,
+      SessionRestart.node,
+      SessionStore.node,
+      Project.node,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      LocationServiceMap.node.replace(
+        Layer.effect(
+          LocationServiceMap.Service,
+          makeLocationServiceMap(
+            () =>
+              // Only the runner is used during a drain. Leave it running until the real coordinator interrupts it.
+              Layer.succeed(SessionRunner.Service, { drain: () => Effect.never }) as unknown as Layer.Layer<
+                LocationServices,
+                FileSystem.DirectoryNotFoundError
+              >,
+          ),
         ),
       ),
-    ),
-  ]),
+    ],
+  ),
 )
 
-running.live("only removing access stops active sessions in the affected project", () =>
+running.live("only removing access stops active sessions in the affected project, and its chats continue", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
@@ -673,6 +713,7 @@ running.live("only removing access stops active sessions in the affected project
     const lead = yield* sessions.create({ location: { directory: root } })
     const child = yield* sessions.create({ parentID: lead.id })
     const parallel = yield* sessions.create({ location: { directory: root } })
+    const idle = yield* sessions.create({ location: { directory: root } })
     const start = (id: Session.ID) =>
       Effect.gen(function* () {
         yield* execution.resume(id).pipe(Effect.forkScoped)
@@ -707,7 +748,59 @@ running.live("only removing access stops active sessions in the affected project
     expect([...(yield* execution.active)]).toEqual([switched.id])
     yield* projects.update({ projectID: atlas.id, selection: { folders: expanded.folders, files: ["Log.txt"] } })
     const db = (yield* Database.Service).db
-    for (const session of [lead, child, parallel]) expect(yield* Diligence.scopeFor(db, session.id)).toBeUndefined()
+    // The chats moved to the new selection without a message from the user. A helper's work never does.
+    const files = (id: Session.ID) => Diligence.scopeFor(db, id).pipe(Effect.map((scope) => scope?.files))
+    for (const chat of [lead, parallel, idle]) expect(yield* files(chat.id)).toEqual(["Log.txt"])
+    expect(yield* files(child.id)).toBeUndefined()
+    const stops = (id: Session.ID) =>
+      sessions
+        .messages({ sessionID: id })
+        .pipe(
+          Effect.map(
+            (messages) =>
+              messages.filter(
+                (item) =>
+                  item.type === "synthetic" && item.description?.startsWith("Stopped: a file or folder was removed"),
+              ).length,
+          ),
+        )
+    expect(yield* Effect.all([lead, parallel, idle, child].map((session) => stops(session.id)))).toEqual([1, 1, 0, 0])
+    expect((yield* sessions.get(lead.id)).outcome).toBe("interrupted")
+
+    // A helper that worked for an idle chat is told there too.
+    const later = yield* sessions.create({ parentID: idle.id })
+    yield* start(later.id)
+    yield* projects.update({ projectID: atlas.id, selection: { folders: [], files: ["Log.txt"] } })
+    yield* execution.awaitIdle(later.id)
+    expect(
+      (yield* sessions.messages({ sessionID: idle.id })).map((item) => item.type === "synthetic" && item.text),
+    ).toEqual(["A helper agent's work was dropped: a file or folder was removed."])
+
+    // Work that starts by itself runs in a chat that an older version left on hold.
+    const kv = yield* KV.Service
+    const hold = (id: Session.ID) =>
+      Effect.gen(function* () {
+        const key = "selection.session." + id
+        yield* kv.set(key, `paused:${yield* kv.get(key)}`)
+        expect(yield* files(id)).toBeUndefined()
+      })
+    yield* hold(parallel.id)
+    yield* sessions.synthetic({ sessionID: parallel.id, text: "Scheduled run" })
+    while (!(yield* files(parallel.id))) yield* Effect.sleep(10)
+    expect(yield* execution.isActive(parallel.id)).toBe(true)
+    yield* execution.interrupt(parallel.id)
+    yield* execution.awaitIdle(parallel.id)
+
+    // The app quit before the removal had stopped the work: a restart doesn't pick it up again.
+    const store = yield* SessionStore.Service
+    for (const id of [lead.id, idle.id]) yield* hold(id)
+    for (const id of [lead.id, child.id]) yield* store.claim(id)
+    yield* (yield* SessionRestart.Service).resumeSuspendedSessions
+    expect([...(yield* execution.active)]).toEqual([switched.id])
+    expect(yield* store.listSuspended()).toEqual([switched.id])
+    for (const chat of [lead, idle]) expect(yield* files(chat.id)).toEqual(["Log.txt"])
+    expect(yield* files(child.id)).toBeUndefined()
+    expect(yield* Effect.all([lead, idle].map((session) => stops(session.id)))).toEqual([2, 0])
     expect(yield* execution.isActive(switched.id)).toBe(true)
     yield* execution.interrupt(switched.id)
     yield* execution.awaitIdle(switched.id)

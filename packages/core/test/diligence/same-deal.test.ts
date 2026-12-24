@@ -401,7 +401,7 @@ for (const gone of [false, true])
         // Exactly the later choice: neither the folder nor the Q&A log only the older one had.
         expect(yield* access(to)).toEqual({ folders: [], files: ["Model.txt", "Fees.txt"], log: undefined })
         for (const id of [lead, later]) expect((yield* scopeOf(id))?.files).toEqual(["Model.txt", "Fees.txt"])
-        // A chat that had other access continues only from the user's next prompt.
+        // A chat that had other access moves to the kept access with its next work.
         expect(yield* Diligence.scopeFor(db, lead)).toBeUndefined()
         expect((yield* Diligence.scopeFor(db, later))?.files).toEqual(["Model.txt", "Fees.txt"])
         // The only record of a Q&A save is kept.

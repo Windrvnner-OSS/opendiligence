@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Stream } from "effect"
 import { Installation } from "../diligence/installation.js"
 import { Credential } from "@opencode/schema/credential"
+import { Reopen } from "../diligence/reopen.js"
 import { Diligence } from "../diligence/scope.js"
 import { Project } from "@opencode/schema/project"
 import { Bus } from "../bus.js"
@@ -96,6 +97,7 @@ export const layer = Layer.effect(
     const inbox = yield* SessionInbox.Service
     const scope = yield* Effect.scope
     const db = (yield* Database.Service).db
+    const reopen = Reopen.make({ db, bus, inbox, store })
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -230,6 +232,8 @@ export const layer = Layer.effect(
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
+            // Work that starts after a removal, such as a scheduled run, uses the files still selected.
+            if (Diligence.desktop) yield* reopen(sessionID)
             // Bind before the started publication yields to SQLite so a cancel arriving during
             // that window still matches this generation.
             const before = yield* jobs.currentGeneration(sessionID)
@@ -248,7 +252,9 @@ export const layer = Layer.effect(
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
-            const outcome = terminal(exit, reason)
+            // A turn can notice a removal and end itself before the stop below reaches it.
+            const removed = Diligence.desktop && !(yield* Diligence.scopeFor(db, sessionID))
+            const outcome = terminal(exit, reason ?? (removed ? "user" : undefined))
             if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
               subagentReport.clear(sessionID)
               // Shutdown keeps the claim and the running Job row for restart continuity.
@@ -285,6 +291,17 @@ export const layer = Layer.effect(
             yield* settlement.deliver.pipe(
               Effect.ignoreCause({ log: "Error", message: "Subagent report delivery failed" }),
             )
+            if (!removed) return
+            yield* reopen(sessionID, outcome.type === "interrupted")
+            // A running lead tells of its own stop. An idle one would only wait for this helper.
+            const parentID = (yield* store.get(sessionID))?.parentID
+            if (
+              parentID &&
+              holder.coordinator &&
+              !(yield* holder.coordinator.isActive(parentID)) &&
+              (yield* Diligence.scopeFor(db, parentID, "chat"))
+            )
+              yield* bus.publish(SessionEvent.Synthetic, { sessionID: parentID, ...Reopen.helperDropped })
           }),
         ),
     })
@@ -310,7 +327,10 @@ export const layer = Layer.effect(
               if (session?.projectID !== data.id || session.location.directory !== data.canonical) continue
               if (!(yield* Diligence.scopeFor(db, id))) yield* stop(id, "user")
             }
-            // Idle chats can also have pinned attachments or reviewer notices waiting.
+            // Running ones move once they have settled.
+            for (const { id } of yield* Diligence.waiting(db, data))
+              if (!(yield* coordinator.isActive(id))) yield* reopen(id)
+            // Chats that can't continue can also have pinned attachments or reviewer notices waiting.
             const waiting = yield* db
               .selectDistinct({ id: SessionInboxTable.session_id })
               .from(SessionInboxTable)
@@ -322,7 +342,7 @@ export const layer = Layer.effect(
               yield* inbox.serialized(
                 id,
                 Effect.gen(function* () {
-                  if (!(yield* Diligence.scopeFor(db, id))) yield* inbox.discard(id)
+                  if (!(yield* Diligence.scopeFor(db, id, "chat"))) yield* inbox.discard(id)
                 }),
               )
             }

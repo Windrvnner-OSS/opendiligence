@@ -9,6 +9,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { Installation } from "../diligence/installation.js"
+import { Reopen } from "../diligence/reopen.js"
 import { Diligence } from "../diligence/scope.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
@@ -152,6 +153,7 @@ export const make = Effect.fn("Session.make")(function* () {
       ),
     )
 
+  const reopen = Reopen.make({ db: database.db, bus, inbox: admission, store })
   const inbox = Effect.fn("Session.inbox")(function* (sessionID: SessionSchema.ID) {
     yield* get(sessionID)
     return yield* admission.list(sessionID)
@@ -193,18 +195,8 @@ export const make = Effect.fn("Session.make")(function* () {
               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
               if (access && !(yield* Diligence.scopeFor(database.db, sessionID))) {
                 // Keep the prior worker fenced until its teardown is complete.
-                // A crash before this point leaves the chat paused on disk.
                 yield* restore(execution.awaitIdle(sessionID))
-                yield* admission.serialized(
-                  sessionID,
-                  Effect.gen(function* () {
-                    if (yield* Diligence.scopeFor(database.db, sessionID)) return
-                    yield* admission.discard(sessionID)
-                    // A prior turn may have stopped before acknowledging its restart claim.
-                    yield* store.release(sessionID)
-                    yield* Diligence.reopen(database.db, sessionID, access)
-                  }),
-                )
+                yield* reopen(sessionID)
               }
               // Commit a staged revert only after preparation succeeds, before admitting new work.
               if (session.revert) yield* SessionRevert.commit(bus, session)

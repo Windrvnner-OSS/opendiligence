@@ -90,7 +90,7 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
     if (!scope)
       return yield* new AttachmentError({
         uri: "",
-        message: "Project access changed. Start a new chat to use the current selection.",
+        message: "This chat can't continue with the current sign-in or file selection. Start a new chat.",
       })
     if (input.skills?.length)
       return yield* new AttachmentError({ uri: "", message: "Skill attachments are unavailable." })
