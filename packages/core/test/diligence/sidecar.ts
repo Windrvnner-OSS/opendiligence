@@ -1510,6 +1510,33 @@ it.live("financial models receive only selected data and no host tools or bindin
     const parsed = yield* run("return input.reduce((sum, row) => sum + row.amount, 0)", "Inputs/ledger.json")
     expect(parsed.content).toEqual([{ type: "text", text: "30000" }])
     expect((yield* run("return input.length", "Inputs/huge.csv").pipe(Effect.flip)).message).toContain("16 MiB")
+    // Excel also writes UTF-16 ("Unicode Text") and Windows-1252 ("CSV" on Windows). Only the letters of the second are
+    // a guess, and a line that is UTF-8 stays as it is.
+    const accounts = "Rückstellung\t1\r\nForderung für Müller\t2\r\n"
+    const mixed = Buffer.concat([Buffer.from(accounts, "latin1"), Buffer.from("Größe\t3\r\n")])
+    yield* Effect.promise(async () => {
+      await Bun.write(path.join(location.directory, "Inputs/unicode.txt"), Buffer.from("\ufeff" + accounts, "utf16le"))
+      await Bun.write(path.join(location.directory, "Inputs/windows.csv"), mixed)
+    })
+    const read = (path: string, offset = 1) =>
+      selected.tools
+        .execute({
+          ...toolIdentity,
+          sessionID: lead.id,
+          call: { type: "tool-call", id: "read", name: "read", input: { path, offset } },
+        })
+        .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const unicode = yield* read("Inputs/unicode.txt")
+    expect(unicode).toContain("1: Rückstellung")
+    expect(unicode).not.toContain("Windows-1252")
+    const windows = yield* read("Inputs/windows.csv", 2)
+    for (const text of ["2: Forderung für Müller", "3: Größe", "read as Windows-1252"]) expect(windows).toContain(text)
+    const names = "return input.split('\\r\\n').map((row) => row.split('\\t')[0]).slice(0, 2)"
+    for (const file of ["Inputs/unicode.txt", "Inputs/windows.csv"])
+      expect(JSON.stringify((yield* run(names, file)).content)).toContain("Forderung für Müller")
+    expect(JSON.parse(JSON.stringify((yield* run("return 1", "Inputs/windows.csv")).content))[0].text).toMatch(
+      /"approximate":false,"partial":false,"notice":".*Windows-1252/,
+    )
     const globals = yield* run(
       "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
     )
