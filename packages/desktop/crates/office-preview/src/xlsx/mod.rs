@@ -71,6 +71,22 @@ pub(crate) fn addressed(bytes: &[u8]) -> Cow<'_, [u8]> {
     addresses::add(bytes).unwrap_or(Cow::Borrowed(bytes))
 }
 
+/// `bytes` with Geneva, the default font of old Excel files from a Mac, named Verdana. A column is as wide as its number of
+/// digits in the default font, and BetterOffice counts Geneva's as Calibri's, which are narrower: numbers turn into `####`.
+/// The widths that Excel saved in such files make a digit 6 points at size 9 and 7 at size 10, and Verdana's comes closest.
+fn geneva_as_verdana(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
+    let mut styles = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part == "xl/styles.xml").map_err(|e| anyhow!(e))?;
+    for (_, data) in &mut styles {
+        let text = std::str::from_utf8(data)?;
+        // The default font comes first.
+        if !text.split_once("<name val=\"").is_some_and(|(_, first)| first.starts_with("Geneva\"")) {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        *data = text.replace("<name val=\"Geneva\"", "<name val=\"Verdana\"").into_bytes();
+    }
+    addresses::replaced(bytes, styles)
+}
+
 /// Where the formula results that a workbook shows come from.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Results {
@@ -120,7 +136,8 @@ fn asks_for_calculation(bytes: &[u8]) -> Result<bool> {
 impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let (workbook, _) = open_workbook(&addressed(bytes), now_serial)?;
+        let bytes = addressed(bytes);
+        let (workbook, _) = open_workbook(&geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes)), now_serial)?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());

@@ -15,6 +15,11 @@ pub fn add(file: &[u8]) -> Result<Cow<'_, [u8]>> {
     for (part, data) in sheets {
         changed.extend(addressed(&data)?.map(|data| (part, data)));
     }
+    replaced(file, changed)
+}
+
+/// The same file with these parts in place of its own.
+pub fn replaced(file: &[u8], changed: Vec<(String, Vec<u8>)>) -> Result<Cow<'_, [u8]>> {
     if changed.is_empty() {
         return Ok(Cow::Borrowed(file));
     }
