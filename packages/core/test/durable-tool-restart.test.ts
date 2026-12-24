@@ -1188,9 +1188,9 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(tool.cancels).toEqual([])
 
       const jobs = Context.get(app, Job.Service)
+      // The cancel returns once the script ended: its inner durable work is stopped, once, and its snapshot and local run
+      // are gone.
       yield* jobs.cancel(runID)
-      yield* waitFor(() => Effect.sync(() => tool.cancels.length === 1))
-      // The script's inner durable work is stopped and its snapshot and local run are gone.
       expect(tool.cancels).toEqual([{ token: "work-1" }])
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
       expect(yield* CodeModeTool.suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store))).toBe(

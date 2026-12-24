@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { Effect } from "effect"
-import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { installation, runInstalled } from "../../core/test/fixture/installed"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
@@ -35,29 +35,9 @@ it.live("a regular server install opens every folder at its own address", () =>
 )
 
 test("a desktop install joins a deal's addresses", async () => {
-  await using dir = await tmpdir()
-  const installation = path.join(dir.path, "installation.json")
-  await Bun.write(installation, JSON.stringify({ id: crypto.randomUUID(), state: "setup" }))
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "test",
-      "--preload",
-      "../core/test/diligence/preload.ts",
-      "--timeout",
-      "25000",
-      "./test/fixture/project-open.ts",
-    ],
-    {
-      cwd: path.join(import.meta.dir, ".."),
-      env: {
-        ...process.env,
-        OPENCODE_CLIENT: undefined,
-        OPENDILIGENCE_INSTALLATION: installation,
-      },
-      stderr: "pipe",
-    },
-  )
-  const output = await new Response(child.stderr).text()
-  expect(await child.exited, output).toBe(0)
+  await using app = await installation()
+  await runInstalled(app.file, ["./test/fixture/project-open.ts"], {
+    cwd: path.join(import.meta.dir, ".."),
+    env: { ...process.env, OPENCODE_CLIENT: undefined },
+  })
 }, 30_000)
