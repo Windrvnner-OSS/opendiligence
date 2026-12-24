@@ -312,6 +312,7 @@ impl MdStore {
         if !directory.is_some_and(|d| self.web.borrow().contains(d)) {
             return Some("A web picture was left out. To show web pictures in a project's chats, turn on Web access in Project Settings.");
         }
+        self.land();
         pictures
             .any(|src| self.source(directory, &src).is_none_or(|source| self.failure(&source).is_some()))
             .then_some("A web picture could not be loaded.")
