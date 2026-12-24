@@ -436,14 +436,14 @@ fn open_and_session_list_follow_what_sessions_do() {
         harness.wait("a session that starts gets a spinner", || row("Write the notes").contains('⋯'));
         let ask = json!({ "id": "per_1", "sessionID": "ses_r2", "action": "bash", "resources": ["ls"] });
         emit(2, "permission.asked", ask);
-        harness.wait("a session that asks gets a mark", || row("Write the notes").contains('!'));
+        // The Open dialog moves it to the top, still selected.
+        harness.wait("a session that asks gets a mark", || row("Write the notes").contains("┃ !"));
         emit(3, "permission.replied", json!({ "sessionID": "ses_r2", "requestID": "per_1", "reply": "once" }));
         harness.wait("the answer takes the mark away", || row("Write the notes").contains('⋯'));
         emit(4, "session.execution.succeeded", id);
         harness.wait("a session that finishes loses its spinner", || !row("Write the notes").contains('⋯'));
         assert!(!row("Review the plan").contains('⋯'));
 
-        // The rows can move, but the selection stays on its session.
         harness.app.press("return");
         harness.wait(
             "the selected session opens",
