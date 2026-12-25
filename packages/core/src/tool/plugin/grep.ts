@@ -231,20 +231,6 @@ export const Plugin = {
         return false
       })
 
-      // ripgrep only reads UTF-8 and UTF-16. Text in another encoding is searched as `read` shows it.
-      const converted = Effect.fnUntraced(function* (batch: RelativePath[]) {
-        const texts = yield* Effect.forEach(
-          batch,
-          Effect.fnUntraced(function* (file) {
-            const source = yield* check(file)
-            const values = source && (yield* Documents.converted(options.environment.files, source.absolute))
-            return values && (yield* unchanged(file)) ? [{ file, values }] : []
-          }),
-          { concurrency: 16 },
-        )
-        return texts.flat()
-      })
-
       // Extracted documents are searched together, because starting ripgrep for each takes longer than its search.
       // So are the copies of text files.
       const extracted = Effect.fnUntraced(function* (documents: Extracted[]) {
@@ -299,6 +285,30 @@ export const Plugin = {
         )
       })
 
+      // Large files are searched as they come instead of being held together.
+      const full = (pending: Extracted[]) =>
+        pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024
+
+      // ripgrep only reads UTF-8 and UTF-16. Text in another encoding is searched here, as `read` shows it. Returns the
+      // files that ripgrep can read itself.
+      const converted = Effect.fnUntraced(function* (batch: RelativePath[]) {
+        const pending: Extracted[] = []
+        const rest = yield* Effect.filter(
+          batch,
+          Effect.fnUntraced(function* (file) {
+            const source = yield* check(file)
+            const values = source && (yield* Documents.converted(options.environment.files, source.absolute))
+            if (!values) return true
+            if (yield* unchanged(file)) pending.push({ file, values })
+            if (full(pending)) yield* extracted(pending.splice(0))
+            return false
+          }),
+          { concurrency: 16 },
+        )
+        yield* extracted(pending)
+        return rest
+      })
+
       // A slow drive, such as a share over a VPN, would send its text files again for every search.
       const plain = files.filter(Documents.plain)
       const sample = new Set([0, 1, 2, 3, 4].map((part) => plain[Math.floor((part * plain.length) / 5)]))
@@ -317,10 +327,7 @@ export const Plugin = {
         const saves = (file: string) => Documents.supports(file) || (slow && Documents.plain(file))
         const documents = batch.filter(saves)
         const direct = batch.filter((file) => !documents.includes(file))
-        const readable = yield* Effect.filter(direct, searchable, { concurrency: 16 })
-        const others = yield* converted(readable)
-        yield* texts(readable.filter((file) => !others.some((other) => other.file === file)))
-        yield* extracted(others)
+        yield* texts(yield* converted(yield* Effect.filter(direct, searchable, { concurrency: 16 })))
         yield* advance(direct.length)
         const pending: Extracted[] = []
         const rest: string[] = []
@@ -354,9 +361,7 @@ export const Plugin = {
             if (!doc.success.values.length) return
             notes.push(...DealSearch.coverage(file, doc.success.warnings))
             pending.push({ file, ...doc.success })
-            // Large workbooks are searched as they come instead of being held together.
-            if (pending.reduce((size, document) => size + document.values.length, 0) >= 16 * 1024 * 1024)
-              yield* flush(pending.splice(0))
+            if (full(pending)) yield* flush(pending.splice(0))
           }),
           { concurrency: 16, discard: true },
         )
