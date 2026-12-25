@@ -85,7 +85,7 @@ impl Pptx {
         let (width, height) = (snapshot.width_emu as f64 / EMU_PER_PX, snapshot.height_emu as f64 / EMU_PER_PX);
         let pages = deck.slides().iter().map(|s| PageInfo { width, height, hidden: s.hidden == Some(true), notes: s.notes.trim().to_owned(), links: Vec::new() }).collect();
         let media_index = deck.package().media.iter().enumerate().map(|(i, part)| (part.part_path.clone(), i)).collect();
-        let decoded_images = RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES));
+        let decoded_images = RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES, packs));
         Ok(Pptx { deck, fonts, media_index, decoded_images, label, pages, wants_cjk })
     }
 
@@ -113,7 +113,7 @@ impl Pptx {
             return Err(format!("image asset {asset} is missing"));
         };
         let part = &self.deck.package().media[idx];
-        let mut image = self.decoded_images.borrow_mut().get_or_decode(asset, || decode_image(&part.bytes, &part.part_path))?;
+        let mut image = self.decoded_images.borrow_mut().get_or_decode(asset, |packs| decode_image(&part.bytes, &part.part_path, packs))?;
         if !effects.is_empty() {
             let mut pixels = image.data.data().to_vec();
             pptx_render::apply_image_effects(&mut pixels, effects);

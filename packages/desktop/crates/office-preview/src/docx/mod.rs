@@ -58,7 +58,7 @@ impl Docx {
         engine.apply_and_layout("body", 0).map_err(anyhow::Error::msg)?;
         let display_list = engine.with_display_list(Clone::clone).context("the document produced no display list")?;
         drop(_clear_measure_fonts);
-        let images = images::ImageRegistry::load(bytes)?;
+        let images = images::ImageRegistry::load(bytes, packs)?;
         // Without the slides, the page counts the charts as pictures that it can't draw.
         let charts = pictures.as_ref().and_then(|_| charts::Charts::open(file, &display_list, packs).ok());
         let wants_cjk = wants_cjk || charts.as_ref().is_some_and(charts::Charts::wants_cjk);

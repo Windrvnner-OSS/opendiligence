@@ -15,6 +15,7 @@ use docx_parse::{
 use docx_raster::{ImageScope, MAX_DATA_URL_BYTES, NoteKind, scoped_image_key};
 use vello::peniko::ImageData;
 
+use crate::fonts::FontPacks;
 use crate::media::{DECODED_IMAGE_CACHE_BYTES, DecodedImageCache, decode_image};
 
 pub struct ImageRegistry {
@@ -23,7 +24,7 @@ pub struct ImageRegistry {
 }
 
 impl ImageRegistry {
-    pub fn load(docx: &[u8]) -> Result<Self> {
+    pub fn load(docx: &[u8], packs: &FontPacks) -> Result<Self> {
         let parts = ooxml_opc::unzip_parts(docx).map_err(anyhow::Error::msg)?;
         let mut package = parts
             .into_iter()
@@ -94,7 +95,7 @@ impl ImageRegistry {
         }
         Ok(Self {
             encoded,
-            cache: RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES)),
+            cache: RefCell::new(DecodedImageCache::new(DECODED_IMAGE_CACHE_BYTES, packs)),
         })
     }
 
@@ -103,19 +104,19 @@ impl ImageRegistry {
             return self
                 .cache
                 .borrow_mut()
-                .get_or_decode(rel_id, || decode_data_url(rel_id))
+                .get_or_decode(rel_id, |packs| decode_data_url(rel_id, packs))
                 .ok();
         }
         let key = scoped_image_key(scope, rel_id);
         let bytes = self.encoded.get(&key)?;
         self.cache
             .borrow_mut()
-            .get_or_decode(&key, || decode_image(bytes, rel_id))
+            .get_or_decode(&key, |packs| decode_image(bytes, rel_id, packs))
             .ok()
     }
 }
 
-fn decode_data_url(source: &str) -> Result<ImageData, String> {
+fn decode_data_url(source: &str, packs: &FontPacks) -> Result<ImageData, String> {
     let (metadata, payload) = source
         .split_once(',')
         .ok_or_else(|| "invalid data URL".to_owned())?;
@@ -129,7 +130,7 @@ fn decode_data_url(source: &str) -> Result<ImageData, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .map_err(|e| format!("invalid base64 data URL: {e}"))?;
-    decode_image(&bytes, "data URL")
+    decode_image(&bytes, "data URL", packs)
 }
 
 fn lowercase_owned(mut s: String) -> String {

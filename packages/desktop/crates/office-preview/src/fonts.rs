@@ -109,6 +109,11 @@ impl FontPacks {
         FontSource::Provider(self.provider.clone())
     }
 
+    /// Whether a pack has `family` or a substitute with its measurements.
+    pub fn has(&self, family: &str) -> bool {
+        self.provider.resolve_family(family, false, false).is_some()
+    }
+
     /// The faces a run in `family` draws with, in fallback order: the family's own or its
     /// substitute, a face for each of `scripts` (`cjk-sc`, `arabic`...), the glyph fallback, and
     /// the application's last resort.
