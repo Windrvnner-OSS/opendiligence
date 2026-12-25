@@ -28,9 +28,9 @@ const refused = (status: number) => {
 export const notes = (asked: string, opened: string, content: string) => [
   ...(address(asked) === address(opened)
     ? []
-    : [{ summary: "Led to another address", detail: `The site led to ${opened}` }]),
+    : [{ summary: "Led to another address", detail: `The site led to ${opened}`, minor: true }]),
   ...(content.trim() === ""
-    ? [{ summary: "No readable text", detail: "The page has no readable text. It may need JavaScript or a sign-in." }]
+    ? [{ summary: "No readable text", detail: "The page has no readable text. It may need JavaScript or a sign-in.", minor: false }]
     : []),
 ]
 

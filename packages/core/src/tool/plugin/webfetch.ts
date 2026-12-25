@@ -199,6 +199,7 @@ export const Plugin = {
                     warning: {
                       summary: notes.map((note) => note.summary).join(", "),
                       details: notes.map((note) => note.detail),
+                      minor: notes.every((note) => note.minor),
                     },
                   }),
                 },

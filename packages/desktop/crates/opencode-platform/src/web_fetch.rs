@@ -316,7 +316,7 @@ const REDIRECTS: &str = "The site's redirect doesn't lead to a picture.";
 
 /// Why a picture couldn't be read, one sentence a line. Only a failed connection can be about a proxy.
 fn failure(e: &ureq::Error) -> String {
-    const PROXY: &str = "Web pictures can't load on networks that require a proxy.";
+    const PROXY: &str = "If your network requires a proxy, web pictures can't load yet.";
     #[cfg(not(target_arch = "wasm32"))]
     match e {
         ureq::Error::HostNotFound => return format!("The site wasn't found.\n{PROXY}"),
