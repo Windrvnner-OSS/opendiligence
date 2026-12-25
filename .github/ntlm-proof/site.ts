@@ -1,0 +1,1 @@
+Bun.serve({ port: Number(process.argv[2]), hostname: "127.0.0.1", tls: { cert: Bun.file(process.argv[3] + "/cert.pem"), key: Bun.file(process.argv[3] + "/key.pem") }, fetch: async (request) => new Response("the site got: " + (await request.text())) })
