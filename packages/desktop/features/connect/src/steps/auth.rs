@@ -269,6 +269,7 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let name = crate::provider_name(s, &id);
     let mut label = opencode_i18n::t!("provider.connect.apiKey.label", provider = name);
     let mut description = opencode_i18n::t!("provider.connect.apiKey.description", provider = name);
+    let mut unencrypted = false;
     if let Some(url) = destination(c)
         && let Some(installation) = conn::catalog(c).and_then(|cat| cat.integration.as_ref()).and_then(|i| i.installation.as_ref())
     {
@@ -278,13 +279,26 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 format!("Replace your key for {name} at {url} without signing out. Your current key stays saved until the new one is verified.")
             }
             InstallationState::Unavailable { .. } => format!("Enter your original API key or a replacement for {name} at {url}. Once verified, it reopens your existing projects and chats."),
-            InstallationState::Setup { .. } => format!("Your API key will be sent to {url}. Connecting locks this installation to {name} and this endpoint."),
+            InstallationState::Setup { .. } => {
+                // A loopback address never leaves this computer.
+                unencrypted = url.trim().get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+                    && opencode_kit::servers::loopback_origin(&url).is_none();
+                format!("Your API key will be sent to {url}. Connecting locks this installation to {name} and this endpoint.")
+            }
         };
     }
     let form = entry_form(
         s, p, label, opencode_i18n::t!("provider.connect.apiKey.placeholder"),
         entry_error(c, false), conn::submitting(c), true, false, None,
     );
+    let form = if unencrypted {
+        col().w_full().gap(20.0)
+            .child(step_text(p, "This address starts with http://, so your API key and the deal text you send are not encrypted on the way. Anyone on the network between this computer and the server can read them.".into())
+                .key("connect-unencrypted").color(p.warning))
+            .child(form)
+    } else {
+        form
+    };
     key_step_frame(p, description, form)
 }
 

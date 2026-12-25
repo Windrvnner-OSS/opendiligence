@@ -107,7 +107,7 @@ export function base(provider: string, input?: unknown) {
   if (!/^https?:\/\/[^/@]+(?:\/|$)/i.test(value) || /[\\?#\s{}\p{Cc}]/u.test(value)) return
   if (/\/(?:\.|%2e){1,2}(?:\/|$)|%2f|%5c|%(?![a-f\d]{2})/i.test(value)) return
   const url = URL.parse(value)
-  if (!url || (url.protocol === "http:" && !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) return
+  if (!url) return
   const path = url.pathname.replace(/\/+$/, "")
   if (provider !== "cohere-north") return url.origin + path
   return url.protocol === "https:" ? northAPI(url, path) : undefined
@@ -149,7 +149,7 @@ export function keyMethod(provider: string, endpoint?: unknown): Integration.Key
         type: "string",
         key: "baseURL",
         title: "API base URL",
-        description: "Use HTTPS or a local loopback address. This endpoint is fixed after you connect.",
+        description: "The address of your provider's API. This endpoint is fixed after you connect.",
         format: "uri",
         required: !defaultURL,
         ...(defaultURL && { default: defaultURL }),
@@ -388,7 +388,7 @@ export function prepare(
     throw new Error(restore)
   if (!baseURL)
     throw new Error(
-      "Enter an HTTPS API base URL or a local loopback address without credentials, a query or a fragment.",
+      "Enter an API base URL that starts with https:// or http://, without credentials, a query or a fragment.",
     )
   // North returns an opaque token. Bind the account returned by /users/me, and pin
   // the actual token separately so a stale or replaced store entry still fails.
