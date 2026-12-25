@@ -151,6 +151,7 @@ export const Plugin = {
                 const target = yield* access.authorizeRead(absolute, context)
                 if (target.absolute !== absolute || target.environment.id !== Environment.localID)
                   return yield* new ToolFailure({ message: "Only selected local files are available." })
+                const removals = store?.removals(scope.projectId)
                 // The file can be replaced while an approval waits, or by a link while it is read.
                 const latest = yield* validate
                 const info = root ? undefined : yield* target.environment.files.stat(target.absolute)
@@ -166,7 +167,7 @@ export const Plugin = {
                     target.absolute,
                     resource,
                     input,
-                    store && { store, deal: scope.projectId },
+                    store && { store, deal: scope.projectId, removals },
                     generate && model?.providerID === "cohere-north" ? PageReader.make(generate, model) : undefined,
                   )
                   yield* validate

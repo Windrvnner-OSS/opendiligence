@@ -344,9 +344,9 @@ export const Plugin = {
         yield* Effect.forEach(
           documents,
           Effect.fnUntraced(function* (file) {
+            const from = { store: saved, deal: scope.projectId, removals: saved.removals(scope.projectId) }
             const source = yield* check(file)
             if (!source) return yield* advance(1)
-            const from = { store: saved, deal: scope.projectId }
             const doc = yield* Effect.gen(function* () {
               if (Documents.supports(file))
                 return yield* Documents.text(proc, source.environment.files, source.absolute, file, from)
