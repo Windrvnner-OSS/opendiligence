@@ -962,8 +962,8 @@ const layer = Layer.effect(
           const error = Cause.squash(cause)
           // A prompt that wasn't sent is tried again, for a network drive that comes back. Trying again after code ran
           // would repeat what it did.
-          if (error instanceof FileSystem.DirectoryNotFoundError && record.action.type !== "prompt")
-            return pauseWith(record.id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
+          if (folderUnavailable(error) && record.action.type !== "prompt")
+            return pauseWith(record.id, run.runCount, now, failureReason(error))
           // Back off rather than retrying a failing run on every tick.
           return Effect.logWarning("automation failed to run", { automationID: record.id, cause }).pipe(
             Effect.andThen(
@@ -1267,7 +1267,8 @@ const layer = Layer.effect(
                 const record = yield* find(id)
                 const now = yield* Clock.currentTimeMillis
                 if (record.schedule.lifecycle._tag !== "Active") return
-                if (folderUnavailable(reason))
+                // An event replayed after its code ran would repeat what the code did.
+                if (folderUnavailable(reason) && record.action.type === "prompt")
                   return yield* apply(id, (current) =>
                     AutomationLifecycle.defer(
                       current,
@@ -1755,8 +1756,8 @@ const layer = Layer.effect(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
             const error = Cause.squash(cause)
-            if (error instanceof FileSystem.DirectoryNotFoundError && record.action.type !== "prompt")
-              return pauseWith(id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
+            if (folderUnavailable(error) && record.action.type !== "prompt")
+              return pauseWith(id, run.runCount, now, failureReason(error))
             return apply(id, (current) =>
               current.schedule.lifecycle._tag === "Active"
                 ? AutomationLifecycle.note(

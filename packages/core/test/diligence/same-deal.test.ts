@@ -4,6 +4,7 @@ import path from "node:path"
 import { eq } from "drizzle-orm"
 import { DateTime, Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { DealChanges } from "@opencode/core/diligence/changes"
@@ -21,6 +22,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { Automation } from "@opencode/schema/automation"
 import { Session } from "@opencode/schema/session"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -191,6 +193,18 @@ it.live("a deal whose address is gone moves to the new one with everything it ha
     const lead = yield* chat(old, "lead")
     const reviewer = yield* chat(old, "reviewer", lead)
     yield* kv.set(saveKey(old), { id: "save" })
+    const { db } = yield* Database.Service
+    const daily = Automation.ID.make("aut_daily")
+    yield* db.insert(AutomationTable).values({
+      id: daily,
+      project_id: old.id,
+      session_id: lead,
+      directory: old.canonical,
+      name: "Daily check",
+      trigger: { type: "every", every: "1 day" },
+      tz: "UTC",
+      action: { type: "prompt", prompt: "Check.", to: { session: lead } },
+    })
     const saved = (yield* projects.list()).find((item) => item.id === old.id)?.selection
     yield* Effect.promise(() => fs.rename(at("Atlas"), at("Atlas-1")))
     // The share dropped while the deal was open, so every file was last seen as unavailable.
@@ -213,6 +227,13 @@ it.live("a deal whose address is gone moves to the new one with everything it ha
       expect((yield* scopeOf(id))?.root).toBe(deal.canonical)
       expect(DateTime.toEpochMillis((yield* store.get(id))!.time.updated)).toBe(1000)
     }
+    // Its automation would otherwise stop, because its chat is in another project.
+    expect(yield* db.select().from(AutomationTable).get()).toMatchObject({
+      id: daily,
+      project_id: deal.id,
+      directory: deal.canonical,
+      status: "active",
+    })
     yield* Effect.yieldNow
     expect(moved.toSorted()).toEqual([lead, reviewer].toSorted())
     expect(yield* kv.get(saveKey(deal))).toEqual({ id: "save" })
