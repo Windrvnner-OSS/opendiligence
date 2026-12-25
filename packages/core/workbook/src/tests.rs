@@ -996,6 +996,7 @@ fn changes_only_the_addresses_it_is_sure_about() {
         (false, "SUMPRODUCT(Log!C5:C9,B5:B9)"),
         // The other half can be as long, but its size isn't visible.
         (false, "SUMPRODUCT(Log!C5:C9,Weights)"),
+        (false, "SUMPRODUCT(Log!C5:C9,Product)"),
         (false, "SUMPRODUCT(Log!C5:C9,Summary!Weights)"),
         (false, "SUMPRODUCT(Log!C5:C9,TRANSPOSE(B1:F1))"),
         (false, "SUMPRODUCT(Log!C5:C9,{1;2;3;4;5})"),

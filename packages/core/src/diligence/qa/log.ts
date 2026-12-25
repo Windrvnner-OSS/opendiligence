@@ -519,7 +519,9 @@ export function prepare(
     // A formula or name with a fixed range, such as a count in a summary, doesn't take in rows below it. The helper
     // changes those that end in a totals row that moves. The log's other columns count too, such as an added Amount.
     // One of another table beside it doesn't.
-    const beside = sheet.tables.filter(({ columns, rows }) => rows[1] > header && !covers(columns, w.columns.question!))
+    const beside = sheet.tables.filter(
+      ({ columns, rows }) => rows[0] <= last && rows[1] > header && !covers(columns, w.columns.question!),
+    )
     const others = [...working.headings, ...hidden]
       .map(({ col }) => col)
       .filter((col) => !beside.some(({ columns }) => covers(columns, col)))

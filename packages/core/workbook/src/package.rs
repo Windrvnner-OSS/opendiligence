@@ -876,7 +876,8 @@ pub fn moved(
                 // Excel writes the newer functions as _xlfn.XLOOKUP.
                 let word = word.to_ascii_uppercase().replace("_XLFN.", "");
                 offset |= word == "OFFSET";
-                unseen |= !PLAIN.split(' ').any(|plain| plain == word);
+                let call = formula[token.end..].starts_with('(');
+                unseen |= !call || !PLAIN.split(' ').any(|plain| plain == word);
                 continue;
             }
             TokKind::TableRef { table, .. } => {
