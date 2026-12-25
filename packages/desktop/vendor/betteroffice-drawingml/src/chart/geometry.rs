@@ -97,6 +97,7 @@ const BAND_GAP: f64 = 12.0;
 /// in ems.
 const TITLE_LINE_EM: f64 = 1.22;
 const TITLE_ASCENT_EM: f64 = 0.95;
+const MAX_TITLE_LINES: usize = 12;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlotFont {
@@ -997,21 +998,34 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             .title
             .over(chart_text)
             .resolve(CHART_TITLE_SIZE_PX, 600);
-        // A title never takes more than half the chart: past that its type
-        // shrinks to the band.
-        let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / TITLE_LINE_EM;
-        style.font.size_px = style.font.size_px.min(fits.max(1.0));
+        let room = (width - 2.0 * CHART_PAD).max(0.0);
+        let full = style.font.size_px;
+        let mut lines: Vec<String> = Vec::new();
+        for count in 1..=MAX_TITLE_LINES {
+            // A title never takes more than half the chart: past that its type
+            // shrinks to the band.
+            let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / (TITLE_LINE_EM * count as f64);
+            style.font.size_px = full.min(fits.max(1.0));
+            // Bold text is a little wider than the estimate.
+            let title = broken(ops, title, room * 0.95, &style);
+            lines = title.split('\n').map(str::to_owned).collect();
+            if lines.len() <= count {
+                break;
+            }
+        }
         let size = style.font.size_px;
-        push_text_aligned(
-            ops,
-            title,
-            x + CHART_PAD,
-            y + CHART_PAD + TITLE_ASCENT_EM * size,
-            (width - 2.0 * CHART_PAD).max(0.0),
-            &style,
-            TextAnchor::Center,
-        );
-        CHART_PAD + TITLE_LINE_EM * size + BAND_GAP
+        for (index, line) in lines.iter().enumerate() {
+            push_text_aligned(
+                ops,
+                line,
+                x + CHART_PAD,
+                y + CHART_PAD + (TITLE_ASCENT_EM + TITLE_LINE_EM * index as f64) * size,
+                room,
+                &style,
+                TextAnchor::Center,
+            );
+        }
+        CHART_PAD + TITLE_LINE_EM * size * lines.len() as f64 + BAND_GAP
     } else {
         CHART_PAD
     };
@@ -2463,7 +2477,17 @@ fn push_text_aligned<S: PlotSink + ?Sized>(
     style: &ResolvedText,
     align: TextAnchor,
 ) {
-    push_text_turned(ops, text, x, baseline_y, width, style, align, 0.0);
+    if width <= 0.0 {
+        return;
+    }
+    // A host can cut text at the width it is given.
+    let room = width.max(axis_text_width(text, style, ops));
+    let x = match align {
+        TextAnchor::Start => x,
+        TextAnchor::Center => x + (width - room) / 2.0,
+        TextAnchor::End => x + width - room,
+    };
+    push_text_turned(ops, text, x, baseline_y, room, style, align, 0.0);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3486,7 +3510,9 @@ fn axis_ticks(scale: ValueScale, unit: Option<f64>) -> Vec<f64> {
                 if !value.is_finite() || value > scale.max + unit * 1e-9 {
                     break;
                 }
-                ticks.push(value);
+                // Such as -0.3 + 3 * 0.1.
+                let is_zero = value.abs() < scale.min.abs() * 1e-12;
+                ticks.push(if is_zero { 0.0 } else { value });
                 index += 1;
             }
             if ticks.len() >= 2 {
@@ -6123,11 +6149,7 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
 
 /// Axis-tick formatting, shared with hosts that inject value data labels.
 pub fn format_number(value: f64) -> String {
-    if value.abs() >= 100.0 || value.fract().abs() < 0.01 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.1}")
-    }
+    format_as_cell(value, "General", DateSystem::V1900)
 }
 
 /// A fraction as a percentage, snapped so a tick that lands on a whole
@@ -6139,7 +6161,11 @@ pub fn format_percent(value: f64) -> String {
     } else {
         scaled
     };
-    format_number(snapped) + "%"
+    if snapped.abs() >= 100.0 || snapped.fract().abs() < 0.01 {
+        format!("{snapped:.0}%")
+    } else {
+        format!("{snapped:.1}%")
+    }
 }
 
 /// `value` as a chart shows it: through `code` when it formats the value, else
@@ -6154,9 +6180,6 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
 pub fn format_with_code(value: f64, code: &str) -> Option<String> {
     if !value.is_finite() || code.is_empty() {
         return None;
-    }
-    if code.eq_ignore_ascii_case("general") {
-        return Some(format_number(value));
     }
     let text = format_as_cell(value, code, DateSystem::V1900);
     let zero = text.contains('0') && !text.contains(|c: char| matches!(c, '1'..='9'));

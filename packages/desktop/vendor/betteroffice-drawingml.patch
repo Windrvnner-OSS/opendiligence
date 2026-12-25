@@ -25,6 +25,8 @@
 # - The plot area has its background, the chart its border, and markers their own colours.
 # - A colour keeps its opacity.
 # - An axis is in the unit that is chosen for it, such as thousands, with the name of the unit at its title.
+# - A number without a format is shown as in a cell. It was rounded to one decimal, and to 0 below 0.01.
+# - Text that is wider than its place isn't cut at both sides, and a long title takes more lines.
 # `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
@@ -81,7 +83,7 @@ index 044cb00..48c486a 100644
 -tiff = { version = "0.11" }
 +[workspace]
 diff --git a/src/chart/geometry.rs b/src/chart/geometry.rs
-index 0b01c66..430b4a1 100644
+index 0b01c66..4a4ac24 100644
 --- a/src/chart/geometry.rs
 +++ b/src/chart/geometry.rs
 @@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
@@ -94,7 +96,15 @@ index 0b01c66..430b4a1 100644
  
  pub const CHART_AXIS_COLOR: &str = "#666666";
  pub const CHART_GRID_COLOR: &str = "#D9D9D9";
-@@ -313,8 +314,8 @@ pub struct PlotChart<'a> {
+@@ -96,6 +97,7 @@ const BAND_GAP: f64 = 12.0;
+ /// in ems.
+ const TITLE_LINE_EM: f64 = 1.22;
+ const TITLE_ASCENT_EM: f64 = 0.95;
++const MAX_TITLE_LINES: usize = 12;
+ 
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct PlotFont {
+@@ -313,8 +315,8 @@ pub struct PlotChart<'a> {
      pub axes: Vec<PlotAxis<'a>>,
      /// `c:chartSpace/c:spPr`: the chart's own ground.
      pub fill: Option<PlotFill<'a>>,
@@ -105,7 +115,7 @@ index 0b01c66..430b4a1 100644
  }
  
  /// The paint of a `c:spPr`.
-@@ -652,17 +653,12 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
+@@ -652,17 +654,12 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
                  ),
              },
              fill: space.fill.as_ref().map(plot_fill_from_model),
@@ -125,7 +135,7 @@ index 0b01c66..430b4a1 100644
      match fill {
          super::model::ChartFill::None => PlotFill::None,
          super::model::ChartFill::Solid { color } => PlotFill::Solid(color),
-@@ -719,7 +715,7 @@ fn plot_axis_from_model(axis: &super::model::ChartAxis) -> PlotAxis<'_> {
+@@ -719,7 +716,7 @@ fn plot_axis_from_model(axis: &super::model::ChartAxis) -> PlotAxis<'_> {
      }
  }
  
@@ -134,7 +144,56 @@ index 0b01c66..430b4a1 100644
      PlotLine {
          none: line.none,
          color: line.color.as_deref(),
-@@ -1036,6 +1032,27 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1001,21 +998,34 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+             .title
+             .over(chart_text)
+             .resolve(CHART_TITLE_SIZE_PX, 600);
+-        // A title never takes more than half the chart: past that its type
+-        // shrinks to the band.
+-        let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / TITLE_LINE_EM;
+-        style.font.size_px = style.font.size_px.min(fits.max(1.0));
++        let room = (width - 2.0 * CHART_PAD).max(0.0);
++        let full = style.font.size_px;
++        let mut lines: Vec<String> = Vec::new();
++        for count in 1..=MAX_TITLE_LINES {
++            // A title never takes more than half the chart: past that its type
++            // shrinks to the band.
++            let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / (TITLE_LINE_EM * count as f64);
++            style.font.size_px = full.min(fits.max(1.0));
++            // Bold text is a little wider than the estimate.
++            let title = broken(ops, title, room * 0.95, &style);
++            lines = title.split('\n').map(str::to_owned).collect();
++            if lines.len() <= count {
++                break;
++            }
++        }
+         let size = style.font.size_px;
+-        push_text_aligned(
+-            ops,
+-            title,
+-            x + CHART_PAD,
+-            y + CHART_PAD + TITLE_ASCENT_EM * size,
+-            (width - 2.0 * CHART_PAD).max(0.0),
+-            &style,
+-            TextAnchor::Center,
+-        );
+-        CHART_PAD + TITLE_LINE_EM * size + BAND_GAP
++        for (index, line) in lines.iter().enumerate() {
++            push_text_aligned(
++                ops,
++                line,
++                x + CHART_PAD,
++                y + CHART_PAD + (TITLE_ASCENT_EM + TITLE_LINE_EM * index as f64) * size,
++                room,
++                &style,
++                TextAnchor::Center,
++            );
++        }
++        CHART_PAD + TITLE_LINE_EM * size * lines.len() as f64 + BAND_GAP
+     } else {
+         CHART_PAD
+     };
+@@ -1036,6 +1046,27 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
                  primary_category_axis.is_some_and(|primary| std::ptr::eq(axis, primary))
              });
      }
@@ -162,7 +221,7 @@ index 0b01c66..430b4a1 100644
      // Every family on the primary axes hangs its labels off the one plot, so
      // each side takes the widest band any of them needs.
      let bands = families
-@@ -1051,7 +1068,24 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1051,7 +1082,24 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
              overhang: a.overhang.max(b.overhang),
          })
          .unwrap_or_else(|| axis_bands(ops, None, width, None).unwrap());
@@ -187,7 +246,7 @@ index 0b01c66..430b4a1 100644
          || secondary_value_axis(chart, true).is_some_and(legacy_secondary_labels)
      {
          AXIS_HEADER
-@@ -1151,7 +1185,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1151,7 +1199,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
          y + height - CHART_PAD
      };
      let region_h = (region_bottom - region_y).max(0.0);
@@ -196,7 +255,7 @@ index 0b01c66..430b4a1 100644
          // The deck placed the inner plot itself; honouring it is what keeps
          // manually sized charts where PowerPoint draws them (#797).
          Some(manual) => PlotArea {
-@@ -1169,16 +1203,55 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1169,16 +1217,55 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
                  0.0
              };
              let plot_y = plot_y.min(y + height);
@@ -254,7 +313,7 @@ index 0b01c66..430b4a1 100644
      for family in families {
          if ops.exhausted() {
              break;
-@@ -1189,6 +1262,19 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1189,6 +1276,19 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
      if let Some(band) = legend {
          emit_legend(ops, chart, band, legend_style);
      }
@@ -274,7 +333,7 @@ index 0b01c66..430b4a1 100644
  }
  
  /// Every family the chart plots, in draw order, each over its own views.
-@@ -1217,6 +1303,9 @@ fn plot_families<'a>(
+@@ -1217,6 +1317,9 @@ fn plot_families<'a>(
                      .find(|axis| axis.kind != PlotAxisKind::Value),
                  secondary: false,
                  suppress_category_labels: false,
@@ -284,7 +343,7 @@ index 0b01c66..430b4a1 100644
              })
              .into_iter()
              .collect();
-@@ -1253,6 +1342,9 @@ fn plot_families<'a>(
+@@ -1253,6 +1356,9 @@ fn plot_families<'a>(
                      _ => false,
                  },
                  suppress_category_labels: false,
@@ -294,7 +353,7 @@ index 0b01c66..430b4a1 100644
              }
          })
          .collect()
-@@ -1343,6 +1435,158 @@ fn category_baseline(
+@@ -1343,6 +1449,158 @@ fn category_baseline(
      }
  }
  
@@ -453,7 +512,7 @@ index 0b01c66..430b4a1 100644
  /// The bands a family's drawn axis labels need.
  fn axis_bands<S: PlotSink + ?Sized>(
      ops: &mut Emitter<'_, S>,
-@@ -1397,7 +1641,10 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1397,7 +1655,10 @@ fn axis_bands<S: PlotSink + ?Sized>(
          Vec::new()
      } else {
          (0..count)
@@ -465,7 +524,7 @@ index 0b01c66..430b4a1 100644
              .collect()
      };
      let widest = |ops: &mut Emitter<'_, S>| {
-@@ -1418,6 +1665,11 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1418,6 +1679,11 @@ fn axis_bands<S: PlotSink + ?Sized>(
              + style.font.size_px * (1.0 + LABEL_LINE_EM * lines.saturating_sub(1) as f64)
      };
      let widest_value = values.iter().copied().fold(0.0, f64::max);
@@ -477,7 +536,7 @@ index 0b01c66..430b4a1 100644
      let titled = |title: Option<&str>| {
          if title.is_some_and(|title| !title.is_empty()) {
              AXIS_TITLE_EM * value_style.font.size_px
-@@ -1426,7 +1678,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1426,7 +1692,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
          }
      };
      let (value_title, category_title) = (
@@ -486,7 +545,7 @@ index 0b01c66..430b4a1 100644
              0.0
          } else {
              titled(family.axis_titles.value)
-@@ -1444,7 +1696,13 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1444,7 +1710,13 @@ fn axis_bands<S: PlotSink + ?Sized>(
                  + if categories.is_empty() {
                      empty.left
                  } else {
@@ -501,7 +560,7 @@ index 0b01c66..430b4a1 100644
                  },
              top: PLOT_INSET,
              right: PLOT_INSET + overhang,
-@@ -1498,7 +1756,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1498,7 +1770,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
                  } else if categories.is_empty() {
                      empty.bottom
                  } else {
@@ -510,7 +569,7 @@ index 0b01c66..430b4a1 100644
                  },
              overhang: x_overhang,
          }
-@@ -1641,7 +1899,15 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
+@@ -1641,7 +1913,15 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
      }
  
      fn push_anchored(&mut self, op: PlotOp, anchor: TextAnchor) {
@@ -527,7 +586,7 @@ index 0b01c66..430b4a1 100644
              return;
          }
          let accepted = if matches!(anchor, TextAnchor::End) && self.sink.anchors_text_end() {
-@@ -1682,6 +1948,12 @@ struct PlotFamily<'a> {
+@@ -1682,6 +1962,12 @@ struct PlotFamily<'a> {
      secondary: bool,
      /// The primary category axis governs labels for this secondary family.
      suppress_category_labels: bool,
@@ -540,7 +599,7 @@ index 0b01c66..430b4a1 100644
  }
  
  impl<'a> PlotFamily<'a> {
-@@ -1910,10 +2182,34 @@ impl<'a> SeriesView<'a> {
+@@ -1910,10 +2196,34 @@ impl<'a> SeriesView<'a> {
          position.map(|position| &self.series.points[position])
      }
  
@@ -575,7 +634,7 @@ index 0b01c66..430b4a1 100644
      fn data_value(&self, index: usize) -> Option<f64> {
          self.point(index)
              .and_then(|point| point.value)
-@@ -2042,7 +2338,7 @@ fn emit_family<S: PlotSink + ?Sized>(
+@@ -2042,7 +2352,7 @@ fn emit_family<S: PlotSink + ?Sized>(
  /// whose colours did not resolve. A pattern averages its two and a gradient its
  /// stops: no host carries either paint, and over a whole chart space the mean
  /// reads far closer than any one colour on its own.
@@ -584,7 +643,26 @@ index 0b01c66..430b4a1 100644
      match fill {
          PlotFill::None => None,
          PlotFill::Solid(color) => Some(color.to_owned()),
-@@ -2224,6 +2520,43 @@ fn push_line<S: PlotSink + ?Sized>(
+@@ -2167,7 +2477,17 @@ fn push_text_aligned<S: PlotSink + ?Sized>(
+     style: &ResolvedText,
+     align: TextAnchor,
+ ) {
+-    push_text_turned(ops, text, x, baseline_y, width, style, align, 0.0);
++    if width <= 0.0 {
++        return;
++    }
++    // A host can cut text at the width it is given.
++    let room = width.max(axis_text_width(text, style, ops));
++    let x = match align {
++        TextAnchor::Start => x,
++        TextAnchor::Center => x + (width - room) / 2.0,
++        TextAnchor::End => x + width - room,
++    };
++    push_text_turned(ops, text, x, baseline_y, room, style, align, 0.0);
+ }
+ 
+ #[allow(clippy::too_many_arguments)]
+@@ -2224,6 +2544,43 @@ fn push_line<S: PlotSink + ?Sized>(
      });
  }
  
@@ -628,7 +706,7 @@ index 0b01c66..430b4a1 100644
  fn has_legend(chart: &PlotChart<'_>) -> bool {
      chart
          .legend
-@@ -2251,6 +2584,7 @@ struct LegendRow {
+@@ -2251,6 +2608,7 @@ struct LegendRow {
  struct LegendEntry {
      lines: Vec<String>,
      color: String,
@@ -636,7 +714,7 @@ index 0b01c66..430b4a1 100644
      width: f64,
  }
  
-@@ -2305,18 +2639,21 @@ fn legend_band<S: PlotSink + ?Sized>(
+@@ -2305,18 +2663,21 @@ fn legend_band<S: PlotSink + ?Sized>(
      })
  }
  
@@ -667,7 +745,7 @@ index 0b01c66..430b4a1 100644
              rows[start..end].reverse();
          }
          start = end;
-@@ -2338,7 +2675,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
+@@ -2338,7 +2699,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
      let lead = size * (LEGEND_KEY_EM + LEGEND_KEY_GAP_EM);
      let limit = (rect.w / 3.0).max(lead + size);
      let mut rows = Vec::new();
@@ -676,7 +754,7 @@ index 0b01c66..430b4a1 100644
          let lines = wrap_legend_label(&label, limit - lead, style, ops);
          let width = lead
              + lines
-@@ -2350,13 +2687,13 @@ fn side_legend_band<S: PlotSink + ?Sized>(
+@@ -2350,13 +2711,13 @@ fn side_legend_band<S: PlotSink + ?Sized>(
              entries: vec![LegendEntry {
                  lines,
                  color,
@@ -691,7 +769,7 @@ index 0b01c66..430b4a1 100644
      let top = if chart.title.is_some_and(|title| !title.is_empty()) {
          rect.y + title_h
      } else {
-@@ -2412,7 +2749,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
+@@ -2412,7 +2773,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
          return Vec::new();
      }
      let mut rows = vec![LegendRow::default()];
@@ -700,7 +778,7 @@ index 0b01c66..430b4a1 100644
          let lines = wrap_legend_label(&label, width - lead, style, ops);
          let entry_width = lead
              + lines
-@@ -2434,6 +2771,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
+@@ -2434,6 +2795,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
          row.entries.push(LegendEntry {
              lines,
              color,
@@ -708,7 +786,7 @@ index 0b01c66..430b4a1 100644
              width: entry_width,
          });
      }
-@@ -2561,6 +2899,7 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
+@@ -2561,6 +2923,7 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
  }
  
  fn hex(color: &str) -> String {
@@ -716,7 +794,7 @@ index 0b01c66..430b4a1 100644
      if color.starts_with('#') {
          color.to_owned()
      } else {
-@@ -2592,13 +2931,79 @@ fn category_count(series: &[SeriesView<'_>]) -> usize {
+@@ -2592,13 +2955,79 @@ fn category_count(series: &[SeriesView<'_>]) -> usize {
      series.iter().map(SeriesView::length).max().unwrap_or(0)
  }
  
@@ -797,7 +875,7 @@ index 0b01c66..430b4a1 100644
  /// Maps a value onto the plot area, honouring log bases and reversed axes.
  #[derive(Clone, Copy, Debug, PartialEq)]
  struct ValueScale {
-@@ -2659,6 +3064,13 @@ impl ValueScale {
+@@ -2659,6 +3088,13 @@ impl ValueScale {
      }
  
      fn format(&self, value: f64, code: Option<&str>) -> String {
@@ -811,7 +889,7 @@ index 0b01c66..430b4a1 100644
          if let Some(formatted) = code.and_then(|code| format_with_code(value, code)) {
              return formatted;
          }
-@@ -2718,8 +3130,7 @@ fn percent_range(family: PlotFamily<'_>) -> (f64, f64) {
+@@ -2718,8 +3154,7 @@ fn percent_range(family: PlotFamily<'_>) -> (f64, f64) {
  }
  
  fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
@@ -821,7 +899,7 @@ index 0b01c66..430b4a1 100644
      let mut remaining = MAX_PLOT_DATA_SCAN;
      for series in family.series {
          let samples = series
-@@ -2730,16 +3141,45 @@ fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
+@@ -2730,16 +3165,45 @@ fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
              .min(remaining);
          remaining -= samples;
          for index in 0..samples {
@@ -871,7 +949,7 @@ index 0b01c66..430b4a1 100644
  /// The smallest `{1, 2, 5} x 10^k` at or above `rough`.
  fn nice_unit(rough: f64) -> f64 {
      if rough <= 0.0 || !rough.is_finite() {
-@@ -2930,11 +3370,7 @@ fn normalize_value_range(
+@@ -2930,11 +3394,7 @@ fn normalize_value_range(
  
  fn value_scale(family: PlotFamily<'_>) -> ValueScale {
      let stacking = family.stacking();
@@ -884,7 +962,7 @@ index 0b01c66..430b4a1 100644
      let bounds = family
          .axis
          .map(|axis| axis.range)
-@@ -2983,11 +3419,11 @@ fn value_scale(family: PlotFamily<'_>) -> ValueScale {
+@@ -2983,11 +3443,11 @@ fn value_scale(family: PlotFamily<'_>) -> ValueScale {
      // before rounding it out, which is what lifts a chart whose tallest bar
      // lands exactly on a gridline clear of the plot's top edge.
      let padding = (max - min) * 0.05;
@@ -899,7 +977,18 @@ index 0b01c66..430b4a1 100644
              min -= padding;
          }
      }
-@@ -3160,10 +3596,19 @@ fn axis_line_width(width_emu: Option<f64>) -> f64 {
+@@ -3050,7 +3510,9 @@ fn axis_ticks(scale: ValueScale, unit: Option<f64>) -> Vec<f64> {
+                 if !value.is_finite() || value > scale.max + unit * 1e-9 {
+                     break;
+                 }
+-                ticks.push(value);
++                // Such as -0.3 + 3 * 0.1.
++                let is_zero = value.abs() < scale.min.abs() * 1e-12;
++                ticks.push(if is_zero { 0.0 } else { value });
+                 index += 1;
+             }
+             if ticks.len() >= 2 {
+@@ -3160,10 +3622,19 @@ fn axis_line_width(width_emu: Option<f64>) -> f64 {
      line_width(width_emu, 1.0)
  }
  
@@ -920,7 +1009,7 @@ index 0b01c66..430b4a1 100644
          Some(line) if line.none => None,
          line => Some(line_width(
              line.and_then(|line| line.width_emu),
-@@ -3177,6 +3622,9 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3177,6 +3648,9 @@ fn emit_axes<S: PlotSink + ?Sized>(
      family: PlotFamily<'_>,
      plot: PlotArea,
  ) {
@@ -930,7 +1019,7 @@ index 0b01c66..430b4a1 100644
      let transposed = family.transposed();
      let scale = value_scale(family);
      let axis = family.axis;
-@@ -3212,10 +3660,20 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3212,10 +3686,20 @@ fn emit_axes<S: PlotSink + ?Sized>(
          }
      }
      let mut widest: f64 = 0.0;
@@ -955,7 +1044,7 @@ index 0b01c66..430b4a1 100644
          if ops.exhausted() {
              return;
          }
-@@ -3226,7 +3684,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3226,7 +3710,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
          if hidden {
              continue;
          }
@@ -964,7 +1053,7 @@ index 0b01c66..430b4a1 100644
              let text = scale.format(value, number_format);
              let width = axis_text_width(&text, tick_style, ops);
              widest = widest.max(width);
-@@ -3321,23 +3779,30 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3321,23 +3805,30 @@ fn emit_axes<S: PlotSink + ?Sized>(
          (!axis_labels_hidden(category_axis) && !axis_labels_far(category_axis, axis, false))
              .then_some(&category_style)
      };
@@ -999,7 +1088,7 @@ index 0b01c66..430b4a1 100644
              // PowerPoint stands a value-axis title on its side, centred on the
              // axis it names; the baseline sits half an ascent below the centre
              // the box turns about.
-@@ -3362,17 +3827,139 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3362,17 +3853,139 @@ fn emit_axes<S: PlotSink + ?Sized>(
          .category
          .filter(|title| !title.is_empty())
      {
@@ -1140,7 +1229,7 @@ index 0b01c66..430b4a1 100644
  fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
      (
          plot.x - plot.gutter + 4.0,
-@@ -3385,13 +3972,17 @@ fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
+@@ -3385,13 +3998,17 @@ fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
  fn below_plot(
      plot: PlotArea,
      labels: Option<&ResolvedText>,
@@ -1159,7 +1248,7 @@ index 0b01c66..430b4a1 100644
              + title.font.size_px,
          plot.w,
      )
-@@ -3505,7 +4096,7 @@ fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
+@@ -3505,7 +4122,7 @@ fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
      series
          .iter()
          .find_map(|series| series.series.categories.get(index))
@@ -1168,7 +1257,7 @@ index 0b01c66..430b4a1 100644
          .unwrap_or_else(|| (index + 1).to_string())
  }
  
-@@ -3969,18 +4560,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -3969,18 +4586,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
      let scale = value_scale(family);
      let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
      let category_style = &family.category_text();
@@ -1196,7 +1285,7 @@ index 0b01c66..430b4a1 100644
              for (line, text) in label.split('\n').enumerate() {
                  if horizontal {
                      let text = text.trim();
-@@ -4007,10 +4605,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4007,10 +4631,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
                      push_text_aligned(
                          ops,
                          text.trim(),
@@ -1209,7 +1298,7 @@ index 0b01c66..430b4a1 100644
                          category_style,
                          TextAnchor::Center,
                      );
-@@ -4019,18 +4617,24 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4019,18 +4643,24 @@ fn emit_bar<S: PlotSink + ?Sized>(
          }
          stacked_spans(family, cat_idx, spans);
          let total = category_total(family, cat_idx);
@@ -1236,7 +1325,7 @@ index 0b01c66..430b4a1 100644
              let spec = point_label_spec(series, cat_idx);
              let position = match spec.and_then(|labels| labels.position) {
                  Some(position @ ("ctr" | "inEnd" | "inBase" | "outEnd")) => position,
-@@ -4053,7 +4657,11 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4053,7 +4683,11 @@ fn emit_bar<S: PlotSink + ?Sized>(
              if horizontal {
                  let (x0, x1) = (scale.x(plot, start), scale.x(plot, end));
                  let y = plot.y + offset;
@@ -1249,7 +1338,7 @@ index 0b01c66..430b4a1 100644
                  let (base, end, fallback) = if stacked {
                      let positive_direction = if scale.x(plot, 1.0) < scale.x(plot, 0.0) {
                          -1.0
-@@ -4093,14 +4701,13 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4093,14 +4727,13 @@ fn emit_bar<S: PlotSink + ?Sized>(
              } else {
                  let (y0, y1) = (scale.y(plot, start), scale.y(plot, end));
                  let x = plot.x + offset;
@@ -1271,7 +1360,7 @@ index 0b01c66..430b4a1 100644
                  let Some(text) = point_label(family, series, cat_idx, total) else {
                      continue;
                  };
-@@ -4163,14 +4770,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4163,14 +4796,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
      let style = &family.category_text();
      // A category name carries its own line breaks, and PowerPoint stacks the
      // lines under the tick, each centred on the band the category occupies.
@@ -1290,7 +1379,7 @@ index 0b01c66..430b4a1 100644
          for (line, text) in label.split('\n').enumerate() {
              push_text_aligned(
                  ops,
-@@ -4178,7 +4785,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4178,7 +4811,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
                  x,
                  category_baseline(family, plot, style, label.split('\n').count())
                      + step * line as f64,
@@ -1299,7 +1388,7 @@ index 0b01c66..430b4a1 100644
                  style,
                  TextAnchor::Center,
              );
-@@ -4204,21 +4811,31 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4204,21 +4837,31 @@ fn emit_line<S: PlotSink + ?Sized>(
          let color = series_color(Some(series.series), ser_idx);
          let width = series_line_width(series.series);
          let markers = family.group.and_then(|group| group.markers) != Some(false);
@@ -1341,7 +1430,7 @@ index 0b01c66..430b4a1 100644
              }
              if markers {
                  push_marker(
-@@ -4227,7 +4844,7 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4227,7 +4870,7 @@ fn emit_line<S: PlotSink + ?Sized>(
                      x,
                      y,
                      series.marker_size(i),
@@ -1350,7 +1439,7 @@ index 0b01c66..430b4a1 100644
                  );
              }
              let visible = markers && series.marker_symbol(i, ser_idx).is_some();
-@@ -4241,7 +4858,6 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4241,7 +4884,6 @@ fn emit_line<S: PlotSink + ?Sized>(
                  if visible { series.marker_size(i) } else { 0.0 },
                  category_total(family, i),
              );
@@ -1358,7 +1447,7 @@ index 0b01c66..430b4a1 100644
          }
      }
  }
-@@ -4291,20 +4907,11 @@ fn emit_area<S: PlotSink + ?Sized>(
+@@ -4291,20 +4933,11 @@ fn emit_area<S: PlotSink + ?Sized>(
          }
          commands.push(GeometryPathCommand::Close);
          let color = series_color(Some(series.series), ser_idx);
@@ -1384,7 +1473,7 @@ index 0b01c66..430b4a1 100644
          }
          for (i, (x, y)) in upper.iter().enumerate() {
              push_point_label(
-@@ -4362,6 +4969,13 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
+@@ -4362,6 +4995,13 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
          max = 1.0;
      }
      let axis = family.x_axis;
@@ -1398,7 +1487,7 @@ index 0b01c66..430b4a1 100644
      if let Some(value) = axis
          .and_then(|axis| axis.range.min)
          .filter(|value| value.is_finite())
-@@ -4440,7 +5054,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
+@@ -4440,7 +5080,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
          return;
      }
      let format = family.x_axis.and_then(|axis| axis.number_format);
@@ -1413,7 +1502,7 @@ index 0b01c66..430b4a1 100644
          if ops.exhausted() {
              return;
          }
-@@ -4489,20 +5109,20 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4489,20 +5135,20 @@ fn emit_scatter<S: PlotSink + ?Sized>(
      for (ser_idx, series) in family.series.iter().enumerate() {
          let color = series_color(Some(series.series), ser_idx);
          let width = series_line_width(series.series);
@@ -1445,7 +1534,7 @@ index 0b01c66..430b4a1 100644
              if markers {
                  push_marker(
                      ops,
-@@ -4510,7 +5130,7 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4510,7 +5156,7 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                      x,
                      y,
                      series.marker_size(i),
@@ -1454,7 +1543,7 @@ index 0b01c66..430b4a1 100644
                  );
              }
              let visible = markers && series.marker_symbol(i, ser_idx).is_some();
-@@ -4524,7 +5144,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4524,7 +5170,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                  if visible { series.marker_size(i) } else { 0.0 },
                  category_total(family, i),
              );
@@ -1462,7 +1551,7 @@ index 0b01c66..430b4a1 100644
          }
      }
  }
-@@ -4582,10 +5201,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
+@@ -4582,10 +5227,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
                  h: radius * 2.0,
                  commands: circle_path(x, y, radius),
                  fill: series.point_color(i, ser_idx),
@@ -1474,7 +1563,7 @@ index 0b01c66..430b4a1 100644
              });
              push_point_label(
                  ops,
-@@ -4669,30 +5285,37 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4669,30 +5311,37 @@ fn emit_radar<S: PlotSink + ?Sized>(
              return;
          }
          let color = series_color(Some(series.series), ser_idx);
@@ -1520,7 +1609,7 @@ index 0b01c66..430b4a1 100644
              if ops.exhausted() {
                  return;
              }
-@@ -4700,10 +5323,10 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4700,10 +5349,10 @@ fn emit_radar<S: PlotSink + ?Sized>(
                  push_marker(
                      ops,
                      series.marker_symbol(index, ser_idx),
@@ -1534,7 +1623,7 @@ index 0b01c66..430b4a1 100644
                  );
              }
              push_point_label(
-@@ -4712,8 +5335,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4712,8 +5361,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
                  series,
                  ser_idx,
                  index,
@@ -1545,7 +1634,7 @@ index 0b01c66..430b4a1 100644
                  48.0,
                  category_total(family, index),
                  TextAnchor::Start,
-@@ -4724,7 +5347,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4724,7 +5373,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
  
  /// The edges of a closed radar ring, without the doubled edge two spokes
  /// would otherwise produce.
@@ -1554,7 +1643,7 @@ index 0b01c66..430b4a1 100644
      let closes = ring.len() > 2;
      ring.iter()
          .enumerate()
-@@ -4776,6 +5399,14 @@ fn emit_stock<S: PlotSink + ?Sized>(
+@@ -4776,6 +5425,14 @@ fn emit_stock<S: PlotSink + ?Sized>(
                  family.label(),
              );
          }
@@ -1569,7 +1658,7 @@ index 0b01c66..430b4a1 100644
          let value = |index: usize| family.series[index].value(cat_idx);
          let (high_y, low_y) = (scale.y(plot, value(high)), scale.y(plot, value(low)));
          if hi_lo {
-@@ -4956,6 +5587,41 @@ fn push_path<S: PlotSink + ?Sized>(
+@@ -4956,6 +5613,41 @@ fn push_path<S: PlotSink + ?Sized>(
      });
  }
  
@@ -1611,7 +1700,7 @@ index 0b01c66..430b4a1 100644
  fn circle_path(cx: f64, cy: f64, r: f64) -> Vec<GeometryPathCommand> {
      polygon_path(cx, cy, r, 24, 0.0)
  }
-@@ -5075,13 +5741,14 @@ fn push_marker<S: PlotSink + ?Sized>(
+@@ -5075,13 +5767,14 @@ fn push_marker<S: PlotSink + ?Sized>(
      x: f64,
      y: f64,
      size: f64,
@@ -1628,7 +1717,7 @@ index 0b01c66..430b4a1 100644
          return;
      }
      ops.push(PlotOp::Path {
-@@ -5090,8 +5757,8 @@ fn push_marker<S: PlotSink + ?Sized>(
+@@ -5090,8 +5783,8 @@ fn push_marker<S: PlotSink + ?Sized>(
          w: size,
          h: size,
          commands: marker_path(symbol, x, y, size),
@@ -1639,7 +1728,7 @@ index 0b01c66..430b4a1 100644
      });
  }
  
-@@ -5176,10 +5843,9 @@ fn emit_pie<S: PlotSink + ?Sized>(
+@@ -5176,10 +5869,9 @@ fn emit_pie<S: PlotSink + ?Sized>(
              h: r * 2.0,
              commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
              fill: color,
@@ -1653,7 +1742,7 @@ index 0b01c66..430b4a1 100644
          });
          if let Some(text) = point_label(family, series, index, total) {
              let spec = point_label_spec(series, index);
-@@ -5302,7 +5968,13 @@ fn emit_legend<S: PlotSink + ?Sized>(
+@@ -5302,7 +5994,13 @@ fn emit_legend<S: PlotSink + ?Sized>(
              continue;
          };
          let middle = top + size * LEGEND_PITCH_EM / 2.0;
@@ -1668,7 +1757,7 @@ index 0b01c66..430b4a1 100644
          for (index, line) in entry.lines.iter().enumerate() {
              push_text(
                  ops,
-@@ -5317,17 +5989,33 @@ fn emit_legend<S: PlotSink + ?Sized>(
+@@ -5317,17 +6015,33 @@ fn emit_legend<S: PlotSink + ?Sized>(
      }
  }
  
@@ -1706,7 +1795,7 @@ index 0b01c66..430b4a1 100644
      let varied_bar = series.len() == 1
          && chart.plot_groups.iter().any(|group| {
              group.vary_colors
-@@ -5348,34 +6036,46 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
+@@ -5348,34 +6062,46 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
          series
              .as_slice()
              .first()
@@ -1759,7 +1848,7 @@ index 0b01c66..430b4a1 100644
                  )
              })
              .collect()
-@@ -5397,7 +6097,13 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
+@@ -5397,7 +6123,13 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
          let mut x = band.x + ((band.w - row.width) / 2.0).max(0.0);
          let middle = y + row.height / 2.0;
          for entry in &row.entries {
@@ -1774,7 +1863,33 @@ index 0b01c66..430b4a1 100644
              let first = middle - line * (entry.lines.len() - 1) as f64 / 2.0;
              for (index, text) in entry.lines.iter().enumerate() {
                  push_text(
-@@ -5443,242 +6149,27 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
+@@ -5417,11 +6149,7 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
+ 
+ /// Axis-tick formatting, shared with hosts that inject value data labels.
+ pub fn format_number(value: f64) -> String {
+-    if value.abs() >= 100.0 || value.fract().abs() < 0.01 {
+-        format!("{value:.0}")
+-    } else {
+-        format!("{value:.1}")
+-    }
++    format_as_cell(value, "General", DateSystem::V1900)
+ }
+ 
+ /// A fraction as a percentage, snapped so a tick that lands on a whole
+@@ -5433,7 +6161,11 @@ pub fn format_percent(value: f64) -> String {
+     } else {
+         scaled
+     };
+-    format_number(snapped) + "%"
++    if snapped.abs() >= 100.0 || snapped.fract().abs() < 0.01 {
++        format!("{snapped:.0}%")
++    } else {
++        format!("{snapped:.1}%")
++    }
+ }
+ 
+ /// `value` as a chart shows it: through `code` when it formats the value, else
+@@ -5443,242 +6175,24 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
          .unwrap_or_else(|| format_number(value))
  }
  
@@ -1798,9 +1913,8 @@ index 0b01c66..430b4a1 100644
 -        _ => (sections[0], true),
 -    };
 -    if section.eq_ignore_ascii_case("general") {
-+    if code.eq_ignore_ascii_case("general") {
-         return Some(format_number(value));
-     }
+-        return Some(format_number(value));
+-    }
 -    let section = &strip_modifiers(section)?;
 -    let codes = codes(section);
 -    if codes.contains([
