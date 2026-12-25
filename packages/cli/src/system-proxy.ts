@@ -32,7 +32,7 @@ export function wrap(
   send: typeof fetch,
   read: () => Promise<Settings>,
   windows: WindowsSignIn.Start | false = process.platform === "win32" && WindowsSignIn.start,
-): typeof fetch {
+) {
   const script = ProxyScript.make(send)
   const relay = SocksRelay.make()
   let logged: string | undefined
@@ -64,20 +64,23 @@ export function wrap(
       })
     return login ? { url: origin(proxy), headers: { "Proxy-Authorization": basic(login) } } : { url: proxy }
   }
+  const route = async (url: URL) => {
+    const settings = await read()
+    const find = await script(settings)
+    const unusable = find
+      ? undefined
+      : settings.script
+        ? `proxy setup script (${settings.script}) can't be used`
+        : settings.unread
+          ? "proxy settings can't be read"
+          : undefined
+    return { proxy: find ? await find(url) : choose(url, settings), unusable }
+  }
   return Object.assign(
     async (input: Request | URL | string, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input)
       if (!/^https?:$/.test(url.protocol) || loopback(url)) return send(input, init)
-      const settings = await read()
-      const find = await script(settings)
-      const proxy = find ? await find(url) : choose(url, settings)
-      const unusable = find
-        ? undefined
-        : settings.script
-          ? `proxy setup script (${settings.script}) can't be used`
-          : settings.unread
-            ? "proxy settings can't be read"
-            : undefined
+      const { proxy, unusable } = await route(url)
       if (!proxy) {
         if (unusable && unusable !== logged) console.warn(`Connecting without a proxy: this computer's ${unusable}.`)
         logged = unusable
@@ -97,7 +100,11 @@ export function wrap(
         },
       )
     },
-    { preconnect: send.preconnect },
+    {
+      preconnect: send.preconnect,
+      /** Whether a request for `url` goes through a proxy. */
+      proxied: async (url: string) => (await route(new URL(url))).proxy !== undefined,
+    },
   )
 }
 

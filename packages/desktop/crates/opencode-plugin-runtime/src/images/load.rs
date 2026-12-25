@@ -145,7 +145,7 @@ impl Source {
     /// Reads the bytes (on the store's worker).
     pub fn read(self) -> Result<Vec<u8>, String> {
         match self {
-            Source::Web(url) => opencode_platform::web_fetch::get(&url),
+            Source::Web(url) => opencode_platform::web_fetch::get(&url, None),
             Source::Server { server, path } => server.get_bytes(&path).map_err(|e| e.to_string()),
             Source::Data(url) => data_url(&url),
             Source::File(path) => read_file_bounded(&path),

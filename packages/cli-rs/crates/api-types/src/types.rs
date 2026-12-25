@@ -13658,6 +13658,12 @@ pub struct ExperimentalSpaceUnsubscribeInput {
 /// Output of `Client::experimental_location_scratch`.
 pub type ExperimentalLocationScratchOutput = LocationPublicRef;
 
+/// Input of `Client::experimental_web_picture`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalWebPictureInput {
+    pub url: String,
+}
+
 /// Input of `Client::shell_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShellListInput {

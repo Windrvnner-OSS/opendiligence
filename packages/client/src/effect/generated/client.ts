@@ -366,6 +366,8 @@ import type {
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
   ExperimentalLocationScratchOutput,
+  ExperimentalWebPictureInput,
+  ExperimentalWebPictureOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2336,6 +2338,12 @@ const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) =
 const EndpointExperimentalLocationScratch = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalLocationScratchOutput>()(raw["location.scratch"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalWebPicture =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalWebPictureInput) =>
+    preserveEffect<ExperimentalWebPictureOutput>()(
+      raw["web.picture"]({ query: { url: input["url"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2415,6 +2423,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     reset: EndpointExperimentalSpaceReset(raw),
   },
   location: { scratch: EndpointExperimentalLocationScratch(raw) },
+  web: { picture: EndpointExperimentalWebPicture(raw) },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

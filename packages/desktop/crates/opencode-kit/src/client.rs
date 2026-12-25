@@ -358,6 +358,14 @@ impl Server {
         self.get_bytes(&format!("/api/experimental/media/{hash}"))
     }
 
+    /// One request for a web picture through this computer's proxy: the site's status, redirect
+    /// address and at most `limit` bytes, or `None` when no proxy applies to `url`.
+    pub fn web_picture(&self, url: &str, limit: u64) -> Result<Option<(u16, Option<String>, Vec<u8>)>, WireError> {
+        let path = format!("/api/experimental/web/picture?url={}", encode_component(url));
+        let answer = self.exchange_with_limit("GET", &path, None, Some(Duration::from_secs(20)), &[], limit)?;
+        Ok((answer.status != 204).then_some((answer.status, answer.location, answer.body)))
+    }
+
     /// Raw bytes from `path` (such as `/api/fs/read/<path>?location[directory]=…`).
     pub fn get_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
         self.exchange("GET", path, None, Some(Duration::from_secs(60)), &[])?.bytes("GET", path)

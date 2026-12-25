@@ -292,7 +292,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "DELETE" && /^\/api\/experimental\/project\/[\w-]+\/text$/.test(path)) return true
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
-  if (get && /^\/api\/experimental\/media\/[a-f0-9]{64}$/.test(path)) return true
+  if (get && /^\/api\/experimental\/(media\/[a-f0-9]{64}|web\/picture)$/.test(path)) return true
   // Only subagent jobs use the child session ID as their job ID.
   if (method === "POST" && /^\/api\/experimental\/job\/ses_[\w-]+\/cancel$/.test(path)) return true
   if (get && /^\/api\/experimental\/session\/ses_[\w-]+\/citation$/.test(path)) return true

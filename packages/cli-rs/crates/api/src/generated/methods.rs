@@ -260,6 +260,7 @@ impl Client {
         json,
         ExperimentalLocationScratchOutput
     );
+    endpoint!(" `GET /api/experimental/web/picture` (`web.picture`)", experimental_web_picture, experimental_web_picture_call, binary, bytes::Bytes, input: ExperimentalWebPictureInput);
     endpoint!(" `GET /api/shell` (`list`)", shell_list, shell_list_call, json, ShellListOutput, input: ShellListInput);
     endpoint!(" `POST /api/shell` (`create`)", shell_create, shell_create_call, json, ShellCreateOutput, input: ShellCreateInput);
     endpoint!(" `GET /api/shell/:id` (`get`)", shell_get, shell_get_call, json, ShellGetOutput, input: ShellGetInput);

@@ -35,6 +35,7 @@ const REST_MAX_ITEM_BYTES: usize = 512 << 10;
 #[cfg(target_arch = "wasm32")]
 const MAX_BYTES: usize = 4 << 20;
 const MAX_REDIRECTS: usize = 5;
+const MAX_PICTURE_BYTES: u64 = 8 << 20;
 
 #[derive(Default)]
 struct Cache {
@@ -197,7 +198,8 @@ fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
         .saturating_add(16)
 }
 
-pub fn get(url: &str) -> Result<Vec<u8>, String> {
+/// Reads `url`, through the proxy that `server` finds in this computer's settings, if any.
+pub fn get(url: &str, server: Option<&opencode_kit::client::Server>) -> Result<Vec<u8>, String> {
     if !browser_policy::is_public_http_url(url) {
         return Err(format!("GET {url}: refused non-public destination"));
     }
@@ -217,7 +219,7 @@ pub fn get(url: &str) -> Result<Vec<u8>, String> {
     cache.reading.push(reading_url);
     drop(cache);
     let mut guard = ReadingGuard { lock, landed, url: Some(url) };
-    let read = fetch(url);
+    let read = fetch(url, server);
     let prepared = match &read {
         Ok(bytes) if bytes.len() <= MAX_BYTES => {
             Some((url.to_owned(), url.to_owned(), Arc::<[u8]>::from(bytes.as_slice())))
@@ -308,7 +310,32 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     Some([base_dir, loc].concat())
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+/// Asks through the proxy, or gives `None` when none applies to `url`. The proxy looks the site's
+/// name up itself, so a name that is private on this computer's network is refused first.
+#[cfg(not(target_arch = "wasm32"))]
+fn proxied(agent: &ureq::Agent, server: &opencode_kit::client::Server, url: &str) -> Result<Option<Answer>, String> {
+    use ureq::unversioned::{resolver::Resolver, transport::NextTimeout};
+    let uri = url.parse().map_err(|e| format!("GET {url}: {e}"))?;
+    let timeout = NextTimeout { after: Duration::from_secs(5).into(), reason: ureq::Timeout::Resolve, ..Default::default() };
+    let found = PublicOnlyResolver(Default::default()).resolve(&uri, agent.config(), timeout);
+    if let Err(ureq::Error::Io(e)) = &found && e.kind() == std::io::ErrorKind::PermissionDenied {
+        return Err(format!("GET {url}: {e}"));
+    }
+    server.web_picture(url, MAX_PICTURE_BYTES).map_err(|e| e.to_string())
+}
+
+/// A site's status, redirect address and bytes.
+type Answer = (u16, Option<String>, Vec<u8>);
+
+fn direct(agent: &ureq::Agent, url: &str) -> Result<Answer, String> {
+    let fail = |e| format!("GET {url}: {e}");
+    let mut resp = agent.get(url).call().map_err(fail)?;
+    let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let bytes = resp.body_mut().with_config().limit(MAX_PICTURE_BYTES).read_to_vec().map_err(fail)?;
+    Ok((resp.status().as_u16(), location, bytes))
+}
+
+fn fetch(url: &str, server: Option<&opencode_kit::client::Server>) -> Result<Vec<u8>, String> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
         let config = net_trust::with_external_buffers(net_trust::agent_config())
@@ -342,13 +369,16 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         if !browser_policy::is_public_http_url(&current) {
             return Err(format!("GET {current}: refused non-public destination"));
         }
-        let mut resp = agent.get(&current).call().map_err(|e| format!("GET {current}: {e}"))?;
-        let status = resp.status().as_u16();
+        #[cfg(not(target_arch = "wasm32"))]
+        let answer = server.map(|s| proxied(agent, s, &current)).transpose()?.flatten();
+        #[cfg(target_arch = "wasm32")]
+        let answer = None;
+        let (status, location, bytes) = answer.map_or_else(|| direct(agent, &current), Ok)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
                 return Err(format!("GET {current}: too many redirects"));
             }
-            let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
+            let Some(loc) = location.as_deref() else {
                 return Err(format!("GET {current}: redirect missing Location"));
             };
             let Some(next) = resolve_redirect(&current, loc) else {
@@ -360,12 +390,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         if !(200..300).contains(&status) {
             return Err(format!("GET {current}: http status: {status}"));
         }
-        return resp
-            .body_mut()
-            .with_config()
-            .limit(8 << 20)
-            .read_to_vec()
-            .map_err(|e| format!("GET {current}: {e}"));
+        return Ok(bytes);
     }
     Err(format!("GET {url}: too many redirects"))
 }

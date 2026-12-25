@@ -631,7 +631,7 @@ impl App {
         self.composer_ext.attach.set_fetch(std::sync::Arc::new(move |hash: &str| media.media(hash).map_err(|e| e.to_string())));
         // Markdown images read through the server as Desktop's `readLocalImage` does; web
         // pictures come from the web, and only for a project with web access (`MdStore::set_web`).
-        let files = server.clone();
+        let (files, web) = (server.clone(), server.clone());
         #[cfg(not(target_arch = "wasm32"))]
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
         self.composer_ext.attach.store.markdown.set_fetch(
@@ -654,7 +654,7 @@ impl App {
                 let encoded = crate::review::data::encode_fs_path(path);
                 files.get_bytes(&format!("/api/fs/read/{encoded}?location%5Bdirectory%5D={}", crate::switcher::encode(directory))).map_err(|e| e.kind.to_string())
             }),
-            std::sync::Arc::new(crate::web_fetch::get),
+            std::sync::Arc::new(move |url: &str| crate::web_fetch::get(url, Some(&web))),
         );
     }
 

@@ -5700,6 +5700,11 @@ declare module "opencode:plugin" {
           transport: VoiceTransport
         }>
       }
+      web: {
+        picture: (input: {
+          url: string
+        }) => Promise<string>
+      }
     }
     file: {
       find: (input: {

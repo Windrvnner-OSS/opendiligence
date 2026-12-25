@@ -30,6 +30,10 @@ export class ProxyError extends Error {
   }
 }
 
+/** Whether this computer's settings send a request for `url` through a proxy. */
+export let proxied = async (_url: string) => false
+export const useProxy = (applies: typeof proxied) => void (proxied = applies)
+
 /** `message`, unless the computer's proxy is why the provider couldn't be reached. */
 export function unreachable(error: unknown, message: string): Error {
   if (error instanceof ProxyError) return error

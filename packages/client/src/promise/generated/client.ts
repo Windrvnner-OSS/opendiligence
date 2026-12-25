@@ -370,6 +370,8 @@ import type {
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
   ExperimentalLocationScratchOutput,
+  ExperimentalWebPictureInput,
+  ExperimentalWebPictureOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2509,6 +2511,21 @@ export function make(options: ClientOptions) {
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 503],
               empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      web: {
+        picture: (input: ExperimentalWebPictureInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebPictureOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/web/picture`,
+              query: { url: input["url"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+              binary: true,
             },
             requestOptions,
           ),

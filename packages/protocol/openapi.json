@@ -18438,6 +18438,58 @@
         "summary": "Create a scratch location"
       }
     },
+    "/api/experimental/web/picture": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.web.picture",
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Request a web picture once through this computer's proxy and return the site's status, redirect address and bytes, or 204 when no proxy applies to it. The caller decides which addresses may be read. Experimental: may change without compatibility guarantees.",
+        "summary": "Read web picture through the proxy"
+      }
+    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],

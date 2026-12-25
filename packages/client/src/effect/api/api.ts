@@ -3159,6 +3159,12 @@ export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<Exp
 export type ExperimentalLocationScratchOutput = Location.PublicRef
 export type ExperimentalLocationScratchOperation<E = never> = () => Effect.Effect<ExperimentalLocationScratchOutput, E>
 
+export type ExperimentalWebPictureInput = { readonly url: string }
+export type ExperimentalWebPictureOutput = globalThis.Uint8Array
+export type ExperimentalWebPictureOperation<E = never> = (
+  input: ExperimentalWebPictureInput,
+) => Effect.Effect<ExperimentalWebPictureOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -3241,6 +3247,7 @@ export interface ExperimentalApi<E = never> {
     readonly reset: ExperimentalSpaceResetOperation<E>
   }
   readonly location: { readonly scratch: ExperimentalLocationScratchOperation<E> }
+  readonly web: { readonly picture: ExperimentalWebPictureOperation<E> }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

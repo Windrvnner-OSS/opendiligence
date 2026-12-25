@@ -2379,6 +2379,13 @@ pub fn experimental_location_scratch() -> Call<ExperimentalLocationScratchOutput
     Call::new("POST", "/api/experimental/location/scratch".to_owned(), Reply::Json, 200, &[400, 401, 403, 404, 503])
 }
 
+/// `GET /api/experimental/web/picture` (`web.picture`)
+pub fn experimental_web_picture(input: &ExperimentalWebPictureInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new("GET", "/api/experimental/web/picture".to_owned(), Reply::Binary, 200, &[400, 401]);
+    call.query("url", &input.url);
+    call
+}
+
 /// `GET /api/shell` (`list`)
 pub fn shell_list(input: &ShellListInput) -> Call<ShellListOutput> {
     let mut call = Call::new("GET", "/api/shell".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -3905,6 +3912,9 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "experimental.space.reset" => Some((|| Ok(experimental_space_reset().cast()))()),
         "experimental.location.scratch" => Some((|| Ok(experimental_location_scratch().cast()))()),
+        "experimental.web.picture" => {
+            Some((|| Ok(experimental_web_picture(&ExperimentalWebPictureInput { url: field(input, "url")? }).cast()))())
+        }
         "shell.list" => Some((|| Ok(shell_list(&ShellListInput { location: field(input, "location")? }).cast()))()),
         "shell.create" => Some((|| {
             Ok(shell_create(&ShellCreateInput {

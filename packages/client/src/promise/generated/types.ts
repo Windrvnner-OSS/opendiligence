@@ -5960,6 +5960,10 @@ export type ExperimentalSpaceResetOutput = void
 
 export type ExperimentalLocationScratchOutput = LocationPublicRef
 
+export type ExperimentalWebPictureInput = { readonly url: string }
+
+export type ExperimentalWebPictureOutput = globalThis.Uint8Array
+
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ShellListOutput = { location: LocationPublicRef; data: Array<ShellInfo1> }

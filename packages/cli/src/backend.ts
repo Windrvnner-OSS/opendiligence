@@ -176,7 +176,9 @@ async function main(args: string[]) {
     save: (value) => secret(Bun.secrets.set({ ...proxyKey, value })),
   })
   // Every request to a provider goes through this, and none can take its proxy from the environment.
-  globalThis.fetch = SystemProxy.wrap(globalThis.fetch, SystemProxy.read)
+  const send = SystemProxy.wrap(globalThis.fetch, SystemProxy.read)
+  globalThis.fetch = send
+  Installation.useProxy(send.proxied)
   const engine = await officeEngine(process.execPath)
   if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
   const { start } = await import("@opencode/server/process")
