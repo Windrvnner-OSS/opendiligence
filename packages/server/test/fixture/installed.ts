@@ -223,6 +223,7 @@ await Effect.gen(function* () {
     assert.equal(ran.status, "paused")
     assert.equal(ran.lastOutcome, "failed")
     assert.equal(ran.lastOutput, "Target session ses_gone no longer exists")
+    assert.equal(ran.problem, "chat-deleted")
     assert.equal((await send(automation + "/resume", "POST")).data.status, "active")
     assert.deepEqual(
       (await send("command?location[directory]=" + encodeURIComponent(room), "GET")).data
