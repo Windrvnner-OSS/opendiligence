@@ -209,6 +209,7 @@ it.live("names links without following them, also before the first check and aft
       root: atlas.root,
       folders: ["VDR", "Linked"],
       files: [],
+      logs: [],
       revision: "1",
     }
     expect(yield* DealChanges.links(scope, ".")).toEqual(["Linked", "VDR/Legal"])
