@@ -179,7 +179,7 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
-  | { readonly kind: "type" | "images"; readonly file: string }
+  | { readonly kind: "type" | "images" | "formulas"; readonly file: string }
 
 export const unavailable = (file: string): Note => ({
   kind: "unread",
@@ -189,7 +189,9 @@ export const unavailable = (file: string): Note => ({
 
 // Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
-  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details) /
+// Nothing is missing, but the values may be old.
+const saved = /^Cached formula results /
 
 /** What the user is told on a tool's row. A minor one, such as only pictures or formatting, stays out of the headline. */
 export interface Warning {
@@ -200,10 +202,11 @@ export interface Warning {
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
-  const missed = warnings.filter((warning) => !routine.test(warning))
+  const missed = warnings.filter((warning) => !routine.test(warning) && !saved.test(warning))
   return [
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
-    ...(missed.length < warnings.length ? [{ kind: "images" as const, file }] : []),
+    ...(warnings.some((warning) => saved.test(warning)) ? [{ kind: "formulas" as const, file }] : []),
+    ...(warnings.some((warning) => routine.test(warning)) ? [{ kind: "images" as const, file }] : []),
   ]
 }
 
@@ -215,6 +218,7 @@ export const notes = (input: readonly Note[], whole = false) => {
   const files = (kind: Note["kind"]) => sorted.flatMap((note) => (note.kind === kind ? [note.file] : []))
   const types = Map.groupBy(files("type"), (file) => path.extname(file).toLowerCase() || "no extension")
   const part = sorted.flatMap((note) => (note.kind === "part" ? [note] : []))
+  const formulas = files("formulas")
   const images = files("images")
   return [
     ...Map.groupBy(
@@ -241,6 +245,11 @@ export const notes = (input: readonly Note[], whole = false) => {
     ...part.slice(0, partial).map((note) => `Partial review of ${note.file}: ${note.text}`),
     ...(part.length > partial
       ? [`Also searched only in part: ${names(part.slice(partial).map((note) => note.file))}.`]
+      : []),
+    ...(formulas.length
+      ? [
+          `Formula results are the values saved in the workbook, not recalculated, in ${names(formulas, whole ? formulas.length : 5)}.`,
+        ]
       : []),
     ...(images.length
       ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
@@ -274,7 +283,7 @@ export const partial = (
   seen: boolean,
 ): Warning | undefined => {
   if (!details.length) return
-  if (seen || warnings.every((warning) => routine.test(warning)))
+  if (seen || warnings.every((warning) => routine.test(warning) || saved.test(warning)))
     return { summary: "Some details not read", details, minor: true }
   return { summary: "Some content not read", details }
 }

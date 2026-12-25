@@ -2885,7 +2885,7 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "enum": ["available", "stale", "unavailable"]
+                      "enum": ["available", "stale", "unreadable", "unavailable"]
                     },
                     "directory": {
                       "type": "string"
@@ -2942,7 +2942,7 @@
             }
           }
         },
-        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
+        "description": "Check a relative file in the current deal and optionally an L12 line, Page 2 or Sheet!A1 location. An available cell with hidden or unknown visibility requires manual review. In an unreadable file, the location could not be checked. The version changes whenever the file's size or modification time does. Experimental: may change without compatibility guarantees.",
         "summary": "Check a selected source and its cited location"
       }
     },

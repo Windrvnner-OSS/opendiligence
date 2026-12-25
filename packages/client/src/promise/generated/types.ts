@@ -4731,7 +4731,7 @@ export type ExperimentalSessionCitationInput = {
 }
 
 export type ExperimentalSessionCitationOutput = {
-  status: "available" | "stale" | "unavailable"
+  status: "available" | "stale" | "unreadable" | "unavailable"
   directory?: string
   visibility?: "hidden" | "unknown"
   version?: string

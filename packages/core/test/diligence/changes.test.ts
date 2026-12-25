@@ -5,6 +5,7 @@ import { Effect, Layer, Schedule } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { DealChanges } from "@opencode/core/diligence/changes"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Project } from "@opencode/core/project"
 import { KV } from "@opencode/core/kv"
@@ -21,6 +22,9 @@ const it = testEffect(
     Watcher.testLayer,
   ),
 )
+
+// Root can list every folder.
+const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
 
 const room = Effect.gen(function* () {
   const root = (yield* tmpdirScoped()).path
@@ -136,6 +140,108 @@ it.live("restoring a folder with unchanged files preserves their previous observ
     expect(yield* refresh).toEqual(missing)
     yield* Effect.promise(() => fs.rename(offline, folder))
     expect(yield* refresh).toEqual(before)
+  }),
+)
+
+it.live("keeps the time of the first check, also for a deal that an earlier version checked", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const kv = yield* KV.Service
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.select(["VDR"])
+    const before = Date.now()
+    const refresh = yield* DealChanges.track(atlas.project)
+    const first = yield* refresh
+    expect(first.since).toBeGreaterThanOrEqual(before)
+    expect(first.entries.map((entry) => entry.change)).toEqual([null])
+    yield* atlas.write("VDR/Model.xlsx", "revised")
+    expect((yield* refresh).since).toBe(first.since)
+    const { since: _, ...inventory } = (yield* DealChanges.inventory(kv, atlas.project))!
+    const entries = inventory.entries.map((entry) => ({ ...entry, at: 1_000 }))
+    yield* kv.set(DealChanges.key(atlas.project), { ...inventory, files: [], folders: ["VDR"], entries })
+    expect((yield* refresh).since).toBe(1_000)
+  }),
+)
+
+it.live("checks again when the selection changes during a check", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const kv = yield* KV.Service
+    const watcher = yield* Watcher.Service
+    // Without an event, only the request below checks the deal.
+    const select = (folders: string[]) =>
+      kv.set(Diligence.selectionKey(atlas.project.id, atlas.project.directory), { folders, files: [], revision: "1" })
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("Fees/Fee.pdf")
+    const refresh = yield* DealChanges.track(atlas.project).pipe(
+      // A check starts watching folders after it has read the selection.
+      Effect.provideService(Watcher.Service, {
+        subscribe: (input) => select(["VDR", "Fees"]).pipe(Effect.andThen(watcher.subscribe(input))),
+      }),
+    )
+    yield* select(["VDR"])
+    expect((yield* refresh).entries.map((entry) => entry.path)).toEqual(["Fees/Fee.pdf", "VDR/Model.xlsx"])
+  }),
+)
+
+it.live("names selected files and folders that it could not check", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.select(["VDR", "Offline"], ["Gone.pdf"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    expect((yield* refresh).unread).toEqual(["Gone.pdf", "Offline"])
+  }),
+)
+
+it.live("names links without following them, also before the first check and after the selection changed", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    const beacon = yield* room
+    yield* beacon.write("Secret.pdf")
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("Fees/Archive/Old.pdf")
+    const link = (name: string) =>
+      Effect.promise(() => fs.symlink(beacon.root, path.join(atlas.root, name), "junction"))
+    yield* Effect.forEach(["VDR/Legal", "Fees/Tax", "Fees/Archive/Older", "Linked"], link)
+    const scope = {
+      projectId: atlas.project.id,
+      root: atlas.root,
+      folders: ["VDR", "Linked"],
+      files: [],
+      logs: [],
+      revision: "1",
+    }
+    expect(yield* DealChanges.links(scope, ".")).toEqual(["Linked", "VDR/Legal"])
+    yield* atlas.select(["VDR", "Linked"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    expect(yield* refresh).toMatchObject({ links: ["Linked", "VDR/Legal"], unread: [] })
+    yield* link("VDR/HR")
+    // A search uses what the last check found.
+    expect(yield* DealChanges.links(scope, ".")).toEqual(["Linked", "VDR/Legal"])
+    yield* refresh
+    expect(yield* DealChanges.links(scope, "VDR")).toEqual(["VDR/HR", "VDR/Legal"])
+    expect(yield* DealChanges.links({ ...scope, folders: ["Fees"] }, ".")).toEqual(["Fees/Tax"])
+  }),
+)
+
+itWithPermissions("names a folder that it could not list", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("VDR/Legal/Notice.pdf")
+    yield* atlas.select(["VDR"])
+    const locked = path.join(atlas.root, "VDR/Legal")
+    yield* Effect.acquireRelease(
+      Effect.promise(() => fs.chmod(locked, 0o000)),
+      () => Effect.promise(() => fs.chmod(locked, 0o755)),
+    )
+    const refresh = yield* DealChanges.track(atlas.project)
+    expect((yield* refresh).unread).toEqual(["VDR/Legal"])
+    // Its files were there before, so they are not reported as added.
+    yield* Effect.promise(() => fs.chmod(locked, 0o755))
+    expect((yield* refresh).unread).toEqual([])
+    expect(yield* atlas.changes).toEqual([["VDR/Legal/Notice.pdf", "newly_accessible"]])
   }),
 )
 
