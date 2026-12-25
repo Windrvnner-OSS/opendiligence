@@ -158,7 +158,12 @@ pub fn prepare(
                 let (next, (sheet, mut at)) = match (next, fixed) {
                     (Some(None), Some(place)) if shared(&place) => (formula.clone(), place),
                     (Some(None), _) => continue,
-                    (Some(Some(next)), Some(place)) => (next, place),
+                    // Two tables side by side can both move their totals. The second change would undo the first.
+                    (Some(Some(next)), Some(place))
+                        if !(follow.iter()).any(|&(sheet, at, _)| (sheet, at) == place) =>
+                    {
+                        (next, place)
+                    }
                     _ => refuse!(
                         "{owner}{} uses an address in {}!{}, a table whose totals row has to move down. \
                          Use the names of the table's columns instead, or turn off its totals row in Excel, under Table Design",

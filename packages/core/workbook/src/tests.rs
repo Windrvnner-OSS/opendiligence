@@ -7,6 +7,7 @@ use xlsx_model::{Color, Fill, HAlign, VAlign};
 
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
+const PAIR: &[u8] = include_bytes!("fixtures/pair.xlsx");
 const CONTINUED: &[u8] = include_bytes!("../../test/diligence/continued.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
@@ -916,6 +917,15 @@ fn addresses_follow_the_totals_row() {
     let [table, spare] = [table, spare].map(|part| String::from_utf8_lossy(&parts[part]));
     assert!(table.contains("<totalsRowFormula>SUBTOTAL(103,C$4:C$8)&amp;A9</"));
     assert!(spare.contains("<calculatedColumnFormula>'Q&amp;A'!$C$9</"));
+}
+
+#[test]
+fn a_formula_with_the_totals_of_two_tables_is_refused() {
+    let error = ask(PAIR, "Q&A", 1, 4..=5).unwrap_err().to_string();
+    assert!(
+        error.starts_with("Refused: Summary!A1 uses an address in Q&A!D1:E4"),
+        "{error}"
+    );
 }
 
 #[test]
