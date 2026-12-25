@@ -4,7 +4,10 @@ import { isRecord } from "@opencode/util/record"
 
 const formula = / \[(?:approximate )?formula (?:=|not readable;)/
 // `[Hidden sheet] Model!B4: 3641.4 [display: 3,641] [formula =B3*2; verify result]`, as the Office engine writes a cell.
-const line = /^(?:\[[^\]]*\] )*(.+![A-Z]+\d+): (.*)$/s
+// Excel allows none of the excluded characters in a sheet's name.
+const line = /^(?:\[[^\]]*\] )*([^[\]:\\/?*\n]+![A-Z]+\d+): (.*)$/s
+// A cell can hold line breaks itself.
+const next = /\n(?=(?:\[[^\]]*\] )*[^[\]:\\/?*\n]+![A-Z]+\d+: )/
 
 // A script can write a cell as 'My Sheet'!$B$4.
 const address = (cell: string) => {
@@ -23,11 +26,11 @@ export function warning(input: string, result: unknown) {
   const unchanged = isRecord(result) && isRecord(result.unchanged) ? Object.entries(result.unchanged) : []
   const wanted = new Set(unchanged.map(([cell]) => address(cell)))
   const saved = new Map(
-    (wanted.size ? input.split("\n") : []).flatMap((row) => {
+    (wanted.size ? input.split(next) : []).flatMap((row) => {
       const [, cell, text] = line.exec(row) ?? []
       const end = text?.search(/ \[(?:display: |(?:approximate )?formula )/) ?? -1
       if (!cell || !text || !wanted.has(address(cell)) || !formula.test(text)) return []
-      const value = shown(text.slice(0, end))
+      const value = text.slice(0, end)
       return ["[result unresolved]", "[value unavailable]"].includes(value) ? [] : [[address(cell), value] as const]
     }),
   )

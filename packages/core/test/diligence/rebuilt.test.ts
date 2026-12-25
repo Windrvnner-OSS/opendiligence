@@ -8,12 +8,14 @@ const input = [
   "Model!B3: 428.40000000000003 [display: 428.4] [formula =B2*(1-Assumptions!B3); verify result]",
   "Model!B4: 3641.4 [formula =B3*Assumptions!B4; verify result]",
   "Model!B5: [result unresolved] [formula =B4*2; verify result]",
-  "[Hidden sheet] [Hidden row] Q1: old's!C2: 10 [approximate formula =C1; verify result]",
+  "[Hidden sheet] [Hidden row] Q1 old's!C2: 10 [approximate formula =C1; verify result]",
   'Model!B6: Pass [formula =IF(B4>0,"Pass","Fail"); verify result]',
   "Model!B7: 7 [formula not readable; verify result]",
   "Model!B9: [value unavailable] [formula =B4*2; verify result]",
   'Model!B8: [empty] [formula =IF(B4<0,B4,""); verify result]',
-  'Old!B8:  [approximate formula =IF(B4<0,B4,""); verify result]',
+  // A number format and a text can hold line breaks, and a text can mention a cell.
+  "Model!C1: 1234 [display: USD\n1,234] [formula =B3*2; verify result]",
+  "Model!C2: See Other!A1: 5\nand more [formula =A1&A2; verify result]",
 ].join("\n")
 const none = "Not compared with the results saved in the workbook."
 
@@ -30,17 +32,24 @@ test("says nothing if the results match", () => {
     "Model!B4": 3641.4000001,
     "'Model'!$B$3": 428.4,
     "model!b6": "Pass",
-    "'Q1: old''s'!C2": 10,
+    "'Q1 old''s'!C2": 10,
     "Model!B7": 7,
     "Model!B8": "",
-    "Old!B8": "",
+    "Model!C1": 1234,
+    "Model!C2": "See Other!A1: 5\nand more",
   }
   expect(Rebuilt.warning(input, { unchanged })).toBeUndefined()
 })
 
+test("compares a result whose format has a line break", () => {
+  expect(Rebuilt.warning(input, { unchanged: { "Model!C1": 999 } })?.details[0]).toContain(
+    "Model!C1 (saved 1234, calculated 999)",
+  )
+})
+
 test("tells an empty text from a zero", () => {
-  const warning = Rebuilt.warning(input, { unchanged: { "Model!B8": 0, "Old!B8": 0, "Model!B6": "" } })
-  for (const text of ["B8 (saved [empty], calculated 0), Old!B8 (saved [empty], calculated 0)", "calculated [empty])"])
+  const warning = Rebuilt.warning(input, { unchanged: { "Model!B8": 0, "Model!B6": "" } })
+  for (const text of ["Model!B8 (saved [empty], calculated 0)", "Model!B6 (saved Pass, calculated [empty])"])
     expect(warning?.details[0]).toContain(text)
 })
 
