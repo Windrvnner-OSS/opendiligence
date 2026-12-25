@@ -20,6 +20,10 @@ use d3d_lane::{SlotCredits, SlotReleaseMsg};
 use raster::RasterJob;
 use worker::{DocHandle, DocJob};
 
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const ENGINE_VERSION: &str = match option_env!("OPENCODE_OFFICE_ENGINE_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),

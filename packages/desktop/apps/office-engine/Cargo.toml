@@ -20,6 +20,11 @@ office-protocol = { path = "../../crates/office-protocol" }
 pollster = "0.4"
 vello = { version = "0.11", default-features = false, features = ["wgpu", "wgpu_default"] }
 
+# The allocator of the app on Linux (`apps/desktop/Cargo.toml`). Long documents open faster with it than with glibc's, which
+# also keeps the memory of a closed document.
+[target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -54,8 +59,9 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "objc2-io-surface",
 ] }
 
-# BetterOffice's Word engine builds against its own yrs fork, as its workspace patches it.
+# BetterOffice's Word engine builds against its own yrs fork, as its workspace patches it, and mimalloc has the app's patch.
 [patch.crates-io]
+libmimalloc-sys = { path = "../../vendor/libmimalloc-sys" }
 yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "5349f4e11ec46a5ad842f08415b315cb6d5c53af" }
 
 # BetterOffice with fixes for number formats, crowded labels and colours in charts (`vendor/betteroffice-drawingml.patch`).

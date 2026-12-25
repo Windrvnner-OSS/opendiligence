@@ -1,6 +1,6 @@
 //! The charts of a document. BetterOffice's Word packages place them on the page, and its PowerPoint packages draw them.
 use anyhow::{Result, anyhow};
-use docx_layout::display_list::{DisplayList, ImagePrimitive, Primitive};
+use docx_layout::display_list::{DisplayPage, ImagePrimitive, Primitive};
 use docx_parse::{RelationshipTarget, parse_docx_relationship_parts, resolve_relationship_target};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, rezip_parts, unzip_parts, unzip_parts_where};
 use quick_xml::events::{BytesText, Event};
@@ -70,20 +70,21 @@ fn with_pictures(part: &[u8], chart: impl Fn(&[u8]) -> Option<String>) -> Result
     }
 }
 
-impl Charts {
-    pub fn open(docx: &[u8], layout: &DisplayList, packs: &FontPacks) -> Result<Charts> {
-        let mut charts: Vec<(String, Size)> = Vec::new();
-        for page in &layout.pages {
-            let regions = [&page.header, &page.footer].into_iter().flatten().flat_map(|region| &region.primitives);
-            let notes = page.note_areas.iter().flat_map(|area| &area.primitives);
-            for primitive in page.primitives.iter().chain(regions).chain(notes) {
-                let Primitive::Image(picture) = primitive else { continue };
-                let (Some(name), Ok(frame)) = (part(picture), image_frame(picture)) else { continue };
-                if !charts.iter().any(|(other, size)| other == name && *size == frame.size()) {
-                    charts.push((name.to_owned(), frame.size()));
-                }
-            }
+/// Adds the charts of a page to `charts`, each size of a chart once.
+pub fn find(page: &DisplayPage, charts: &mut Vec<(String, Size)>) {
+    let regions = [&page.header, &page.footer].into_iter().flatten().flat_map(|region| &region.primitives);
+    let notes = page.note_areas.iter().flat_map(|area| &area.primitives);
+    for primitive in page.primitives.iter().chain(regions).chain(notes) {
+        let Primitive::Image(picture) = primitive else { continue };
+        let (Some(name), Ok(frame)) = (part(picture), image_frame(picture)) else { continue };
+        if !charts.iter().any(|(other, size)| other == name && *size == frame.size()) {
+            charts.push((name.to_owned(), frame.size()));
         }
+    }
+}
+
+impl Charts {
+    pub fn open(docx: &[u8], charts: Vec<(String, Size)>, packs: &FontPacks) -> Result<Charts> {
         let wanted = |part: &str| ["word/charts/", "word/drawings/", "word/media/", "word/theme/", "[Content_Types].xml"].iter().any(|folder| part.starts_with(folder));
         let parts = unzip_parts_where(docx, MAX_TOTAL_UNCOMPRESSED_BYTES, wanted).map_err(|e| anyhow!(e))?;
         let slide = |(name, size): &(String, Size)| {
