@@ -708,9 +708,7 @@ export const text = Effect.fn("Documents.text")(function* (
             ? "No readable text. Scanned PDFs over 20 MiB can't be read."
             : "No readable text.",
       })
-    const notice = warnings.length
-      ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
-      : undefined
+    const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
     return { labels, values, warnings, notice, visual }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
