@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
-use opencode_kit::client::Server;
+use opencode_kit::client::{Server, WORKBOOK_TIMEOUT};
 use opencode_kit::project::{HeadingRow, LogColumns, SelectedSheet, SheetCandidate};
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
@@ -435,7 +435,7 @@ pub(crate) fn workbook_error(error: &WireError, fallback: &str) -> String {
 pub(crate) fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
     let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
     let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
-    let mut value = srv.get(&path).map_err(|error| workbook_error(&error, invalid))?;
+    let mut value = srv.get_within(&path, WORKBOOK_TIMEOUT).map_err(|error| workbook_error(&error, invalid))?;
     let sheets = value.get_mut("sheets").map(Value::take).unwrap_or_default();
     let sheets: Vec<SheetCandidate> = serde_json::from_value(sheets).map_err(|_| invalid.to_owned())?;
     if sheets.is_empty() {
