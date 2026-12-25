@@ -1,11 +1,12 @@
 /**
  * A PDF of `count` pages. Each page has the text `text` gives it, or a filled rectangle and no text, as a scan would.
- * Pages for which `drawn` is true have both.
+ * Pages for which `drawn` is true have both. `pictures` places pictures on a page, each given as its PDF matrix.
  */
 export function pdfOf(
   count: number,
   text: (page: number) => string | undefined = () => undefined,
   drawn: (page: number) => boolean = () => false,
+  pictures: (page: number) => readonly string[] = () => [],
 ) {
   const numbers = Array.from({ length: count }, (_, index) => index + 1)
   const kids = numbers.map((page) => `${2 + page * 2} 0 R`).join(" ")
@@ -16,6 +17,7 @@ export function pdfOf(
     ...numbers.flatMap((page) => {
       const words = text(page)
       const content = [
+        ...pictures(page).map((placed) => `q ${placed} cm BI /W 1 /H 1 /CS /G /BPC 8 ID A EI Q`),
         ...(words === undefined || drawn(page) ? [`${page} 10 100 100 re f`] : []),
         ...(words === undefined ? [] : [`BT /F1 12 Tf 40 700 Td (${words}) Tj ET`]),
       ].join(" ")

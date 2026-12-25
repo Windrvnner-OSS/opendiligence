@@ -9,14 +9,16 @@ mod scene;
 mod text;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use anyhow::{Context, Result, anyhow};
-use betteroffice_xlsx::{CalculationOptions, CellRef, CellValue, SheetId, Viewport, Workbook};
+use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, SheetId, Viewport, Workbook};
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
 use crate::fonts::{FontPacks, cjk_text};
+use crate::rewrite::rewritten;
 use crate::shared::PageScene;
 
 pub use betteroffice_xlsx::GridMeta;
@@ -82,22 +84,37 @@ pub(crate) enum Results {
     Unsettled,
 }
 
-/// Opens `bytes` with the results Excel saved. BetterOffice reads some formulas differently from Excel, and a figure that
-/// follows from one is wrong without an error, so it only calculates a workbook that needs it. `now_serial` is the local
-/// time as a 1900-system serial, for `NOW()` and `TODAY()`.
-pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Workbook, Results)> {
+/// The formula in the file, as Excel shows it, of each cell that holds another one for the engine.
+pub(crate) type Originals = HashMap<(u32, String), String>;
+
+/// Opens `bytes` with the results Excel saved, and only calculates a workbook that needs it. A formula that BetterOffice
+/// reads differently from Excel is written out first. `now_serial` is the local time as a 1900-system serial, for `NOW()`
+/// and `TODAY()`.
+pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Workbook, Results, Originals)> {
     let mut workbook = Workbook::open_for_read(bytes)?;
     let mut sheets = (0..workbook.sheet_count()).filter_map(|i| workbook.sheet(SheetId(i as u32)).ok());
     let has_results = sheets.all(|sheet| sheet.iter_cells().all(|(_, cell)| cell.formula.is_none() || cell.value != CellValue::Empty));
     if has_results && !asks_for_calculation(bytes)? {
-        return Ok((workbook, Results::Saved));
+        return Ok((workbook, Results::Saved, Originals::new()));
     }
-    let result = workbook.recalculate_all(CalculationOptions { now_serial });
+    let (mut originals, mut ops) = (Originals::new(), Vec::new());
+    for (sheet, at, formula) in rewritten(workbook.model()) {
+        let stored = workbook.model().sheets[sheet.0 as usize].cell(at).context("Missing cell")?;
+        // Excel saves a prefix with the name of a newer function, and does not show it. Every second part is a text in quotes.
+        let named = |part: &str| part.replace("_xlfn.", "").replace("_xlws.", "").replace("_xlpm.", "");
+        let parts = stored.formula.as_deref().unwrap_or_default().split('"').enumerate();
+        let shown: Vec<_> = parts.map(|(at, part)| if at % 2 == 0 { named(part) } else { part.into() }).collect();
+        originals.insert((sheet.0, at.to_a1()), shown.join("\""));
+        ops.push(Op::SetCell { sheet, at, cell: CellState { formula: Some(formula), ..CellState::from(stored) } });
+    }
+    let options = CalculationOptions { now_serial };
+    // Changed formulas calculate the whole workbook.
+    let result = if workbook.apply_ops(ops, options)?.applied { workbook.last_calculation().clone() } else { workbook.recalculate_all(options) };
     // One that did not settle puts a circular cell at 0, and everything that reads it follows.
     if result.budget_exhausted || !result.cycle_cells.is_empty() || !result.limited_cells.is_empty() {
-        return Ok((Workbook::open_for_read(bytes)?, Results::Unsettled));
+        return Ok((Workbook::open_for_read(bytes)?, Results::Unsettled, Originals::new()));
     }
-    Ok((workbook, Results::Calculated))
+    Ok((workbook, Results::Calculated, originals))
 }
 
 // As files that openpyxl and XlsxWriter write do: they hold no results, or 0 for each.
@@ -120,7 +137,7 @@ fn asks_for_calculation(bytes: &[u8]) -> Result<bool> {
 impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let (workbook, _) = open_workbook(&addressed(bytes), now_serial)?;
+        let (workbook, ..) = open_workbook(&addressed(bytes), now_serial)?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());

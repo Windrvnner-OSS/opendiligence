@@ -3078,13 +3078,13 @@ declare module "opencode:plugin" {
     folders: string[]
     files: string[]
     experimental?: {
-      qa?: {
+      qa?: Array<{
         file: string
         sheet: string
         create: boolean
         columns?: ProjectColumns
         revision: string
-      }
+      }>
       web?: boolean
     }
     revision: string
@@ -5963,12 +5963,12 @@ declare module "opencode:plugin" {
           folders: string[]
           files: string[]
           experimental?: {
-            qa?: {
+            qa?: Array<{
               file: string
               sheet: string
               create: boolean
               columns?: ProjectColumns
-            } | null
+            }>
             web?: boolean
           }
         }

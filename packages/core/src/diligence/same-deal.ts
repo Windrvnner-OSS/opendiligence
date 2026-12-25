@@ -50,7 +50,7 @@ const current = (deal: Deal) => ({ id: deal.id, directory: deal.worktree, canoni
 const keys = {
   selection: (deal: Deal) => Diligence.selectionKey(deal.id, deal.worktree),
   inventory: (deal: Deal) => DealChanges.key(current(deal)),
-  save: (deal: Deal) => WorkbookFiles.backupKey({ projectId: deal.id, root: deal.worktree }),
+  save: (deal: Deal, file: string) => WorkbookFiles.backupKey({ projectId: deal.id, root: deal.worktree }, file),
   // The folder's file number when it was last opened, to know it by once its address is gone.
   folder: (deal: Deal) => JSON.stringify(["deal_folder", deal.id, deal.worktree]),
   // Deals the user said are not this one.
@@ -78,7 +78,7 @@ export function sameStamp(a: string, b: string) {
 // inventory also has each file's number and change time, which a copy never shares. A file with
 // several hard links does share them, and some backup and dedupe tools link identical files into
 // many folders, so it proves nothing either. Most of the files left must be the very same ones.
-async function sameFiles(inventory: Inventory, log: string | undefined, read: (file: string) => Promise<BigIntStats>) {
+async function sameFiles(inventory: Inventory, logs: string[], read: (file: string) => Promise<BigIntStats>) {
   const present = inventory.entries.filter((entry) => entry.stamp !== null)
   // A share that dropped while the app ran left every file unavailable, with what was last seen.
   const files = (present.length ? present : inventory.entries).flatMap((entry) => {
@@ -91,8 +91,8 @@ async function sameFiles(inventory: Inventory, log: string | undefined, read: (f
     const stat = await read(file.path).catch(() => undefined)
     if (stat && stat.nlink > 1n) return []
     const same = !!stat && sameStamp(Environment.stampOf(stat), file.stamp)
-    // The app saves the Q&A log itself.
-    return !same && file.path === log ? [] : [same]
+    // The app saves the Q&A logs itself.
+    return !same && logs.includes(file.path) ? [] : [same]
   }
   // Look further only while linked files leave too little to judge.
   const judged: boolean[] = []
@@ -141,11 +141,11 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orDie))
   })
 
-  const visit = async (deal: Deal, folder: string, inventory: Inventory, log?: string): Promise<State> => {
+  const visit = async (deal: Deal, folder: string, inventory: Inventory, logs: string[]): Promise<State> => {
     const info = await stat(deal.worktree).catch(() => undefined)
     if (!info?.isDirectory()) return "gone"
     const read = (file: string) => fs.lstat(path.join(deal.worktree, file), { bigint: true })
-    if (String(info.ino) === folder && (await sameFiles(inventory, log, read))) return "same"
+    if (String(info.ino) === folder && (await sameFiles(inventory, logs, read))) return "same"
     // macOS can leave an empty folder where a share was mounted.
     const names = await fs.readdir(deal.worktree).catch(() => [])
     return names.every(isScratchFile) ? "gone" : "different"
@@ -159,14 +159,15 @@ export const make = Effect.gen(function* () {
     const inventory = yield* DealChanges.inventory(kv, current(deal))
     if (!inventory) return
     const scope = yield* Diligence.current(db, deal.id, deal.worktree)
+    const logs = scope.logs.map((log) => log.file)
     // resolveRead refuses links, so a folder of shortcuts into a deal is not the deal.
     const read = (file: string) =>
       Diligence.resolveRead({ ...scope, root: here.worktree }, file, "file").then((absolute) =>
         fs.lstat(absolute, { bigint: true }),
       )
-    if (!(yield* Effect.promise(() => sameFiles(inventory, scope.qa?.file, read)))) return
+    if (!(yield* Effect.promise(() => sameFiles(inventory, logs, read)))) return
     const key = folder + ":" + deal.worktree
-    const visiting = visits.get(key) ?? visit(deal, folder, inventory, scope.qa?.file).finally(() => visits.delete(key))
+    const visiting = visits.get(key) ?? visit(deal, folder, inventory, logs).finally(() => visits.delete(key))
     visits.set(key, visiting)
     const state = yield* Effect.promise(() => visiting).pipe(
       Effect.timeoutOption(ADDRESS_TIMEOUT),
@@ -185,7 +186,15 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             if (yield* running([from, to])) return
             yield* upsertProject(db, { id: to.id, canonical: to.worktree }).pipe(Effect.orDie)
-            const both = [from, to].flatMap((deal) => [keys.selection(deal), keys.inventory(deal), keys.save(deal)])
+            const saves = yield* Effect.forEach([from, to], (deal) =>
+              KV.scanAll(kv, keys.save(deal, "").replace(/""\]$/, "")),
+            )
+            const files = [...new Set(saves.flat().map(({ value }) => `${decodeSave(value).file}`))]
+            const both = [from, to].flatMap((deal) => [
+              keys.selection(deal),
+              keys.inventory(deal),
+              ...files.map((file) => keys.save(deal, file)),
+            ])
             const rows = yield* db.select().from(KVTable).where(inArray(KVTable.key, both)).all().pipe(Effect.orDie)
             const row = (key: string) => rows.find((row) => row.key === key)
             // Keep the selection the user changed last, with its Q&A setup. Joining the two could
@@ -194,21 +203,22 @@ export const make = Effect.gen(function* () {
             const [kept, other] = changed(from) > changed(to) ? [from, to] : [to, from]
             const scope = yield* Diligence.current(db, kept.id, kept.worktree)
             const replaced = yield* Diligence.current(db, other.id, other.worktree)
-            // Restore can undo one save. If both deals saved the kept log, only the later can still match it.
-            const [own, theirs] = [row(keys.save(kept)), row(keys.save(other))]
-            const log = scope.qa
-            const sameLog = !!log && log.file === replaced.qa?.file && log.sheet === replaced.qa.sheet
-            const later = !!own && !!theirs && sameLog && theirs.time_updated > own.time_updated
-            const save = later ? theirs : (own ?? theirs)
-            const rebound = save && save === theirs && sameLog
+            // Restore can undo one save of a workbook. If both deals saved a kept log, only the later can still match it.
+            const settled = files.map((file) => {
+              const [own, theirs] = [row(keys.save(kept, file)), row(keys.save(other, file))]
+              const save = theirs && decodeSave(theirs.value)
+              const old = replaced.logs.find((log) => log.revision === save?.binding)
+              const log = old && scope.logs.find((log) => Diligence.sameLog(log, old))
+              if (!theirs || (own && (!log || own.time_updated >= theirs.time_updated)))
+                return { file, source: own, retired: theirs }
+              const value = { ...save, ...(log && { binding: log.revision }) }
+              return { file, source: { ...theirs, value }, retired: own }
+            })
             yield* db.delete(KVTable).where(inArray(KVTable.key, both)).run().pipe(Effect.orDie)
             const values = [
               { key: keys.selection(to), source: row(keys.selection(kept)) },
               { key: keys.inventory(to), source: row(keys.inventory(kept)) ?? row(keys.inventory(other)) },
-              {
-                key: keys.save(to),
-                source: rebound ? { ...save, value: { ...decodeSave(save.value), binding: log.revision } } : save,
-              },
+              ...settled.map(({ file, source }) => ({ key: keys.save(to, file), source })),
             ].flatMap(({ key, source }) => (source ? [{ ...source, key }] : []))
             if (values.length) yield* db.insert(KVTable).values(values).run().pipe(Effect.orDie)
             const chats = yield* db
@@ -247,7 +257,7 @@ export const make = Effect.gen(function* () {
               .where(eq(ProjectTable.id, from.id))
               .run()
               .pipe(Effect.orDie)
-            return { chats, retired: save === own ? theirs : own }
+            return { chats, retired: settled.map(({ retired }) => retired?.value) }
           }),
         { behavior: "immediate" },
       )
@@ -272,7 +282,7 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.ignoreCause({ log: "Warn", message: "Could not announce a moved chat" }))
     for (const deal of [from, to]) yield* Project.publishSelection(db, kv, bus, deal.id)
-    yield* WorkbookRestore.retire(global.data, result.retired?.value)
+    for (const saved of result.retired) yield* WorkbookRestore.retire(global.data, saved)
     return true
   })
 

@@ -89,7 +89,7 @@ const chat = Effect.fnUntraced(function* (deal: Deal, id: string, parent?: Sessi
 })
 
 const selectionKey = (deal: Deal) => Diligence.selectionKey(deal.id, deal.canonical)
-const saveKey = (deal: Deal) => WorkbookFiles.backupKey({ projectId: deal.id, root: deal.canonical })
+const saveKey = (deal: Deal) => WorkbookFiles.backupKey({ projectId: deal.id, root: deal.canonical }, qa.file)
 
 const select = Effect.fnUntraced(function* (
   deal: Deal,
@@ -116,7 +116,7 @@ const room = Effect.fnUntraced(function* (root: string, names = files) {
   const deal = yield* resolve(root)
   yield* open(root)
   yield* (yield* Project.Service).update({ projectID: deal.id, name: "Atlas" })
-  yield* select(deal, 2000, { folders: ["VDR"], files: ["Model.txt"], experimental: { qa } })
+  yield* select(deal, 2000, { folders: ["VDR"], files: ["Model.txt"], experimental: { qa: [qa] } })
   yield* observe(deal)
   return deal
 })
@@ -142,7 +142,7 @@ const readdress = Effect.fnUntraced(function* (deal: Deal, address: string) {
 const access = Effect.fnUntraced(function* (deal: Deal) {
   const { db } = yield* Database.Service
   const scope = yield* Diligence.current(db, deal.id, deal.canonical)
-  return { folders: scope.folders, files: scope.files, log: scope.qa?.file }
+  return { folders: scope.folders, files: scope.files, log: scope.logs.at(0)?.file }
 })
 
 const chatsAt = Effect.fnUntraced(function* (deal: Deal) {
@@ -192,7 +192,7 @@ it.live("a deal whose address is gone moves to the new one with everything it ha
     const old = yield* room(at("Atlas"))
     const lead = yield* chat(old, "lead")
     const reviewer = yield* chat(old, "reviewer", lead)
-    yield* kv.set(saveKey(old), { id: "save" })
+    yield* kv.set(saveKey(old), { id: "save", file: qa.file })
     const { db } = yield* Database.Service
     const daily = Automation.ID.make("aut_daily")
     yield* db.insert(AutomationTable).values({
@@ -236,7 +236,7 @@ it.live("a deal whose address is gone moves to the new one with everything it ha
     })
     yield* Effect.yieldNow
     expect(moved.toSorted()).toEqual([lead, reviewer].toSorted())
-    expect(yield* kv.get(saveKey(deal))).toEqual({ id: "save" })
+    expect(yield* kv.get(saveKey(deal))).toEqual({ id: "save", file: qa.file })
     // Changes continue from what was last seen under the old address.
     yield* write(deal.canonical, ["VDR/Amendment.txt"])
     const changes = (yield* observe(deal)).filter((entry) => entry.change)
@@ -386,18 +386,21 @@ const split = Effect.fnUntraced(function* (gone: boolean, other: { at: number; l
   const at = yield* base()
   const original = yield* room(at("Atlas"))
   const lead = yield* chat(original, "lead")
-  yield* kv.set(saveKey(original), { id: "first", binding: "first-log" })
+  const { db } = yield* Database.Service
+  const [log] = (yield* Diligence.current(db, original.id, original.canonical)).logs
+  const first = { id: "first", file: qa.file, binding: log!.revision }
+  yield* kv.set(saveKey(original), first)
   const from = yield* readdress(original, at("Z"))
   const to = yield* resolve(at("Atlas"))
   const own = yield* chat(to, "own")
   yield* select(to, other.at, {
     folders: [],
     files: ["Model.txt", "Fees.txt"],
-    ...(other.log && { experimental: { qa: other.log } }),
+    ...(other.log && { experimental: { qa: [other.log] } }),
   })
   const later = yield* chat(to, "later")
   if (gone) yield* Effect.promise(() => fs.unlink(at("Z")))
-  return { from, to, lead, own, later }
+  return { from, to, lead, own, later, first }
 })
 
 for (const gone of [false, true])
@@ -470,14 +473,14 @@ it.live("a running chat at one of three addresses holds the others back too, so 
 it.live("combining keeps the older address's access and Q&A setup when they were changed last", () =>
   Effect.gen(function* () {
     const kv = yield* KV.Service
-    const { from, to, lead, later } = yield* split(false, { at: 1500 })
-    yield* kv.set(saveKey(to), { id: "second" })
+    const { from, to, lead, later, first } = yield* split(false, { at: 1500 })
+    yield* kv.set(saveKey(to), { id: "second", file: qa.file })
     expect(yield* open(to.canonical)).toMatchObject({ status: "combined" })
     expect(yield* access(to)).toEqual({ folders: ["VDR"], files: ["Model.txt"], log: qa.file })
     expect((yield* scopeOf(lead))?.folders).toEqual(["VDR"])
     expect((yield* scopeOf(later))?.files).toEqual(["Model.txt"])
     // Both had saved a workbook, so the one of the kept setup stays.
-    expect(yield* kv.get(saveKey(to))).toEqual({ id: "first", binding: "first-log" })
+    expect(yield* kv.get(saveKey(to))).toEqual(first)
     expect(yield* kv.get(saveKey(from))).toBeUndefined()
   }),
 )
@@ -486,18 +489,18 @@ it.live("combining two setups of the same Q&A log keeps its latest save restorab
   Effect.gen(function* () {
     const kv = yield* KV.Service
     const { db } = yield* Database.Service
-    const { from, to } = yield* split(false, { at: 3000 })
-    yield* select(to, 3000, { folders: ["VDR"], files: [], experimental: { qa } })
-    yield* kv.set(saveKey(to), { id: "second" })
+    const { to, first } = yield* split(false, { at: 3000 })
+    yield* select(to, 3000, { folders: ["VDR"], files: [], experimental: { qa: [qa] } })
+    yield* kv.set(saveKey(to), { id: "second", file: qa.file })
     yield* db
       .update(KVTable)
       .set({ time_updated: 1 })
       .where(eq(KVTable.key, saveKey(to)))
       .run()
-    const log = (yield* Diligence.current(db, to.id, to.canonical)).qa
-    expect(log?.revision).not.toBe((yield* Diligence.current(db, from.id, from.canonical)).qa?.revision)
+    const log = (yield* Diligence.current(db, to.id, to.canonical)).logs[0]
+    expect(log?.revision).not.toBe(first.binding)
     expect(yield* open(to.canonical)).toMatchObject({ status: "combined" })
-    expect(yield* kv.get(saveKey(to))).toEqual({ id: "first", binding: log!.revision })
+    expect(yield* kv.get(saveKey(to))).toEqual({ ...first, binding: log!.revision })
   }),
 )
 
