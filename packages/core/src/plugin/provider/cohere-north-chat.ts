@@ -408,7 +408,7 @@ const chat = Effect.fn("North.chat")(function* (
       if (call.state === "rejected") text("[North tool request rejected.]")
       else if (call.state === "pending_approval")
         text(
-          `[North needs your approval to use ${call.display_name || name}. In North, open Tools, then Connectors, choose Always allow for it and ask again.]`,
+          `[North needs your approval to use ${call.display_name || name}. Ask for the same thing once in a chat in North, choose Always allow there, then ask again here.]`,
         )
       else if (call.elicitations?.some((item) => item.state !== "accepted"))
         text(`[${call.display_name || name} asks for more input, which works only in North's own chat.]`)

@@ -706,7 +706,9 @@ it.effect("a North server's tool can have a name its agent does not list, and sa
     expect(Message.text(found.message)).toBe("42")
     expect(found.message.content[0]).toMatchObject({ name: "example.prices", providerExecuted: true })
     const waiting = yield* run([{ tool_calls: [{ ...remote, state: "pending_approval", display_name: "Send email" }] }])
-    expect(Message.text(waiting.message)).toContain("approval to use Send email. In North, open Tools, then Connectors")
+    expect(Message.text(waiting.message)).toContain(
+      "approval to use Send email. Ask for the same thing once in a chat in North",
+    )
   }),
 )
 
