@@ -231,6 +231,16 @@ test("the user sees how many files a search left out, and every one by name", ()
     expect(warning).not.toHaveProperty("minor")
   expect(DealSearch.warning(images)).toMatchObject({ summary: "Some details not searched", minor: true })
   expect(DealSearch.warning([])).toBeUndefined()
+  // A guessed letter only hides a match if the searched text has one that plain English doesn't.
+  const letters = DealSearch.coverage("Deal/old.csv", [DealSearch.guessed])
+  expect(DealSearch.warning(letters, [], [], "Mueller")).toMatchObject({
+    summary: "Some letters were guessed",
+    minor: true,
+  })
+  expect(DealSearch.warning(letters, [], [], "Müller")).toEqual({
+    summary: "Some letters were guessed",
+    details: [expect.stringContaining("Deal/old.csv")],
+  })
 })
 
 test("charts count as missing content, pictures and formatting don't", () => {
@@ -273,4 +283,24 @@ test("a workbook that the app calculated counts as searched, unless the calculat
     details: [`Partial review of model.xlsx: ${failed}`],
   })
   expect(DealSearch.partial([failed], [failed], false)).not.toHaveProperty("minor")
+})
+
+test("a tool with two warnings shows one, with small notes only in its details", () => {
+  const log = { summary: "Some cells of the Q&A log can't be read", details: ["C4"] }
+  const files = { summary: "Some files not searched", details: ["scan.pdf"] }
+  const [old, small] = [
+    { summary: "Some letters were guessed", details: ["old.csv"], minor: true as const },
+    { summary: "Some details not read", details: ["Images on page 3"], minor: true as const },
+  ]
+  expect(DealSearch.joined(undefined, undefined)).toBeUndefined()
+  expect(DealSearch.joined(undefined, small)).toEqual(small)
+  expect(DealSearch.joined(log, files)).toEqual({
+    summary: "Some cells of the Q&A log can't be read, some files not searched",
+    details: ["C4", "scan.pdf"],
+  })
+  expect(DealSearch.joined(small, files)).toEqual({
+    summary: "Some files not searched",
+    details: ["Images on page 3", "scan.pdf"],
+  })
+  expect(DealSearch.joined(old, small)).toEqual({ ...old, details: ["old.csv", "Images on page 3"] })
 })
