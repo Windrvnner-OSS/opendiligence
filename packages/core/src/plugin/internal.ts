@@ -339,6 +339,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
         ? [
             AgentPlugin.Plugin,
             PlanPlugin.Plugin,
+            GoalPlugin.Plugin,
             SkillPlugin.Plugin,
             ModelsDevPlugin,
             ...DesktopProviders,
@@ -352,6 +353,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             GrepTool.Plugin,
             ReadAhead.Plugin,
             SubagentTool.Plugin,
+            WebFetchTool.Plugin,
           ]
         : pre,
     ),

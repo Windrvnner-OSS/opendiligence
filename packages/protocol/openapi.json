@@ -2971,7 +2971,19 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "enum": ["restored", "changed", "locked", "stale", "unavailable"]
+                      "enum": [
+                        "restored",
+                        "changed",
+                        "locked",
+                        "stale",
+                        "readonly",
+                        "full",
+                        "missing",
+                        "backup",
+                        "unchanged",
+                        "unavailable",
+                        "uncertain"
+                      ]
                     }
                   },
                   "required": ["status"],
@@ -9958,11 +9970,11 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "Project",
+            "description": "Project.UpdateResult",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Project"
+                  "$ref": "#/components/schemas/Project.UpdateResult"
                 }
               }
             }
@@ -10063,6 +10075,9 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "web": {
+                            "type": "boolean"
                           }
                         },
                         "additionalProperties": false
@@ -29169,9 +29184,11 @@
                 },
                 "required": ["file", "sheet", "create", "revision"],
                 "additionalProperties": false
+              },
+              "web": {
+                "type": "boolean"
               }
             },
-            "required": ["qa"],
             "additionalProperties": false
           },
           "revision": {
@@ -29206,6 +29223,54 @@
           }
         },
         "required": ["created", "updated", "active"],
+        "additionalProperties": false
+      },
+      "Project.UpdateResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "canonical": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "vcs": {
+            "$ref": "#/components/schemas/Project.Vcs"
+          },
+          "name": {
+            "type": "string"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/Project.Icon"
+          },
+          "commands": {
+            "$ref": "#/components/schemas/Project.Commands"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/Project.SavedSelection"
+          },
+          "time": {
+            "$ref": "#/components/schemas/Project.Time"
+          },
+          "sandboxes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "notice": {
+                "type": "string",
+                "description": "What the user must know about an update that was saved."
+              }
+            },
+            "required": ["notice"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "canonical", "time", "sandboxes"],
         "additionalProperties": false
       },
       "Project.Vcs": {

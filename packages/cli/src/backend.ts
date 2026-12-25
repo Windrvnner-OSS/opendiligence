@@ -7,7 +7,7 @@ import { homedir, hostname } from "node:os"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
 import { Flock } from "@opencode/util/flock"
-import { Installation } from "@opencode/server/installation"
+import { Installation, ModelChoices } from "@opencode/server/installation"
 import { SystemProxy } from "./system-proxy"
 import { OPENCODE_VERSION } from "./version"
 
@@ -99,10 +99,14 @@ export async function officeEngine(executable: string) {
 }
 
 /** Copies the user's own instructions to a new installation, and returns the files of theirs that stay behind. */
-export function carryOver(from: string, to: string) {
+export async function carryOver(from: string, to: string) {
   const own = path.join("config", "opencode")
-  // Settings can hold keys, so they are never copied.
-  const settings = ["opencode.json", "opencode.jsonc"].filter((name) => existsSync(path.join(from, own, name)))
+  // Settings can hold keys, so they are never copied. Models chosen in the app belong to the old connection.
+  const settings: string[] = []
+  for (const name of ["opencode.json", "opencode.jsonc"]) {
+    const file = Bun.file(path.join(from, own, name))
+    if ((await file.exists()) && !ModelChoices.only(await file.text().catch(() => ""))) settings.push(name)
+  }
   if (!existsSync(path.join(from, own, "AGENTS.md"))) return settings
   // The new installation is already in place, so a failed copy is reported and doesn't undo it.
   try {
@@ -178,7 +182,7 @@ async function main(args: string[]) {
       const next = randomUUID()
       await Installation.reinstall(marker.id, next)
       // The desktop names these to the user.
-      return console.log(carryOver(profile, path.join(root, next)).join("\n"))
+      return console.log((await carryOver(profile, path.join(root, next))).join("\n"))
     } finally {
       await lease.release()
     }

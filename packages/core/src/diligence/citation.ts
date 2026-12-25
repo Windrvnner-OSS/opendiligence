@@ -24,7 +24,7 @@ export const make = Effect.gen(function* () {
       if (!Diligence.desktop || Installation.active()?.state !== "locked") return unavailable
       if (input.file.split("/").some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part)))
         return unavailable
-      const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
+      const scope = yield* Diligence.scopeFor(db, sessionID)
       if (!scope) return unavailable
       const file = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, input.file, "file"))
       const access = yield* FileAccess.Service
