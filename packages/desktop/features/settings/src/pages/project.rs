@@ -125,10 +125,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.access_filter = access::Filter::default();
         st.workbook = workbook::Draft::default();
     }
-    let access = &mut s.settings_pages_mut().project.access;
-    if let access::Effect::CheckLocation = access.step(access::Event::Load { dir, reset }) {
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir: dir.to_owned() }));
-    }
+    check_location(s, reset);
     match tab {
         Tab::Worktrees => {
             if let Some(id) = project(s, dir).map(|p| p.id.clone()) {
@@ -137,6 +134,15 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         }
         Tab::Extensions => super::project_extensions::load(s, dir),
         Tab::General => {}
+    }
+}
+
+/// Looks for the open project's folder and lists what is in it.
+fn check_location(s: &mut dyn SettingsHost, reset: bool) {
+    let st = &mut s.settings_pages_mut().project;
+    let dir = st.dir.clone();
+    if let access::Effect::CheckLocation = st.access.step(access::Event::Load { dir: &dir, reset }) {
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir }));
     }
 }
 

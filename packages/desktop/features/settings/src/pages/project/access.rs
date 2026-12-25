@@ -1,10 +1,12 @@
 //! Readable entries are loaded on the settings worker. Only the banker sees the full list.
+use opencode_i18n::t;
 use opencode_kit::{client::Server, project::ProjectSelection};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::ButtonVariant;
 use serde_json::{Value, json};
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use super::{COPY, Field, Project, SettingsHost, TITLE, patch, project_meta};
@@ -77,10 +79,30 @@ impl FilterState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     name: String,
     folder: bool,
+    /// Why the agent can't read it.
+    problem: Option<&'static str>,
+}
+
+/// Why the project folder can't be listed.
+#[derive(Clone, Debug)]
+pub enum Fault {
+    Missing,
+    Denied,
+    Other(String),
+}
+
+impl Fault {
+    fn message(&self) -> &str {
+        match self {
+            Self::Missing => "The project folder was moved or renamed, or its drive isn't connected. Restore it, then retry.",
+            Self::Denied => "OpenDiligence isn't allowed to open the project folder. Check the folder's permissions, then retry.",
+            Self::Other(message) => message,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -88,15 +110,15 @@ pub enum Access {
     #[default]
     Loading,
     Ready(Vec<Entry>),
-    ConfirmRemoval { items: Vec<Entry>, index: usize },
+    ConfirmRemoval { items: Vec<Entry>, item: Entry },
     Saving(Vec<Entry>),
-    Unavailable,
+    Unavailable(Fault),
 }
 
 pub(crate) enum Event<'a> {
     Load { dir: &'a str, reset: bool },
-    Loaded(Option<Vec<Entry>>),
-    Toggle { index: usize, selection: Arc<ProjectSelection> },
+    Loaded(Result<Vec<Entry>, Fault>),
+    Toggle { item: Entry, selection: Arc<ProjectSelection> },
     ConfirmRemoval(Arc<ProjectSelection>),
     CancelRemoval,
     SaveWorkbook { body: Value, attempt: Option<u64> },
@@ -112,23 +134,23 @@ pub(crate) enum Effect {
 
 impl Access {
     pub(crate) fn step(&mut self, event: Event<'_>) -> Effect {
-        let (index, mut selection, removing) = match event {
+        let (item, mut selection, removing) = match event {
             Event::Load { dir, reset } => {
                 if reset { *self = Self::Loading; }
                 return if dir.is_empty() { Effect::None } else { Effect::CheckLocation };
             }
             Event::Loaded(entries) => {
                 if !matches!(self, Self::Saving(_)) {
-                    *self = entries.map_or(Self::Unavailable, Self::Ready);
+                    *self = entries.map_or_else(Self::Unavailable, Self::Ready);
                 }
                 return Effect::None;
             }
-            Event::Toggle { index, selection } => (index, selection, false),
+            Event::Toggle { item, selection } => (item, selection, false),
             Event::ConfirmRemoval(selection) => {
-                let Self::ConfirmRemoval { items, index } = self else { return Effect::None };
-                let index = *index;
+                let Self::ConfirmRemoval { items, item } = self else { return Effect::None };
+                let item = item.clone();
                 *self = Self::Ready(std::mem::take(items));
-                (index, selection, true)
+                (item, selection, true)
             }
             Event::CancelRemoval => {
                 if let Self::ConfirmRemoval { items, .. } = self {
@@ -155,12 +177,11 @@ impl Access {
         };
 
         let Self::Ready(items) = self else { return Effect::None };
-        let Some(item) = items.get(index) else { return Effect::None };
         let selected = Arc::make_mut(&mut selection);
         let names = if item.folder { &mut selected.folders } else { &mut selected.files };
         if names.contains(&item.name) {
             if !removing {
-                *self = Self::ConfirmRemoval { items: std::mem::take(items), index };
+                *self = Self::ConfirmRemoval { items: std::mem::take(items), item };
                 return Effect::None;
             }
             names.retain(|name| name != &item.name);
@@ -168,7 +189,7 @@ impl Access {
             // The grant may already have disappeared while confirmation was open.
             return Effect::None;
         } else {
-            names.push(item.name.clone());
+            names.push(item.name);
         }
         let body = json!({ "selection": selected });
         *self = Self::Saving(std::mem::take(items));
@@ -176,18 +197,38 @@ impl Access {
     }
 }
 
-pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
-    if !server.is_local() { return None; }
+pub fn entries(server: &Server, dir: &str) -> Result<Vec<Entry>, Fault> {
+    if !server.is_local() { return Err(Fault::Other("Could not load file access.".to_owned())); }
+    let files = std::fs::read_dir(dir).map_err(|error| match error.kind() {
+        ErrorKind::NotFound | ErrorKind::NotADirectory => Fault::Missing,
+        ErrorKind::PermissionDenied => Fault::Denied,
+        _ => Fault::Other(format!("Could not open the project folder. {error}")),
+    })?;
     let mut items = Vec::new();
-    for file in std::fs::read_dir(dir).ok()? {
-        let file = file.ok()?;
-        let kind = file.file_type().ok()?;
+    // One unreadable entry doesn't hide the others.
+    for file in files.flatten() {
+        let Ok(kind) = file.file_type() else { continue };
         if !kind.is_dir() && !kind.is_file() { continue; }
         let Ok(name) = file.file_name().into_string() else { continue };
-        items.push(Entry { name, folder: kind.is_dir() });
+        let problem = (kind.is_dir() && std::fs::read_dir(file.path()).is_err()).then_some("Can't be opened");
+        items.push(Entry { name, folder: kind.is_dir(), problem });
     }
     items.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
-    Some(items)
+    Ok(items)
+}
+
+/// Selected files and folders that are not in the project folder.
+fn not_found(items: &[Entry], selection: &ProjectSelection) -> Vec<Entry> {
+    let folders = selection.folders.iter().map(|name| (name, true));
+    let files = selection.files.iter().map(|name| (name, false));
+    folders.chain(files)
+        .filter(|(name, folder)| !items.iter().any(|item| item.folder == *folder && item.name == **name))
+        .map(|(name, folder)| Entry { name: name.clone(), folder, problem: Some("Not in the folder") })
+        .collect()
+}
+
+fn retry<H: SettingsHost + 'static>(p: &Pal) -> El {
+    ghost_button::<H>(p, "access-retry", t!("common.retry"), None, false, true, |s, _| super::check_location(s, true))
 }
 
 pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
@@ -199,7 +240,11 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     let state = &settings.access;
     let items = match state {
         Access::Loading => return body.child(text("Loading…").font(COPY).color(p.muted)),
-        Access::Unavailable => return body.child(text("Could not load file access.").font(COPY).color(p.danger)),
+        Access::Unavailable(fault) => {
+            return body
+                .child(text(fault.message().to_owned()).font(COPY).color(p.danger).wrap())
+                .child(row().child(retry::<H>(p)));
+        }
         Access::Ready(items) | Access::ConfirmRemoval { items, .. } | Access::Saving(items) => items,
     };
     let Some(selection) = project_meta(&project.id).selection else {
@@ -213,14 +258,14 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
         FilterState::All { start } => (false, start),
         FilterState::Selected { start } => (true, start),
     };
-    let large = items.len() > PAGE_SIZE;
+    let gone = not_found(items, &selection);
+    let large = gone.len() + items.len() > PAGE_SIZE;
     let query = if large { filter.query.text.trim().to_lowercase() } else { String::new() };
     let selected = |item: &Entry| {
         let names = if item.folder { &selection.folders } else { &selection.files };
         names.contains(&item.name)
     };
-    // Keep the original index so a filtered row still toggles the correct grant.
-    let matches: Vec<_> = items.iter().enumerate().filter(|(_, item)| {
+    let matches: Vec<_> = gone.iter().chain(items).filter(|item| {
         (!large || !selected_only || selected(item)) && (query.is_empty() || item.name.to_lowercase().contains(&query))
     }).collect();
     let count = matches.len();
@@ -252,8 +297,8 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
                 })),
         );
     }
-    if let Access::ConfirmRemoval { items, index } = state {
-        if s.can_write() && let Some(item) = items.get(*index) {
+    if let Access::ConfirmRemoval { item, .. } = state {
+        if s.can_write() {
             let cancel = button("Cancel", ButtonVariant::Ghost)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, false, tx))
                 .build(&kit(p));
@@ -265,23 +310,32 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }
     }
-    let access = body.children(matches[start..end].iter().map(|&(i, item)| {
+    let access = body.children(matches[start..end].iter().map(|&item| {
         let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
-        let control = switch(p, &format!("access-{i}"), selected(item)).label(format!("Allow reading {name}"));
+        let control = switch(p, &format!("access-{name}"), selected(item)).label(format!("Allow reading {name}"));
         let control = if enabled {
-            control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))
+            let item = item.clone();
+            control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, item.clone(), tx))
         } else { control.disabled(true) };
-        row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
+        row().key(format!("entry-{name}")).w_full().center_y().gap(8.0)
             .child(text(name).font(COPY).color(p.text).grow(1.0).truncate())
+            .children(item.problem.map(|problem| text(problem).font(COPY).color(p.danger)))
             .child(control)
     }));
     if cfg!(target_arch = "wasm32") || !s.is_live() {
         return col().w_full().child(log).child(web).child(access);
     }
+    let unreadable = items.iter().any(|item| item.problem.is_some() && selected(item));
     let status = if matches!(state, Access::Saving(_)) {
         "Saving access…"
     } else if settings.failed.contains(&Field::Access) {
         "Could not save file access. Retry before continuing."
+    } else if items.is_empty() {
+        "The project folder is empty. Is its drive connected?"
+    } else if unreadable {
+        "The agent can't open some of the selected folders. Check their permissions, then retry."
+    } else if !gone.is_empty() {
+        "Some selected items are not in the folder. If they were moved or renamed, put them back or select them again."
     } else if selection.files.is_empty() && selection.folders.is_empty() {
         "No files shared. Turn on a file or folder to let the agent read it."
     } else {
@@ -296,6 +350,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     });
     let footer = row().w_full().center_y().gap(12.0)
         .child(text(status).font(COPY).color(p.muted).grow(1.0).wrap())
+        .children((items.is_empty() || unreadable || !gone.is_empty()).then(|| retry::<H>(p)))
         .children(done);
     col().w_full().child(access.child(footer)).child(web).child(log.pb(16.0))
 }
@@ -337,10 +392,10 @@ fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {
     }
 }
 
-fn toggle(s: &mut dyn SettingsHost, index: usize, tx: &mut Tx) {
+fn toggle(s: &mut dyn SettingsHost, item: Entry, tx: &mut Tx) {
     let Some((id, selection)) = editable_selection(s) else { return };
     let state = &mut s.settings_pages_mut().project.access;
-    if let Effect::Save { field, body } = state.step(Event::Toggle { index, selection }) {
+    if let Effect::Save { field, body } = state.step(Event::Toggle { item, selection }) {
         patch(s, &id, field, body, tx);
     }
 }

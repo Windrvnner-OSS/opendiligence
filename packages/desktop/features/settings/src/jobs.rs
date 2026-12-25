@@ -219,7 +219,7 @@ pub enum SettingsReply {
         lsps: Result<(bool, Vec<Lsp>), ()>,
     },
     ProjectLocationChecked {
-        entries: Option<Vec<access::Entry>>,
+        entries: Result<Vec<access::Entry>, access::Fault>,
         dir: String,
         /// `Some(true)` only on server-reported `LocationNotFoundError`; `None` leaves prior state intact.
         missing: Option<bool>,
@@ -435,7 +435,10 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
                 Err(_) => None,
             };
-            SettingsReply::ProjectLocationChecked { entries: access::entries(srv, &dir), dir, missing }
+            let entries = access::entries(srv, &dir);
+            // The server stops looking for the folder once it has loaded the project.
+            let missing = if matches!(entries, Err(access::Fault::Missing)) { Some(true) } else { missing };
+            SettingsReply::ProjectLocationChecked { entries, dir, missing }
         }
         SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
             SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
@@ -641,9 +644,9 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
                 return;
             }
+            tx.instant();
             host.settings_pages_mut().project.access.step(access::Event::Loaded(entries));
             if let Some(missing) = missing {
-                tx.instant();
                 host.settings_pages_mut().project.missing = missing;
             }
         }
