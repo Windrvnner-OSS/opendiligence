@@ -8,7 +8,6 @@ pub use opencode_ui::toast::{
     dismiss_id, fail, fail_details, from_server, hotkey, key, plain, poll, retitle, say, show,
     succeed, update_id, uploads_shown, view, visibility, waiting, write_title,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use opencode_ui::toast::noted;
 
 use std::path::Path;
