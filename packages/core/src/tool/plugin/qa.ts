@@ -656,7 +656,6 @@ export const Plugin = {
                       check.pipe(Effect.andThen(WorkbookRestore.begin(kv, scope, call, prepared, log, state.headings))),
                     transaction,
                   )
-                  let copy: Parameters<typeof WorkbookFiles.confirm>[3]
                   let started = false
                   let replaced = false
                   // Copy the original and read every workbook again in full before the final
@@ -666,7 +665,8 @@ export const Plugin = {
                   const result = yield* Effect.gen(function* () {
                     // A power cut must not leave a replaced log without its record, which may not be on the disk yet.
                     yield* db.run("PRAGMA wal_checkpoint(FULL)")
-                    if (!target.create) {
+                    const copy = yield* Effect.gen(function* () {
+                      if (target.create) return
                       const original = yield* attempt(() => WorkbookFiles.verifyPin(scope, target))
                       yield* recorded
                       const folder = yield* attempt(() => WorkbookFiles.archiveFolder(target))
@@ -679,8 +679,8 @@ export const Plugin = {
                         )
                         yield* committed({ projectID: scope.projectId })
                       }
-                      copy = yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
-                    }
+                      return yield* attempt(() => WorkbookFiles.archive(scope, target, prepared, original))
+                    })
                     return yield* Effect.acquireUseRelease(
                       attempt(() => WorkbookFiles.settle(scope, pins, prepared)),
                       () =>
