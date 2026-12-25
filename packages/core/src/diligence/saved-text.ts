@@ -40,7 +40,7 @@ export interface Interface {
     readonly file: string
     readonly stamp: string
     readonly text: Text
-    /** What `removals` said before the file was read. Text of a deal that was removed since is not saved. */
+    /** What `removals` said before the file was checked and read. If it changed since, the text is not saved. */
     readonly removals: number
   }) => Effect.Effect<void>
   /**
@@ -48,7 +48,12 @@ export interface Interface {
    * every deal is deleted, which is read again when needed. Fails if that isn't possible either.
    */
   readonly remove: (deal: string) => Effect.Effect<void, SqlError>
-  /** How many times a deal was removed since the app started, so that a background read can notice. */
+  /** Does the same for those of a deal's files that `gone` picks. Text that is being read for the deal is not saved. */
+  readonly removeFiles: (
+    deal: string,
+    gone: (files: readonly string[]) => Effect.Effect<readonly string[]>,
+  ) => Effect.Effect<void, SqlError>
+  /** How many times a deal or files of it were removed since the app started, so that a running read can notice. */
   readonly removals: (deal: string) => number
 }
 
@@ -75,6 +80,8 @@ const layer = Layer.effect(
         const services = yield* Layer.buildWithScope(sqliteLayer({ filename: file, disableWAL: true }), child)
         const sql = Context.get(services, SqlClient.SqlClient)
         yield* sql`PRAGMA busy_timeout = 5000`
+        // Overwrites deleted text, which otherwise stays in the file next to the text that is kept.
+        yield* sql`PRAGMA secure_delete = ON`
         yield* sql`PRAGMA auto_vacuum = FULL`
         yield* sql`PRAGMA journal_mode = WAL`
         yield* sql`PRAGMA synchronous = NORMAL`
@@ -130,6 +137,16 @@ const layer = Layer.effect(
         Effect.catchCause(() => Effect.undefined),
       )
     const removals = new Map<string, number>()
+    /** Deletes the rows of a deal that `use` picks. */
+    const erase = (deal: string, use: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, SqlError>) =>
+      Effect.suspend(() => {
+        removals.set(deal, (removals.get(deal) ?? 0) + 1)
+        return run(
+          // The file only shrinks once the write-ahead log is folded into it.
+          (sql) => use(sql).pipe(Effect.andThen(sql`PRAGMA wal_checkpoint(TRUNCATE)`)),
+          (cause) => !Cause.hasInterrupts(cause),
+        ).pipe(Effect.asVoid)
+      })
 
     return Service.of({
       has: (file, stamps) =>
@@ -164,18 +181,17 @@ const layer = Layer.effect(
             `
           }),
         ),
-      remove: (deal) =>
-        Effect.gen(function* () {
-          removals.set(deal, (removals.get(deal) ?? 0) + 1)
-          yield* run(
-            (sql) =>
-              sql`DELETE FROM document_text WHERE deal = ${deal}`.pipe(
-                // The file only shrinks once the write-ahead log is folded into it.
-                Effect.andThen(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
-              ),
-            (cause) => !Cause.hasInterrupts(cause),
-          )
-        }),
+      remove: (deal) => erase(deal, (sql) => sql`DELETE FROM document_text WHERE deal = ${deal}`),
+      removeFiles: (deal, gone) =>
+        erase(deal, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<{ file: string }>`SELECT file FROM document_text WHERE deal = ${deal}`
+            const files = JSON.stringify(yield* gone(rows.map((row) => row.file)))
+            yield* sql`
+              DELETE FROM document_text WHERE deal = ${deal} AND file IN (SELECT value FROM json_each(${files}))
+            `
+          }),
+        ),
       removals: (deal) => removals.get(deal) ?? 0,
     })
   }),
