@@ -37,7 +37,7 @@ fn row(session: &str, id: &str, name: &str, trigger: AutomationTrigger, prompt: 
         last_outcome: None,
         last_output: None,
         running: false,
-        replying: false,
+        replying_session_id: None,
         problem: None,
         time: AutomationTime { created: now_ms - 60_000, updated: now_ms - 60_000 },
     }

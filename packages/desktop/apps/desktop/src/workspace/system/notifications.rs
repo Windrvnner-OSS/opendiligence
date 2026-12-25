@@ -192,7 +192,7 @@ impl NotificationsHost for App {
     }
 
     fn has_tab_for_root(&self, root_session_id: &str) -> bool {
-        if crate::automations::attention::run(self, root_session_id).is_some() {
+        if crate::automations::attention::runs_in(self, root_session_id) {
             return true;
         }
         if self.uses_drafts_section() {

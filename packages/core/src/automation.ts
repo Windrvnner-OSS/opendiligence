@@ -441,7 +441,7 @@ const layer = Layer.effect(
       const latest = yield* find(sessionID, desc(SessionMessageTable.seq))
       return {
         ...shown,
-        replying: true,
+        replyingSessionID: sessionID,
         problem:
           shown.problem ?? (latest?.type === "assistant" && latest.retry ? ("provider-retrying" as const) : undefined),
       }

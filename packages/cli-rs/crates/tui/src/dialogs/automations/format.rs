@@ -574,7 +574,7 @@ pub(super) mod tests {
             last_output: pick(rng, &[None, Some("Prompted ses_x"), Some("Exit code: 1\nboom")]).map(str::to_owned),
             timeout: None,
             running: None,
-            replying: None,
+            replying_session_id: None,
             problem: None,
             state: None,
             time: BlobImageTime::default(),

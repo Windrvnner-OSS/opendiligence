@@ -102,14 +102,12 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
 /// The list can be half a minute old, so what it says about `session` ends with the run.
 fn answered(s: &mut App, session: &str) {
     let server = crate::servers::runtime::active(s).clone();
-    let stale = |row: &AutomationInfo| {
-        row.replying && matches!(&row.action, AutomationAction::Prompt { to: AutomationTarget::Session(id), .. } if id == session)
-    };
+    let stale = |row: &AutomationInfo| row.replying_session_id.as_deref() == Some(session);
     if !s.kernel.slots.untracked(&AUTOMATIONS).servers.get(&server).is_some_and(|srv| srv.rows.iter().any(stale)) {
         return;
     }
     if let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(&server) {
-        srv.rows.iter_mut().filter(|row| stale(row)).for_each(|row| row.replying = false);
+        srv.rows.iter_mut().filter(|row| stale(row)).for_each(|row| row.replying_session_id = None);
     }
 }
 
@@ -122,22 +120,30 @@ pub fn resync(s: &mut App) {
     super::source::invalidate_commands(s, &server, None, true);
 }
 
-/// The automation that `session`, or the chat it belongs to, is running for. A run that began before the app saw its
+/// The automation that `session`, or the chat that started it, is running for. A run that began before the app saw its
 /// events is known from the list of automations.
 pub fn run(s: &App, session: &str) -> Option<Run> {
     let state = s.kernel.slots.get(&AUTOMATIONS);
-    let root = s.root_of(session);
-    match state.runs.get(session).or_else(|| state.runs.get(root)) {
-        Some(Work::Answering { run, .. }) => Some(run.clone()),
-        Some(Work::Queued(_)) => None,
-        None => state
-            .servers
-            .get(crate::servers::runtime::active(s))?
-            .rows
-            .iter()
-            .find(|row| row.replying && chat(row).is_some_and(|chat| chat == session || chat == root))
-            .map(|row| Run { id: row.id.clone(), name: row.name.clone(), number: row.run_count }),
-    }
+    let rows = state.servers.get(crate::servers::runtime::active(s)).map_or(&[][..], |srv| &srv.rows);
+    opencode_feature_subagents::ancestors(s, session)
+        .take(32)
+        .find_map(|chat| match state.runs.get(chat) {
+            Some(Work::Answering { run, .. }) => Some(Some(run.clone())),
+            Some(Work::Queued(_)) => Some(None),
+            None => rows
+                .iter()
+                .find(|row| row.replying_session_id.as_deref() == Some(chat))
+                .map(|row| Some(Run { id: row.id.clone(), name: row.name.clone(), number: row.run_count })),
+        })
+        .flatten()
+}
+
+/// Whether a chat in the family of `root` is running for an automation.
+pub fn runs_in(s: &App, root: &str) -> bool {
+    let state = s.kernel.slots.get(&AUTOMATIONS);
+    let rows = state.servers.get(crate::servers::runtime::active(s)).map_or(&[][..], |srv| &srv.rows);
+    let live = state.runs.iter().filter(|(_, work)| matches!(work, Work::Answering { .. })).map(|(chat, _)| chat);
+    live.chain(rows.iter().filter_map(|row| row.replying_session_id.as_ref())).any(|chat| s.root_of(chat) == root)
 }
 
 /// The chat an automation's runs go to, or start their subagent from.
@@ -154,11 +160,9 @@ pub fn waiting(s: &App, server: &ServerKey, row: &AutomationInfo) -> Option<&'st
     if server != crate::servers::runtime::active(s) {
         return None;
     }
-    let live = || s.kernel.slots.get(&AUTOMATIONS).runs.values().any(|work| matches!(work, Work::Answering { run, .. } if run.id == row.id));
-    if !row.replying && !live() {
-        return None;
-    }
-    match s.subtree_requests(chat(row)?) {
+    let runs = &s.kernel.slots.get(&AUTOMATIONS).runs;
+    let live = runs.iter().find(|(_, work)| matches!(work, Work::Answering { run, .. } if run.id == row.id)).map(|(chat, _)| chat);
+    match s.subtree_requests(live.or(row.replying_session_id.as_ref())?) {
         (Some(_), _) => Some("Waiting for your approval"),
         (None, Some(_)) => Some("Waiting for your answer"),
         (None, None) => None,

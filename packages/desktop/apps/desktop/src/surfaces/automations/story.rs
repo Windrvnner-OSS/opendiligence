@@ -40,7 +40,7 @@ fn sample_automation(
         last_outcome: run.2,
         last_output: run.3.map(str::to_owned),
         running: false,
-        replying: false,
+        replying_session_id: None,
         problem: None,
         time: AutomationTime { created: time.0, updated: time.1 },
     }

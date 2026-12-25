@@ -12642,8 +12642,8 @@ pub struct AutomationInfo {
     pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replying: Option<bool>,
+    #[serde(rename = "replyingSessionID", default, skip_serializing_if = "Option::is_none")]
+    pub replying_session_id: Option<SessionID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<AutomationProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

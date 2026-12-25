@@ -21391,8 +21391,8 @@
           "running": {
             "type": "boolean"
           },
-          "replying": {
-            "type": "boolean"
+          "replyingSessionID": {
+            "$ref": "#/components/schemas/Session.ID"
           },
           "problem": {
             "$ref": "#/components/schemas/Automation.Problem"
