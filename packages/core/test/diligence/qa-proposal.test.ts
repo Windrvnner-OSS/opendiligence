@@ -398,9 +398,20 @@ test("a row whose question was cleared can still be corrected", () => {
   expect(() => edit("B9", question)).toThrow("B9 is outside an existing request")
 })
 
+test("a cell with an error value is refused with that reason, and the approval names what isn't read as a question", () => {
+  const cells = { ...sheet.cells, C3: null, D4: null, A5: 9, B5: null, A6: 10, B6: 2025, A7: 11, B7: question }
+  const working = Workbook.log([{ ...sheet, cells }])
+  expect(() => prepare({ working }, { edits: [answer] })).toThrow(
+    "Requests!C3 holds a value that can't be read, such as #REF!. Clear it in Excel first.",
+  )
+  const [unread, plain] = ["Cells that can't be read: C3, D4 and B5", "Questions that are only a number or date: B6"]
+  expect(prepare({ working }, { append: [{ question }] }).notes).toEqual(expect.arrayContaining([unread, plain]))
+  expect(prepare({ working: Workbook.log([sheet]) }, { append: [{ question }] }).notes.join()).not.toContain("read")
+})
+
 test("an answer beside a merged Response Date needs the banker to leave the date blank", () => {
   // The helper reads a merged cell without a value as null.
-  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null } }])
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null }, merged: [["F3", "F4"]] }])
   expect(() => prepare({ working }, { edits: [answer] })).toThrow("Requests!F3 can't be written. It may be merged")
   expect(prepare({ working }, { edits: [answer], undated: true }).changes).toMatchObject([answer])
   // The file can leave out the cell.

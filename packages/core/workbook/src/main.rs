@@ -238,12 +238,16 @@ fn catalog(book: &Workbook) -> Result<Value> {
         let in_totals = |at| totals.iter().any(|range| range.contains(at));
         let (mut cells, mut hidden) = (serde_json::Map::new(), serde_json::Map::new());
         let mut formulas = BTreeMap::<_, Vec<_>>::new();
+        let mut uncalculated = Vec::new();
         for (at, cell) in model.iter_cells().filter(|&(at, _)| !in_totals(at)) {
             if let Some(formula) = &cell.formula {
                 // Moved to the same row far below, the formulas of a column that was filled down are equal.
                 let moved = translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col))?;
                 let same = formulas.entry((at.col, moved)).or_default();
                 same.push(at.to_a1());
+                if cell.value == CellValue::Empty {
+                    uncalculated.push(at.to_a1());
+                }
             }
             let blank = cell.formula.is_none() && cell.value == CellValue::Empty;
             let shown = !model.row_hidden(at.row) && !model.col_hidden(at.col);
@@ -254,6 +258,8 @@ fn catalog(book: &Workbook) -> Result<Value> {
             }
             let value = match cell.value {
                 _ if area.is_some_and(|area| area.start != at) => Value::Null,
+                // The first cell of a merged area. Without a value it is empty, not unreadable.
+                _ if blank => json!(""),
                 CellValue::Text { ref value } => json!(value),
                 CellValue::Number { value } => {
                     let date = value.fract() == 0.0 && shows_dates(&book.model().styles, model, at);
@@ -290,7 +296,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .next()
                 .is_some()
         });
-        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], (cells, names))| json!([from, to, places(cells, names)])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"uncalculated":uncalculated,"reads":reads[index as usize].iter().map(|([from, to], (cells, names))| json!([from, to, places(cells, names)])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     Ok(sheets.into())
 }
