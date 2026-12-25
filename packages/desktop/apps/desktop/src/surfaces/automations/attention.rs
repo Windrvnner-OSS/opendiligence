@@ -39,7 +39,8 @@ pub type Runs = HashMap<String, Work>;
 
 enum Event<'a> {
     Enqueued(Queued),
-    Delivered(&'a str),
+    /// With the run it belongs to when the list knows it, as the app may not have seen it queue.
+    Delivered(&'a str, Option<Run>),
     Cancelled(&'a str),
     Ended,
 }
@@ -48,9 +49,9 @@ fn step(state: &mut Work, event: Event) {
     let (Work::Queued(queued) | Work::Answering { queued, .. }) = state;
     match event {
         Event::Enqueued(next) => queued.push(next),
-        Event::Delivered(message) => {
-            if let Some(at) = queued.iter().position(|next| next.message == message) {
-                let run = queued.remove(at).run;
+        Event::Delivered(message, known) => {
+            let seen = queued.iter().position(|next| next.message == message).map(|at| queued.remove(at).run);
+            if let Some(run) = seen.or(known) {
                 *state = Work::Answering { run, queued: std::mem::take(queued) };
             }
         }
@@ -74,7 +75,7 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
             };
             Event::Enqueued(Queued { message: message.to_owned(), run: Run { id: id.to_owned(), name: name.to_owned(), number } })
         }
-        "session.inbox.delivered" => Event::Delivered(message),
+        "session.inbox.delivered" => Event::Delivered(message, delivered(s, message)),
         "session.inbox.cancelled" => Event::Cancelled(message),
         "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => Event::Ended,
         "session.deleted" => {
@@ -88,7 +89,7 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
     if matches!(event, Event::Ended) {
         answered(s, session);
     }
-    if !matches!(event, Event::Enqueued(_)) && !s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
+    if !matches!(event, Event::Enqueued(_) | Event::Delivered(_, Some(_))) && !s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
         return;
     }
     let answering = listed(s, session);
@@ -101,6 +102,15 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
     if matches!(work, Work::Queued(queued) if queued.is_empty()) {
         runs.remove(session);
     }
+}
+
+/// The run that sent `message`: its ID is `msg_<automation>_<number>`.
+fn delivered(s: &App, message: &str) -> Option<Run> {
+    let (id, number) = message.strip_prefix("msg_")?.rsplit_once('_')?;
+    let number = number.parse().ok()?;
+    let servers = &s.kernel.slots.untracked(&AUTOMATIONS).servers;
+    let row = servers.get(crate::servers::runtime::active(s))?.rows.iter().find(|row| row.id == id)?;
+    Some(Run { id: row.id.clone(), name: row.name.clone(), number })
 }
 
 /// The list can be half a minute old, so what it says about `session` ends with the run.
@@ -169,12 +179,14 @@ pub fn waiting(s: &App, server: &ServerKey, row: &AutomationInfo) -> Option<&'st
         return None;
     }
     let runs = &s.kernel.slots.get(&AUTOMATIONS).runs;
-    let live = runs.iter().find(|(_, work)| matches!(work, Work::Answering { run, .. } if run.id == row.id)).map(|(chat, _)| chat);
-    match s.subtree_requests(live.or(row.replying.as_ref().map(|reply| &reply.session_id))?) {
+    // Each run of a helper has a chat of its own, so several can be busy at once.
+    let live = runs.iter().filter(|(_, work)| matches!(work, Work::Answering { run, .. } if run.id == row.id)).map(|(chat, _)| chat);
+    let mut asked = live.chain(row.replying.as_ref().map(|reply| &reply.session_id)).map(|chat| s.subtree_requests(chat));
+    asked.find_map(|requests| match requests {
         (Some(_), _) => Some("Waiting for your approval"),
         (None, Some(_)) => Some("Waiting for your answer"),
         (None, None) => None,
-    }
+    })
 }
 
 pub fn failed(row: &AutomationInfo) -> bool {
