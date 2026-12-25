@@ -4,7 +4,6 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Array, Context, Effect, Layer, Types } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Bus } from "./bus.js"
-import { Installation } from "./diligence/installation.js"
 import { State } from "./state.js"
 
 export const ID = Agent.ID
@@ -80,8 +79,6 @@ const layer = Layer.effect(
         },
         update: (id, fn) => {
           const current = editor.agents.get(id) ?? (Info.default(id) as Types.DeepMutable<Info>)
-          // Benchmark reviews made at most 89 tool calls in a turn. This stops a model that never stops calling tools.
-          if (Installation.desktop) current.steps ??= 200
           if (!editor.agents.has(id)) editor.agents.set(id, current)
           fn(current)
           current.id = id

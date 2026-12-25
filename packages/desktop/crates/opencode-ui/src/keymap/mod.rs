@@ -268,8 +268,8 @@ fn table() -> Vec<Binding> {
         row(Variant, "model.variant.cycle", key!("command.model.variant.cycle"), Models, view(base::Bind::Variant)),
         // The composer's `file.attach` (`composer/model.ts:570-578`).
         row(Attach, "file.attach", key!("prompt.action.attachFile"), Navigation, view(base::Bind::Attach)),
-        // Dictation through Hex is this app's own; Desktop has no such command.
-        row(Dictate, "prompt.dictate", key!("rune.command.prompt.dictate"), Prompt, on("mod+shift+m")),
+        // Dictation through Hex is this app's own; Desktop has no such command. It is switched off (#327).
+        unlisted(Dictate, "prompt.dictate", key!("rune.command.prompt.dictate"), Prompt, on("mod+shift+m")),
         // The composer's own keys, which Desktop's Settings doesn't list.
         unlisted(SubmitAlternate, "prompt.submit.alternate", key!("rune.command.prompt.submitAlternate"), Prompt, on("mod+enter, mod+shift+enter")),
         unlisted(SubmitFirst, "prompt.submit.first", key!("session.queue.first"), Prompt, on("alt+enter")),
