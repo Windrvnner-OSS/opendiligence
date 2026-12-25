@@ -62,8 +62,9 @@ impl Drop for TempFileGuard {
 }
 
 /// The service's own log folder. The logs of an OpenCode on the same computer aren't ours to export.
-fn server_log_root(data_dir: Option<&Path>) -> Vec<PathBuf> {
-    data_dir.map(|data| data.join("opencode").join("log")).into_iter().collect()
+/// It keeps its data in `data` inside the installation (`configureEnvironment` in packages/cli/src/backend.ts).
+fn server_log_root() -> Vec<PathBuf> {
+    crate::dirs::installation_data().map(|root| root.join("data/opencode/log")).into_iter().collect()
 }
 
 /// Creates a brand-new owner-private file (`create_new(true)` + Unix `0o600`), never overwriting
@@ -183,7 +184,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let logs_dir = logs_dir.as_deref();
     let updates_dir = updates_dir.as_deref();
     let data_logs_dir = data_dir.map(|d| d.join("logs"));
-    let server_logs = server_log_root(data_dir);
+    let server_logs = server_log_root();
 
     let cutoff = now - WINDOW_MS;
     let mut files = Vec::new();
