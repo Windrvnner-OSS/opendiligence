@@ -52,6 +52,7 @@ import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
+import { keepDatabase } from "../fixture/keep-database"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -1432,15 +1433,14 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
 
     // If the text can't be deleted, the user is told.
     const file = path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`)
-    yield* Effect.promise(async () => {
+    const release = yield* Effect.promise(() => {
       const db = new SQLite(file)
       db.run("CREATE TRIGGER refuse BEFORE DELETE ON document_text BEGIN SELECT RAISE(ABORT, 'refused'); END")
       db.close()
-      await fs.rm(file + "-shm", { force: true })
-      await fs.mkdir(file + "-shm")
+      return keepDatabase(file)
     })
     expect((yield* select([])).experimental?.notice).toContain("text saved from removed files could not be deleted")
-    yield* Effect.promise(() => fs.rmdir(file + "-shm"))
+    yield* Effect.promise(release)
     expect((yield* select([], ["another.pdf"])).experimental?.notice).toBeUndefined()
     expect(stored()).toEqual([])
   }),
