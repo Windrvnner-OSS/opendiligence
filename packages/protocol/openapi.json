@@ -10075,6 +10075,9 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "web": {
+                            "type": "boolean"
                           }
                         },
                         "additionalProperties": false
@@ -12446,6 +12449,7 @@
                     "worktree.resolved",
                     "command.updated",
                     "config.updated",
+                    "instruction-discovery.updated",
                     "skill.updated",
                     "pty.created",
                     "pty.updated",
@@ -12564,6 +12568,7 @@
                           "worktree.resolved",
                           "command.updated",
                           "config.updated",
+                          "instruction-discovery.updated",
                           "skill.updated",
                           "pty.created",
                           "pty.updated",
@@ -22272,6 +22277,27 @@
           },
           "path": {
             "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "problems": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What the user has to correct in this directory's config files, such as a variable without a value"
+              },
+              "instructions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "On the user's own directory: the instruction files and addresses being followed"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Experimental: may change without compatibility guarantees."
           }
         },
         "required": ["type", "path"],
@@ -29158,9 +29184,11 @@
                 },
                 "required": ["file", "sheet", "create", "revision"],
                 "additionalProperties": false
+              },
+              "web": {
+                "type": "boolean"
               }
             },
-            "required": ["qa"],
             "additionalProperties": false
           },
           "revision": {
@@ -33807,6 +33835,9 @@
             "$ref": "#/components/schemas/config.updated"
           },
           {
+            "$ref": "#/components/schemas/instruction-discovery.updated"
+          },
+          {
             "$ref": "#/components/schemas/skill.updated"
           },
           {
@@ -35150,6 +35181,34 @@
             },
             "required": ["version"],
             "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "instruction-discovery.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["instruction-discovery.updated"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "not": {
+              "type": "null"
+            }
           }
         },
         "required": ["id", "created", "type", "data"],

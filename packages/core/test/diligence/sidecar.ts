@@ -31,11 +31,15 @@ import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
@@ -46,6 +50,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
@@ -55,6 +60,17 @@ import { toolIdentity } from "../lib/tool"
 
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
+
+// The tools of a lead whose deal has no selected files.
+const withoutFiles = [
+  "automation_create",
+  "automation_delete",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_update",
+  "question",
+]
 
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
@@ -70,6 +86,20 @@ const savedFiles = (data: string) => {
 }
 // Every document read, and a file that disappears once it was read whole.
 const documentReads: string[] = []
+// The web as these tests see it.
+const longPage = Array.from({ length: 2_100 }, (_, index) => `Row ${index + 1}`).join("\n")
+const requests: string[] = []
+const web = HttpClient.make((request) =>
+  Effect.sync(() => {
+    requests.push(request.url)
+    return HttpClientResponse.fromWeb(
+      request,
+      new Response(request.url.endsWith("/long") ? longPage : "Page marker", {
+        headers: { "content-type": "text/plain" },
+      }),
+    )
+  }),
+)
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -90,6 +120,7 @@ const it = testEffect(
       Plugin.node,
       Location.node,
       SavedText.node,
+      ToolOutput.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
@@ -126,6 +157,7 @@ const it = testEffect(
         ]),
       ),
       offlineModels,
+      httpClient.replace(Layer.succeed(HttpClient.HttpClient, web)),
     ],
   ),
 )
@@ -170,7 +202,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const project = yield* projects.resolve(root)
     const lead = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
-    expect(yield* names(lead.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(withoutFiles)
     yield* sessions.prompt({
       sessionID: lead.id,
       text: "Reply",
@@ -263,6 +295,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
+        ...withoutFiles.slice(0, -1),
         "deal_changes",
         "financial_model",
         "glob",
@@ -329,7 +362,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
     const general = yield* sessions.create({ location: scratch })
     expect(general.projectID.startsWith("scratch-")).toBe(true)
-    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)]).toEqual(["question"])
+    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)].toSorted()).toEqual(withoutFiles)
     expect((yield* quote(general.id, path.join(root, "VDR/claim.txt")))._tag).toBe("Failure")
     expect((yield* prompt(general.id, "VDR/claim.txt"))._tag).toBe("Failure")
     yield* sessions.prompt({ sessionID: general.id, text: "Hello", resume: false })
@@ -400,9 +433,9 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       message: expect.stringContaining("Start a new chat"),
     })
     yield* sessions.prompt({ sessionID: lead.id, text: "Follow up", resume: false })
-    expect(yield* names(lead.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(withoutFiles)
     const current = yield* sessions.create({ location, permissions: rules })
-    expect(yield* names(current.id)).toEqual(["question"])
+    expect(yield* names(current.id)).toEqual(withoutFiles)
     expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
       "Atlas unique phrase",
     )
@@ -1652,5 +1685,126 @@ it.live("financial models receive only selected data and no host tools or bindin
     expect(yield* recalculate("Inputs/old.xls")).toContain("Save it as .xlsx in Excel first")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
+  }),
+)
+
+it.live("page reading follows the project's web access setting", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const set = (web?: boolean) =>
+      projects.update({
+        projectID: project.id,
+        selection: { folders: ["VDR"], files: [], ...(web !== undefined && { experimental: { web } }) },
+      })
+    yield* set()
+    const lead = yield* sessions.create({ location })
+    const child = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    const offered = (id: Session.ID) =>
+      context
+        .select(id)
+        .pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name).filter((name) => name.startsWith("web"))))
+    for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
+    yield* set(true)
+    for (const session of [lead, child]) {
+      expect(yield* offered(session.id)).toEqual(["webfetch"])
+      const selected = yield* context.select(session.id)
+      requests.length = 0
+      const page = yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID: session.id,
+        agent: selected.agent.id,
+        call: {
+          type: "tool-call",
+          name: "webfetch",
+          id: "webfetch",
+          input: { url: "https://example.com/filing", format: "text" },
+        },
+      })
+      expect(JSON.stringify(page.content)).toContain("Page marker")
+      expect(requests).toEqual(["https://example.com/filing"])
+    }
+    // A reply that started with web access can't open a page after it is turned off.
+    const started = yield* context.select(lead.id)
+    requests.length = 0
+    yield* set(false)
+    const late = yield* started.tools
+      .execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        agent: started.agent.id,
+        call: { type: "tool-call", name: "webfetch", id: "late", input: { url: "https://example.com/late" } },
+      })
+      .pipe(Effect.flip)
+    expect(late.message).toBe("Web access is turned off for this project.")
+    expect(requests).toEqual([])
+    for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
+  }),
+)
+
+it.live("a chat reads the rest of a long web page it opened, and no other saved output", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const output = yield* ToolOutput.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    yield* projects.update({
+      projectID: project.id,
+      selection: { folders: ["VDR"], files: [], experimental: { web: true } },
+    })
+    const lead = yield* sessions.create({ location })
+    const other = yield* sessions.create({ location })
+    const run = Effect.fnUntraced(function* (sessionID: Session.ID, name: string, input: Record<string, unknown>) {
+      const selected = yield* context.select(sessionID)
+      return yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID,
+        agent: selected.agent.id,
+        call: { type: "tool-call", name, id: name, input },
+      })
+    })
+    // What the runner does with a finished call.
+    const record = Effect.fnUntraced(function* (name: string, result: Tool.NormalizedResult) {
+      const saved = yield* output.truncate(result)
+      const step = { sessionID: lead.id, assistantMessageID: SessionMessage.ID.create() }
+      yield* bus.publish(SessionEvent.Step.Started, {
+        ...step,
+        agent: Agent.defaultID,
+        model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+        started: 0,
+      })
+      const call = { ...step, id: name }
+      yield* bus.publish(SessionEvent.Tool.Input.Started, { ...call, name })
+      yield* bus.publish(SessionEvent.Tool.Called, { ...call, input: {}, executed: false })
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        ...call,
+        content: [{ type: "text", text: "Preview" }],
+        metadata: saved.metadata,
+        executed: false,
+      })
+      return String(saved.metadata?.outputPath)
+    })
+    const page = yield* run(lead.id, "webfetch", { url: "https://example.com/long", format: "text" })
+    const file = yield* record("webfetch", page)
+    expect(JSON.stringify((yield* run(lead.id, "read", { path: file, offset: 2_001 })).content)).toContain("Row 2100")
+
+    const refused = (sessionID: Session.ID, path: string) =>
+      run(sessionID, "read", { path }).pipe(
+        Effect.flip,
+        Effect.map((error) =>
+          expect(String(error.message)).toContain("This file was removed from the deal, or was never added to it."),
+        ),
+      )
+    yield* refused(other.id, file)
+    yield* refused(lead.id, path.dirname(file))
+    yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
   }),
 )
