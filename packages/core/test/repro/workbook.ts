@@ -101,7 +101,7 @@ const chat = Effect.fnUntraced(function* (file: string | undefined, others: stri
       selection: {
         files: [],
         folders: ["Deal"],
-        experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false } },
+        experimental: { qa: [{ file: "Deal/Log.xlsx", sheet: "Requests", create: false }] },
       },
     })
   const { id: sessionID } = yield* sessions.create({ location })

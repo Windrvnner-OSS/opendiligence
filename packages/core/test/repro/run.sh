@@ -33,6 +33,15 @@ case $1 in
     cp "$here"/office/* "$room/VDR/"; steps=""
     for f in "$room"/VDR/*; do steps+="$(step read "{\"path\":\"VDR/$(basename "$f")\"}"),"; done
     tools "$steps$(step grep '{"pattern":"EBITDA"}')" ;;
+  # Right with 10% growth: 1464.1 for Summary!B1 and 11712.8 for B7. The files need results saved by LibreOffice.
+  523|524)
+    python3 "$here/whatif/make_indirect.py" "$home/indirect.xlsx" 0.05 first
+    python3 "$here/whatif/make_hidden.py" "$home/hidden.xlsx" hidden; python3 "$here/whatif/make_hidden.py" "$home/filter.xlsx" filter
+    cp "$home"/*.xlsx "$room/VDR/"; soffice --headless --convert-to xlsx --outdir "$home/saved" "$home"/*.xlsx > /dev/null 2>&1
+    for f in indirect hidden filter; do cp "$home/saved/$f.xlsx" "$room/VDR/$f-saved.xlsx"; done
+    whatif() { step recalculate_workbook "{\"source\":\"VDR/$1\",\"outputs\":[\"$2\"],\"scenarios\":[[{\"cell\":\"$3\",\"value\":$4}]]}"; }
+    if [ "$1" = 523 ]; then tools "$(whatif indirect-saved.xlsx 'Summary!B1:B11' 'Inputs!B1' 0.1),$(step read '{"path":"VDR/indirect.xlsx"}')"
+    else tools "$(step read '{"path":"VDR/hidden.xlsx"}'),$(step read '{"path":"VDR/filter.xlsx"}'),$(whatif filter-saved.xlsx 'Debt!F1:F6' 'Debt!C2' 150)"; fi ;;
   348) CLAIM=6 bun_test ./test/repro/access.ts ;;
   339) CLAIM=7 bun_test ./test/repro/access.ts ;;
   342) echo "$locked" > "$marker"; MODEL_XLSX=$here/Model.xlsx bun_test ./test/repro/citation.ts ;;

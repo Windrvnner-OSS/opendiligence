@@ -15,6 +15,7 @@ import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { Documents } from "@opencode/core/diligence/documents"
 import { SavedText } from "@opencode/core/diligence/saved-text"
 import { Database } from "@opencode/core/database/database"
 import { offlineModels } from "../fixture/models"
@@ -71,6 +72,7 @@ it.live(
       const lead = yield* sessions.create({ location })
       const selected = yield* context.select(lead.id)
       for (const step of plan.steps) {
+        if ((step as any).wait) { yield* Effect.sleep((step as any).wait); console.log('\n(waited ' + (step as any).wait + ' ms)'); continue }
         if (step.sh) {
           const r = Bun.spawnSync(["bash", "-c", step.sh], { cwd: room })
           console.log(`\n$ ${step.sh}\n${r.stdout}${r.stderr}`)
@@ -83,19 +85,19 @@ it.live(
             sessionID: lead.id,
             call: { type: "tool-call", id: "c", name: step.tool!, input: step.input },
           })
-          .pipe(Effect.result)
+          .pipe(Effect.provideService(Documents.SlowStart, process.env.SLOW ? 0 : 3), Effect.result)
         console.log(`\n>>> ${step.tool} ${JSON.stringify(step.input)}  (${Math.round(performance.now() - t)} ms)`)
         if (result._tag === "Failure") console.log("FAILED: " + (result.failure as any).message)
         else {
           const content = result.success.content as any
           const parts = typeof content === "string" ? [{ type: "text", text: content }] : content
           for (const p of parts) {
-            const text = p.type === "text" ? p.text : JSON.stringify(p).slice(0, 200)
+            const text = p.type === "text" ? p.text : JSON.stringify(p).slice(0, 1800)
             console.log(
               text.length > 3000 ? text.slice(0, 1800) + `\n   …[${text.length} chars]…\n` + text.slice(-900) : text,
             )
           }
-          console.log("metadata: " + JSON.stringify(result.success.metadata)?.slice(0, 1500))
+          console.log("metadata: " + JSON.stringify(result.success.metadata)?.slice(0, 1800))
         }
       }
       expect(true).toBe(true)

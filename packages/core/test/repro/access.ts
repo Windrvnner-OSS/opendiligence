@@ -74,7 +74,7 @@ const setup = (folders: string[], files: string[] = []) =>
           .pipe(Effect.result)
         return r._tag === "Failure"
           ? `FAILURE: ${(r.failure as Error).message}`
-          : (r.success.content ?? []).map((c: any) => c.text ?? JSON.stringify(c)).join("\n")
+          : (r.success.content ?? []).map((c: any) => c.text ?? JSON.stringify(c)).join("\n") + (process.env.META && name !== "deal_changes_raw" ? "\nUSER SEES: " + JSON.stringify((r.success.metadata as any)?.warning ?? null) : "")
       })
     const show = (label: string, name: string, input: unknown) =>
       call(name, input).pipe(Effect.tap((t) => Effect.sync(() => out(`${label}  ${name} ${JSON.stringify(input)}`, t))))
@@ -159,7 +159,7 @@ if (only === "7")
           await Promise.all(Array.from({ length: 200 }, (_, j) => fs.writeFile(at(`VDR/Bulk/${i + j}.txt`), "x")))
       })
       const t0 = Date.now()
-      const before = JSON.parse(yield* call("deal_changes", {}))
+      const before = JSON.parse((yield* call("deal_changes", {})).split("\nUSER SEES")[0]!)
       const ms = Date.now() - t0
       out(`before: check took ${ms} ms; first page`, { changes: before.changes.length, next: before.next })
       yield* write("Extra.txt", "extra")
@@ -170,7 +170,7 @@ if (only === "7")
         ],
         { concurrency: "unbounded" },
       )
-      const after = JSON.parse(yield* call("deal_changes", {}))
+      const after = JSON.parse((yield* call("deal_changes", {})).split("\nUSER SEES")[0]!)
       out("asked again", { changes: after.changes.length, next: after.next, first: after.changes[0] })
     }),
   )

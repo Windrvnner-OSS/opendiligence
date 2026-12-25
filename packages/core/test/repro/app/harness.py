@@ -7,7 +7,14 @@ from http.server import ThreadingHTTPServer
 from urllib.request import ProxyHandler, build_opener
 A = Path(os.environ["WORK"])
 ROOT = Path(os.environ["APP_ROOT"])
+# TOOLS: a JSON list of [tool, arguments], called one after the other before the answer.
+STEPS = json.loads(os.environ.get("TOOLS", "[]"))
 def reply(body, notes):
+    msgs = body.get("messages", [])
+    last = max((i for i, m in enumerate(msgs) if m["role"] == "user"), default=0)
+    done = sum(m["role"] == "tool" for m in msgs[last:])
+    names = {t.get("function", {}).get("name") for t in body.get("tools") or []}
+    if done < len(STEPS) and STEPS[done][0] in names: return c.tool_call(body, STEPS[done][0], f"step-{last}-{done}", STEPS[done][1])
     return {"conversation_id": "x", "finish_reason": "COMPLETE", "messages": [{"role": "assistant", "content": (Path(__file__).parent/"reply.md").read_text()}]}
 c.conversation_reply = reply
 home = A / "home"; shutil.rmtree(home, ignore_errors=True); home.mkdir()
