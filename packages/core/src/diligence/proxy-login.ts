@@ -86,23 +86,26 @@ export function refuse(address: string, sent: Login | undefined) {
 }
 
 export async function save(address: string, login: Login) {
-  await write(new Map(proxies).set(address, { login, refused: false }))
+  await write(address, login)
   closed.delete(address)
   void check(address)
 }
 
 export async function remove(address: string) {
   const asked = proxies.get(address)?.asks !== undefined
-  await write(new Map([...proxies].filter(([saved]) => saved !== address)))
+  await write(address)
   if (asked) closed.add(address)
 }
 
-async function write(next: ReadonlyMap<string, Proxy>) {
+async function write(address: string, login?: Login) {
   if (!store) throw new Error("Credential store unavailable")
-  const logins = [...next].flatMap(([address, proxy]) => (proxy.login ? [[address, proxy.login]] : []))
-  await store.save(JSON.stringify(Object.fromEntries(logins)))
-  proxies.clear()
-  for (const [address, proxy] of next) proxies.set(address, proxy)
+  const logins = [...proxies].flatMap(([other, proxy]) =>
+    other !== address && proxy.login ? [[other, proxy.login] as const] : [],
+  )
+  await store.save(JSON.stringify(Object.fromEntries(login ? [...logins, [address, login]] : logins)))
+  // Only this one: another proxy may have refused its login in the meantime.
+  if (login) proxies.set(address, { login, refused: false })
+  if (!login) proxies.delete(address)
   changed()
 }
 

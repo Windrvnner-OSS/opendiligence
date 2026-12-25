@@ -171,6 +171,19 @@ test("asks once, and again only when the user tries to connect", async () => {
   ProxyLogin.listen(() => {})
 })
 
+test("keeps another proxy's refusal that arrives while a sign-in is saved", async () => {
+  const [saving, refused] = [`http://${first}`, `http://${second}`]
+  await ProxyLogin.open({
+    ...memory(JSON.stringify({ [refused]: login })),
+    save: async () => void ProxyLogin.refuse(refused, ProxyLogin.get(refused)),
+  })
+  await ProxyLogin.save(saving, login)
+  expect(ProxyLogin.list()).toMatchObject([
+    { address: refused, refused: true, asks: expect.any(Number) },
+    { address: saving, refused: false },
+  ])
+})
+
 test("keeps the password out of errors", async () => {
   await ProxyLogin.save(`http://${first}`, login)
   await ProxyLogin.save(`http://${second}`, { ...login, password: "wrong password" })
