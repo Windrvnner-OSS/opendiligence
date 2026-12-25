@@ -1,17 +1,19 @@
 //! The engine reads some formulas differently from Excel, mostly without an error. Each is written here in a form that both
 //! read the same. Only the engine sees that form: the app shows the formula from the file.
 //!
-//! No form adds a function that the engine only has for arrays, such as `LET`, unless the formula works on arrays anyway.
-//! With one inside, the engine no longer reads a whole row as its cell in the formula's own column, so `own_cells` does.
+//! With a function inside that the engine only has for arrays, such as `MAP`, it no longer reads a whole row as its cell in
+//! the formula's own column. So `own_cells` does that before such a form is used.
 use std::cell::{self, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 
 use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, DefinedName, ErrorValue, Sheet, SheetId, WorkbookModel};
-use xlsx_calc::{BinaryOp, Expr, UnaryOp, parse_formula};
+use xlsx_calc::{BinaryOp, Expr, TableBand, UnaryOp, parse_formula};
 
-/// Stands for an argument left empty, which the printer would write as an empty text.
-const LEFT_EMPTY: &str = "_left_empty";
+/// Stands for an argument left empty, which the printer would write as an empty text. No file can have this character.
+const LEFT_EMPTY: &str = "\u{1}";
+/// Begins the names that stand for one value of a list.
+const ONE: &str = "_one";
 /// A form can repeat its parts, so a long formula could grow without end. Past this it shows `TOO_LONG`, an error, because
 /// the engine would read the formula from the file differently without a word.
 const LONGEST: usize = 32_768;
@@ -20,15 +22,26 @@ const TOO_LONG: &str = "VALUE(\"too long\")";
 const OF_NUMBERS: [&str; 21] = [
     "ABS", "CEILING", "EVEN", "EXP", "FLOOR", "FV", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PMT", "POWER", "PV", "ROUND", "ROUNDDOWN", "ROUNDUP", "SQRT", "TRUNC",
 ];
-/// Other functions that read a whole row as its cell in the formula's own column.
-const OF_ONE: [&str; 31] = [
-    "CHOOSE", "DATE", "EDATE", "EOMONTH", "EXACT", "FIND", "IF", "IFERROR", "IFNA", "IFS", "ISBLANK", "ISERR", "ISERROR", "ISNA", "ISNUMBER", "ISTEXT", "LEFT", "LEN", "LOWER", "MID", "NOT", "PROPER", "REPLACE",
-    "RIGHT", "SEARCH", "SUBSTITUTE", "SWITCH", "TEXT", "TRIM", "UPPER", "VALUE",
+/// Functions that give one result for all they get.
+const OF_ALL: [&str; 87] = [
+    "AND", "AREAS", "ARRAYTOTEXT", "AVEDEV", "AVERAGE", "AVERAGEA", "CHISQ.TEST", "CHITEST", "COLUMNS", "CONCAT", "CORREL", "COUNT", "COUNTA", "COUNTBLANK", "COVAR", "COVARIANCE.P", "COVARIANCE.S",
+    "DAVERAGE", "DCOUNT", "DCOUNTA", "DEVSQ", "DGET", "DMAX", "DMIN", "DPRODUCT", "DSTDEV", "DSTDEVP", "DSUM", "DVAR", "DVARP", "F.TEST", "FORMULATEXT", "FTEST", "GCD", "GEOMEAN", "HARMEAN",
+    "IMPRODUCT", "IMSUM", "INTERCEPT", "ISFORMULA", "ISOMITTED", "ISREF", "KURT", "LCM", "MAX", "MAXA", "MDETERM", "MEDIAN", "MIN", "MINA", "MODE", "MODE.SNGL", "MULTINOMIAL", "OR", "PEARSON",
+    "PERCENTOF", "PHONETIC", "PRODUCT", "ROWS", "RSQ", "SHEET", "SHEETS", "SKEW", "SKEW.P", "SLOPE", "STDEV", "STDEV.P", "STDEV.S", "STDEVA", "STDEVP", "STDEVPA", "STEYX", "SUM", "SUMPRODUCT",
+    "SUMSQ", "SUMX2MY2", "SUMX2PY2", "SUMXMY2", "TEXTJOIN", "TYPE", "VAR", "VAR.P", "VAR.S", "VARA", "VARP", "VARPA", "XOR",
 ];
+/// Functions that read whole ranges or lists and can give one, too.
+const OF_LISTS: [&str; 41] = [
+    "ANCHORARRAY", "BYCOL", "BYROW", "CHOOSECOLS", "CHOOSEROWS", "COLUMN", "DROP", "EXPAND", "FILTER", "FREQUENCY", "GROWTH", "HSTACK", "LAMBDA", "LET", "LINEST", "LOGEST", "MAKEARRAY", "MAP",
+    "MINVERSE", "MMULT", "MODE.MULT", "MUNIT", "N", "RANDARRAY", "REDUCE", "ROW", "SCAN", "SEQUENCE", "SORT", "SORTBY", "T", "TAKE", "TEXTSPLIT", "TOCOL", "TOROW", "TRANSPOSE", "TREND", "UNIQUE",
+    "VSTACK", "WRAPCOLS", "WRAPROWS",
+];
+/// Those of which the engine reads every cell of a range, but only the first value of a calculated list.
+const OF_RANGES: [&str; 8] = ["AND", "COLUMNS", "CONCAT", "COUNTA", "OR", "ROWS", "TEXTJOIN", "XOR"];
 /// Functions that the engine only has for cells, not for the values that `IF` gives.
-const OF_CELLS: [&str; 28] = [
-    "AVERAGEIF", "AVERAGEIFS", "COLUMN", "COLUMNS", "CONCAT", "CONCATENATE", "COUNTA", "COUNTBLANK", "COUNTIF", "COUNTIFS", "HLOOKUP", "INDEX", "LOOKUP", "MATCH", "MAXIFS", "MINIFS",
-    "OFFSET", "RANK", "RANK.AVG", "RANK.EQ", "ROW", "ROWS", "SUMIF", "SUMIFS", "TEXTJOIN", "VLOOKUP", "XLOOKUP", "XMATCH",
+const OF_CELLS: [&str; 22] = [
+    "AVERAGEIF", "AVERAGEIFS", "COLUMN", "COUNTBLANK", "COUNTIF", "COUNTIFS", "HLOOKUP", "INDEX", "LOOKUP", "MATCH", "MAXIFS", "MINIFS", "OFFSET", "RANK", "RANK.AVG", "RANK.EQ", "ROW", "SUMIF", "SUMIFS", "VLOOKUP",
+    "XLOOKUP", "XMATCH",
 ];
 
 /// Each formula in `book` that the engine reads differently from Excel, written for the engine.
@@ -39,7 +52,7 @@ pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)>
     let formulas = sheets().flat_map(|(id, sheet)| sheet.iter_cells().filter_map(move |(at, cell)| Some((id, at, cell.formula.as_deref()?))));
     let written = formulas.filter_map(|(sheet, at, formula)| {
         let own = book.sheets[sheet.0 as usize].array_formula(at).is_none().then_some(at);
-        Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, own, too_long: cell::Cell::default() })?))
+        Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, own, arrays: cell::Cell::default(), too_long: cell::Cell::default() })?))
     });
     written.collect()
 }
@@ -52,7 +65,9 @@ struct Cells<'a> {
     sheet: SheetId,
     /// The formula's cell, unless Excel calculates it as an array.
     own: Option<CellRef>,
-    /// A form of this formula got longer than `LONGEST`.
+    /// A form of this formula has a function that is only for arrays, or reads each value of a list.
+    arrays: cell::Cell<bool>,
+    /// A form of this formula got longer than `LONGEST`, or none does what Excel does.
     too_long: cell::Cell<bool>,
 }
 
@@ -114,11 +129,26 @@ impl Cells<'_> {
             Expr::Range { sheet, range: CellRange { start, end } } => (sheet.clone(), start.row..=end.row, start.col..=end.col),
             Expr::ColumnRange { sheet, range } => (sheet.clone(), 0..=u32::MAX, range.start..=range.end),
             Expr::RowRange { sheet, range } => (sheet.clone(), range.start..=range.end, 0..=u32::MAX),
+            // `ROW(A2:A9)` where one value is read is the first of them.
+            Expr::FuncCall { name, args, .. } if ["COLUMN", "ROW"].contains(&bare(name)) && args.iter().any(|arg| self.several(arg)) => return Some(Expr::func_call("MIN", vec![expr.clone()])),
+            Expr::FuncCall { name, args, .. } if args.iter().enumerate().any(|(place, arg)| each(bare(name), place, args) == Some(true) && self.several(arg)) => return None,
+            // Which cells it is shows only when it is calculated.
+            _ if reference(expr) && self.several(expr) => {
+                let own = [at.row, at.col].map(|at| Expr::Number(f64::from(at) + 1.0));
+                return form("INDEX(CELLS,IF(ROWS(CELLS)=1,1,MATCH(OWNROW,ROW(CELLS),0)),IF(COLUMNS(CELLS)=1,1,MATCH(OWNCOLUMN,COLUMN(CELLS),0)))", &[("CELLS", expr), ("OWNROW", &own[0]), ("OWNCOLUMN", &own[1])]);
+            }
             _ => return None,
         };
         let line = |lines: RangeInclusive<u32>, own: u32| if lines.start() == lines.end() { Some(*lines.start()) } else { lines.contains(&own).then_some(own) };
         let cell = line(rows, at.row).zip(line(columns, at.col));
         Some(cell.map_or(Expr::Error(ErrorValue::Value), |(row, column)| Expr::Ref { sheet, cell: CellRef::new(row, column) }))
+    }
+
+    /// No form does what Excel does, so the formula has to show an error.
+    fn unknown(&self) -> Option<Expr> {
+        self.arrays.set(true);
+        self.too_long.set(true);
+        None
     }
 
     /// `form`, unless one got too long.
@@ -141,26 +171,35 @@ impl Cells<'_> {
     fn several(&self, expr: &Expr) -> bool {
         match expr {
             Expr::ArrayLiteral { .. } => true,
-            Expr::Name { .. } => !matches!(self.meaning(expr), Some(Expr::Ref { .. })),
-            Expr::FuncCall { name, .. } if ["AND", "AVERAGE", "COUNT", "COUNTA", "MAX", "MIN", "OR", "SUM", "SUMPRODUCT"].contains(&bare(name)) => false,
-            expr if let Some(keys) = self.keys(expr) => keys.iter().any(|key| self.several(key)),
+            Expr::Name { name, .. } if name.starts_with(ONE) => false,
+            // One that uses other names could lead back to itself.
+            Expr::Name { .. } => self.meaning(expr).is_none_or(|mut meaning| {
+                let mut nested = false;
+                visit(&mut meaning, &mut |part| nested |= matches!(part, Expr::Name { .. }));
+                nested || self.several(&meaning)
+            }),
+            Expr::TableRef { spec, .. } => spec.bands != [TableBand::ThisRow] || spec.last_column.is_some(),
+            Expr::FuncCall { name, .. } if ["ANCHORARRAY", "RANDARRAY", "SEQUENCE", "TEXTSPLIT"].contains(&bare(name)) => true,
             // A place in a table is one cell, unless it names a whole row or column.
             Expr::FuncCall { name, args, .. } if bare(name) == "INDEX" && args.len() > 1 => {
                 let line = args.len() == 2 && self.shape(&args[0]).is_none_or(|(rows, columns)| rows > 1 && columns > 1);
                 line || args[1..].iter().any(|place| zero(place) || self.several(place))
             }
-            _ => reference(expr) || children(&mut expr.clone()).iter().any(|part| self.several(part)),
+            Expr::FuncCall { name, args, .. } if bare(name) == "OFFSET" && args.len() < 4 => args.iter().any(|arg| self.several(arg)),
+            _ => reference(expr) || self.counted(expr).iter().any(|part| self.several(part)),
         }
     }
 
-    /// What a lookup gives a result for each of: the keys and the places, not the table.
-    fn keys<'b>(&self, expr: &'b Expr) -> Option<Vec<&'b Expr>> {
-        let Expr::FuncCall { name, args, .. } = expr else { return None };
-        match (bare(name), &args[..]) {
-            ("HLOOKUP" | "VLOOKUP", [key, _, at, ..]) => Some(vec![key, at]),
-            ("MATCH", [key, ..]) => Some(vec![key]),
-            ("XLOOKUP", [key, _, values, ..]) if self.shape(values).is_some_and(|(rows, columns)| rows == 1 || columns == 1) => Some(vec![key]),
-            _ => None,
+    /// The parts that give it a result for each value of a list in them.
+    fn counted<'b>(&self, expr: &'b Expr) -> Vec<&'b Expr> {
+        match expr {
+            Expr::FuncCall { name, args, .. } => {
+                let line = bare(name) == "XLOOKUP" && args.get(2).and_then(|values| self.shape(values)).is_some_and(|(rows, columns)| rows == 1 || columns == 1);
+                args.iter().enumerate().filter(|(place, _)| each(bare(name), *place, args) != Some(false) && !(line && *place == 2)).map(|(_, arg)| arg).collect()
+            }
+            Expr::Unary { expr, .. } | Expr::Percent(expr) => vec![expr],
+            Expr::Binary { lhs: a, rhs: b, .. } | Expr::RangeJoin { start: a, end: b } => vec![a, b],
+            _ => vec![],
         }
     }
 
@@ -177,7 +216,7 @@ impl Cells<'_> {
             }
             // One that leads to other cells tells nothing.
             Expr::FuncCall { .. } | Expr::TableRef { .. } if reference(expr) => None,
-            expr => self.keys(expr).unwrap_or(children(&mut expr.clone()).iter().map(|part| &**part).collect()).iter().try_fold((1, 1), |(rows, columns), part| {
+            expr => self.counted(expr).iter().try_fold((1, 1), |(rows, columns), part| {
                 self.shape(part).map(|(more_rows, more_columns)| (rows.max(more_rows), columns.max(more_columns)))
             }),
         }
@@ -226,15 +265,14 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
     visit(&mut after, &mut |expr| replace(expr, |expr| cells.named(expr)));
     let mut single = after.clone();
     correct(&mut after, cells);
-    let for_arrays = |expr: &Expr| ["HSTACK(", "MAP("].iter().any(|name| expr.to_formula().contains(name));
-    if let Some(at) = cells.own && for_arrays(&after) && !for_arrays(&before) {
-        own_cells(&mut single, at, cells);
+    if let Some(at) = cells.own && cells.arrays.get() {
+        own_cells(&mut single, at, false, cells);
         cells.too_long.set(false);
         correct(&mut single, cells);
         after = single;
     }
     if cells.too_long.get() {
-            return Some(TOO_LONG.into());
+        return Some(TOO_LONG.into());
     }
     // Brackets around the whole formula turn this off in Excel.
     let inner = formula.trim().strip_prefix('(').and_then(|formula| formula.strip_suffix(')'));
@@ -252,26 +290,90 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
     Some(if reads { text } else { TOO_LONG.into() })
 }
 
-/// `SEARCH("x",A:A)` in row 3 as `SEARCH("x",A3)`, but not in a function that works on arrays, such as `SUM`.
-fn own_cells(expr: &mut Expr, at: CellRef, cells: &Cells) {
-    let name = if let Expr::FuncCall { name, .. } = &expr { bare(name).to_owned() } else { String::new() };
-    let reads_one = |place: usize| match &name[..] {
-        "" => true,
-        "HLOOKUP" | "VLOOKUP" => place != 1,
-        "LOOKUP" | "MATCH" | "RANK" | "XLOOKUP" | "XMATCH" => place == 0,
-        "INDEX" | "LARGE" | "OFFSET" | "SMALL" => place > 0,
-        "COUNTIF" | "SUMIF" => place == 1,
-        "COUNTIFS" => place % 2 == 1,
-        "AVERAGEIFS" | "SUMIFS" => place > 0 && place % 2 == 0,
-        name => OF_ONE.contains(&name) || OF_NUMBERS.contains(&name),
-    };
-    if let Some(cell) = cells.own_cell(expr, at) {
-        *expr = cell;
-        return;
+/// `SEARCH("x",A:A)` in row 3 as `SEARCH("x",A3)`, but not where all the cells count (`whole`), such as in `SUM`.
+fn own_cells(expr: &mut Expr, at: CellRef, whole: bool, cells: &Cells) {
+    let (name, args) = if let Expr::FuncCall { name, args, .. } = &*expr { (bare(name).to_owned(), args.clone()) } else { (String::new(), vec![]) };
+    let joined = matches!(expr, Expr::RangeJoin { .. });
+    for (place, part) in children(expr).into_iter().enumerate() {
+        match &name[..] {
+            "" => own_cells(part, at, joined, cells),
+            // These give the cells themselves.
+            "CHOOSE" | "IF" if place > 0 => own_cells(part, at, whole, cells),
+            "N" | "T" => own_cells(part, at, true, cells),
+            name if OF_RANGES.contains(&name) => own_cells(part, at, true, cells),
+            name if each(name, place, &args) == Some(true) => own_cells(part, at, false, cells),
+            // Which cells it leads to doesn't depend on the function around it, unless that works on arrays.
+            name if name != "SUMPRODUCT" && matches!(part, Expr::FuncCall { name, .. } if ["INDEX", "INDIRECT", "OFFSET"].contains(&bare(name))) => own_cells(part, at, true, cells),
+            _ => {}
+        }
     }
-    // `AND` reads every cell of a range, but one result of a calculation.
-    let whole = |part: &Expr| ["AND", "OR", "XOR"].contains(&&name[..]) && !reference(part);
-    children(expr).into_iter().enumerate().filter(|(place, part)| reads_one(*place) || whole(part)).for_each(|(_, part)| own_cells(part, at, cells));
+    if !whole {
+        replace(expr, |expr| cells.own_cell(expr, at));
+    }
+}
+
+/// Whether a function gives a result for each value of a list in this place, as `ROUND` does, or one for all of them, as `SUM`
+/// does. Excel reads a whole row there as its cell in the formula's own column. `None` for one that can give a list itself.
+/// Those that aren't named here take one value in each place.
+fn each(function: &str, place: usize, args: &[Expr]) -> Option<bool> {
+    Some(match function {
+        "HLOOKUP" | "VLOOKUP" => place != 1,
+        "CELL" | "FORECAST" | "FORECAST.LINEAR" | "FVSCHEDULE" | "LOOKUP" | "MATCH" | "NPV" | "RANK" | "RANK.AVG" | "RANK.EQ" | "SUBTOTAL" | "XMATCH" | "XNPV" => place == 0,
+        "XLOOKUP" if place != 2 => place == 0,
+        "INDEX" | "IRR" | "LARGE" | "MIRR" | "OFFSET" | "PERCENTILE" | "PERCENTILE.EXC" | "PERCENTILE.INC" | "PERCENTRANK" | "PERCENTRANK.EXC" | "PERCENTRANK.INC" | "QUARTILE" | "QUARTILE.EXC" | "QUARTILE.INC"
+        | "SMALL" | "TRIMMEAN" | "Z.TEST" | "ZTEST" => place > 0,
+        "PROB" | "T.TEST" | "TTEST" | "XIRR" => place > 1,
+        "AGGREGATE" => place < 2 || place == 3 && args.first().and_then(number).is_some_and(|function| function > 13.0),
+        "AVERAGEIF" | "COUNTIF" | "SUMIF" => place == 1,
+        "COUNTIFS" => place % 2 == 1,
+        "AVERAGEIFS" | "MAXIFS" | "MINIFS" | "SUMIFS" => place > 0 && place % 2 == 0,
+        "NETWORKDAYS" | "WORKDAY" => place < 2,
+        "NETWORKDAYS.INTL" | "SERIESSUM" | "WORKDAY.INTL" => place < 3,
+        name if OF_ALL.contains(&name) => false,
+        name if name == "XLOOKUP" || OF_LISTS.contains(&name) => return None,
+        _ => true,
+    })
+}
+
+/// `PMT(A1,{10,30},A2)` as `MAP({10,30},LAMBDA(_one0,PMT(A1,_one0,A2)))`, for the places where the engine only reads the first
+/// value of a list. A list in `OFFSET` or `INDIRECT` gives several ranges, which only some functions take one by one.
+fn one_by_one(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
+    let first_only = |place: usize| match function {
+        "ADDRESS" | "AGGREGATE" | "CONVERT" | "DATEVALUE" | "DAYS" | "FV" | "HYPERLINK" | "INDEX" | "LOOKUP" | "NETWORKDAYS" | "NETWORKDAYS.INTL" | "NORM.DIST" | "NORMDIST" | "NPER" | "NPV" | "PMT" | "PV"
+        | "RANDBETWEEN" | "SERIESSUM" | "SUBTOTAL" | "SWITCH" | "TIMEVALUE" | "TRIMMEAN" | "WORKDAY" | "WORKDAY.INTL" | "YEARFRAC" => true,
+        "HLOOKUP" | "VLOOKUP" => place > 1 || args.get(1).is_some_and(|table| !reference(table)),
+        "AVERAGEIFS" | "COUNTIFS" | "MAXIFS" | "MINIFS" | "SUMIFS" => place > 9,
+        _ => false,
+    };
+    let ranges = ["AVERAGEIF", "AVERAGEIFS", "COUNTBLANK", "COUNTIF", "COUNTIFS", "MAXIFS", "MINIFS", "N", "SUBTOTAL", "SUMIF", "SUMIFS", "T"].contains(&function);
+    let (mut one, mut lists, mut needed) = (args.to_vec(), vec![], false);
+    for (place, arg) in one.iter_mut().enumerate() {
+        let (inside, several) = match arg {
+            Expr::FuncCall { name, args, .. } if ranges && ["INDIRECT", "OFFSET"].contains(&bare(name)) => {
+                let from = usize::from(bare(name) == "OFFSET");
+                (true, args.iter_mut().skip(from).collect())
+            }
+            arg if each(function, place, args) == Some(true) => (false, vec![arg]),
+            _ => continue,
+        };
+        for list in several.into_iter().filter(|list| cells.several(list)) {
+            needed |= inside || first_only(place);
+            let name = Expr::Name { scope: None, name: format!("{ONE}{}", lists.len()) };
+            lists.push((std::mem::replace(list, name.clone()), name));
+        }
+    }
+    if !needed {
+        return None;
+    }
+    // Several whole rows or columns.
+    if function == "INDEX" && one[1..].iter().any(zero) && cells.shape(&one[0]).is_none_or(|(rows, columns)| rows > 1 && columns > 1) {
+        return cells.unknown();
+    }
+    cells.arrays.set(true);
+    let (mut parts, mut names): (Vec<_>, Vec<_>) = lists.into_iter().unzip();
+    names.push(call(function, &one, cells).unwrap_or_else(|| Expr::func_call(function, one)));
+    parts.push(Expr::func_call("LAMBDA", names));
+    Some(Expr::func_call("MAP", parts))
 }
 
 fn correct(formula: &mut Expr, cells: &Cells) {
@@ -302,6 +404,12 @@ fn correct(formula: &mut Expr, cells: &Cells) {
             };
             form.and_then(|form| cells.within(choice(&form, cells).unwrap_or(form)))
         })
+    });
+    // Several ranges that no function took one by one.
+    visit(formula, &mut |expr| {
+        if let Expr::FuncCall { name, args, .. } = expr && ["INDIRECT", "OFFSET"].contains(&bare(name)) && args.iter().skip(usize::from(bare(name) == "OFFSET")).any(|place| cells.shape(place).is_some_and(|shape| shape != (1, 1))) {
+            cells.unknown();
+        }
     });
 }
 
@@ -416,7 +524,37 @@ fn comparison(op: BinaryOp, lhs: &Expr, rhs: &Expr, cells: &Cells) -> Option<Exp
 fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
     // The text itself that a key with such signs finds.
     let text = FOUND.replace(PLACES, "CELLS");
+    if let Some(form) = one_by_one(function, args, cells) {
+        return Some(form);
+    }
+    let list = |arg: &Expr| cells.several(arg) && !reference(arg);
     match (function, args) {
+        ("AND" | "OR" | "XOR", args) if args.iter().any(list) => {
+            cells.arrays.set(true);
+            let one = match function {
+                "AND" => "MIN(ABS(LIST))",
+                "OR" => "MAX(ABS(LIST))",
+                _ => "ISODD(SUM(SIGN(ABS(LIST))))",
+            };
+            let read = args.iter().map(|arg| if list(arg) { form(one, &[("LIST", arg)]) } else { Some(if empty(arg) { Expr::Number(0.0) } else { arg.clone() }) });
+            Some(Expr::func_call(function, read.collect::<Option<_>>()?))
+        }
+        ("CONCATENATE", [first, rest @ ..]) if args.iter().any(|arg| cells.several(arg)) => {
+            rest.iter().try_fold(form("FIRST&\"\"", &[("FIRST", first)])?, |text, next| form("TEXT&NEXT", &[("TEXT", &text), ("NEXT", next)]))
+        }
+        // With `HSTACK`, the engine reads the whole list.
+        ("COLUMNS" | "CONCAT" | "COUNTA" | "ROWS" | "TEXTJOIN", args) if args.iter().any(|arg| list(arg) && !stacked(arg)) => {
+            cells.arrays.set(true);
+            Some(Expr::func_call(function, args.iter().map(|arg| if list(arg) { Expr::func_call("HSTACK", vec![arg.clone()]) } else { arg.clone() }).collect()))
+        }
+        ("INDEX", [table, places @ ..]) if list(table) && !stacked(table) && !places.iter().any(zero) => {
+            cells.arrays.set(true);
+            Some(Expr::func_call("INDEX", [&[Expr::func_call("HSTACK", vec![table.clone()])], places].concat()))
+        }
+        // It isn't known which cell of a range `N` and `T` read in Excel, and the engine doesn't know the terms of a calculated
+        // series.
+        ("N" | "T", [range]) if reference(range) && cells.shape(range).is_some_and(|shape| shape != (1, 1)) => cells.unknown(),
+        ("SERIESSUM", [_, _, _, factors]) if list(factors) => cells.unknown(),
         // An argument left empty counts as 0.
         ("AND" | "AVERAGE" | "COUNT" | "COUNTA" | "MAX" | "MEDIAN" | "MIN" | "PRODUCT", args) if args.iter().any(empty) => {
             Some(Expr::func_call(function, args.iter().map(|argument| if empty(argument) { Expr::Number(0.0) } else { argument.clone() }).collect()))
@@ -434,44 +572,6 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             let found = FOUND.replace(PLACES, "ROW(XFD1:INDEX(XFD1:XFD1048576,ROWS(CELLS)))");
             wildcards(key, &found, "MATCH(KEY,CELLS,0)", &[("CELLS", table)])
         }
-        // The engine reads one place of a list such as `{2,3}`, and one key of a list. So the places are looked for in the
-        // row or column that the key has.
-        ("VLOOKUP" | "HLOOKUP", [key, table, at, mode @ ..]) if reference(table) && cells.several(at) && !cells.several(key) => {
-            let index = |row: &Expr, column: &Expr| call("INDEX", &[table.clone(), row.clone(), column.clone()], cells);
-            let (nothing, one) = (Expr::Number(0.0), Expr::Number(1.0));
-            let mode = mode.first().map_or(Some(one.clone()), |mode| if zero(mode) { Some(nothing.clone()) } else { form("IF(MODE,1,0)", &[("MODE", mode)]) })?;
-            let look = [key.clone(), if function == "VLOOKUP" { index(&nothing, &one) } else { index(&one, &nothing) }?, mode];
-            let found = call("MATCH", &look, cells).unwrap_or_else(|| Expr::func_call("MATCH", look.to_vec()));
-            let (line, first, number) = if function == "VLOOKUP" { (index(&found, &nothing)?, index(&one, &nothing)?, "COLUMN") } else { (index(&nothing, &found)?, index(&nothing, &one)?, "ROW") };
-            form(&format!("XLOOKUP(TRUNC(AT),{number}(FIRST)-MIN({number}(FIRST))+1,LINE,#REF!)"), &[("AT", at), ("FIRST", &first), ("LINE", &line)])
-        }
-        ("VLOOKUP" | "HLOOKUP", [key, table, at, mode @ ..]) if reference(table) && cells.several(at) => {
-            let (at, places) = match at {
-                Expr::ArrayLiteral { cols, values } => (Expr::ArrayLiteral { cols: *cols, values: (1..=values.len()).map(|at| Expr::Number(at as f64)).collect() }, values.clone()),
-                _ => {
-                    // More than 254 are too deep for the engine, and so is a table of unknown size.
-                    let last = cells.shape(table).map_or(255, |(rows, columns)| if function == "VLOOKUP" { columns } else { rows });
-                    (at.clone(), (1..=last.min(255)).map(|at| Expr::Number(at.into())).collect())
-                }
-            };
-            let found = places.into_iter().map(|at| {
-                let look = [&[key.clone(), table.clone(), at], mode].concat();
-                call(function, &look, cells).unwrap_or_else(|| Expr::func_call(function, look))
-            });
-            Some(Expr::func_call("CHOOSE", std::iter::once(at).chain(found).collect()))
-        }
-        ("LOOKUP", [key, table, values @ ..]) if cells.several(key) => {
-            let (table, values) = match cells.shape(table) {
-                // The first line along the longer side has the keys, the last one the values.
-                Some((rows, columns)) if rows > 1 && columns > 1 => {
-                    let line = |at: u32| form(if columns > rows { "INDEX(TABLE,AT,0)" } else { "INDEX(TABLE,0,AT)" }, &[("TABLE", table), ("AT", &Expr::Number(at.into()))]);
-                    (line(1)?, line(rows.min(columns))?)
-                }
-                _ => (table.clone(), values.first().unwrap_or(table).clone()),
-            };
-            let found = form("XLOOKUP(KEY,CELLS,VALUES,NA(),-1,-1)", &[("KEY", key), ("CELLS", &table), ("VALUES", &values)])?;
-            if let Expr::FuncCall { args, .. } = &found { call("XLOOKUP", args, cells).or(Some(found)) } else { None }
-        }
         ("VLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
             wildcards(key, &format!("VLOOKUP({text},TABLE,AT,FALSE)"), "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
@@ -481,11 +581,6 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
         // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its table is written out already.
         ("VLOOKUP", [key, Expr::FuncCall { name, args, .. }, at, mode @ ..]) if bare(name) == "HSTACK" => {
             let columns = args.iter().flat_map(|arg| (1..=cells.width(arg)).map(|at| cells.column(arg, at))).collect::<Option<Vec<_>>>()?;
-            if cells.several(key) {
-                let pattern = if mode.first().is_some_and(zero) { "XLOOKUP(KEY,CELLS,VALUES,NA(),2)" } else { "XLOOKUP(KEY,CELLS,VALUES,NA(),-1,-1)" };
-                let values = columns.iter().map(|column| form(pattern, &[("KEY", key), ("CELLS", &columns[0]), ("VALUES", column)]));
-                return Some(Expr::func_call("CHOOSE", std::iter::once(Some(at.clone())).chain(values).collect::<Option<_>>()?));
-            }
             let look = vec![key.clone(), columns.first()?.clone(), mode.first().map_or(Expr::Number(1.0), Expr::clone)];
             let found = call("MATCH", &look, cells).unwrap_or_else(|| Expr::func_call("MATCH", look));
             let values = columns.into_iter().map(|column| Expr::func_call("INDEX", vec![column, found.clone()]));
@@ -519,8 +614,17 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             form("IFERROR(VALUE(KEY),IF(ISNUMBER(FIND(WHOLE,KEY)),NUMBER,VALUE(KEY)))", &[("KEY", text), ("NUMBER", &number), ("WHOLE", &whole)])
         }
         ("SEARCH", [key, text, start @ ..]) => {
-            let place = if args.iter().any(|arg| cells.several(arg)) { format!("MAP(KEY,WITHIN,FROM,LAMBDA(k,w,f,{}))", place("k", "w", "f")) } else { place("KEY", "WITHIN", "FROM") };
-            wildcards(key, &place, "SEARCH(KEY,WITHIN,FROM)", &[("WITHIN", text), ("FROM", start.first().unwrap_or(&Expr::Number(1.0)))])
+            let from = match start.first() {
+                Some(from) if number(from).is_none_or(|from| from.fract() != 0.0) && !empty(from) => form("TRUNC(FROM)", &[("FROM", from)])?,
+                from => from.cloned().unwrap_or(Expr::Number(1.0)),
+            };
+            let place = if args.iter().any(|arg| cells.several(arg)) {
+                cells.arrays.set(true);
+                format!("MAP(KEY,WITHIN,FROM,LAMBDA(k,w,f,{}))", place("k", "w", "f"))
+            } else {
+                place("KEY", "WITHIN", "FROM")
+            };
+            wildcards(key, &place, "SEARCH(KEY,WITHIN,FROM)", &[("WITHIN", text), ("FROM", &from)])
         }
         _ => None,
     }
@@ -539,6 +643,7 @@ fn beside(function: &str, cols: usize, values: &[Expr], choices: &[Expr], cells:
         // Of several columns, the second place takes the second.
         cells.column(choices.get(if function == "IF" { usize::from(value == 0.0) } else { (value as usize).checked_sub(1)? })?, at)
     });
+    cells.arrays.set(true);
     Some(Expr::func_call("HSTACK", picked.collect::<Option<_>>()?))
 }
 
@@ -608,6 +713,10 @@ fn replace(expr: &mut Expr, with: impl Fn(&Expr) -> Option<Expr>) {
 fn bare(name: &str) -> &str {
     let name = name.trim_start_matches("_xlfn.").trim_start_matches("_XLFN.");
     name.trim_start_matches("_xlws.").trim_start_matches("_XLWS.")
+}
+
+fn stacked(expr: &Expr) -> bool {
+    matches!(expr, Expr::FuncCall { name, .. } if name == "HSTACK")
 }
 
 fn empty(expr: &Expr) -> bool {
