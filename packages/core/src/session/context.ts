@@ -260,7 +260,6 @@ const layer = Layer.effect(
           tools.definitions.map((tool) => tool.name),
           skill?.content,
         )
-        const current = Diligence.requireCurrent(db, scope)
         return {
           session,
           agent: { ...agent, info: { ...agent.info, system } },
@@ -269,20 +268,17 @@ const layer = Layer.effect(
             execute: (input: Parameters<Tool.Snapshot["execute"]>[0]) =>
               input.sessionID !== session.id
                 ? Effect.interrupt
-                : current.pipe(
+                : Effect.gen(function* () {
                     // Turning web access off keeps this step running, so its page calls check again.
-                    Effect.andThen(
-                      input.call.name === WebFetchTool.name
-                        ? Diligence.current(db, scope.projectId, scope.root)
-                        : Effect.succeed(undefined),
-                    ),
-                    Effect.andThen((latest) =>
-                      latest && !latest.web
-                        ? Effect.fail(new Tool.Error({ message: "Web access is turned off for this project." }))
-                        : tools.execute(input),
-                    ),
-                    Effect.tap(() => current),
-                  ),
+                    if (
+                      input.call.name === WebFetchTool.name &&
+                      !(yield* Diligence.current(db, scope.projectId, scope.root)).web
+                    )
+                      return yield* Effect.fail(
+                        new Tool.Error({ message: "Web access is turned off for this project." }),
+                      )
+                    return yield* tools.execute(input)
+                  }),
           },
           instructions: Instructions.combine([
             // The other built-ins describe the server's folders and platform, which deal chats leave out.
