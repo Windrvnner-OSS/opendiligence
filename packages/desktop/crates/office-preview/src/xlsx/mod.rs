@@ -16,10 +16,10 @@ use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, S
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
-use xlsx_calc::graph::UnevaluatedCell;
+use xlsx_calc::graph::{DepGraph, UnevaluatedCell};
 
 use crate::fonts::{FontPacks, cjk_text};
-use crate::recalculate::{RANDOM, found};
+use crate::recalculate::{RANDOM, found, missing};
 use crate::rewrite::{filters, rewritten};
 use crate::shared::PageScene;
 
@@ -86,7 +86,10 @@ pub(crate) enum Results {
     Unsettled,
 }
 
-/// The formula in the file, as Excel shows it, of each cell that holds another one for the engine.
+/// Stands in a cell that has a formula but no result.
+pub(crate) const UNRESOLVED: &str = "[result unresolved]";
+
+/// The formula in the file, as Excel shows it, of each cell that holds another one for the engine, or none.
 pub(crate) type Originals = HashMap<(u32, String), String>;
 
 /// Opens `bytes` with the results Excel saved, and only calculates a workbook that needs it. A formula that BetterOffice
@@ -103,11 +106,7 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
     let (mut originals, mut ops) = (Originals::new(), Vec::new());
     for (sheet, at, formula) in rewritten(workbook.model(), &filtered_tables(&tables)?) {
         let stored = workbook.model().sheets[sheet.0 as usize].cell(at).context("Missing cell")?;
-        // Excel saves a prefix with the name of a newer function, and does not show it. Every second part is a text in quotes.
-        let named = |part: &str| part.replace("_xlfn.", "").replace("_xlws.", "").replace("_xlpm.", "");
-        let parts = stored.formula.as_deref().unwrap_or_default().split('"').enumerate();
-        let shown: Vec<_> = parts.map(|(at, part)| if at % 2 == 0 { named(part) } else { part.into() }).collect();
-        originals.insert((sheet.0, at.to_a1()), shown.join("\""));
+        originals.insert((sheet.0, at.to_a1()), shown(stored.formula.as_deref().unwrap_or_default()));
         ops.push(Op::SetCell { sheet, at, cell: CellState { formula: Some(formula), ..CellState::from(stored) } });
     }
     let options = CalculationOptions { now_serial };
@@ -115,8 +114,9 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
     // Changed formulas calculate the whole workbook.
     let mut result = if workbook.apply_ops(ops, options)?.applied { workbook.last_calculation().clone() } else { workbook.recalculate_all(options) };
     // Formulas such as `INDIRECT` can come before the cells they find. Once they all hold their results, any order is right.
-    let unevaluated = result.unevaluated_cells.iter().map(|cell| UnevaluatedCell { sheet: cell.address.sheet, cell: cell.address.cell, functions: cell.functions.clone() });
-    let found = found(workbook.model(), unevaluated.collect(), now_serial)?;
+    let mut graph = DepGraph::build(workbook.model());
+    graph.assume_unevaluated(result.unevaluated_cells.iter().map(|cell| UnevaluatedCell { sheet: cell.address.sheet, cell: cell.address.cell, functions: cell.functions.clone() }));
+    let found = found(workbook.model(), &mut graph, now_serial)?;
     let mut moving = found.is_none();
     if let Some(found) = found.filter(|found| !found.is_empty()) {
         let ops = found.iter().filter_map(|((sheet, at), value)| {
@@ -137,7 +137,25 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
     if moving || result.budget_exhausted || !result.cycle_cells.is_empty() || !result.limited_cells.is_empty() {
         return Ok((Workbook::open_for_read(bytes)?, Results::Unsettled, Originals::new()));
     }
+    // A cell without a result says so. It has no formula here, so that the engine leaves it that way.
+    let mut ops = Vec::new();
+    for (sheet, at) in missing(bytes, workbook.model(), &graph, now_serial)? {
+        let Some(stored) = workbook.model().sheets[sheet.0 as usize].cell(at) else { continue };
+        if let Some(formula) = &stored.formula {
+            originals.entry((sheet.0, at.to_a1())).or_insert_with(|| shown(formula));
+        }
+        ops.push(Op::SetCell { sheet, at, cell: CellState { value: CellValue::Text { value: UNRESOLVED.into() }, formula: None, ..CellState::from(stored) } });
+    }
+    workbook.apply_ops(ops, options)?;
     Ok((workbook, Results::Calculated, originals))
+}
+
+/// A formula as Excel shows it: without the prefix that it saves with the name of a newer function.
+fn shown(formula: &str) -> String {
+    let named = |part: &str| part.replace("_xlfn.", "").replace("_xlws.", "").replace("_xlpm.", "");
+    // Every second part is a text in quotes.
+    let parts = formula.split('"').enumerate().map(|(at, part)| if at % 2 == 0 { named(part) } else { part.into() });
+    parts.collect::<Vec<_>>().join("\"")
 }
 
 // As files that openpyxl and XlsxWriter write do: they hold no results, or 0 for each.

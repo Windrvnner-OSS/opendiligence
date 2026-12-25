@@ -11,7 +11,7 @@ use xlsx_calc::graph::{DepGraph, UnevaluatedCell};
 use xlsx_calc::{EvalContext, Expr, RecalcResult, evaluate, parse_formula, rebuild_and_recalc_all_with_seed, recalc_after_with_recomputed};
 use xlsx_parse::{PreservedPackage, parse_workbook_with_owned_package};
 
-use crate::rewrite::{bare, rewritten, visit};
+use crate::rewrite::{TOO_LONG, bare, rewritten, visit};
 
 pub(crate) type At = (SheetId, CellRef);
 /// A cell of a circular reference that holds a value while the rest is calculated, and the formula it holds it for.
@@ -29,6 +29,7 @@ const DIFFERENT: &str = "The recalculated result does not match the saved one, s
 const NOT_SAVED: &str = "The file holds no saved result to check against. Open and save it in Excel first.";
 const DOUBTFUL: &str = "Matches its saved result, but may depend on cells that do not.";
 const LEADS_BACK: &str = "INDIRECT or OFFSET leads back to this cell or to one it reads, and the result does not settle.";
+const READS: &str = "Depends on a cell that the app cannot calculate.";
 const TYPED: &str = "A typed value with no formula, so no other input changes it.";
 
 /// Why a formula of the unchanged workbook can't be relied on.
@@ -58,11 +59,15 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     let (book, mut graph, held) = calculate(&saved, &filtered, now)?;
     let unevaluated = graph.unevaluated_cells();
     let unsettled = unsettled(&book, &mut graph, now)?;
-    let gaps = gaps(&saved, &book, &graph, unevaluated, &held, &unsettled, &data_tables(&parsed.package, &saved)?);
-    // What reads a gap, also through a circle. Closing the circles again leaves them at 0, so this is on a copy.
-    held.iter().for_each(|(at, _)| graph.set_formula(at.0, at.1, formula(&saved, *at)));
-    let seeds: Vec<At> = gaps.iter().map(|(at, _)| *at).collect();
-    let doubtful = if seeds.is_empty() { HashSet::new() } else { recalculate(&mut book.clone(), &mut graph, &seeds, now)?.1 };
+    let mut gaps = gaps(&saved, &book, &graph, unevaluated, &held, &unsettled, &data_tables(&parsed.package, &saved)?);
+    let (different, unknown): (Vec<_>, Vec<_>) = gaps.iter().partition(|(_, gap)| matches!(gap, Gap::Different));
+    let [different, unknown] = [different, unknown].map(|gaps| gaps.into_iter().map(|(at, _)| *at).collect::<HashSet<At>>());
+    let reading = readers(&book, &graph, &held, unknown.clone(), now)?;
+    gaps.retain(|(at, _)| unknown.contains(at) || !reading.contains(at));
+    let mut reading: Vec<_> = reading.into_iter().filter(|at| !unknown.contains(at) && formula(&saved, *at).is_some()).collect();
+    reading.sort_by_key(|(sheet, at)| (sheet.0, at.row, at.col));
+    gaps.extend(reading.into_iter().map(|at| (at, Gap::NotCalculated(READS.into()))));
+    let doubtful = readers(&book, &graph, &held, different, now)?;
 
     let gap = |at: &At| gaps.iter().find(|(cell, _)| cell == at).map(|(_, gap)| gap);
     let reported: Vec<At> = outputs.iter().filter(|at| gap(at).is_none()).copied().collect();
@@ -82,7 +87,7 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
         }
     };
     let scenario = |changes: &Vec<(At, CellValue)>| {
-        let result = apply(&book, &graph, &held, changes, now);
+        let result = apply(&book, &graph, &held, &unknown, changes, now);
         let changes = changes.iter().map(|(at, to)| {
             let mut change = json!({ "cell": name(&saved, *at), "from": plain(&saved, *at), "to": to_json(to) });
             if formula(&saved, *at).is_some() {
@@ -103,7 +108,7 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     let (different, missing): (Vec<_>, Vec<_>) = gaps.iter().partition(|(_, gap)| matches!(gap, Gap::Different));
     Ok(json!({
         "formulas": formulas,
-        "matching": formulas - seeds.iter().filter(|at| formula(&saved, **at).is_some()).count(),
+        "matching": formulas - gaps.iter().filter(|(at, _)| formula(&saved, *at).is_some()).count(),
         "different": { "count": different.len(), "cells": different.iter().take(MAX_LISTED).map(|(at, _)| compared(at)).collect::<Vec<_>>() },
         "notCalculated": { "count": missing.len(), "cells": missing.iter().take(MAX_LISTED).map(|(at, _)| name(&saved, *at)).collect::<Vec<_>>() },
         "circular": held.iter().map(|(at, _)| name(&saved, *at)).collect::<Vec<_>>(),
@@ -140,8 +145,8 @@ fn calculate(saved: &WorkbookModel, filtered: &[String], now: Option<f64>) -> Re
     Ok((book, graph, held))
 }
 
-/// One scenario, from the unchanged workbook, and the formulas the engine could not calculate in it.
-fn apply(base: &WorkbookModel, before: &DepGraph, held: &[Held], changes: &[(At, CellValue)], now: Option<f64>) -> Result<(WorkbookModel, HashSet<At>)> {
+/// One scenario, from the unchanged workbook, and the cells without a result in it. The app can never calculate `unknown`.
+fn apply(base: &WorkbookModel, before: &DepGraph, held: &[Held], unknown: &HashSet<At>, changes: &[(At, CellValue)], now: Option<f64>) -> Result<(WorkbookModel, HashSet<At>)> {
     let mut book = base.clone();
     changes.iter().for_each(|(at, value)| set(&mut book, *at, value.clone()));
     let seeds: Vec<At> = changes.iter().map(|(at, _)| *at).collect();
@@ -153,6 +158,8 @@ fn apply(base: &WorkbookModel, before: &DepGraph, held: &[Held], changes: &[(At,
     settle(&mut book, &mut graph, &held, now)?;
     let mut missing: HashSet<At> = graph.unevaluated_cells().into_iter().map(|cell| (cell.sheet, cell.cell)).collect();
     missing.extend(unsettled(&book, &mut graph, now)?);
+    missing.extend(unknown.iter().filter(|at| !seeds.contains(at)));
+    let missing = readers(&book, &graph, &held, missing, now)?;
     Ok((book, missing))
 }
 
@@ -241,27 +248,101 @@ fn unsettled(book: &WorkbookModel, graph: &mut DepGraph, now: Option<f64>) -> Re
         kept.iter().try_for_each(|at| put(&mut fresh, *at, value(book, *at).clone()))?;
         recalculate(&mut fresh, graph, &kept, now)?;
     }
-    let mut found: Vec<At> = reached.into_iter().filter(|at| !matches(value(book, *at), value(&fresh, *at))).chain(moving.changed).collect();
-    let mut unsettled = HashSet::new();
-    while let Some(at) = found.pop() {
-        if unsettled.insert(at) {
-            found.extend(graph.dependents_of(at.0, at.1));
+    let found = reached.into_iter().filter(|at| !matches(value(book, *at), value(&fresh, *at))).chain(moving.changed).collect();
+    Ok(followed(book, &[], found, now))
+}
+
+/// `found` and all that reads them, as far as the formulas name it.
+fn followed(book: &WorkbookModel, held: &[Held], mut found: HashSet<At>, now: Option<f64>) -> HashSet<At> {
+    if found.is_empty() {
+        return found;
+    }
+    let mut book = book.clone();
+    for (at, formula) in held {
+        if let Some(cell) = book.sheets[at.0.0 as usize].cell_mut(at.1) {
+            cell.formula = Some(formula.to_formula());
         }
     }
-    Ok(unsettled)
+    // The engine always counts formulas such as `TODAY()` and `INDIRECT(A1)` in. As `SUM()` and `SUM(A1)`, only if they read one.
+    let plain = |formula: &mut String| {
+        let Ok(mut expr) = parse_formula(formula) else { return };
+        visit(&mut expr, &mut |part| match part {
+            Expr::FuncCall { args, .. } => *part = Expr::func_call("SUM", std::mem::take(args)),
+            Expr::RangeJoin { start, end } => *part = Expr::func_call("SUM", vec![(**start).clone(), (**end).clone()]),
+            _ => {}
+        });
+        *formula = expr.to_formula();
+    };
+    let mut graph = DepGraph::build(&book);
+    let volatile: Vec<At> = graph.volatile_cells().collect();
+    if !volatile.is_empty() {
+        for at in volatile {
+            book.sheets[at.0.0 as usize].cell_mut(at.1).and_then(|cell| cell.formula.as_mut()).map(plain);
+        }
+        book.defined_names.iter_mut().for_each(|name| plain(&mut name.formula));
+        graph = DepGraph::build(&book);
+    }
+    let arrays: Vec<(At, CellRange)> = sheets(&book).flat_map(|(id, sheet)| sheet.array_formulas().map(move |(_, range)| ((id, range.start), range))).collect();
+    loop {
+        let seeds: Vec<At> = found.iter().copied().collect();
+        found.extend(recalc_after_with_recomputed(&mut book, &mut graph, &seeds, now, RANDOM).1);
+        let filled = |range: &CellRange| (range.start.row..=range.end.row).flat_map(|row| (range.start.col..=range.end.col).map(move |col| CellRef::new(row, col))).collect::<Vec<_>>();
+        let filled: Vec<At> = arrays.iter().filter(|(at, _)| found.contains(at)).flat_map(|(at, range)| filled(range).into_iter().map(|cell| (at.0, cell))).collect();
+        let before = found.len();
+        found.extend(filled);
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// `cells` and all that reads them, also through a circle or where `INDIRECT` leads.
+fn readers(book: &WorkbookModel, graph: &DepGraph, held: &[Held], cells: HashSet<At>, now: Option<f64>) -> Result<HashSet<At>> {
+    if cells.is_empty() {
+        return Ok(cells);
+    }
+    let mut found = cells.clone();
+    if leads(book, graph) > 0 {
+        // Those that find one of them give something else once it holds another number.
+        let mut other = book.clone();
+        held.iter().for_each(|(at, _)| set(&mut other, *at, value(book, *at).clone()));
+        for at in &cells {
+            let number = if let CellValue::Number { value } = value(book, *at) { *value } else { 0.0 };
+            set(&mut other, *at, CellValue::Number { value: number.mul_add(2.0, 12_345.678) });
+        }
+        let mut graph = DepGraph::build(&other);
+        recalculate(&mut other, &mut graph, &cells.iter().copied().collect::<Vec<_>>(), now)?;
+        found.extend(graph.volatile_cells().filter(|at| !matches(value(book, *at), value(&other, *at))));
+    }
+    Ok(followed(book, held, found, now))
+}
+
+/// The cells without a result in a `book` that the engine calculated from `bytes`: those that it can't calculate and all that
+/// reads them.
+pub(crate) fn missing(bytes: &[u8], book: &WorkbookModel, graph: &DepGraph, now: Option<f64>) -> Result<HashSet<At>> {
+    let formulas = sheets(book).flat_map(|(id, sheet)| sheet.iter_cells().filter_map(move |(at, cell)| Some(((id, at), cell.formula.as_deref()?))));
+    let unread = formulas.filter(|(at, formula)| *formula == TOO_LONG || !graph.is_formula(at.0, at.1)).map(|(at, _)| at);
+    // The formula of a data table is empty, and its results look like typed values.
+    let tables = if sheets(book).any(|(_, sheet)| sheet.iter_cells().any(|(_, cell)| cell.formula.as_deref() == Some(""))) {
+        let parsed = parse_workbook_with_owned_package(unzip_parts(bytes).map_err(|e| anyhow!(e))?)?;
+        data_tables(&parsed.package, book)?
+    } else {
+        vec![]
+    };
+    let tables = tables.iter().flat_map(|(id, range)| book.sheets[id.0 as usize].iter_cells().map(|(at, _)| (*id, at)).filter(|at| range.contains(at.1)));
+    let cells = unread.chain(tables).chain(graph.unevaluated_cells().into_iter().map(|cell| (cell.sheet, cell.cell))).collect();
+    readers(book, graph, &[], cells, now)
 }
 
 /// What `leads` counts and what follows from it give in a `book` in which the rest is calculated, if that is something else.
 /// `None` if it does not settle.
-pub(crate) fn found(book: &WorkbookModel, unevaluated: Vec<UnevaluatedCell>, now: Option<f64>) -> Result<Option<Vec<(At, CellValue)>>> {
-    let mut graph = DepGraph::build(book);
-    if leads(book, &graph) == 0 {
+pub(crate) fn found(book: &WorkbookModel, graph: &mut DepGraph, now: Option<f64>) -> Result<Option<Vec<(At, CellValue)>>> {
+    if leads(book, graph) == 0 {
         return Ok(Some(vec![]));
     }
-    graph.assume_unevaluated(unevaluated);
     let mut next = book.clone();
-    let (_, reached) = recalculate(&mut next, &mut graph, &[], now)?;
-    if !unsettled(&next, &mut graph, now)?.is_empty() {
+    let (_, reached) = recalculate(&mut next, graph, &[], now)?;
+    if !unsettled(&next, graph, now)?.is_empty() {
         return Ok(None);
     }
     Ok(Some(reached.into_iter().filter(|at| value(book, *at) != value(&next, *at)).map(|at| (at, value(&next, at).clone())).collect()))
@@ -289,6 +370,7 @@ fn gaps(saved: &WorkbookModel, book: &WorkbookModel, graph: &DepGraph, unevaluat
                 return Some(Gap::NotCalculated(format!("Depends on {}, which the app cannot calculate.", functions.join(", "))));
             }
             Some(_) => return Some(Gap::NotCalculated("The app cannot calculate this formula.".into())),
+            None if self::formula(book, at) == Some(TOO_LONG) => return Some(Gap::NotCalculated("The app cannot calculate this formula.".into())),
             None if unread => return Some(Gap::NotCalculated("The app cannot read this formula.".into())),
             None if unsettled.contains(&at) => return Some(Gap::NotCalculated(LEADS_BACK.into())),
             None => {}

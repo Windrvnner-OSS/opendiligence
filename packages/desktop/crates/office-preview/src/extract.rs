@@ -10,7 +10,7 @@ use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
 
-use crate::{Kind, docx, xlsx::{self, Results}};
+use crate::{Kind, docx, xlsx::{self, Results, UNRESOLVED}};
 
 /// Rows and coverage notes for Core, up to what Core reads.
 #[derive(Default)]
@@ -37,7 +37,6 @@ pub struct Text {
 
 // Core reads at most 16 MiB of output. Leave room for the coverage notes.
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024 - 256 * 1024;
-const UNRESOLVED: &str = "[result unresolved]";
 // A longer table row has text rather than figures in its cells.
 const MAX_ROW_BYTES: usize = 1000;
 // Word's own limit for a table.
@@ -482,10 +481,9 @@ impl Text {
             let hidden_columns: Vec<_> = sheet.hidden_columns.iter().filter_map(|span| span.split_once(':')).collect();
             for cell in sheet.cells {
                 let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
-                let missing = cell.formula_result == Some(XlsxFormulaResult::Missing) || matches!(cell.value, XlsxExportValue::Empty);
+                let missing = cell.formula.is_none() || cell.formula_result == Some(XlsxFormulaResult::Missing) || matches!(cell.value, XlsxExportValue::Empty);
                 let mut value = shown(numbers, cell.value, cell.display_text);
-                if let Some(formula) = cell.formula {
-                    let formula = self.originals.remove(&(sheet.index, a1.clone())).unwrap_or(formula);
+                if let Some(formula) = self.originals.remove(&(sheet.index, a1.clone())).or(cell.formula) {
                     self.dated |= uses_date(&formula);
                     if missing {
                         self.note("Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them".into());

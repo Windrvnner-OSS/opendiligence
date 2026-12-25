@@ -14,6 +14,7 @@ use hidden::Hidden;
 pub(crate) use hidden::filters;
 
 mod hidden;
+mod sheets;
 
 /// Stands for an argument left empty, which the printer would write as an empty text. No file can have this character.
 const LEFT_EMPTY: &str = "\u{1}";
@@ -22,7 +23,7 @@ const ONE: &str = "_one$";
 /// A form can repeat its parts, so a long formula could grow without end. Past this it shows `TOO_LONG`, an error, because
 /// the engine would read the formula from the file differently without a word.
 const LONGEST: usize = 32_768;
-const TOO_LONG: &str = "VALUE(\"too long\")";
+pub(crate) const TOO_LONG: &str = "VALUE(\"too long\")";
 /// Functions that calculate with each argument as a number, even one that is a text such as `1,520`.
 const OF_NUMBERS: [&str; 21] = [
     "ABS", "CEILING", "EVEN", "EXP", "FLOOR", "FV", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PMT", "POWER", "PV", "ROUND", "ROUNDDOWN", "ROUNDUP", "SQRT", "TRUNC",
@@ -126,7 +127,9 @@ impl Cells<'_> {
         correct(&mut after, self);
         // The engine looks for the names in one of the workbook on the sheet of the cell.
         let misplaced = self.defined(expr).is_some_and(|defined| defined.local_sheet.is_none() && parse_formula(&defined.formula).is_ok_and(|read| read != before));
-        let found = (misplaced || after != before).then_some(formula);
+        // Of a name for a list, the engine takes the first value.
+        let list = !reference(&formula) && self.several(&formula);
+        let found = (misplaced || list || after != before).then_some(formula);
         self.names.borrow_mut().insert(key, found.clone());
         found
     }
@@ -265,11 +268,14 @@ fn long_numbers(sheet: &Sheet) -> BTreeSet<(u32, u32)> {
 
 /// `formula` for the engine, if it reads the one in the file differently.
 fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
-    let mut before = parse_formula(formula).ok()?;
+    let mut before = parse_formula(&sheets::quoted(formula, cells.book)).ok()?;
     // `A1:A1` is printed as `A1`.
     let single = |expr: &Expr| if let Expr::Range { sheet, range } = expr && range.start == range.end { Some(Expr::Ref { sheet: sheet.clone(), cell: range.start }) } else { None };
     visit(&mut before, &mut |expr| replace(expr, single));
     let mut after = before.clone();
+    if !sheets::spread(&mut after, cells.book) {
+        return Some(TOO_LONG.into());
+    }
     visit(&mut after, &mut |expr| replace(expr, |expr| cells.named(expr)));
     let mut single = after.clone();
     correct(&mut after, cells);
