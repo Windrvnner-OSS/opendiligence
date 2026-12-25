@@ -24,16 +24,23 @@ export const check = Effect.fnUntraced(function* (trigger: Automation.Event) {
 export const follow = Effect.fnUntraced(function* (trigger: Automation.Event, position?: Mcp.EventPosition) {
   const mcp = yield* Mcp.Service
   const lifecycle = yield* LocationLifecycle.Service
-  return mcp.follow(trigger.server, { name: trigger.event, arguments: trigger.args, position }).pipe(
-    Stream.onStart(lifecycle.retain),
-    Stream.scoped,
-    Stream.interruptWhen(lifecycle.awaitShutdown),
-  )
+  return mcp
+    .follow(trigger.server, { name: trigger.event, arguments: trigger.args, position })
+    .pipe(Stream.onStart(lifecycle.retain), Stream.scoped, Stream.interruptWhen(lifecycle.awaitShutdown))
 })
 
-/** Preview the first nonempty top-level string in server-defined event data: description, summary, then title. */
-export function description(name: string, trigger: Automation.Trigger, data?: Message["event"]["data"]) {
-  const label = `Automation "${line(name, 48) || "Unnamed"}"`
+/**
+ * Preview the first nonempty top-level string in server-defined event data: description, summary, then title.
+ * `time` says when the run started, and when it was due if it is late.
+ */
+export function description(
+  name: string,
+  trigger: Automation.Trigger,
+  data?: Message["event"]["data"],
+  time?: { readonly ran: number; readonly due?: number },
+) {
+  const when = time && ` · ${clock(time.ran)}${time.due === undefined ? "" : `, late (due ${clock(time.due)})`}`
+  const label = `Automation "${line(name, 48) || "Unnamed"}"${when ?? ""}`
   if (trigger.type !== "event") return label
   const source = `${label} · ${line(trigger.server, 24)}/${line(trigger.event, 32)}`
   const summary = [data?.description, data?.summary, data?.title]
@@ -41,6 +48,9 @@ export function description(name: string, trigger: Automation.Trigger, data?: Me
     .find(Boolean)
   return summary ? `${source}: ${summary}` : source
 }
+
+const clock = (at: number) =>
+  new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 
 function line(text: string, limit: number) {
   const clean = text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()

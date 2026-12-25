@@ -12598,6 +12598,7 @@ literal_enum! {
 AutomationProblem {
     ChatDeleted => "chat-deleted",
     FolderUnavailable => "folder-unavailable",
+    ProviderRetrying => "provider-retrying",
 }
 }
 

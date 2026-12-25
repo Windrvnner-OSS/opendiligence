@@ -1183,7 +1183,7 @@ declare module "opencode:plugin" {
 
   export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
-  export type AutomationProblem = "chat-deleted" | "folder-unavailable"
+  export type AutomationProblem = "chat-deleted" | "folder-unavailable" | "provider-retrying"
 
   export type AutomationPromptActionInput = {
     type: "prompt"

@@ -21418,7 +21418,7 @@
       },
       "Automation.Problem": {
         "type": "string",
-        "enum": ["chat-deleted", "folder-unavailable"]
+        "enum": ["chat-deleted", "folder-unavailable", "provider-retrying"]
       },
       "Automation.PromptActionInput": {
         "type": "object",

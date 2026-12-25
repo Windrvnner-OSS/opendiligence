@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, or } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, lte, min, or } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -386,7 +386,8 @@ const layer = Layer.effect(
 
     /**
      * A prompt run is recorded as fired once its message is in the chat. In the installed app the Automations page also
-     * has to show when the reply to it failed, which the chat's next idle marker records.
+     * has to show when the reply to it failed, which the chat's next idle marker records, or can't start because the
+     * provider doesn't answer, which the reply records until then.
      */
     const withReply = Effect.fnUntraced(function* (record: Record) {
       if (!Installation.desktop) return info(record)
@@ -400,22 +401,35 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (!message) return shown
-      const row = yield* db
-        .select()
-        .from(SessionMessageTable)
-        .where(
-          and(
-            eq(SessionMessageTable.session_id, message.sessionID),
-            eq(SessionMessageTable.type, "idle"),
-            gt(SessionMessageTable.seq, message.seq),
-          ),
-        )
-        .orderBy(asc(SessionMessageTable.seq))
-        .get()
-        .pipe(Effect.orDie)
-      const idle = row && (yield* SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined)))
-      if (idle?.type !== "idle" || idle.outcome !== "failed") return shown
-      return { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+      const after = (type: "idle" | "assistant", order: typeof asc) =>
+        db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, message.sessionID),
+              eq(SessionMessageTable.type, type),
+              gt(SessionMessageTable.seq, message.seq),
+            ),
+          )
+          .orderBy(order(SessionMessageTable.seq))
+          .get()
+          .pipe(
+            Effect.orDie,
+            Effect.flatMap((row) =>
+              row
+                ? SessionHistory.decodeMessageRow(row).pipe(Effect.orElseSucceed(() => undefined))
+                : Effect.succeed(undefined),
+            ),
+          )
+      const idle = yield* after("idle", asc)
+      if (idle?.type === "idle")
+        return idle.outcome === "failed"
+          ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+          : shown
+      const reply = yield* after("assistant", desc)
+      if (reply?.type !== "assistant" || !reply.retry) return shown
+      return { ...shown, problem: shown.problem ?? ("provider-retrying" as const) }
     })
 
     /**
@@ -819,7 +833,12 @@ const layer = Layer.effect(
               sessionID: target.id,
               id: messageID,
               text,
-              description: AutomationEvent.description(record.name, trigger, event?.event.data),
+              description: AutomationEvent.description(
+                record.name,
+                trigger,
+                event?.event.data,
+                Installation.desktop ? { ran: now, due: late ? dueAt : undefined } : undefined,
+              ),
               delivery: "steer",
               metadata: {
                 source: "automation",
@@ -862,7 +881,11 @@ const layer = Layer.effect(
               return yield* settle(record, run, {
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,
-                note: { lastOutcome: "skipped", lastOutput: "The last run's message is still waiting in the chat" },
+                note: {
+                  lastOutcome: "skipped",
+                  lastOutput:
+                    "The chat hasn't got to the last run's message yet. If it is waiting for your approval, answer it there.",
+                },
               })
             }
             return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
