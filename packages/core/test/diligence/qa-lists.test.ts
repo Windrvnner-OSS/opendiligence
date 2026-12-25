@@ -114,6 +114,21 @@ test("new questions go into the free rows of their list and never into the next 
   expect(last.notes).toContain("Headings this list doesn't have: Status")
 })
 
+test("a heading added to one list isn't demanded from the others", () => {
+  const { changes } = Workbook.prepare({ working: read(11) }, { headings: ["category"], undated: true }, "2026-12-22")
+  expect(changes).toEqual([{ cell: "F11", value: "Category", before: "" }])
+  const saved = { ...cells, F11: "Category" }
+  // The save adds the heading to the log's columns.
+  const chosen = { ...columns, category: "Category" }
+  const list = (header: number, all: Cells = saved) =>
+    Workbook.log([sheet(all)], "Q&A", chosen, undefined, undefined, undefined, header)
+  expect(list(4)).toMatchObject({ questions: [5, 6], missing: ["category"] })
+  expect(list(11)).toMatchObject({ columns: { category: "F" }, missing: ["status"] })
+  expect(Workbook.checkLog([sheet(saved)], "Q&A", chosen).header).toBe(4)
+  // Renamed or deleted in every list, it is still missed.
+  expect(() => list(4, cells)).toThrow('The "Category" heading is missing.')
+})
+
 test("numbers go on over the sheet, unless the lists have their own", () => {
   const number = (working: ReturnType<typeof read>) => add(working).changes.map(({ value }) => value)
   expect(number(read(4))).toContain(5)

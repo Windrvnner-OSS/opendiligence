@@ -196,6 +196,8 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
+    // Only another list can have it, such as one that was added there in a chat.
+    if (!cell && best && recognized(best) && lists.some((list) => has(list, key))) continue
     if (!cell) {
       const same = (value: unknown) => normalize(`${value}`) === normalize(chosen[key]!)
       const unhide = Object.values(sheet.hidden).some(same) ? "If its column is hidden, unhide it in Excel. " : ""
