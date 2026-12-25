@@ -190,6 +190,7 @@ it.effect("North background calls explicitly disable hosted tools and report non
       model: "command-r-plus",
       stream: false,
       visibility: "hidden",
+      truncation_strategy: { type: "NONE" },
       tools: [],
       messages: [
         { role: "system", content: "local" },
@@ -227,7 +228,7 @@ const prompt = (id: string) => Message.make({ id, role: "user", content: "calcul
 const question = { role: "user", content: "calculate" }
 // No request refers to another. North retains each one as its own hidden conversation.
 const standalone = (body: unknown) => {
-  expect(body).toMatchObject({ stream: false, visibility: "hidden" })
+  expect(body).toMatchObject({ stream: false, visibility: "hidden", truncation_strategy: { type: "NONE" } })
   for (const key of ["conversation", "conversation_id", "stateless"]) expect(body).not.toHaveProperty(key)
   return Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(body).messages
 }
@@ -259,6 +260,7 @@ it.effect(
         model: "command-r-plus",
         stream: false,
         visibility: "hidden",
+        truncation_strategy: { type: "NONE" },
         tools: [local],
         messages: [
           question,
@@ -408,6 +410,7 @@ it.effect("asks about a PDF in North's documented form: uploaded, processed, nam
       model: "command-r-plus",
       stream: false,
       visibility: "hidden",
+      truncation_strategy: { type: "NONE" },
       messages: [{ role: "user", content: "copy this" }],
       file_ids: ["file-1"],
     })
@@ -777,6 +780,7 @@ it.effect("mixed results in either order run only the local call, once, and a re
       expect(yield* Effect.promise(() => log.sent[1].json())).toEqual({
         stream: false,
         visibility: "hidden",
+        truncation_strategy: { type: "NONE" },
         model: "command-r-plus",
         tools: [local, hosted],
         messages: [

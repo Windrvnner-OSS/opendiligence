@@ -255,6 +255,8 @@ const chat = Effect.fn("North.chat")(function* (
   const body = {
     stream: false,
     visibility: "hidden",
+    // Otherwise North drops the start of a long chat without a word. A refusal is shown, and Core can shorten the chat.
+    truncation_strategy: { type: "NONE" },
     model: request.model.id,
     messages: input.messages,
     // An empty list means no tools at all, and North's own agent may need one to open the file.
