@@ -34,7 +34,12 @@ fn product_locales(out: &Path) -> io::Result<PathBuf> {
                 if key == "settings.about.description" {
                     catalog.push_str("  \"settings.about.description\": \"OpenDiligence\",\n");
                 } else if key == "settings.general.row.showCustomAgents.description" {
-                    catalog.push_str(&line.replace("Build", "Analyze"));
+                    // Some languages translate the agent's name, which the app always shows in English.
+                    if line.contains("Build") {
+                        catalog.push_str(&line.replace("Build", "Analyze"));
+                    } else {
+                        catalog.push_str("  \"settings.general.row.showCustomAgents.description\": \"Switch between agents in the composer. When hidden, defaults to Analyze agent.\",\n");
+                    }
                 } else if ["desktop.backgroundNotice.detail", "settings.general.row.keepServiceRunning.description"].contains(&key) {
                     // The installed app has no terminals or command line.
                     catalog.push_str(&line.replace("sessions, terminals and", "sessions and")
