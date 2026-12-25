@@ -36,7 +36,8 @@ function selected() {
   if (saved && saved.method !== "oauth" && saved.providerID !== "cohere-north") return saved.providerID
 }
 
-// A bundled model definition describes the protocol. Only the provider can say which models this key may use.
+// OpenCode's list stands for an API key: the provider refuses a model the key can't use when it is called. Only a
+// custom server, which has no built-in list, is asked for its models.
 export const AccountModelsPlugin = define({
   id: "opencode.provider.account-models",
   effect: Effect.fn(function* (ctx) {
@@ -221,16 +222,12 @@ export const AccountModelsPlugin = define({
           }),
         ),
       )
-    }
-    for (const provider of Installation.desktop
-      ? [selected]
-      : Object.keys(Installation.keyBases).map((id) => () => id)) {
       const active = Effect.suspend(() => {
-        const id = provider()
+        const id = selected()
         return id ? ctx.integration.connection.active(id) : Effect.succeed(undefined)
       })
       const listed = yield* ProviderRefresh.start({
-        integrationID: provider,
+        integrationID: selected,
         active,
         initial: undefined as
           | {
@@ -241,7 +238,7 @@ export const AccountModelsPlugin = define({
           | undefined,
         reload: ctx.provider.reload(),
         load: Effect.fnUntraced(function* (_, options) {
-          const integrationID = provider()
+          const integrationID = selected()
           const connection = yield* active
           if (!integrationID || connection?.type !== "credential" || connection.method === "oauth")
             return { connection, value: undefined, poll: false }
@@ -258,26 +255,28 @@ export const AccountModelsPlugin = define({
             return { connection, value: { connection, ids, manual: yield* ManualModels.list(kv) }, poll: false }
           }
           if (credential?.type !== "key") return { connection, value: undefined }
+          if (integrationID !== custom)
+            return { connection, value: { connection, manual: yield* ManualModels.list(kv) }, poll: false }
           const ids = yield* cache
             .get({
               key: accountModelsKey(integrationID, connection.id, credential.key),
               ...options,
-              keep: () => false,
+              keep: (error) => !ManualModels.unauthenticated(error),
               load: accountModels(integrationID, credential.key, undefined, ctx.app).pipe(
                 Effect.provideService(HttpClient.HttpClient, http),
               ),
             })
             .pipe(Effect.result)
-          const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
+          const manual = yield* ManualModels.list(kv)
           if (Result.isSuccess(ids)) return { connection, value: { connection, ids: ids.success, manual } }
           // During an outage the entered IDs are all there is.
           if (ManualModels.unauthenticated(ids.failure) || !manual.length) return { connection, value: undefined }
           return { connection, value: { connection, manual } }
         }),
       })
-      if (Installation.desktop) yield* ProviderRefresh.onModelEdit(listed.refresh)
+      yield* ProviderRefresh.onModelEdit(listed.refresh)
       yield* ctx.provider.transform((providers) => {
-        const integrationID = provider()
+        const integrationID = selected()
         if (!integrationID) return
         const current = listed.current
         const ids = current?.ids ?? new Set<string>()
@@ -334,22 +333,17 @@ export const AccountModelsPlugin = define({
                 settings: { ...item.provider.settings, baseURL: DiligenceSend.modelBase(saved, catalogBase) },
               }
             : item.provider,
-          models: Array.from(item.models.values())
-            .filter((model) => {
-              const id = model.modelID ?? model.id
-              return ids.has(id) || (model.id === id && manual.includes(id))
-            })
-            .map((model) =>
-              saved && model.settings?.baseURL
-                ? {
-                    ...model,
-                    settings: {
-                      ...model.settings,
-                      baseURL: DiligenceSend.modelBase(saved, catalogBase, model.settings.baseURL),
-                    },
-                  }
-                : model,
-            ),
+          models: Array.from(item.models.values(), (model) =>
+            saved && model.settings?.baseURL
+              ? {
+                  ...model,
+                  settings: {
+                    ...model.settings,
+                    baseURL: DiligenceSend.modelBase(saved, catalogBase, model.settings.baseURL),
+                  },
+                }
+              : model,
+          ),
           sourceConnection: current?.connection,
         })
         ManualModels.include(providers, item.provider.id, manual)
