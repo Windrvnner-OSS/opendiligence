@@ -526,6 +526,20 @@ fn names_the_cell_it_cannot_write() {
     write("S5:T7", "P5", 0).unwrap();
 }
 
+#[test]
+fn writes_into_a_hidden_row_which_stays_hidden() {
+    let mut model = source().model().clone();
+    model.sheets[0].row_heights.insert(1, 0.0);
+    model.sheets[0].set_calculated_value(CellRef::new(1, 0), literal(&json!(5)).unwrap());
+    let mut batch = batch();
+    (batch.changes[0].cell, batch.changes[0].before) = ("A2".into(), json!(5));
+    let saved = Workbook::open(&edit(&package(model), &mut batch, false).unwrap()).unwrap();
+    let log = &saved.model().sheets[0];
+    assert!(log.row_hidden(1));
+    let value = &log.cell(CellRef::new(1, 0)).unwrap().value;
+    assert_eq!(*value, literal(&json!(2)).unwrap());
+}
+
 // Adds a question in each of the rows.
 fn ask(
     file: &[u8],
@@ -1311,6 +1325,11 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             assert_eq!(cell(at).value, literal(&json!(serial)).unwrap());
             assert_eq!(cells[at], json!({"days":20808}));
         }
+        // Also in a hidden row, which the chat can show.
+        let mut model = book.model().clone();
+        model.sheets[1].row_heights.insert(7, 0.0);
+        let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+        assert_eq!(sheets[1]["hidden"]["F8"], json!({"days":20808}));
         assert_eq!(cells["G8"], "2026-12-21");
         let styles = &book.model().styles;
         let style = cell("K8").style.unwrap();
@@ -1477,4 +1496,39 @@ fn saves_a_log_with_byte_order_marks() {
     let marked = ask(&rezip_parts(&parts).unwrap(), "Q&A", 3, 8..=9).unwrap();
     let plain = ask(LOG, "Q&A", 3, 8..=9).unwrap();
     assert_eq!(unzip_parts(&marked).unwrap(), unzip_parts(&plain).unwrap());
+}
+
+// The app names a real date by its text.
+#[test]
+fn corrects_a_cell_with_a_real_date() {
+    let fix = |file: &[u8], cell: &str, before: Value, value: Value| {
+        let mut fixed = batch();
+        fixed.sheet = "Q&A".into();
+        fixed.header = 5;
+        let text_only = before.is_string() && value.is_string();
+        fixed.changes = vec![Change {
+            cell: cell.into(),
+            before,
+            value,
+        }];
+        edit(file, &mut fixed, text_only)
+    };
+    let shown = |file: &[u8], cell: &str| {
+        catalog(&Workbook::open(file).unwrap()).unwrap()[1]["cells"][cell].clone()
+    };
+    let mut from_1904 = Workbook::open(LOG).unwrap().model().clone();
+    from_1904.date_system = DateSystem::V1904;
+    for source in [LOG, &package(from_1904)] {
+        let dated = fix(source, "L8", json!(""), json!({"days":20808})).unwrap();
+        assert_eq!(shown(&dated, "L8"), json!({"days":20808}));
+        let moved = fix(&dated, "L8", json!("2026-12-21"), json!({"days":20809})).unwrap();
+        assert_eq!(shown(&moved, "L8"), json!({"days":20809}));
+        let text = fix(&dated, "L8", json!("2026-12-21"), json!("To follow")).unwrap();
+        assert_eq!(shown(&text, "L8"), "To follow");
+        let cleared = fix(&dated, "L8", json!("2026-12-21"), json!("")).unwrap();
+        assert_eq!(shown(&cleared, "L8"), Value::Null);
+        // Someone changed it since.
+        let error = fix(&moved, "L8", json!("2026-12-21"), json!({"days":20810})).unwrap_err();
+        assert_eq!(error.to_string(), "Changed target");
+    }
 }

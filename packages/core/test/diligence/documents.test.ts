@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
 import { crc32, deflateRawSync } from "node:zlib"
 import fs from "node:fs/promises"
@@ -551,6 +552,57 @@ it.live("reads a saved document again after a restart only if it changed", () =>
   }),
 )
 
+it.live("reads a PDF again that was replaced by one of the same size and time, also after a restart", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    const data = (yield* tmpdirScoped()).path
+    const file = AbsolutePath.make(path.join(root, "Offer.pdf"))
+    const time = new Date("2026-01-05T10:00:00Z")
+    const replace = (price: string) =>
+      Effect.promise(async () => {
+        await Bun.write(file + ".new", pdfOf(1, () => `Price: EUR ${price}`))
+        await fs.utimes(file + ".new", time, time)
+        await fs.rename(file + ".new", file)
+      })
+    const read = Effect.gen(function* () {
+      const store = yield* SavedText.Service
+      const proc = yield* AppProcess.Service
+      // A new file system has no extraction in memory, as after a restart.
+      const files = { ...Environment.localFiles }
+      const price = Documents.extract(proc, files, file, "Offer.pdf", { store, deal: "atlas" }).pipe(
+        Effect.map((doc) => doc.lines[0]?.[1]),
+      )
+      return { price, stat: files.stat(file) }
+    })
+    const app = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+      use.pipe(
+        Effect.provide(AppNodeBuilder.build(SavedText.node, [Global.node.replace(Global.layerWith({ data }))])),
+        Effect.scoped,
+      )
+
+    yield* replace("10m")
+    const before = yield* app(
+      Effect.gen(function* () {
+        const { price, stat } = yield* read
+        expect(yield* price).toBe("Price: EUR 10m")
+        const before = yield* stat
+        yield* replace("90m")
+        expect(yield* price).toBe("Price: EUR 90m")
+        return before
+      }),
+    )
+    yield* replace("45m")
+    yield* app(
+      Effect.gen(function* () {
+        const { price, stat } = yield* read
+        expect(yield* price).toBe("Price: EUR 45m")
+        const { size, mtimeMs } = yield* stat
+        expect({ size, mtimeMs }).toEqual({ size: before.size, mtimeMs: before.mtimeMs })
+      }),
+    )
+  }),
+)
+
 it.live("deletes the saved text of a removed deal and keeps the others", () =>
   Effect.gen(function* () {
     const data = (yield* tmpdirScoped()).path
@@ -582,7 +634,7 @@ it.live("does not save text for a deal that was removed while it was read", () =
             return yield* Fiber.join(read)
           }),
         )
-      expect(yield* open((store) => store.remove("atlas"))).toBe(1)
+      expect(yield* open((store) => store.remove("atlas").pipe(Effect.orDie))).toBe(1)
       expect(yield* open(() => Effect.void)).toBe(1)
       expect(yield* open(() => Effect.void)).toBe(0)
     }),
@@ -645,6 +697,84 @@ it.live("starts over when the saved text is damaged", () =>
     yield* Effect.promise(() => Bun.write(path.join(data, saved[0]!), "damaged ".repeat(1_000)))
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
+  }),
+)
+
+const marker = Buffer.from(crypto.getRandomValues(new Uint8Array(60_000)))
+const saveMarker = (store: SavedText.Interface) =>
+  store.set({
+    deal: "atlas",
+    file: "/atlas.pdf",
+    stamp: "1",
+    text: { labels: Buffer.from(""), values: marker, warnings: [], visual: [], dated: false },
+    removals: store.removals("atlas"),
+  })
+// Random bytes can't be compressed, so a part of them is in the file as it is.
+const keepsMarker = (data: string) =>
+  Effect.promise(async () =>
+    (
+      await Promise.all(
+        [...new Bun.Glob("**/*.db*").scanSync(data)].map((name) => Bun.file(path.join(data, name)).bytes()),
+      )
+    ).some((bytes) => Buffer.from(bytes).includes(marker.subarray(50_000, 50_100))),
+  )
+const savedFile = (data: string) => path.join(data, [...new Bun.Glob("**/*.db").scanSync(data)][0]!)
+
+it.live("deletes a removed deal's text and saves text again when the file is damaged inside", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    yield* launch(data, ({ store }) => saveMarker(store))
+    // The first page stays, so the file still opens. The next ones say where the text is.
+    const damage = Effect.promise(async () => {
+      const bytes = Buffer.from(await Bun.file(savedFile(data)).bytes())
+      await Bun.write(savedFile(data), bytes.fill("damaged ", 4_096, 4 * 4_096))
+    })
+    yield* damage
+    expect(yield* keepsMarker(data)).toBe(true)
+    yield* launch(data, ({ store }) => store.remove("atlas"))
+    expect(yield* keepsMarker(data)).toBe(false)
+    yield* launch(data, ({ store }) => saveMarker(store))
+    yield* damage
+    yield* launch(data, ({ store }) =>
+      Effect.gen(function* () {
+        // Searches read files at the same time.
+        expect(
+          yield* Effect.all([store.get("/atlas.pdf", ["1"]), store.has("/atlas.pdf", ["1"])], {
+            concurrency: "unbounded",
+          }),
+        ).toEqual([undefined, false])
+        yield* saveMarker(store)
+        expect((yield* store.get("/atlas.pdf", ["1"]))?.values.equals(marker)).toBe(true)
+      }),
+    )
+  }),
+)
+
+it.live("deletes a removed deal's text when the database refuses, or fails", () =>
+  Effect.gen(function* () {
+    const data = (yield* tmpdirScoped()).path
+    const refuse = Effect.sync(() => {
+      using db = new Database(savedFile(data))
+      db.run("CREATE TRIGGER refuse BEFORE DELETE ON document_text BEGIN SELECT RAISE(ABORT, 'refused'); END")
+    })
+    yield* launch(data, ({ store }) => saveMarker(store))
+    yield* refuse
+    yield* launch(data, ({ store }) => store.remove("atlas"))
+    expect(yield* keepsMarker(data)).toBe(false)
+    yield* launch(data, ({ store }) => saveMarker(store))
+    yield* refuse
+    const removed = yield* launch(data, ({ store }) =>
+      Effect.gen(function* () {
+        yield* store.has("/atlas.pdf", ["1"])
+        // Something that can't be deleted like a file.
+        yield* Effect.promise(async () => {
+          await fs.rm(savedFile(data) + "-shm", { force: true })
+          await fs.mkdir(savedFile(data) + "-shm")
+        })
+        return yield* store.remove("atlas").pipe(Effect.exit)
+      }),
+    )
+    expect(removed._tag).toBe("Failure")
   }),
 )
 

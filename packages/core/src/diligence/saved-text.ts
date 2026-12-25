@@ -6,9 +6,11 @@ import { sqliteLayer } from "#sqlite"
 import { Zstd } from "#zstd"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { SqlClient } from "effect/sql"
+import type { SqlError } from "effect/sql/SqlError"
 import { Database } from "../database/database.js"
+import { StorageFailure } from "../database/storage-failure.js"
 import { Installation } from "./installation.js"
 
 /**
@@ -41,8 +43,11 @@ export interface Interface {
     /** What `removals` said before the file was read. Text of a deal that was removed since is not saved. */
     readonly removals: number
   }) => Effect.Effect<void>
-  /** Deletes a deal's text and frees its space. */
-  readonly remove: (deal: string) => Effect.Effect<void>
+  /**
+   * Deletes a deal's text and frees its space. The text is confidential: if it can't be deleted alone, the text of
+   * every deal is deleted, which is read again when needed. Fails if that isn't possible either.
+   */
+  readonly remove: (deal: string) => Effect.Effect<void, SqlError>
   /** How many times a deal was removed since the app started, so that a background read can notice. */
   readonly removals: (deal: string) => number
 }
@@ -78,22 +83,49 @@ const layer = Layer.effect(
           labels BLOB NOT NULL, value BLOB NOT NULL, notes TEXT NOT NULL
         )`
         yield* sql`CREATE INDEX IF NOT EXISTS document_text_deal_idx ON document_text (deal)`
-        return sql
+        return { sql, close: Scope.close(child, Exit.void) }
       }).pipe(Effect.onError((cause) => Scope.close(child, Exit.failCause(cause))))
     })
     const discard = Effect.promise(() =>
       Promise.all(["", "-wal", "-shm"].map((suffix) => fs.rm(file + suffix, { force: true }))),
     )
+    const fresh = discard.pipe(Effect.andThen(connect))
     // Opened on first use: only OpenDiligence saves text.
-    const open = yield* Effect.cached(
+    let current = yield* Effect.cached(
       connect.pipe(
-        Effect.catchCause(() => discard.pipe(Effect.andThen(connect))),
+        Effect.catchCause(() => fresh),
         Effect.uninterruptible,
       ),
     )
+    /** Tries once more in a new file after a failure that `renew` accepts. */
+    const run = <A, E>(
+      use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>,
+      renew: (cause: Cause.Cause<unknown>) => boolean,
+    ) =>
+      Effect.suspend(() => {
+        const used = current
+        return used.pipe(
+          Effect.flatMap((open) => use(open.sql)),
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              if (!renew(cause)) return yield* Effect.failCause(cause)
+              const next = yield* Effect.cached(
+                used.pipe(
+                  Effect.flatMap((open) => open.close),
+                  Effect.ignoreCause,
+                  Effect.andThen(fresh),
+                  Effect.uninterruptible,
+                ),
+              )
+              // Files are read at the same time: only the first failure starts a new file.
+              if (current === used) current = next
+              return yield* current.pipe(Effect.flatMap((open) => use(open.sql)))
+            }),
+          ),
+        )
+      })
     const attempt = <A, E>(use: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
-      open.pipe(
-        Effect.flatMap(use),
+      run(use, StorageFailure.damaged).pipe(
         Effect.tapCause((cause) => Effect.logWarning("Saved document text is unavailable", cause)),
         Effect.catchCause(() => Effect.undefined),
       )
@@ -135,11 +167,13 @@ const layer = Layer.effect(
       remove: (deal) =>
         Effect.gen(function* () {
           removals.set(deal, (removals.get(deal) ?? 0) + 1)
-          yield* attempt((sql) =>
-            sql`DELETE FROM document_text WHERE deal = ${deal}`.pipe(
-              // The file only shrinks once the write-ahead log is folded into it.
-              Effect.andThen(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
-            ),
+          yield* run(
+            (sql) =>
+              sql`DELETE FROM document_text WHERE deal = ${deal}`.pipe(
+                // The file only shrinks once the write-ahead log is folded into it.
+                Effect.andThen(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
+              ),
+            (cause) => !Cause.hasInterrupts(cause),
           )
         }),
       removals: (deal) => removals.get(deal) ?? 0,

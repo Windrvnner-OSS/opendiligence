@@ -32,6 +32,8 @@ const Saved = Schema.Struct({
   binding: Schema.optionalKey(Schema.String),
   file: Schema.String,
   backup: Schema.String,
+  // Missing for a save made before Restore used the Archive copy.
+  archive: Schema.optionalKey(Schema.String),
   hash: Schema.String,
   stamp: Schema.String,
   parent: Schema.String,
@@ -106,13 +108,7 @@ export const finish = Effect.fn("WorkbookRestore.finish")(function* (
     yield* kv.set(key, { ...saved, binding, created: true })
     return { ...saved, previous, projectID: scope.projectId, status: "created" as const }
   }
-  // A crash after COMMIT may precede cleanup. Keep just the old private
-  // filename and hash for an idempotent retry, never an undo history.
-  const prior = Option.getOrUndefined(decode(previous))
-  yield* kv.set(key, {
-    ...saved,
-    ...(prior && !prior.created && { previous: { backup: prior.backup, hash: prior.hash } }),
-  })
+  yield* kv.set(key, saved)
   return { ...saved, previous, projectID: yield* mapHeadings(kv, scope, saved, true), status: "saved" as const }
 })
 
@@ -142,7 +138,6 @@ export const observe = Effect.fn("WorkbookRestore.observe")(function* (
   kv: KV.Interface,
   scope: Diligence.Scope,
   session: Session.ID,
-  data: string,
 ) {
   const saved = yield* pendingFor(kv, scope, session)
   if (!saved) return
@@ -150,7 +145,7 @@ export const observe = Effect.fn("WorkbookRestore.observe")(function* (
   if (before !== undefined)
     return {
       id: saved.id,
-      status: yield* Effect.promise(() => WorkbookFiles.outcome(scope, { ...saved, before }, data)),
+      status: yield* Effect.promise(() => WorkbookFiles.outcome(scope, { ...saved, before })),
     }
   if (!saved.headings?.length) return
   // Every start looks whether an interrupted Restore put the file back, before the app takes requests.
@@ -187,16 +182,16 @@ export const reconcile = Effect.fn("WorkbookRestore.reconcile")(function* (
   return { ...attempt, status, previous: attempt }
 })
 
-// The copies of a save that did not happen would only pile up, or outlive the access that allowed them.
+// The Archive copy of a save that did not happen would only pile up, or outlive the access that allowed it.
 export const forget = Effect.fn("WorkbookRestore.forget")(function* (
-  data: string,
-  saved: WorkbookFiles.Prepared,
-  archived?: WorkbookFiles.Copy,
+  scope: Diligence.Scope,
+  saved: Parameters<typeof WorkbookFiles.forget>[1],
 ) {
-  if (!(yield* Effect.promise(() => WorkbookFiles.forget(data, saved, archived))))
-    yield* Effect.logWarning("Could not remove the copies of an unfinished workbook save")
+  if (!(yield* Effect.promise(() => WorkbookFiles.forget(scope, saved))))
+    yield* Effect.logWarning("Could not remove the Archive copy of an unfinished workbook save")
 })
 
+// Only a save made before Restore used the Archive copy has a private one to discard.
 // Run only after the database transaction commits. A rollback must leave
 // the previous recovery copy available to its still-current record.
 export const retire = Effect.fn("WorkbookRestore.retire")(function* (data: string, previous: unknown) {
@@ -293,9 +288,11 @@ export const recover = Effect.gen(function* () {
     }
     // Observe the workbook before the transaction so a slow share never holds the database lock.
     const scope = yield* Diligence.scopeFor(db, id)
-    const observed = scope && (yield* observe(kv, scope, id, global.data))
+    const observed = scope && (yield* observe(kv, scope, id))
     const result = yield* db.transaction(() => settle(id, observed), { behavior: "immediate" }).pipe(Effect.orDie)
     yield* committed(result)
+    // Without `before`, the save did happen and Restore put the file back, so its copy stays.
+    if (scope && result?.status === "original" && result.before !== undefined) yield* forget(scope, result)
   }
   // A draft lives only in memory. Say that it is gone rather than let the model continue without it.
   for (const sessionID of yield* store.listSuspended()) {
@@ -389,7 +386,7 @@ export const make = Effect.gen(function* () {
     const replace = Effect.gen(function* () {
       const before = yield* current()
       if (!before) return "stale" as const
-      // Read the backup and stage the copy before the transaction, so a slow
+      // Read the Archive copy and stage it before the transaction, so a slow
       // share never holds the database lock. Inside it, only checks and the rename.
       const staged = yield* Effect.promise(() => WorkbookFiles.stageRestore(before.scope, before.saved, global.data))
       if (staged.status !== "staged") return staged.status
