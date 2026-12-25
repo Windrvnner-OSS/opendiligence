@@ -197,9 +197,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .entry([range.start, range.end].map(|at| at.to_a1()))
                 .or_default();
             match cell {
-                Some((own, at)) => {
-                    (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
-                }
+                Some((own, at)) => (cells.entry((own.0, at.col, owner)).or_default()).push(at.row),
                 None => names.push(owner),
             }
         }
@@ -243,8 +241,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 _ if area.is_some_and(|area| area.start != at) => Value::Null,
                 CellValue::Text { ref value } => json!(value),
                 CellValue::Number { value } => {
-                    let date =
-                        value.fract() == 0.0 && shows_dates(&book.model().styles, model, at);
+                    let date = value.fract() == 0.0 && shows_dates(&book.model().styles, model, at);
                     match unix_days(book.model().date_system, value) {
                         Some(days) if date => json!({"days":days}),
                         _ => json!(value),

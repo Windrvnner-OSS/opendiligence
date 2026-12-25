@@ -517,6 +517,20 @@ fn names_the_cell_it_cannot_write() {
     write("S5:T7", "P5", 0).unwrap();
 }
 
+#[test]
+fn writes_into_a_hidden_row_which_stays_hidden() {
+    let mut model = source().model().clone();
+    model.sheets[0].row_heights.insert(1, 0.0);
+    model.sheets[0].set_calculated_value(CellRef::new(1, 0), literal(&json!(5)).unwrap());
+    let mut batch = batch();
+    (batch.changes[0].cell, batch.changes[0].before) = ("A2".into(), json!(5));
+    let saved = Workbook::open(&edit(&package(model), &mut batch, false).unwrap()).unwrap();
+    let log = &saved.model().sheets[0];
+    assert!(log.row_hidden(1));
+    let value = &log.cell(CellRef::new(1, 0)).unwrap().value;
+    assert_eq!(*value, literal(&json!(2)).unwrap());
+}
+
 // Adds a question in each of the rows.
 fn ask(
     file: &[u8],

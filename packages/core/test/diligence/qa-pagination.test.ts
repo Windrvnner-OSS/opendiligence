@@ -66,26 +66,32 @@ const none = { raised: null, party: null, category: null, priority: null, refere
 const named = { number: "Number", question: "Question", answer: "Answer", date: "Response Date", status: "Status" }
 const log = () => Workbook.log([sheet], sheet.name, { ...none, ...named })
 
-test("a page of the log leaves out no question, and says which rows are hidden or can't be read", () => {
+test("a page leaves out no question or hidden cell, and says what is hidden or can't be read", () => {
   const unreadable = "(can't be read)"
-  const page = WorkbookTools.page(log(), "Log.xlsx", 1, true)!
-  expect(page.rows).toEqual([
-    [2, "1", "Provide the schedule.", "", "Uploaded.", "2026-12-04", "Closed"],
-    [3, "2", "Any audits?", "", "None.", "2026-12-05", "", "hidden row"],
-    [4, "3", "Provide the leases.", "", unreadable, "", "Open"],
-    [5, "4", "2025", "", "See VDR 4.", "", "", "the question is only a number or date"],
-    [6, "5", "2026-12-01", "", "", "", "", "the question is only a number or date"],
-    [7, "6", unreadable, "", "Yes.", "", ""],
-    [8, "", "", "", "Also VDR 5.", "", "", "no question in this row"],
-    [9, "7", "Provide the permits.", "", "VDR 6", "", ""],
-    [10, "", "", "", "VDR 7", "", "", "no question in this row"],
-  ])
-  expect(JSON.stringify(page)).not.toMatch(/Call first|Internal|Note/)
+  const hidden = "[hidden row 3]"
+  for (const file of ["Log.xlsx", "Return.xlsx"]) {
+    const page = WorkbookTools.page(log(), file, 1)!
+    expect(page.rows).toEqual([
+      [2, "1", "Provide the schedule.", "", "Uploaded.", "2026-12-04", "Closed", "F2: [hidden column F] Internal"],
+      [
+        ...[3, `${hidden} 2`, `${hidden} Any audits?`, "", `${hidden} None.`, `${hidden} 2026-12-05`, ""],
+        "F3: [hidden row 3, column F] Call first",
+      ],
+      [4, "3", "Provide the leases.", "", unreadable, "", "Open"],
+      [5, "4", "2025", "", "See VDR 4.", "", "", "the question is only a number or date"],
+      [6, "5", "2026-12-01", "", "", "", "", "the question is only a number or date"],
+      [7, "6", unreadable, "", "Yes.", "", ""],
+      [8, "", "", "", "Also VDR 5.", "", "", "no question in this row"],
+      [9, "7", "Provide the permits.", "", "VDR 6", "", ""],
+      [10, "", "", "", "VDR 7", "", "", "no question in this row"],
+      [13, "[hidden row 13] Note", "", "", "", "", "", "no question in this row"],
+    ])
+  }
 })
 
-test("a page of a copy names its hidden rows without what they say", () => {
-  const page = WorkbookTools.page(log(), "Return.xlsx", 1)!
-  expect(page.rows.map(([row]) => row)).toEqual([2, 4, 5, 6, 7, 8, 9, 10])
-  expect(page.hidden).toBe("row 3")
-  expect(JSON.stringify(page)).not.toContain("audits")
+test("the headings of hidden columns are listed with their mark", () => {
+  const { hidden, ...rest } = sheet
+  const working = Workbook.log([{ ...rest, hidden: { ...hidden, F1: "Comments" } }], sheet.name, { ...none, ...named })
+  const page = WorkbookTools.page(working, "Log.xlsx", 1)!
+  expect(page.headings).toMatchObject({ E: "Status", F: "[hidden column F] Comments" })
 })

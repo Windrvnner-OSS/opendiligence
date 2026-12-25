@@ -582,11 +582,11 @@ it.live("real log: copies the good replies from a return with few headings and n
     yield* room.map({ ...none, ...own, date: "Replied", reference: "Folder" })
     const { notes, prompt } = yield* room.propose({}, { returned: "Deal/Return.xlsx" })
     expect(notes).toEqual([
-      "4 replies in the returned copy: 2 matched, 1 not copied, 1 with no row in the log",
+      "4 replies in the returned copy: 2 matched, 2 with no row in the log",
       "Deal not checked: the log or the returned copy doesn't name it",
       "Hidden cells in the returned copy were compared too: row 5",
       'Not copied: Replies!B4 · Provide all leases. · "To follow." · the log has no question with these words',
-      "Not copied: returned row 5 · the reply is hidden in the copy",
+      'Not copied: Replies!B5 (hidden row 5) · [hidden row 5] Provide the insurance policies. · "Attached." · the log has no question with these words',
     ])
     expect(prompt.slice(2)).toEqual([
       "Deal/Return.xlsx",
@@ -595,6 +595,21 @@ it.live("real log: copies the good replies from a return with few headings and n
       'Requests!E3  "" → "2026-12-18"  ·  Replies!C2 · No. 2 · Provide the ledger. · VDR 2',
       'Requests!C2  "" → "See VDR 1.4."  ·  Replies!B3 · No. 1 · Provide the schedule. · VDR 1 · date "18.12." left out',
     ])
+  }),
+)
+
+it.live("an answer with hidden text from a copy that the chat read before says so in the approval", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const secret = "Seller expects 4x EBITDA."
+    const hide = { hidden: { C2: secret }, hiddenRows: [[2, 2]] }
+    yield* Effect.sync(() => fs.writeFileSync(path.join(room.folder, "Return.xlsx"), book({}, hide)))
+    const { returned } = yield* room.inspect({ returned: "Deal/Return.xlsx" })
+    expect(returned.rows[0]).toContain(`[hidden row 2] ${secret}`)
+    const { sheets } = yield* room.inspect({ candidate: "Deal/Return.xlsx" })
+    expect(sheets[0].firstCells).toContainEqual(["C2", `[hidden row 2] ${secret}`])
+    const { prompt } = yield* room.save("C2", secret)
+    expect(prompt.at(-1)).toContain("Text from hidden cells: Deal/Return.xlsx, hidden row 2")
   }),
 )
 

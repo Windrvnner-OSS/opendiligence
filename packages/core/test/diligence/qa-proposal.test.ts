@@ -291,10 +291,10 @@ test("only the banker knows what follows other numbers", () => {
   expect(() => propose()).toThrow(
     "The last question number is 1.1, so the app can't tell the next one. Ask the banker, then supply number.",
   )
-  // The model never sees a hidden number.
+  // A hidden number is named with its row.
   const row = { hidden: { A6: 1.7, B6: "Hidden question." }, hiddenRows: [[6, 6]] as const }
   expect(() => add({}, {}, row)).toThrow(
-    "The last question number is in hidden row 6, so the app can't tell the next one. Ask the banker, then supply number.",
+    "The last question number is 1.7 in hidden row 6, so the app can't tell the next one. Ask the banker, then supply number.",
   )
   expect(propose("1.2")).toMatchObject([{ cell: "A5", value: "1.2" }, {}, {}, { cell: "A6", value: "1.3" }, {}, {}])
   expect(() => propose(7)).toThrow("Question number 7 is already in use.")
@@ -373,6 +373,41 @@ test("a question that is asked twice is added or corrected, and its line says so
   )
   const hidden = { hidden: { B5: question }, hiddenRows: [[5, 5]] as const }
   expect(add({}, {}, hidden).changes.at(-1)).toMatchObject({ cell: "B6", source: "Same question as hidden row 5" })
+})
+
+test("text that comes from a hidden cell says so in the approval, whichever file the chat read it in", () => {
+  const hidden = { G3: "Seller expects 4x EBITDA", G4: "North", H3: 5 }
+  const own = { ...sheet, hidden, hiddenColumns: [["G", "H"]] as const }
+  const source = (input: Prepare[1], sources?: Prepare[3]) =>
+    Workbook.prepare({ working: Workbook.log([own]) }, input, today, sources).changes.map((change) => change.source)
+  const from = (file: string) => `Text from hidden cells: ${file}, hidden column G`
+  // Also inside a longer text, with other punctuation.
+  const answer = { edits: [{ cell: "C3", value: "See VDR 1. Seller expects 4x (EBITDA)." }], undated: true }
+  expect(source(answer)).toEqual([from("the log")])
+  expect(source({ append: [{ question: "Is it right that the seller expects 4x EBITDA?" }] })).toContain(
+    from("the log"),
+  )
+  // A returned copy that was read before.
+  const read = [
+    { file: "Log.xlsx", sheet },
+    { file: "Return.xlsx", sheet: { ...own, name: "Return" } },
+  ]
+  expect(source(answer, read)).toEqual([from("Return.xlsx")])
+  // "North" is visible too, and numbers and part of a word say nothing.
+  for (const value of ["North", "See VDR 5.", "Sellers expect 4x EBITDA"])
+    expect(source({ edits: [{ cell: "C3", value }], undated: true })).toEqual([undefined])
+})
+
+test("a question in a hidden row can be answered, and the approval says that the row is hidden", () => {
+  const { A4, B4, C4, D4, E4, ...cells } = sheet.cells
+  const row = { cells, hidden: { A4, B4, D4, E4 }, hiddenRows: [[4, 4]] as const }
+  const edit = (hidden: Sheet["hidden"]) =>
+    prepare({ working: Workbook.log([{ ...sheet, ...row, hidden }]) }, { edits: [{ cell: "C4", value: "VDR 2" }] })
+  expect(edit(row.hidden).changes).toEqual([
+    { cell: "C4", value: "VDR 2", before: "", source: "hidden row 4" },
+    { cell: "F4", value: { date: today }, before: "", source: "hidden row 4" },
+  ])
+  expect(() => edit({ ...row.hidden, C4 })).toThrow("C4 already records an exchange")
 })
 
 test("new questions follow the last one, whatever is between the others, and only content below stops them", () => {
@@ -463,14 +498,16 @@ test("a new question goes into the next prepared row and keeps its number and st
     const batch = prepare({ working }, { append: [{ question, number }, { question: "Other" }] })
     return [Object.fromEntries(batch.changes.map((c) => [c.cell, c.value])), batch.notes]
   }
-  // The question's line shows the number, unless its row is hidden from the model.
+  // The question's line shows the number, and whether its row is hidden.
   const lines = (question: string, change: Partial<Sheet> = {}) => {
     const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A5: 13 }, ...change }])
     return prepare({ working }, { append: [{ question }] }).changes.find((c) => c.cell === "B5")?.source
   }
   expect(lines(question)).toBe("keeps No. 13")
   expect(lines("Please provide the schedule.")).toBe("keeps No. 13 · Same question as row 3, row 4")
-  expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe("keeps its number")
+  expect(lines(question, { cells: sheet.cells, hidden: { A5: 13 }, hiddenRows: [[5, 5]] })).toBe(
+    "keeps No. [hidden row 5] 13",
+  )
   const questions = { B5: question, B6: "Other" }
   expect(fill({ A5: 8, D5: "New", A6: 9 })).toEqual([{ ...questions, D6: "Open" }, []])
   expect(fill({ A3: "Q1", A4: "Q2", A5: "Q3" })).toEqual([{ ...questions, D5: "Open", A6: "Q4", D6: "Open" }, []])
@@ -513,11 +550,11 @@ test("a new question goes into the next prepared row and keeps its number and st
   expect(() => fill({ A5: 8, C5: "Corp", A6: 9, C6: "Corp" })).toThrow(
     "Requests!C5 has content below the last question. Move or delete it",
   )
-  // A hidden section stays as it is, and its numbers stay hidden.
+  // A hidden section stays as it is, and new questions go below it.
   const tax = { hidden: { A5: "2.1", A6: "2.2" }, hiddenRows: [[5, 6]] as const }
   expect(fill(sections, tax, "1.3")[0]).toMatchObject({ A7: "1.3", B7: question, A8: "1.4", B8: "Other" })
   const next = { cells: { ...sheet.cells, A3: 1.1, A4: 1.2 }, hidden: { A5: 1.3 }, hiddenRows: [[5, 5]] as const }
-  expect(() => fill({ A3: 1.1, A4: 1.2 }, next)).toThrow("The last question number is in hidden row 5, so")
+  expect(() => fill({ A3: 1.1, A4: 1.2 }, next)).toThrow("The last question number is 1.3 in hidden row 5, so")
   // Anything else in the row is content.
   for (const [cells, cell] of [
     [{ A5: 8, C5: "See above." }, "C5"],
