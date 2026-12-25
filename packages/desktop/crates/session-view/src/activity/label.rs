@@ -383,7 +383,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
-    let mut failed_reads = 0;
+    let (mut failed_reads, mut failed_pages) = (0, 0);
     let mut log_failures = LogFailures::default();
     let mut progress = None;
     // Each is kept once. The same words can be about other files, so the details count too.
@@ -415,8 +415,9 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             warnings.push(warning);
         }
         progress = crate::tools::progress(t.status, true, sum).or(progress);
-        if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
-            failed_reads += 1;
+        if matches!(rule.name, "read" | "webfetch") && rules::failed_summary(t.name, t.status, sum) {
+            let failed = if rule.name == "read" { &mut failed_reads } else { &mut failed_pages };
+            *failed += 1;
             counts.set_flag(Counts::FLAG_EXPLORE);
         } else if t.name.starts_with("qa_") {
             counts.set_flag(Counts::FLAG_TOOL);
@@ -474,6 +475,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             ("search", searches, plural!("ui.timeline.activity.searches", searches)),
             ("web-search", web_searches, plural!("ui.timeline.activity.webSearches", web_searches)),
             ("page", pages, plural!("ui.timeline.activity.pages", pages)),
+            ("failed-page", failed_pages, if failed_pages == 1 { "1 failed page".to_owned() } else { format!("{failed_pages} failed pages") }),
             ("skill", skills, plural!("ui.timeline.activity.skills", skills)),
         ]
         .into_iter()
