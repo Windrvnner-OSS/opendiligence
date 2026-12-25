@@ -70,8 +70,9 @@ const memory = (saved?: string) => {
   }
   return store
 }
+// Without the Windows sign-in, which would use the real account of the computer that runs this.
 const through = (settings: Omit<SystemProxy.Settings, "bypass">, send = fetch) =>
-  SystemProxy.wrap(send, async () => ({ ...settings, bypass: ["direct.example.test"] }))
+  SystemProxy.wrap(send, async () => ({ ...settings, bypass: ["direct.example.test"] }), false)
 const says = (message: string) => ({ message: expect.stringContaining(message) })
 
 let store = memory()
