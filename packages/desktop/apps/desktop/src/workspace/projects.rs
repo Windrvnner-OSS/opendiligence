@@ -431,12 +431,23 @@ impl App {
                         && (s.subtree_busy(&session.id) || s.stops.pending(&session.id)
                             || s.family_requests(s.root_of(&session.id)) != (None, None))
                 }));
-            Some((project.directory.clone(), busy))
+            // The chat of an automation often has no tab, so the user needs to know which one it is.
+            let key = opencode_servers::home::same_directory_key(&project.directory);
+            let automation = s.kernel.slots.get(&crate::automations::AUTOMATIONS).servers.get(server).and_then(|srv| {
+                srv.rows.iter().find(|r| {
+                    opencode_servers::home::same_directory_key(&r.directory) == key && r.chat().is_some_and(|chat| s.subtree_busy(chat))
+                })
+            });
+            Some((project.directory.clone(), busy.then(|| automation.map(|r| r.name.clone()))))
         }).flatten() else {
             return;
         };
-        if busy {
-            crate::status_toast::say(self, "Project still in use", "Wait for work to finish or stop active chats before removing this project.");
+        if let Some(automation) = busy {
+            let words = automation.map_or_else(
+                || "Wait for work to finish or stop active chats before removing this project.".to_owned(),
+                |name| format!("The chat of its automation \"{name}\" is still working or needs your answer. Wait until it finishes, or open it from the Automations page and stop it."),
+            );
+            crate::status_toast::say(self, "Project still in use", words);
             return;
         }
         let target_key = opencode_servers::home::same_directory_key(&proj_dir);
