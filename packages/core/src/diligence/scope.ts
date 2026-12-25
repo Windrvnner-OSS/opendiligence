@@ -177,16 +177,30 @@ export function includes(scope: Pick<Scope, "root" | "folders" | "files">, absol
   return scope.folders.includes(relative.split(path.sep)[0]!) || scope.files.includes(relative)
 }
 
-export async function resolveRead(scope: Scope, input: string, kind?: "file") {
+async function look(absolute: string) {
+  const stat = await fs.lstat(absolute)
+  return { stat, real: stat.isSymbolicLink() ? undefined : await fs.realpath(absolute) }
+}
+
+const looks = new Map<string, ReturnType<typeof look>>()
+
+// On a drive that hangs, a look goes on after its search was stopped. The next search joins it instead of adding one.
+function sharedLook(absolute: string) {
+  const running = looks.get(absolute) ?? look(absolute).finally(() => looks.delete(absolute))
+  looks.set(absolute, running)
+  return running
+}
+
+export async function resolveRead(scope: Scope, input: string, kind?: "file", inspect = look) {
   const absolute = path.resolve(scope.root, input)
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
   const folder = scope.folders.includes(first!)
   if (!includes(scope, absolute)) throw new Error("Outside selection")
   if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
-  const stat = await fs.lstat(absolute)
+  const { stat, real } = await inspect(absolute)
   // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
-  if (stat.isSymbolicLink() || comparablePathKey(await fs.realpath(absolute)) !== comparablePathKey(absolute))
+  if (real === undefined || comparablePathKey(real) !== comparablePathKey(absolute))
     throw new LinkError("Links are not followed")
   if (
     !(stat.isFile() || (kind !== "file" && stat.isDirectory())) ||
@@ -211,7 +225,7 @@ export async function targets(scope: Scope, input: string, missing: string[] = [
   for (let i = 0; i < candidates.length; i += 32) {
     const batch = await Promise.all(
       candidates.slice(i, i + 32).map(async (candidate) => {
-        const file = await resolveRead(scope, candidate).catch((error: unknown) => {
+        const file = await resolveRead(scope, candidate, undefined, sharedLook).catch((error: unknown) => {
           if (error instanceof LinkError) return error
         })
         const relative = path.relative(scope.root, candidate)

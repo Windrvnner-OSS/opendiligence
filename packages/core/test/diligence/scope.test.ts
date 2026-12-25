@@ -3,7 +3,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { tempLocationLayer } from "../fixture/location"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -278,3 +278,29 @@ test("the installed app connects the user's own MCP servers and none from a deal
   await using app = await installation({ credentialID: "cred_fixture" })
   await runInstalled(app.file, ["./test/diligence/own-mcp.ts"])
 }, 300_000)
+
+test("searches asked again while a drive hangs don't add looks at it", async () => {
+  await using tmp = await tmpdir()
+  const root = await fs.realpath(tmp.path)
+  await Promise.all(["VDR", "Kept"].map((name) => fs.mkdir(path.join(root, name))))
+  const scope = { projectId: "atlas", root, folders: ["VDR", "Kept"], files: [], logs: [], revision: "1" }
+  const answer = Promise.withResolvers<void>()
+  const lstat = fs.lstat
+  // Only a real network drive hangs, so the looks are held here.
+  using looks = spyOn(fs, "lstat").mockImplementation((async (file: string) => {
+    await answer.promise
+    return lstat(file)
+  }) as typeof fs.lstat)
+  const searches = Array.from({ length: 40 }, () => Diligence.targets(scope, "."))
+  // A look is only shared, not what it means: here VDR is selected as a file.
+  const other = Diligence.targets({ ...scope, folders: [], files: ["VDR"] }, ".")
+  expect(looks).toHaveBeenCalledTimes(2)
+  answer.resolve()
+  const both = ["VDR", "Kept"].map((name) => ({ absolute: path.join(root, name), directory: true }))
+  for (const found of await Promise.all(searches)) expect(found).toEqual(both)
+  expect(await other).toEqual([])
+
+  // The next search looks again.
+  await fs.rmdir(path.join(root, "Kept"))
+  expect(await Diligence.targets(scope, ".")).toEqual(both.slice(0, 1))
+})
