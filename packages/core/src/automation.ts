@@ -281,9 +281,10 @@ const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
 const folderUnavailable = (error: unknown): error is FileSystem.OpenError =>
   error instanceof FileSystem.DirectoryNotFoundError || error instanceof FileSystem.DirectoryAccessDeniedError
 
+const FOLDER_FAILURE = "This folder can't be "
 const failureReason = (error: unknown) => {
-  if (error instanceof FileSystem.DirectoryNotFoundError) return `This folder can't be found: ${error.directory}`
-  if (error instanceof FileSystem.DirectoryAccessDeniedError) return `This folder can't be opened: ${error.directory}`
+  if (error instanceof FileSystem.DirectoryNotFoundError) return `${FOLDER_FAILURE}found: ${error.directory}`
+  if (error instanceof FileSystem.DirectoryAccessDeniedError) return `${FOLDER_FAILURE}opened: ${error.directory}`
   return error instanceof Error ? error.message : String(error)
 }
 
@@ -392,7 +393,13 @@ const layer = Layer.effect(
     const withReply = Effect.fnUntraced(function* (record: Record) {
       if (!Installation.desktop) return info(record)
       const shown = { ...info(record), problem: yield* problem(record) }
-      const { lastOutcome, lastMessageID } = record.history
+      const { lastOutcome, lastMessageID, lastOutput } = record.history
+      if (lastOutcome === "failed" && !shown.problem && lastOutput?.startsWith(FOLDER_FAILURE))
+        return {
+          ...shown,
+          lastOutcome: "skipped" as const,
+          lastOutput: `The folder is available again.${shown.status === "active" ? " The next run goes ahead as planned." : ""}`,
+        }
       if (!lastMessageID) return shown
       const message = yield* db
         .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })

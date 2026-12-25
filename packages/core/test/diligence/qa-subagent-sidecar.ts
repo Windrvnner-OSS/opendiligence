@@ -841,6 +841,9 @@ it.live("a run whose folder or chat went away says so, and works again once the 
     expect(silent.looks).toBe(1)
     yield* Effect.promise(() => fs.promises.rename(folder + "-away", folder))
     yield* silent.answered.open
+    expect(yield* room.automations.list()).toMatchObject([
+      { lastOutcome: "skipped", lastOutput: "The folder is available again. The next run goes ahead as planned." },
+    ])
     yield* room.automations.runNow(automation.id)
     yield* room.settled(1)
     expect(yield* room.automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })

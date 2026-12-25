@@ -700,6 +700,14 @@ pub fn outcome_note(row: &AutomationInfo) -> Option<&'static str> {
     }
 }
 
+/// The page's order. Active automations go by name, so that rows don't swap places while someone aims at one.
+pub fn list_order(a: &AutomationInfo, b: &AutomationInfo) -> Ordering {
+    if a.status == AutomationStatus::Active && b.status == AutomationStatus::Active {
+        return a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id));
+    }
+    compare_automations(a, b)
+}
+
 /// Row sort order: Active (earliest next_due_at first), then Paused, then Done; ties broken by
 /// time.updated descending (format.ts:compareAutomations).
 pub fn compare_automations(a: &AutomationInfo, b: &AutomationInfo) -> Ordering {

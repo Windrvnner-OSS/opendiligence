@@ -100,7 +100,11 @@ pub(crate) static AUTOMATIONS: Slot<State> = Slot::new();
 /// Navigates to /automations or back to the prior tab / Home when already there
 /// (shell/tabs/tabs.tsx:872-892).
 pub fn toggle(s: &mut App, tx: &mut Tx) {
+    let covered = s.settings_open();
     s.close_settings();
+    if covered && *s.route == Route::Automations {
+        return;
+    }
     if *s.route == Route::Automations {
         if let Some(uid) = s.gestures.home_return_tab.take()
             && s.tabs.iter().any(|tab| tab.uid() == uid && s.tab_visible(tab))

@@ -3,7 +3,7 @@
 use opencode_kit::{model::{AutomationAction, AutomationInfo}, servers::ServerKey};
 use std::collections::HashSet;
 
-use super::super::format::{compare_automations, trigger_label};
+use super::super::format::{list_order, trigger_label};
 use super::{AUTOMATIONS, CmdOffer, Entry, ServerState, entry_key};
 use crate::App;
 
@@ -71,7 +71,7 @@ pub fn entries(s: &App) -> Vec<Entry> {
             });
         }
     }
-    out.sort_by(|a, b| compare_automations(&a.row, &b.row));
+    out.sort_by(|a, b| list_order(&a.row, &b.row));
     out
 }
 

@@ -326,7 +326,8 @@ fn reply_card(s: &App, p: &Pal, entry: &Entry, chat: &str, at: i64) -> El {
 
 fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
     let info = &entry.row;
-    let heading = if info.status == AutomationStatus::Paused {
+    // A prompt's failure doesn't pause it, so someone else did.
+    let heading = if info.status == AutomationStatus::Paused && !matches!(info.action, AutomationAction::Prompt { .. }) {
         status_label(info)
     } else {
         t!("automations.lastRunFailed")
