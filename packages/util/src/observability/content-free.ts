@@ -1,6 +1,6 @@
 export * as ContentFree from "./content-free.js"
 
-import { Cause } from "effect"
+import { Cause, Predicate } from "effect"
 
 // What a log line may say when the log must hold no document text, prompts, answers or keys. A provider can repeat a
 // prompt or a key in its error, so an error keeps its type, code, HTTP status and stack, never its message. Of the
@@ -38,12 +38,12 @@ function chain(input: unknown, depth = 0): string[] {
     return reason ? chain(reason._tag === "Die" ? reason.defect : reason.error, depth + 1) : ["Interrupted"]
   }
   if (typeof input !== "object") return [typeof input]
-  const field = (name: string): unknown => Reflect.get(input, name)
+  const field = (name: string) => (Predicate.hasProperty(input, name) ? input[name] : undefined)
   const http = field("http")
   const details = {
     code: field("code"),
     errno: field("errno"),
-    status: field("status") ?? (typeof http === "object" && http !== null ? Reflect.get(http, "status") : undefined),
+    status: field("status") ?? (Predicate.hasProperty(http, "status") ? http.status : undefined),
   }
   // `StepFailedError` holds the provider's failure in `error`, others in `cause` or `reason`.
   const inner = [field("cause"), field("reason"), field("error")].find(
