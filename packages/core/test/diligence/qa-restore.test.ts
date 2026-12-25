@@ -118,6 +118,8 @@ const external = Buffer.from([0x50, 0x4b, 0x00, 0x04])
 
 test.each([
   { scenario: "before-replace", interrupted: approved, recovered: original, copies: [original] },
+  // Half a copy never has the name of a finished one.
+  { scenario: "copying", interrupted: approved, recovered: original, copies: [original] },
   // The copy of the save that did not happen goes again.
   { scenario: "archived", interrupted: approved, recovered: original, copies: [original] },
   { scenario: "after-replace", interrupted: pending, recovered: approved, copies: [original, approved] },
@@ -160,15 +162,14 @@ test.each([
   }
 
   const archive = path.join(project, "Archive")
-  const readCopies = () =>
-    fs
-      .readdirSync(archive)
-      .map((name) => fs.readFileSync(path.join(archive, name)))
-      .sort(Buffer.compare)
+  const readCopies = (names = fs.readdirSync(archive)) =>
+    names.map((name) => fs.readFileSync(path.join(archive, name))).sort(Buffer.compare)
 
   await run("interrupt", 42)
   expect(await fs.promises.readFile(file)).toEqual(entry.interrupted)
-  expect(readCopies()).toEqual(entry.scenario === "before-replace" ? [original] : [original, approved])
+  const finished = fs.readdirSync(archive).filter((name) => name.endsWith(".xlsx"))
+  expect(finished.length).toBe(["before-replace", "copying"].includes(entry.scenario) ? 1 : 2)
+  expect(readCopies(finished)).toEqual([original, approved].slice(0, finished.length))
   if (entry.scenario === "external-edit") await fs.promises.writeFile(file, external)
 
   await run("restart", 0)
