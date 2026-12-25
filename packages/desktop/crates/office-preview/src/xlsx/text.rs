@@ -100,6 +100,12 @@ impl FontChain {
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty()
     }
+
+    /// How far a line reaches above and below its baseline in CSS px.
+    pub fn extent(&self, font_size_pt: f32) -> (f32, f32) {
+        let em = font_size_pt * PX_PER_PT;
+        self.faces.first().map_or((0.0, 0.0), |face| (face.ascender / face.units_per_em * em, face.descent / face.units_per_em * em))
+    }
 }
 
 /// One shaped glyph run inside a cached `ShapedLine`.

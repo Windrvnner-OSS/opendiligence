@@ -15,6 +15,7 @@ quick-xml = "0.41"
 rustybuzz = "0.20"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+unicode-segmentation = "1"
 vello = { version = "0.11", default-features = false }
 # BetterOffice (Apache-2.0), pinned to a `main` commit: its font packs and the engines that use them
 # are not on crates.io yet. The Latin and international packs are compiled in; the CJK pack is

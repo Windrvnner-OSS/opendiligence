@@ -2,22 +2,24 @@
 //! paths and cell text, each clipped as the list says. A command that can't be drawn is left out
 //! and counted. After BetterOffice's native viewer (`xlsx_scene.rs`, Apache-2.0).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use anyhow::Result;
+use unicode_segmentation::UnicodeSegmentation;
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Line, Rect, Shape, Stroke};
 use vello::peniko::{Blob, Color, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
-use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, PatternType, Rect as DisplayRect, RunUnderline, border_dash};
+use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, NumberFormatLayout, PatternType, Rect as DisplayRect, RunUnderline, TextValign, border_dash};
 
-use super::text::{PreparedText, SheetFonts, measure_text};
+use super::text::{FontChain, PX_PER_PT, PreparedText, SheetFonts, measure_text};
 use crate::shared::{PageScene, Skipped, strict_color, with_clip_layers, with_dashes};
 
 /// `ratio`: device pixels per px, which bordered lines snap to as Desktop's canvas snaps them. `objects` draws the other
 /// objects of the sheet that a chart lies over and tells if the chart is to be drawn. Last, it draws the rest of them.
-pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts, mut objects: impl FnMut(Option<usize>, &mut Scene, &mut Skipped) -> bool) -> Result<PageScene> {
+/// `broken`: the texts of turned cells that break into lines.
+pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts, broken: &HashSet<String>, mut objects: impl FnMut(Option<usize>, &mut Scene, &mut Skipped) -> bool) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
     let height = frame_dimension(display_list.height, "height")?;
     let mut scene = Scene::new();
@@ -26,7 +28,7 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFont
     let mut tiles = PatternTiles::default();
     let mut draw = |scene: &mut Scene, skipped: &mut Skipped, commands: &[DrawCmd]| {
         for command in commands {
-            if let Err(reason) = translate_command(scene, command, &mut tiles, ratio, fonts) {
+            if let Err(reason) = translate_command(scene, command, &mut tiles, ratio, fonts, broken) {
                 skipped.record(command_kind(command), reason);
             }
         }
@@ -108,6 +110,7 @@ fn translate_command(
     tiles: &mut PatternTiles,
     ratio: f32,
     fonts: &SheetFonts,
+    broken: &HashSet<String>,
 ) -> Result<(), String> {
     match command {
         DrawCmd::PatternFill {
@@ -220,17 +223,11 @@ fn translate_command(
             ghost: _,
             chart: _,
             rotation_deg,
-            rotation_box: _,
-            rotation_valign: _,
+            rotation_box,
+            rotation_valign,
             stacked,
             wrap,
         } => {
-            if *stacked {
-                return Err("stacked text is not translated".to_owned());
-            }
-            if let Some(degrees) = rotation_deg {
-                return Err(format!("text rotated {degrees} degrees is not translated"));
-            }
             let chain = fonts.chain(font_family.as_deref(), *bold, *italic, number_format.is_some(), text);
             if chain.is_empty() {
                 return Err("no face draws the cell's family".to_owned());
@@ -252,7 +249,23 @@ fn translate_command(
                     *dashed_underline,
                 )
             };
-            let runs = if let Some(layout) = number_format {
+            let area = rotation_box.unwrap_or(*clip);
+            let valign = rotation_valign.unwrap_or(TextValign::Bottom);
+            let turned = rotation_deg.map(|degrees| {
+                let breaks = broken.contains(&**text);
+                Turned::new(&chain, fonts, text, *font_size, number_format.as_ref(), breaks, degrees, area, *clip, *align, valign)
+            });
+            let runs = if let Some(turned) = &turned {
+                turned.pieces.iter().map(|(text, x, y)| prepare(*x, *y, text, Align::Left)).collect::<Result<Vec<_>, _>>()?
+            } else if *stacked {
+                // One letter per line, each as high as in BetterOffice's own painters.
+                let letters: Vec<_> = text.graphemes(true).collect();
+                let line = font_size * PX_PER_PT * 1.2;
+                let top = area.y + (area.h - letters.len() as f32 * line) * above(valign);
+                let x = area.x + area.w * before(*align);
+                let baseline = |i: usize| top + i as f32 * line + font_size * PX_PER_PT * 0.8;
+                letters.into_iter().enumerate().map(|(i, letter)| prepare(x, baseline(i), letter, *align)).collect::<Result<Vec<_>, _>>()?
+            } else if let Some(layout) = number_format {
                 let mut runs = Vec::new();
                 xlsx_render::paint_number_format(
                     text,
@@ -275,7 +288,7 @@ fn translate_command(
             } else {
                 vec![prepare(*x, *y, text, *align)?]
             };
-            let Some(clip_rect) = clip_rectangle(*clip)? else {
+            let Some(clip_rect) = clip_rectangle(turned.as_ref().map_or(*clip, |turned| turned.clip))? else {
                 return Ok(());
             };
             let paint_runs = |scene: &mut Scene| {
@@ -284,12 +297,101 @@ fn translate_command(
                 }
                 Ok(())
             };
+            if let Some(turned) = turned {
+                let mut straight = Scene::new();
+                paint_runs(&mut straight)?;
+                return with_clip_layers(scene, &[(Affine::IDENTITY, clip_rect)], |scene| {
+                    scene.append(&straight, Some(turned.turn));
+                    Ok(())
+                });
+            }
             if runs.iter().all(|run| run.fits_inside(clip_rect)) {
                 paint_runs(scene)
             } else {
                 with_clip_layers(scene, &[(Affine::IDENTITY, clip_rect)], paint_runs)
             }
         }
+    }
+}
+
+/// Text at an angle, which lies as in BetterOffice's own painters.
+struct Turned {
+    /// Its parts with their place around the middle of the text before the turn.
+    pieces: Vec<(String, f32, f32)>,
+    turn: Affine,
+    /// The part of the sheet that it can cover.
+    clip: DisplayRect,
+}
+
+impl Turned {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        chain: &FontChain,
+        fonts: &SheetFonts,
+        text: &str,
+        font_size: f32,
+        number_format: Option<&NumberFormatLayout>,
+        breaks: bool,
+        degrees: f32,
+        area: DisplayRect,
+        mut clip: DisplayRect,
+        align: Align,
+        valign: TextValign,
+    ) -> Self {
+        let measure = |text: &str| measure_text(chain, fonts, text, font_size);
+        let mut lines = vec![(0, text.len())];
+        let mut pieces = Vec::new();
+        if let Some(layout) = number_format {
+            xlsx_render::paint_number_format(text, layout, align, measure, |literal, x| pieces.push((literal.to_owned(), x, 0.0)));
+        } else {
+            if breaks {
+                let length = xlsx_render::rotated_available_length(area.w, area.h, degrees, font_size);
+                lines = fonts.wrap_lines(chain, text, font_size, length).to_vec();
+            }
+            // Text that reads upwards starts at the bottom of the cell, and lines of it line up there.
+            let start = if degrees > 0.0 { 1.0 - above(valign) } else { above(valign) };
+            let line = |(i, &(from, to)): (usize, &(usize, usize))| (text[from..to].to_owned(), -measure(&text[from..to]) * start, i as f32);
+            pieces.extend(lines.iter().enumerate().map(line));
+        }
+        let left = pieces.iter().map(|(_, x, _)| *x).fold(f32::INFINITY, f32::min);
+        let right = pieces.iter().map(|(text, x, _)| x + measure(text)).fold(f32::NEG_INFINITY, f32::max);
+        let (ascent, descent) = chain.extent(font_size);
+        let (width, height) = ((right - left).max(0.0), (ascent + descent) * lines.len() as f32);
+        for (_, x, y) in &mut pieces {
+            (*x, *y) = (*x - left - width / 2.0, *y * (ascent + descent) + ascent - height / 2.0);
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let covers = [(width * cos).abs() + (height * sin).abs(), (width * sin).abs() + (height * cos).abs()];
+        // A slanted heading that is wider than its column starts there and runs on over the next ones.
+        let more = covers[0] - area.w;
+        let mut before = before(align);
+        if more > 0.0 && degrees.abs() < 90.0 {
+            before = if degrees > 0.0 { 0.0 } else { 1.0 };
+            clip.x -= more * before;
+            clip.w += more;
+        }
+        let x = area.x + (area.w - covers[0]) * before + covers[0] / 2.0;
+        let y = area.y + (area.h - covers[1]) * above(valign) + covers[1] / 2.0;
+        let turn = Affine::rotate(f64::from(-degrees).to_radians()).then_translate((f64::from(x), f64::from(y)).into());
+        Self { pieces, turn, clip }
+    }
+}
+
+/// How much of the width that text leaves in a cell is to the left of it.
+fn before(align: Align) -> f32 {
+    match align {
+        Align::Left => 0.0,
+        Align::Center => 0.5,
+        Align::Right => 1.0,
+    }
+}
+
+/// How much of the height that text leaves in a cell is above it.
+fn above(valign: TextValign) -> f32 {
+    match valign {
+        TextValign::Top => 0.0,
+        TextValign::Center => 0.5,
+        TextValign::Bottom => 1.0,
     }
 }
 

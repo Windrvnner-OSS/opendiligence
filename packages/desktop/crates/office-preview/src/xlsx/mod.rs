@@ -13,6 +13,7 @@ mod text;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow};
@@ -22,6 +23,7 @@ use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 use vello::kurbo::{Affine, Point, Rect, Vec2};
 use vello::peniko::Fill;
+use xlsx_model::Cell;
 
 use crate::colors;
 use crate::fonts::{FontPacks, cjk_text};
@@ -38,6 +40,8 @@ pub struct Xlsx {
     pub sheets: Vec<String>,
     /// The workbook holds Chinese, Japanese or Korean text.
     pub wants_cjk: bool,
+    /// For each sheet, the texts of turned cells that break into lines, which the display list doesn't tell.
+    broken: Vec<HashSet<String>>,
     /// The workbook and the fonts for its drawings, if it has any.
     source: Option<(Vec<u8>, FontPacks)>,
     /// The drawings of the sheet that shows, or why they can't.
@@ -164,7 +168,8 @@ impl Xlsx {
         let wants_cjk = has_cjk_content(&workbook) || drawings.iter().any(|(_, data)| cjk_text(&String::from_utf8_lossy(data)));
         let source = (!drawings.is_empty()).then(|| (bytes.into_owned(), packs.clone()));
         let fonts = text::SheetFonts::new(packs.clone());
-        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, source, drawings: RefCell::default() })
+        let broken = broken_texts(&workbook);
+        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, broken, source, drawings: RefCell::default() })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {
@@ -262,7 +267,7 @@ impl Xlsx {
         let rows = parts(edge.y, viewport.y, viewport.height);
         let drawings = self.drawings(sheet);
         let mut next = 0;
-        let page = scene::translate_sheet(&list, ratio as f32, &self.fonts, |chart, scene, skipped| {
+        let page = scene::translate_sheet(&list, ratio as f32, &self.fonts, &self.broken[sheet], |chart, scene, skipped| {
             let drawings = match &*drawings {
                 Ok(drawings) => drawings,
                 Err(reason) => {
@@ -316,6 +321,20 @@ fn has_cjk_content(workbook: &Workbook) -> bool {
         }
     }
     false
+}
+
+fn broken_texts(workbook: &Workbook) -> Vec<HashSet<String>> {
+    let model = workbook.model();
+    let breaks = |style: u32| {
+        let alignment = model.styles.alignment_for(style);
+        alignment.is_some_and(|alignment| alignment.wrap_text && !alignment.shrink_to_fit && alignment.text_rotation.is_some_and(|turn| turn != 0))
+    };
+    let styles: HashSet<u32> = (0..model.styles.cell_xfs.len() as u32).filter(|style| breaks(*style)).collect();
+    let text = |cell: &Cell| match &cell.value {
+        CellValue::Text { value } if cell.style.is_some_and(|style| styles.contains(&style)) => Some(value.to_string()),
+        _ => None,
+    };
+    model.sheets.iter().map(|sheet| if styles.is_empty() { HashSet::new() } else { sheet.iter_cells().filter_map(|(_, cell)| text(cell)).collect() }).collect()
 }
 
 /// The sheet's last cell, zero-based: row 1,048,576 in column XFD (`lastCell`).
