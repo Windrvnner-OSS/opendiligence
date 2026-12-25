@@ -19,32 +19,99 @@ pub struct Run {
     pub number: u64,
 }
 
-/// The runs in progress on the active server, by chat.
-pub type Runs = HashMap<String, Run>;
+/// A run whose message waits in a chat's inbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Queued {
+    message: String,
+    run: Run,
+}
 
-/// Follows which chats answer an automation's message, from the events that every chat sends.
-pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
-    let item = &data["item"];
-    let started = (ty == "session.inbox.enqueued" && item["payload"]["metadata"]["source"] == "automation")
-        .then(|| &item["payload"]["metadata"]["automation"])
-        .and_then(|run| {
-            Some(Run { id: run["id"].as_str()?.to_owned(), name: run["name"].as_str()?.to_owned(), number: run["run"].as_u64()? })
-        });
-    if let Some(run) = started {
-        s.kernel.slots.get_mut(&AUTOMATIONS).runs.insert(session.to_owned(), run);
-        return;
-    }
-    let ended = matches!(ty, "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" | "session.deleted")
-        || (ty == "session.inbox.enqueued" && item["type"] == "user");
-    if ended && s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
-        s.kernel.slots.get_mut(&AUTOMATIONS).runs.remove(session);
+/// What a chat does for automations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Work {
+    /// It is idle or works on something else, and gets to these later.
+    Queued(Vec<Queued>),
+    Answering { run: Run, queued: Vec<Queued> },
+}
+
+/// The automations' work on the active server, by chat.
+pub type Runs = HashMap<String, Work>;
+
+enum Event<'a> {
+    Enqueued(Queued),
+    Delivered(&'a str),
+    Cancelled(&'a str),
+    Ended,
+}
+
+fn step(state: &mut Work, event: Event) {
+    let (Work::Queued(queued) | Work::Answering { queued, .. }) = state;
+    match event {
+        Event::Enqueued(next) => queued.push(next),
+        Event::Delivered(message) => {
+            if let Some(at) = queued.iter().position(|next| next.message == message) {
+                let run = queued.remove(at).run;
+                *state = Work::Answering { run, queued: std::mem::take(queued) };
+            }
+        }
+        Event::Cancelled(message) => queued.retain(|next| next.message != message),
+        Event::Ended => *state = Work::Queued(std::mem::take(queued)),
     }
 }
 
-/// The automation that `session`, or the chat it belongs to, is running for.
-pub fn run<'a>(s: &'a App, session: &str) -> Option<&'a Run> {
-    let runs = &s.kernel.slots.get(&AUTOMATIONS).runs;
-    runs.get(session).or_else(|| runs.get(s.root_of(session)))
+/// Follows which chats answer an automation's message, from the events that every chat sends.
+pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
+    let message = data["inboxID"].as_str().unwrap_or_default();
+    let event = match ty {
+        "session.inbox.enqueued" => {
+            let metadata = &data["item"]["payload"]["metadata"];
+            if metadata["source"] != "automation" {
+                return;
+            }
+            let run = &metadata["automation"];
+            let (Some(id), Some(name), Some(number)) = (run["id"].as_str(), run["name"].as_str(), run["run"].as_u64()) else {
+                return;
+            };
+            Event::Enqueued(Queued { message: message.to_owned(), run: Run { id: id.to_owned(), name: name.to_owned(), number } })
+        }
+        "session.inbox.delivered" => Event::Delivered(message),
+        "session.inbox.cancelled" => Event::Cancelled(message),
+        "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => Event::Ended,
+        "session.deleted" => {
+            if s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
+                s.kernel.slots.get_mut(&AUTOMATIONS).runs.remove(session);
+            }
+            return;
+        }
+        _ => return,
+    };
+    if !matches!(event, Event::Enqueued(_)) && !s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
+        return;
+    }
+    let runs = &mut s.kernel.slots.get_mut(&AUTOMATIONS).runs;
+    let work = runs.entry(session.to_owned()).or_insert_with(|| Work::Queued(Vec::new()));
+    step(work, event);
+    if matches!(work, Work::Queued(queued) if queued.is_empty()) {
+        runs.remove(session);
+    }
+}
+
+/// The automation that `session`, or the chat it belongs to, is running for. A run that began before the app saw its
+/// events is known from the list of automations.
+pub fn run(s: &App, session: &str) -> Option<Run> {
+    let state = s.kernel.slots.get(&AUTOMATIONS);
+    let root = s.root_of(session);
+    match state.runs.get(session).or_else(|| state.runs.get(root)) {
+        Some(Work::Answering { run, .. }) => Some(run.clone()),
+        Some(Work::Queued(_)) => None,
+        None => state
+            .servers
+            .get(crate::servers::runtime::active(s))?
+            .rows
+            .iter()
+            .find(|row| row.replying && chat(row).is_some_and(|chat| chat == session || chat == root))
+            .map(|row| Run { id: row.id.clone(), name: row.name.clone(), number: row.run_count }),
+    }
 }
 
 /// The chat an automation's runs go to, or start their subagent from.
@@ -56,17 +123,16 @@ pub fn chat(row: &AutomationInfo) -> Option<&str> {
     }
 }
 
-/// What the automation's chat waits for, if it waits for the user. An automation that has ended counts only while its
-/// last run goes on.
+/// What the last run waits for, if it waits for the user.
 pub fn waiting(s: &App, server: &ServerKey, row: &AutomationInfo) -> Option<&'static str> {
-    if server != crate::servers::runtime::active(s) || row.status == AutomationStatus::Paused {
+    if server != crate::servers::runtime::active(s) {
         return None;
     }
-    let chat = chat(row)?;
-    if row.status == AutomationStatus::Done && !s.kernel.slots.get(&AUTOMATIONS).runs.values().any(|run| run.id == row.id) {
+    let live = || s.kernel.slots.get(&AUTOMATIONS).runs.values().any(|work| matches!(work, Work::Answering { run, .. } if run.id == row.id));
+    if !row.replying && !live() {
         return None;
     }
-    match s.family_requests(chat) {
+    match s.subtree_requests(chat(row)?) {
         (Some(_), _) => Some("Waiting for your approval"),
         (None, Some(_)) => Some("Waiting for your answer"),
         (None, None) => None,

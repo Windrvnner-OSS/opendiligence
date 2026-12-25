@@ -203,7 +203,7 @@ impl NotificationsHost for App {
 
     fn automation_run(&self, session_id: &str) -> Option<AutomationRun> {
         crate::automations::attention::run(self, session_id)
-            .map(|run| AutomationRun { id: run.id.clone(), name: run.name.clone(), number: run.number })
+            .map(|run| AutomationRun { id: run.id, name: run.name, number: run.number })
     }
 
     fn open_automations(&mut self, tx: &mut Tx) {

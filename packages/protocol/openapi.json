@@ -21391,6 +21391,9 @@
           "running": {
             "type": "boolean"
           },
+          "replying": {
+            "type": "boolean"
+          },
           "problem": {
             "$ref": "#/components/schemas/Automation.Problem"
           },

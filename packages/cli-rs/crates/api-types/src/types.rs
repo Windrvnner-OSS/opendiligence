@@ -12642,6 +12642,8 @@ pub struct AutomationInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replying: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<AutomationProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<serde_json::Value>,

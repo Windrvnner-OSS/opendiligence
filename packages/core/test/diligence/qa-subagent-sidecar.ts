@@ -874,11 +874,13 @@ it.live("a run says when it ran and that it still waits for the provider", () =>
       Effect.repeat({ until: ([problem]) => problem === "provider-retrying", schedule: Schedule.spaced("5 millis") }),
       Effect.timeout("10 seconds"),
     )
+    expect(yield* room.automations.get(automation.id)).toMatchObject({ replying: true })
     // The next run waits behind it, for the same reason.
     yield* room.automations.runNow(automation.id)
     expect(yield* automations).toEqual(["provider-retrying"])
     yield* room.settled(1)
     expect(yield* automations).toEqual([undefined])
+    expect((yield* room.automations.get(automation.id)).replying).toBeUndefined()
     const [run] = yield* room.sessions.messages({ sessionID: room.sessionID, order: "asc" })
     expect(run).toMatchObject({
       type: "synthetic",

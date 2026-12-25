@@ -415,18 +415,18 @@ const layer = Layer.effect(
                 : Effect.succeed(undefined),
             ),
           )
-      if (message && (lastOutcome === "fired" || lastOutcome === "late")) {
-        const idle = yield* find(
+      const idle =
+        message &&
+        (yield* find(
           message.sessionID,
           asc(SessionMessageTable.seq),
           eq(SessionMessageTable.type, "idle"),
           gt(SessionMessageTable.seq, message.seq),
-        )
-        if (idle?.type === "idle")
-          return idle.outcome === "failed"
-            ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
-            : shown
-      }
+        ))
+      if (idle?.type === "idle")
+        return idle.outcome === "failed" && (lastOutcome === "fired" || lastOutcome === "late")
+          ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+          : shown
       // While the chat still works on an earlier run, this run's message waits in the inbox.
       const waiting = message
         ? undefined
@@ -437,9 +437,14 @@ const layer = Layer.effect(
             .get()
             .pipe(Effect.orDie)
       const sessionID = message?.sessionID ?? waiting?.sessionID
-      const latest = sessionID && (yield* find(sessionID, desc(SessionMessageTable.seq)))
-      if (!latest || latest.type !== "assistant" || !latest.retry) return shown
-      return { ...shown, problem: shown.problem ?? ("provider-retrying" as const) }
+      if (!sessionID) return shown
+      const latest = yield* find(sessionID, desc(SessionMessageTable.seq))
+      return {
+        ...shown,
+        replying: true,
+        problem:
+          shown.problem ?? (latest?.type === "assistant" && latest.retry ? ("provider-retrying" as const) : undefined),
+      }
     })
 
     /**

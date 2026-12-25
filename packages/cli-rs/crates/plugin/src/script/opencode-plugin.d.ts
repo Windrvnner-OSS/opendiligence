@@ -1173,6 +1173,7 @@ declare module "opencode:plugin" {
     lastOutput?: string
     timeout?: AutomationDuration
     running?: boolean
+    replying?: boolean
     problem?: AutomationProblem
     state?: unknown
     time: {
