@@ -863,11 +863,14 @@ pub fn moved(
     };
     // The addresses on the log's sheet that are below the headings, and those on other sheets.
     let (mut typed, mut others) = (Vec::new(), Vec::new());
-    let mut computed = false;
+    // These pick rows by their number, which doesn't follow the total. Excel writes the newer ones as _xlfn.TAKE.
+    let picks = ["OFFSET", "INDEX", "HLOOKUP", "CHOOSEROWS", "TAKE", "DROP"];
+    let mut picked = false;
     for token in tokens {
         let (sheet, range) = match token.kind {
             TokKind::Ident(name) => {
-                computed |= ["OFFSET", "INDEX"].contains(&name.to_ascii_uppercase().as_str());
+                let name = name.rsplit('.').next().unwrap_or(&name);
+                picked |= picks.iter().any(|pick| pick.eq_ignore_ascii_case(name));
                 continue;
             }
             TokKind::Ref { sheet, cell } => (sheet, CellRange::new(cell, cell)),
@@ -924,7 +927,7 @@ pub fn moved(
     let pair = |range: &CellRange| {
         list(range) && (short || others.iter().any(|other| rows(other) == rows(range)))
     };
-    if computed || stale_reads.iter().any(|range| pair(range) || !clear(range)) {
+    if picked || stale_reads.iter().any(|range| pair(range) || !clear(range)) {
         return None;
     }
     let (mut next, mut done) = (String::new(), 0);
