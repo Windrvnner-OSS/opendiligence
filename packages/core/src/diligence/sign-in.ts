@@ -2,6 +2,7 @@ export * as DiligenceSignIn from "./sign-in.js"
 import { Hash } from "@opencode/util/hash"
 import { Option, Schema } from "effect"
 import type { Form } from "@opencode/schema/form"
+import { DiligenceSap } from "./sap.js"
 
 type Account = Readonly<Record<string, string>>
 type Saved = { readonly providerID: string; readonly account?: Account }
@@ -23,7 +24,7 @@ const text = (key: string, title: string, description: string, initial?: string)
 const gitlabToken = Schema.decodeUnknownOption(
   Schema.Struct({ token: Schema.NonEmptyString, headers: Schema.Record(Schema.String, Schema.String) }),
 )
-const ibmToken = Schema.decodeUnknownOption(
+const oauthToken = Schema.decodeUnknownOption(
   Schema.Struct({ access_token: Schema.NonEmptyString, expires_in: Schema.Number }),
 )
 
@@ -39,6 +40,12 @@ const gitlabDates: Readonly<Record<string, string>> = {
   "gpt-5.5": "2026-04-23",
   "gpt-5-mini": "2025-08-07",
 }
+
+const oauth = (reply: unknown): Option.Option<Token> =>
+  Option.map(oauthToken(reply), (value) => ({
+    token: value.access_token,
+    expires: Date.now() + value.expires_in * 1000 - 5 * 60_000,
+  }))
 
 /**
  * Providers that take the saved key only at their own sign-in address and answer with a short-lived token for the chat
@@ -94,11 +101,7 @@ const providers = {
         method: "POST",
         body: new URLSearchParams({ grant_type: "urn:ibm:params:oauth:grant-type:apikey", apikey: key }),
       }),
-    token: (reply: unknown): Option.Option<Token> =>
-      Option.map(ibmToken(reply), (value) => ({
-        token: value.access_token,
-        expires: Date.now() + value.expires_in * 1000 - 5 * 60_000,
-      })),
+    token: oauth,
     // The Chat Completions format under IBM's own path and names. https://cloud.ibm.com/apidocs/watsonx-ai
     chat: (request: Request, body: string, account: Account) => {
       const { model, stream: _, stream_options: __, parallel_tool_calls: ___, tool_choice, ...rest } = JSON.parse(body)
@@ -113,6 +116,35 @@ const providers = {
       }
     },
     hosted: (_: string) => ({ package: chat, baseURL: "https://${WATSONX_REGION}.ml.cloud.ibm.com/ml/v1/text" }),
+  },
+  "sap-ai-core": {
+    fields: [
+      text("AICORE_API_HOST", "API address", "The AI_API_URL in your SAP AI Core service key. Chats go only there."),
+      text("AICORE_AUTH_HOST", "Sign-in address", "The url in your service key. The client secret goes only there."),
+      text("AICORE_CLIENT_ID", "Client ID", "The clientid in your service key. Its clientsecret is the API key."),
+      text("AICORE_DEPLOYMENT_ID", "Deployment ID", "The ID of your running orchestration deployment."),
+      text("AICORE_RESOURCE_GROUP", "Resource group", "The resource group of that deployment.", "default"),
+    ],
+    host: (account: Account) => account.AICORE_AUTH_HOST,
+    signIn: (account: Account, key: string) =>
+      new Request(`https://${account.AICORE_AUTH_HOST}/oauth/token`, {
+        method: "POST",
+        body: new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: account.AICORE_CLIENT_ID,
+          client_secret: key,
+        }),
+      }),
+    token: oauth,
+    chat: (request: Request, body: string, account: Account) => {
+      request.headers.set("ai-resource-group", account.AICORE_RESOURCE_GROUP)
+      return { url: request.url.replace(/\/chat\/completions$/, "/v2/completion"), body: DiligenceSap.request(body) }
+    },
+    reply: DiligenceSap.reply,
+    hosted: (_: string) => ({
+      package: chat,
+      baseURL: "https://${AICORE_API_HOST}/v2/inference/deployments/${AICORE_DEPLOYMENT_ID}",
+    }),
   },
 }
 
@@ -172,7 +204,7 @@ export async function send(
       redirect: "error",
       signal,
     })
-    if (response.ok) return response
+    if (response.ok) return "reply" in provider ? provider.reply(response) : response
     if (response.status === 401) {
       tokens.delete(id)
       // The host refused the token before it read the question, so asking again can't run it twice.

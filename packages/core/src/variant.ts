@@ -268,6 +268,9 @@ const deepinfraChat: Protocol = (model, support) => {
 const openaiCompatible: Protocol = (model, support) => {
   if (model.providerID === "nvidia") return nvidiaChat(model, support)
   if (model.providerID === "salad-cloud" && support.type === "toggle") return templateToggle("enable_thinking")
+  // SAP's own format takes the same model parameters its AI SDK package does.
+  if (model.providerID === "sap-ai-core")
+    return sapAICore(model, support).map((item) => ({ id: item.id, body: item.settings?.modelParams }))
   return openaiChat(model, support)
 }
 

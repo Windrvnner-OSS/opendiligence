@@ -13,6 +13,7 @@ test.each([
   "databricks",
   "gitlab",
   "watsonx",
+  "sap",
   "copilot",
 ])(
   "%s connects and sends only to its own account",
@@ -60,6 +61,8 @@ test.each([
         GOOGLE_VERTEX_LOCATION: "us",
         COPILOT_GITHUB_TOKEN: "ambient",
         GITLAB_TOKEN: "ambient",
+        AICORE_SERVICE_KEY: "ambient",
+        AICORE_DEPLOYMENT_ID: "ambient",
         WATSONX_REGION: "us-south",
       },
     })

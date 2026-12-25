@@ -48,6 +48,7 @@ type Scenario = {
 
 const bedrock = "https://bedrock-runtime.eu-west-2.amazonaws.com"
 const vertex = "https://europe-west4-aiplatform.googleapis.com/v1"
+const sapChat = "https://api.ai.eu.example/v2/inference/deployments/d123/v2/completion"
 const scenarios: Record<string, Scenario> = {
   "bedrock-key": {
     provider: "amazon-bedrock",
@@ -172,6 +173,35 @@ const scenarios: Record<string, Scenario> = {
     other: { WATSONX_REGION: "eu-de", WATSONX_PROJECT_ID: "other" },
     lookups: ["https://iam.cloud.ibm.com/identity/token"],
   },
+  sap: {
+    provider: "sap-ai-core",
+    method: "key",
+    answer: {
+      AICORE_API_HOST: "https://api.ai.eu.example",
+      AICORE_AUTH_HOST: "https://acme.authentication.example/",
+      AICORE_CLIENT_ID: "sb-acme!b1|aicore!b2",
+      AICORE_DEPLOYMENT_ID: "d123",
+      AICORE_RESOURCE_GROUP: "deals",
+    },
+    models: ["anthropic--claude-4.6-opus", "gpt-5.5"],
+    urls: [sapChat, sapChat],
+    login: "short-lived",
+    account: {
+      AICORE_API_HOST: "api.ai.eu.example",
+      AICORE_AUTH_HOST: "acme.authentication.example",
+      AICORE_CLIENT_ID: "sb-acme!b1|aicore!b2",
+      AICORE_DEPLOYMENT_ID: "d123",
+      AICORE_RESOURCE_GROUP: "deals",
+    },
+    other: {
+      AICORE_API_HOST: "api.ai.us.example",
+      AICORE_AUTH_HOST: "acme.authentication.example",
+      AICORE_CLIENT_ID: "sb-acme!b1|aicore!b2",
+      AICORE_DEPLOYMENT_ID: "d123",
+      AICORE_RESOURCE_GROUP: "deals",
+    },
+    lookups: ["https://acme.authentication.example/oauth/token"],
+  },
   copilot: {
     provider: "github-copilot",
     method: "device",
@@ -254,6 +284,13 @@ function reply(url: string) {
       { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
       { type: "message_stop" },
     ])
+  if (url === sapChat)
+    return events([
+      {
+        request_id: "1",
+        final_result: { id: "1", choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] },
+      },
+    ])
   if (url.includes("/chat/completions") || url.includes("/chat_stream"))
     return events([{ id: "1", choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] }])
   return events([
@@ -282,7 +319,8 @@ function answer(url: string) {
   if (scenario.urls.includes(url)) return reply(url)
   if (url.endsWith("/direct_access"))
     return Response.json({ token: "short-lived", headers: { "x-gitlab-realm": "saas", "x-api-key": "from-reply" } })
-  if (url.endsWith("/identity/token")) return Response.json({ access_token: "short-lived", expires_in: 3600 })
+  if (url.endsWith("/identity/token") || url.endsWith("/oauth/token"))
+    return Response.json({ access_token: "short-lived", expires_in: 3600 })
   if (url.includes("/openai/deployments"))
     return Response.json({ data: [{ id: "claude-opus-5-5", model: "claude-opus-5-5", status: "succeeded" }] })
   if (url.endsWith("/login/device/code"))
@@ -537,6 +575,21 @@ it.live(name, () =>
     if (name === "gitlab") {
       expect(chats()[0].headers.get("anthropic-beta")).toContain("context-1m-2025-08-07")
       expect(chats()[0].headers.get("x-gitlab-realm")).toBe("saas")
+    }
+    if (name === "sap") {
+      expect(chats()[0].headers.get("ai-resource-group")).toBe("deals")
+      const body = yield* Effect.promise(() => chats().at(-1)!.clone().json())
+      expect(body).toMatchObject({
+        config: {
+          stream: { enabled: true },
+          modules: {
+            prompt_templating: {
+              model: { name: second },
+              prompt: { tools: [{ function: { name: "read" } }] },
+            },
+          },
+        },
+      })
     }
     if (name === "watsonx") {
       const body = yield* Effect.promise(() => chats().at(-1)!.clone().json())
