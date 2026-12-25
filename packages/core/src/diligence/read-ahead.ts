@@ -36,10 +36,20 @@ export const Plugin = {
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
 
+    // A look at a drive that hangs holds some of Bun's few file workers until the drive answers, even if its fiber was
+    // interrupted. So the deal's next look waits for the last one to end.
+    const last = { look: Promise.resolve<unknown>(undefined) }
+    const look = <A>(use: () => Promise<A>) =>
+      Effect.promise((signal) => {
+        const next = last.look.then(() => (signal.aborted ? Promise.reject(signal.reason) : use()))
+        last.look = next.catch(() => undefined)
+        return next
+      })
+
     // Also catches what an earlier attempt or version left behind.
     const clean = Effect.gen(function* () {
       const scope = yield* Diligence.current(db, deal, location.project.directory)
-      yield* store.removeFiles(deal, (files) => Effect.promise(() => gone(scope, files)))
+      yield* store.removeFiles(deal, (files) => look(() => gone(scope, files)))
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
 
     const read = Effect.gen(function* () {
@@ -51,7 +61,7 @@ export const Plugin = {
       const files = yield* ripgrep.glob({
         environment,
         cwd: scope.root,
-        targets: yield* Effect.promise(() => Diligence.searchTargets(scope, ".")),
+        targets: yield* look(() => Diligence.searchTargets(scope, ".")),
         exclude: ignored,
         hidden: true,
         pattern: "**/*",
@@ -92,9 +102,9 @@ export const Plugin = {
 async function gone(scope: Diligence.Scope, files: readonly string[]) {
   const missing: string[] = []
   const kept = files.filter((file) => Diligence.includes(scope, file))
-  for (let i = 0; i < kept.length; i += 16)
+  for (let i = 0; i < kept.length; i += 2)
     await Promise.all(
-      kept.slice(i, i + 16).map((file) =>
+      kept.slice(i, i + 2).map((file) =>
         fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT" || error.code === "ENOTDIR") missing.push(file)
         }),

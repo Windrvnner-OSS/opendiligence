@@ -1173,6 +1173,7 @@ declare module "opencode:plugin" {
     lastOutput?: string
     timeout?: AutomationDuration
     running?: boolean
+    problem?: AutomationProblem
     state?: unknown
     time: {
       created: number
@@ -1181,6 +1182,8 @@ declare module "opencode:plugin" {
   }
 
   export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
+
+  export type AutomationProblem = "chat-deleted" | "folder-unavailable"
 
   export type AutomationPromptActionInput = {
     type: "prompt"
@@ -5581,7 +5584,7 @@ declare module "opencode:plugin" {
           file: string
           location?: string
         }) => Promise<{
-          status: "available" | "stale" | "unavailable"
+          status: "available" | "stale" | "unreadable" | "unavailable"
           directory?: string
           visibility?: "hidden" | "unknown"
           version?: string
