@@ -2,12 +2,14 @@ export * as SystemProxy from "./system-proxy"
 
 import { dlopen } from "bun:ffi"
 import { once } from "node:events"
+import { existsSync } from "node:fs"
 import http from "node:http"
 import https from "node:https"
 import { BlockList, isIP } from "node:net"
 import { Installation, ProxyLogin } from "@opencode/server/installation"
 import { ProxyScript } from "./proxy-script"
 import { SocksRelay } from "./socks-relay"
+import { WindowsSignIn } from "./windows-sign-in"
 
 /** The proxy this computer is set to use, as its own network settings give it. */
 export interface Settings {
@@ -26,12 +28,40 @@ export interface Settings {
 }
 
 /** Sends each request the way the computer's settings say at that moment: a laptop changes networks while this runs. */
-export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof fetch {
+export function wrap(
+  send: typeof fetch,
+  read: () => Promise<Settings>,
+  windows: WindowsSignIn.Start | false = process.platform === "win32" && WindowsSignIn.start,
+): typeof fetch {
   const script = ProxyScript.make(send)
   const relay = SocksRelay.make()
   let logged: string | undefined
-  const through = async (proxy: string, login?: Login) => {
+  // The kinds of sign-in that a proxy asks for, by proxy and server: some let a few servers through without one.
+  const offers = new Map<string, Promise<string>>()
+  // Repeated tries can lock a company account, so a refused Windows sign-in isn't sent again.
+  const refused = new Set<string>()
+  const offered = (proxy: string, url: URL) => {
+    if (!windows || url.protocol !== "https:" || !proxy.startsWith("http") || refused.has(origin(proxy))) return ""
+    const key = `${origin(proxy)} ${url.host}`
+    const offer =
+      offers.get(key) ??
+      knock({ url: proxy }, url).then((answer) =>
+        answer.statusCode === 407 ? String(answer.headers["proxy-authenticate"] ?? "") : "",
+      )
+    offers.set(key, offer)
+    return offer.catch(() => {
+      offers.delete(key)
+      return ""
+    })
+  }
+  const through = async (proxy: string, login?: Login, scheme?: string) => {
     if (proxy.startsWith("socks")) return relay(proxy)
+    if (windows && scheme)
+      return relay(proxy, async (...to) => {
+        const opened = await WindowsSignIn.open(scheme, windows)(...to)
+        if (opened === 407) refused.add(origin(proxy))
+        return opened
+      })
     return login ? { url: origin(proxy), headers: { "Proxy-Authorization": basic(login) } } : { url: proxy }
   }
   return Object.assign(
@@ -52,12 +82,20 @@ export function wrap(send: typeof fetch, read: () => Promise<Settings>): typeof 
         if (unusable && unusable !== logged) console.warn(`Connecting without a proxy: this computer's ${unusable}.`)
         logged = unusable
       }
-      const login = proxy
-        ? await ProxyLogin.ready(origin(proxy), async (login) => accepts(await through(proxy, login), url))
-        : undefined
-      return send(input, proxy ? { ...init, proxy: await through(proxy, login) } : init).catch((error: unknown) => {
-        throw explain(error, url, proxy, unusable, login)
-      })
+      const offer = proxy ? await offered(proxy, url) : ""
+      const scheme = WindowsSignIn.scheme(offer)
+      const login =
+        proxy && !scheme
+          ? await ProxyLogin.ready(
+              origin(proxy),
+              async (login) => (await knock(await through(proxy, login), url)).statusCode !== 407,
+            )
+          : undefined
+      return send(input, proxy ? { ...init, proxy: await through(proxy, login, scheme) } : init).catch(
+        (error: unknown) => {
+          throw explain(error, url, proxy, { unusable, login, offer, windows: windows !== false })
+        },
+      )
     },
     { preconnect: send.preconnect },
   )
@@ -73,8 +111,8 @@ type Login = NonNullable<ReturnType<typeof ProxyLogin.get>>
 
 const basic = (login: Login) => "Basic " + Buffer.from(`${login.username}:${login.password}`).toString("base64")
 
-/** Signs in on a connection of its own, as a request would. */
-async function accepts(via: { url: string; headers?: Record<string, string> }, url: URL) {
+/** Asks a proxy for a connection, as a request would, and closes it again. */
+async function knock(via: { url: string; headers?: Record<string, string> }, url: URL) {
   const host = `${url.hostname}:${url.port || 443}`
   const options = {
     method: "CONNECT",
@@ -85,7 +123,7 @@ async function accepts(via: { url: string; headers?: Record<string, string> }, u
   const request = (via.url.startsWith("https:") ? https : http).request(via.url, options)
   const [response, socket] = await once(request.end(), "connect")
   socket.destroy()
-  return response.statusCode !== 407
+  return response
 }
 
 export function choose(url: URL, settings: Settings) {
@@ -124,8 +162,7 @@ function explain(
   error: unknown,
   url: URL,
   proxy: string | undefined,
-  unusable: string | undefined,
-  login: Login | undefined,
+  { unusable, login, offer, windows }: { unusable?: string; login?: Login; offer: string; windows: boolean },
 ) {
   if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string") return error
   const failed = (message: string) => new Installation.ProxyError(message, String(error.code), error)
@@ -137,7 +174,7 @@ function explain(
       : error
   const address = origin(proxy).replace(/^\w+:\/\//, "")
   // Through a proxy, the only connection this computer makes is to the proxy. A mistyped address is an invalid argument.
-  const relayed = proxy.startsWith("socks") && error.message.includes("504")
+  const relayed = (proxy.startsWith("socks") || WindowsSignIn.scheme(offer)) && error.message.includes("504")
   if (unreachable.has(error.code) || error.code === "ERR_INVALID_ARG_VALUE" || relayed)
     return failed(
       `Can't connect to this computer's proxy (${address}). Check the network connection and the proxy settings.`,
@@ -145,11 +182,16 @@ function explain(
   if (error.code !== "ERR_PROXY_TUNNEL") return error
   if (!error.message.includes("407"))
     return failed(`This computer's proxy (${address}) refused to connect to ${url.hostname}.`)
-  const methods = "headers" in error && error.headers instanceof Headers ? error.headers.get("proxy-authenticate") : ""
-  if (!/(^|,)\s*basic\b/i.test(methods ?? ""))
+  const methods =
+    offer || ("headers" in error && error.headers instanceof Headers && error.headers.get("proxy-authenticate")) || ""
+  if (!/(^|,)\s*basic\b/i.test(methods)) {
+    const scheme = WindowsSignIn.scheme(methods)
     return failed(
-      `This computer's proxy (${address}) asks for a ${/\b(negotiate|ntlm)\b/i.test(methods ?? "") ? "Windows " : ""}sign-in, which OpenDiligence doesn't support.`,
+      scheme && windows
+        ? `This computer's proxy (${address}) didn't accept your Windows sign-in. Sign out of Windows and in again, or ask your IT department.`
+        : `This computer's proxy (${address}) asks for a ${scheme ? "Windows " : ""}sign-in, which OpenDiligence doesn't support.`,
     )
+  }
   return failed(
     ProxyLogin.refuse(origin(proxy), login)
       ? `This computer's proxy (${address}) didn't accept your name and password. Change them when OpenDiligence asks, or in Settings → Providers.`
@@ -163,7 +205,11 @@ export const read = () => current().catch((): Settings => ({ bypass: [], unread:
 async function current() {
   if (process.platform === "win32") return windows(registry())
   if (process.platform === "darwin") return mac(await output(["/usr/sbin/scutil", "--proxy"]))
-  return gnome(await output(["/usr/bin/gsettings", "list-recursively", "org.gnome.system.proxy"]))
+  // Without GNOME's settings, a Linux computer has no proxy settings to read.
+  const program = "/usr/bin/gsettings"
+  if (![program, "/usr/share/glib-2.0/schemas/org.gnome.system.proxy.gschema.xml"].every(existsSync))
+    return { bypass: [] }
+  return gnome(await output([program, "list-recursively", "org.gnome.system.proxy"]))
 }
 
 export async function output(command: string[]) {

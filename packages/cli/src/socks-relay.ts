@@ -7,26 +7,30 @@ import { pipeline } from "node:stream"
 import { ProxyLogin } from "@opencode/server/installation"
 import { SocksClient } from "socks"
 
+/** Opens a connection through a proxy, or gives the HTTP status that says why there is none. */
+export type Open = (proxy: URL, host: string, port: number) => Promise<Socket | number>
+
 /**
  * Bun's `fetch` can't use a SOCKS proxy, but it can use an HTTP one. This is an HTTP proxy, on this computer only, that
- * opens each connection through the SOCKS proxy. Requests stay encrypted on the way through.
+ * opens each connection through the SOCKS proxy, or another one with its own `open`. Requests stay encrypted on the way
+ * through.
  */
 export function make() {
   const relays = new Map<string, Promise<string>>()
-  // Every program on this computer can reach the relay, but only this one may use the SOCKS proxy and its sign-in.
+  // Every program on this computer can reach the relay, but only this one may use the proxy and its sign-in.
   const password = "Basic " + randomBytes(32).toString("base64")
-  return async (proxy: string) => {
-    const relay = relays.get(proxy) ?? start(new URL(proxy), password)
+  return async (proxy: string, open: Open = socks) => {
+    const relay = relays.get(proxy) ?? start(new URL(proxy), password, open)
     relays.set(proxy, relay)
     return { url: await relay, headers: { "Proxy-Authorization": password } }
   }
 }
 
-async function start(proxy: URL, password: string) {
+async function start(proxy: URL, password: string, open: Open) {
   const server = createServer((client) =>
     client
       .on("error", () => client.destroy())
-      .once("data", (head) => void serve(proxy, password, client, head.toString()).catch(() => client.destroy())),
+      .once("data", (head) => void serve(proxy, password, open, client, head.toString()).catch(() => client.destroy())),
   )
   await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))
   server.unref()
@@ -34,10 +38,10 @@ async function start(proxy: URL, password: string) {
   return `http://127.0.0.1:${listening && typeof listening === "object" ? listening.port : 0}`
 }
 
-async function serve(proxy: URL, password: string, client: Socket, head: string) {
+async function serve(proxy: URL, password: string, open: Open, client: Socket, head: string) {
   if (head.match(/^Proxy-Authorization: (.+)\r$/im)?.[1] !== password) return client.destroy()
   const [, host, port] = head.match(/^CONNECT (\S+):(\d+) /) ?? []
-  const opened = host ? await open(proxy, plain(host), Number(port)) : 400
+  const opened = host ? await open(proxy, host, Number(port)) : 400
   // SOCKS 5 has one kind of sign-in with a name and password.
   const asks = opened === 407 ? "Proxy-Authenticate: Basic\r\n" : ""
   if (typeof opened === "number") return client.end(`HTTP/1.1 ${opened} No connection\r\n${asks}\r\n`)
@@ -47,8 +51,8 @@ async function serve(proxy: URL, password: string, client: Socket, head: string)
   pipeline(client, opened, client, () => {})
 }
 
-/** The connection, or the HTTP status that says why there is none. */
-async function open(proxy: URL, host: string, port: number) {
+async function socks(proxy: URL, address: string, port: number) {
+  const host = plain(address)
   const type = proxy.protocol === "socks4:" ? 4 : 5
   // SOCKS 4 takes only an address. With SOCKS 5, the proxy looks the name up.
   const target =

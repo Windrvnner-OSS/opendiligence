@@ -295,8 +295,7 @@ test("says when the computer's proxy settings can't be used, once in the log", a
   warn.mockRestore()
 })
 
-// On Linux, a computer without GNOME has no settings to read.
-test.skipIf(process.platform === "linux")("reads this computer's own settings", async () => {
+test("reads this computer's own settings", async () => {
   expect((await SystemProxy.read()).unread).toBeFalsy()
 })
 
