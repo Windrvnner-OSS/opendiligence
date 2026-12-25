@@ -150,6 +150,34 @@ it.live("ordinary folders keep independent selections and revisions", () =>
   }),
 )
 
+it.live("web access is off until set, and survives changes to files and the log", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const dir = yield* tmpdirScoped()
+    const project = yield* projects.resolve(AbsolutePath.make(dir.path))
+    const files = ["Log.xlsx"]
+    const set = (selection: NonNullable<Project.UpdateInput["selection"]>) =>
+      projects.update({ projectID: project.id, selection }).pipe(Effect.map((saved) => saved.selection))
+    const initial = yield* set({ files, folders: [] })
+    expect(initial?.experimental).toBeUndefined()
+    const on = yield* set({ files, folders: [], experimental: { web: true } })
+    expect(on?.experimental).toEqual({ web: true })
+    expect(on?.revision).toBe(initial?.revision)
+    expect((yield* set({ files, folders: ["VDR"] }))?.experimental).toEqual({ web: true })
+    const qa = { file: "Log.xlsx", sheet: "Questions", create: false }
+    expect((yield* set({ files, folders: ["VDR"], experimental: { qa } }))?.experimental).toMatchObject({
+      qa,
+      web: true,
+    })
+    expect((yield* set({ files, folders: ["VDR"], experimental: { qa: null } }))?.experimental).toEqual({ web: true })
+    const saved = (yield* projects.list()).find((p) => p.id === project.id)
+    expect(saved?.selection?.experimental).toEqual({ web: true })
+    const off = yield* set({ files, folders: ["VDR"], experimental: { web: false } })
+    expect(off?.experimental).toBeUndefined()
+    expect(off?.revision).toBe(initial?.revision)
+  }),
+)
+
 it.live("one writable log per project survives access additions and replaces the prior sheet", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -163,7 +191,7 @@ it.live("one writable log per project survives access additions and replaces the
     const original = yield* set({ files, folders: [], experimental: { qa: first } })
     const replaced = yield* set({ files, folders: [], experimental: { qa: second } })
     expect(replaced.selection?.experimental?.qa).toMatchObject(second)
-    expect(replaced.selection?.experimental?.qa.revision).not.toBe(original.selection?.experimental?.qa.revision)
+    expect(replaced.selection?.experimental?.qa?.revision).not.toBe(original.selection?.experimental?.qa?.revision)
     expect(replaced.selection?.revision).toBe(original.selection?.revision)
     expect(replaced.selection?.files).toEqual(files)
     const expanded = yield* set({ files, folders: ["VDR"] })
@@ -171,8 +199,8 @@ it.live("one writable log per project survives access additions and replaces the
     const saved = (yield* projects.list()).find((p) => p.id === project.id)
     expect(saved?.selection?.experimental?.qa).toEqual(replaced.selection?.experimental?.qa)
     const other = yield* set({ files, folders: ["VDR"], experimental: { qa: { ...second, sheet: "Answers" } } })
-    expect(other.selection?.experimental?.qa.sheet).toBe("Answers")
-    expect(other.selection?.experimental?.qa.revision).not.toBe(replaced.selection?.experimental?.qa.revision)
+    expect(other.selection?.experimental?.qa?.sheet).toBe("Answers")
+    expect(other.selection?.experimental?.qa?.revision).not.toBe(replaced.selection?.experimental?.qa?.revision)
     const cleared = yield* set({ files, folders: ["VDR"], experimental: { qa: null } })
     expect(cleared.selection?.experimental).toBeUndefined()
     expect(cleared.selection?.files).toEqual(files)
@@ -235,4 +263,9 @@ it.live("adding access keeps running chats valid, and removing it does not", () 
 test("Rune sidecar enforces project access", async () => {
   await using app = await installation()
   await runInstalled(app.file, ["./test/diligence/sidecar.ts"], { env: { ...process.env, OPENCODE_CLIENT: undefined } })
+}, 300_000)
+
+test("the installed app loads the user's own files and none from a deal folder", async () => {
+  await using app = await installation()
+  await runInstalled(app.file, ["./test/diligence/own-files.ts"])
 }, 300_000)

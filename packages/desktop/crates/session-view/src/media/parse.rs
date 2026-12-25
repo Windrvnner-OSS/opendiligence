@@ -150,6 +150,17 @@ pub fn media_folders(codes: &[(&str, Option<&str>)]) -> HashMap<String, String> 
     folders
 }
 
+/// The web addresses of the pictures in `body`.
+pub(crate) fn web_images(body: &str) -> impl Iterator<Item = String> {
+    Parser::new_ext(body, md_options()).filter_map(|event| match event {
+        Event::Start(Tag::Image { dest_url, .. }) => {
+            let scheme = dest_url.trim().split_once("://")?.0;
+            (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")).then(|| dest_url.into_string())
+        }
+        _ => None,
+    })
+}
+
 pub(crate) fn md_options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }

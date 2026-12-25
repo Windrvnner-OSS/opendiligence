@@ -7,6 +7,7 @@ import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+import { Installation } from "../../diligence/installation.js"
 import { Environment } from "../../environment/index.js"
 import { Permission } from "../../permission.js"
 import PROMPT_AUTOMATION from "../../plugin/command/automation.txt"
@@ -89,13 +90,13 @@ export const Plugin = {
         if (!enabled()) return
         editor.namespace({
           name: "automation",
-          description:
-            "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
+          description: `Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt${Installation.desktop ? "" : " or Code Mode action"} at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.`,
         })
         editor.add({
           name: "create",
-          description:
-            "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
+          description: Installation.desktop
+            ? "Create an automation that runs a prompt once at a set time, on an interval or on a cron. It runs while OpenDiligence is open or in the background; a missed run happens once, late, at the next start. Only prompt actions work: the app has no command line, so if asked for a script, say so and offer a prompt."
+            : "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
           input: Automation.Request,
           output: View,
           options: { namespace: "automation", codemode: true },
@@ -187,7 +188,11 @@ export const Plugin = {
             .prompt({
               ...input.prompt,
               sessionID: input.sessionID,
-              text: PROMPT_AUTOMATION.replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
+              text: PROMPT_AUTOMATION.replace(
+                "tools.automation.create",
+                // The installed app has no Code Mode, so its chat calls the tool by name.
+                Installation.desktop ? "automation_create" : "$&",
+              ).replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
               delivery: input.delivery,
             })
             .pipe(Effect.asVoid),

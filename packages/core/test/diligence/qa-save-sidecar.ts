@@ -3,7 +3,7 @@ import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { Effect, Exit, Fiber, Schedule } from "effect"
+import { Cause, Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -131,22 +131,27 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     selection: { files, folders, experimental: { qa } },
   })
   const { id: sessionID } = yield* sessions.create({ location })
-  const messageID = SessionMessage.ID.create()
+  let messageID = SessionMessage.ID.create()
   const selected = yield* context.select(sessionID)
   // Another chat that is open while this one saves.
   const { id: otherID } = yield* sessions.create({ location })
   const other = yield* context.select(otherID)
-  const inboxID = SessionMessage.ID.create()
-  yield* sessions.prompt({ id: inboxID, sessionID, text: "Save it.", resume: false })
-  yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
-  yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
-  yield* bus.publish(SessionEvent.Step.Started, {
-    sessionID,
-    assistantMessageID: messageID,
-    agent: Agent.defaultID,
-    model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
-    started: 0,
+  // The banker's next message, and the start of the reply to it.
+  const ask = Effect.fnUntraced(function* (text: string) {
+    const inboxID = SessionMessage.ID.create()
+    messageID = SessionMessage.ID.create()
+    yield* sessions.prompt({ id: inboxID, sessionID, text, resume: false })
+    yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID: messageID,
+      agent: Agent.defaultID,
+      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+      started: 0,
+    })
   })
+  yield* ask("Save it.")
   const call = (name: string, input: unknown) =>
     selected.tools
       .execute({ ...toolIdentity, messageID, sessionID, call: { type: "tool-call", name, id: name, input } })
@@ -189,6 +194,18 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     respond,
     draft,
     propose,
+    // Approves the save after `change`, while the prompt is open.
+    writeAfter: Effect.fnUntraced(function* (proposal: string, change: Effect.Effect<void>) {
+      yield* Effect.forkScoped(
+        permission.forSession(sessionID).pipe(
+          Effect.filterOrFail((requests) => requests.length > 0),
+          Effect.retry(Schedule.spaced("5 millis")),
+          Effect.andThen(change),
+          Effect.andThen(approve),
+        ),
+      )
+      return yield* call("qa_write", { proposal })
+    }),
     // Sets the log up again with the banker's own headings.
     map: (columns: Columns) =>
       projects.update({
@@ -203,7 +220,9 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
           call: { type: "tool-call", name: "read", id: "read", input: { path } },
         })
         .pipe(Effect.map((result) => ({ ...result, text: JSON.stringify(result.content) }))),
+    ask,
     inspect: (roles: object) => Effect.map(call("qa_inspect", roles), (result) => result.data),
+    prepare: (input: object) => Effect.map(call("qa_propose", input), (result) => result.data),
     selected: db
       .select({ at: KVTable.time_updated })
       .from(KVTable)
@@ -353,6 +372,18 @@ const holdRename = Effect.acquireRelease(
   (held) => Effect.sync(held.restore),
 )
 
+// The share loses the reply to the rename, after or before it was carried out.
+const loseReply = (rename: (from: fs.PathLike, to: fs.PathLike) => Promise<void>) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+        await rename(from, to)
+        throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" })
+      }),
+    ),
+    (spy) => Effect.sync(() => spy.mockRestore()),
+  )
+
 const staging = (file: string) => path.basename(file).startsWith(".qa-")
 // What the save does with the original once it is recorded: read it again, then write each copy.
 const steps = {
@@ -364,6 +395,20 @@ const steps = {
     flags === "wx+" && path.basename(path.dirname(file)) === "Archive",
 }
 type Room = Effect.Success<typeof deal>
+
+// The disk or a permission stops the creation of a file at one step.
+const refuseAt = (matches: (file: string, flags: unknown) => boolean, code: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const open = fs.promises.open
+      return spyOn(fs.promises, "open").mockImplementation(async (file, flags, mode) => {
+        if (matches(String(file), flags)) throw Object.assign(new Error(`${code}: open`), { code })
+        return open(file, flags, mode)
+      })
+    }),
+    (spy) => Effect.sync(() => spy.mockRestore()),
+  )
+const stagingCopy = (file: string, flags: unknown) => staging(file) && flags === "wx+"
 
 // Saves once, then changes something while a second save is at `step`.
 const interfere = Effect.fnUntraced(function* (
@@ -397,7 +442,7 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
     const hiddenRows = [6, 9, 12].map((row) => [row, row])
     const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas }))
     const append = ["Provide the 2025 tax return.", "Confirm the tax residence.", "Any audits?"]
-    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) }, { evidence: "tax" })
+    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) })
     expect(prompt.slice(2)).toEqual([
       "Hidden in this sheet: rows 6 and 9",
       "New question in hidden row 12",
@@ -423,7 +468,7 @@ it.live("real log: new questions continue the formulas of the last one, also bes
     const room = yield* dealWith(source("continued.xlsx", { cells, formulas }))
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
-      const { prompt } = yield* room.propose({ append }, { evidence: "tax" })
+      const { prompt } = yield* room.propose({ append })
       expect(prompt.slice(2)).toEqual([
         `Requests!A${row}  "" → same formula as row ${row - 1}`,
         `Requests!D${row}  "" → same formula as row ${row - 1}`,
@@ -469,11 +514,51 @@ for (const { name, file, sheet, first, second } of [
   it.live(`real log: ${name}`, () =>
     Effect.gen(function* () {
       const room = yield* dealWith(source(file, sheet))
-      const save = (question: string) => room.propose({ append: [{ question }] }, { evidence: "tax" })
+      const save = (question: string) => room.propose({ append: [{ question }] })
       expect((yield* save("Provide the 2025 tax return.")).prompt.slice(2)).toEqual(first)
       expect((yield* save("Confirm the tax residence.")).prompt.slice(2)).toEqual(second)
     }),
   )
+
+it.live("a question the banker dictates needs no search, also in a long log and with a later message", () =>
+  Effect.gen(function* () {
+    const long = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [
+        [`A${i + 2}`, i + 1],
+        [`B${i + 2}`, `Provide document ${i + 1}.`],
+      ]).flat(),
+    )
+    const room = yield* dealWith(book(long))
+    const { inspection, working, evidence } = yield* room.inspect({})
+    expect(working.next).toBeDefined()
+    expect(evidence).toBeUndefined()
+    yield* room.ask("Add: is there a parent guarantee?")
+    const { changes } = yield* room.prepare({ inspection, append: [{ question: "Is there a parent guarantee?" }] })
+    expect(changes).toMatchObject([
+      { cell: "A42", value: 41 },
+      { cell: "D42", value: "Open" },
+      { cell: "B42", value: "Is there a parent guarantee?" },
+    ])
+  }),
+)
+
+it.live("a search with many matches or an unreadable file is reported, and a question can still be added", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* Effect.sync(() => {
+      fs.writeFileSync(path.join(room.folder, "minutes.txt"), "The lease is under review.\n".repeat(30))
+      fs.writeFileSync(path.join(room.folder, "terms.txt"), "The lease ends in 2029.\n")
+      fs.writeFileSync(path.join(room.folder, "scan.pdf"), "not a PDF")
+    })
+    const { inspection, evidence } = yield* room.inspect({ evidence: "lease" })
+    expect(evidence).toContain("Unreviewed Deal/scan.pdf")
+    expect(evidence).toContain("Showing 12 of 31 matches.")
+    expect(evidence).toContain("Line 1: The lease ends in 2029.")
+    expect(evidence).toContain("More matches in Deal/minutes.txt.")
+    const { changes } = yield* room.prepare({ inspection, append: [{ question: "When does the lease end?" }] })
+    expect(changes).toContainEqual(expect.objectContaining({ cell: "B4", value: "When does the lease end?" }))
+  }),
+)
 
 it.live("real log: copies the good replies from a return with few headings and no title", () =>
   Effect.gen(function* () {
@@ -600,6 +685,92 @@ it.live("Stop while the copy is staged leaves nothing behind and saves nothing",
   }),
 )
 
+for (const { fault, matches, code, reasons } of [
+  { fault: "a read-only folder", matches: stagingCopy, code: "EACCES", reasons: ["read-only"] },
+  { fault: "a full disk", matches: stagingCopy, code: "ENOSPC", reasons: ["The disk is full."] },
+  {
+    fault: "no room for the Archive copy",
+    matches: steps["writing the Archive copy"],
+    code: "ENOSPC",
+    reasons: ["Archive copy", "The disk is full."],
+  },
+  {
+    fault: "no room for the private copy",
+    matches: steps["writing the private backup"],
+    code: "ENOSPC",
+    reasons: ["the copy that Restore needs", "The disk is full."],
+  },
+])
+  it.live(`a save stopped by ${fault} says why and changes nothing`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const first = yield* room.save("C2", "First")
+      const before = yield* room.left
+      yield* refuseAt(matches, code)
+      const error = String(yield* Effect.flip(room.save("C3", "Second")))
+      for (const reason of reasons) expect(error).toContain(reason)
+      expect(error).not.toContain("no longer current")
+      expect(yield* room.left).toEqual({ ...before, record: first.restore!.id })
+    }),
+  )
+
+it.live("a log that was moved is named as the reason before, during and after the approval", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const moved = path.join(room.folder, "Moved.xlsx")
+    const move = Effect.sync(() => fs.renameSync(room.workbook, moved))
+    const back = Effect.sync(() => fs.renameSync(moved, room.workbook))
+    const edits = [{ cell: "C3", value: "Second" }]
+    const { inspection } = yield* room.inspect({})
+    yield* move
+    expect(String(yield* Effect.flip(room.prepare({ inspection, edits })))).toContain("moved or deleted")
+    yield* back
+    const { proposal } = yield* room.draft({ edits })
+    expect(String(yield* Effect.flip(room.writeAfter(proposal, move)))).toContain("moved or deleted")
+    yield* back
+    const { second } = yield* interfere(room, "writing the Archive copy", move)
+    expect(String(second)).toContain("moved or deleted")
+  }),
+)
+
+it.live("a read-only log is named as the reason before the approval", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        spyOn(fs.promises, "access").mockRejectedValue(Object.assign(new Error("EACCES: access"), { code: "EACCES" })),
+      ),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    )
+    const error = yield* Effect.flip(room.draft({ edits: [{ cell: "C2", value: "First" }] }))
+    expect(String(error)).toContain("read-only")
+  }),
+)
+
+for (const { fault, status, cause } of [
+  { fault: "a read-only folder", status: "readonly", cause: () => refuseAt(stagingCopy, "EACCES") },
+  { fault: "a full disk", status: "full", cause: () => refuseAt(stagingCopy, "ENOSPC") },
+  {
+    fault: "a log that was moved",
+    status: "missing",
+    cause: (room: Room) => Effect.sync(() => fs.renameSync(room.workbook, path.join(room.folder, "Moved.xlsx"))),
+  },
+  {
+    fault: "a private copy that is gone",
+    status: "backup",
+    cause: (room: Room) =>
+      Effect.sync(() => fs.readdirSync(room.backups).forEach((name) => fs.unlinkSync(path.join(room.backups, name)))),
+  },
+] as const)
+  it.live(`a Restore stopped by ${fault} says why`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      const { restore } = yield* room.save("C2", "First")
+      yield* cause(room)
+      expect(yield* room.restore(restore!.id)).toBe(status)
+    }),
+  )
+
 for (const step of ["reading the original", "writing the private backup", "writing the Archive copy"] as const)
   it.live(`withdrawing the log while ${step} stops the save and leaves no copy of it`, () =>
     Effect.gen(function* () {
@@ -618,15 +789,21 @@ for (const step of ["reading the original", "writing the private backup", "writi
     }),
   )
 
-it.live("withdrawing another file stops the save and keeps Restore for the save before it", () =>
+it.live("removing another file from the deal does not refuse the approved save", () =>
   Effect.gen(function* () {
     const room = yield* deal
-    const { first, second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
-    expect(Exit.isFailure(second)).toBe(true)
-    const left = { folder: ["Archive", "Log.xlsx"], archived: 1, backups: 1, answers: ["First", undefined] }
-    expect(yield* room.left).toEqual({ ...left, record: first })
-    expect(yield* room.restore(first)).toBe("restored")
-    expect(yield* room.left).toEqual({ ...left, backups: 0, answers: [undefined, undefined], record: undefined })
+    const { second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
+    if (Exit.isFailure(second)) return yield* second
+    expect(yield* room.left).toMatchObject({ archived: 2, answers: ["First", "Second"] })
+  }),
+)
+
+it.live("removing the log from the deal stops the save, and says why", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const { second } = yield* interfere(room, "writing the Archive copy", room.select(["Notes.txt"], []))
+    expect(Exit.isFailure(second) && Cause.pretty(second.cause)).toContain(Diligence.removed)
+    expect((yield* room.left).answers).toEqual(["First", undefined])
   }),
 )
 
@@ -661,6 +838,97 @@ for (const step of ["reading the original", "writing the Archive copy"] as const
       expect(yield* room.left).toEqual({ ...left, backups: 0, answers: ["First", undefined], record: undefined })
     }),
   )
+
+it.live("a save that worked is reported as saved, with Restore, when the share lost its reply", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.save("C2", "First")
+    const lost = yield* loseReply(fs.promises.rename)
+    const second = yield* room.save("C3", "Second")
+    lost.mockRestore()
+    const left = { folder: ["Archive", "Log.xlsx"], archived: 2, backups: 1, answers: ["First", "Second"] }
+    expect(yield* room.left).toEqual({ ...left, record: second.restore!.id })
+    expect(yield* room.restore(second.restore!.id)).toBe("restored")
+    expect(yield* room.left).toEqual({ ...left, backups: 0, answers: ["First", undefined], record: undefined })
+  }),
+)
+
+it.live("a save that failed at the last step stays failed and keeps Restore for the save before it", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    yield* loseReply(async () => {})
+    const error = yield* Effect.flip(room.save("C3", "Second"))
+    expect(String(error)).not.toContain("Could not confirm")
+    expect(yield* room.left).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      archived: 1,
+      backups: 1,
+      answers: ["First", undefined],
+      record: first.restore!.id,
+    })
+  }),
+)
+
+it.live("a save that can't be checked afterwards says so instead of asking for a retry", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const rename = fs.promises.rename
+    yield* loseReply(async (from, to) => {
+      await rename(from, to)
+      fs.writeFileSync(to, book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" }))
+    })
+    const error = yield* Effect.flip(room.save("C2", "First"))
+    expect(String(error)).toContain("Could not confirm whether the workbook was saved.")
+    const { folder, backups, answers } = yield* room.left
+    expect({ folder, backups, answers }).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      backups: 1,
+      answers: ["Colleague", undefined],
+    })
+  }),
+)
+
+it.live("a Restore that worked is reported as restored when the share lost its reply", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    yield* loseReply(fs.promises.rename)
+    expect(yield* room.restore(first.restore!.id)).toBe("restored")
+    expect(yield* room.left).toEqual({
+      folder: ["Archive", "Log.xlsx"],
+      archived: 1,
+      backups: 0,
+      answers: [undefined, undefined],
+      record: undefined,
+    })
+  }),
+)
+
+it.live("a Restore that failed at the last step can be tried again", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    const lost = yield* loseReply(async () => {})
+    expect(yield* room.restore(first.restore!.id)).toBe("unchanged")
+    lost.mockRestore()
+    expect(yield* room.restore(first.restore!.id)).toBe("restored")
+  }),
+)
+
+it.live("a Restore that can't be checked afterwards doesn't say that nothing was restored", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const first = yield* room.save("C2", "First")
+    const rename = fs.promises.rename
+    yield* loseReply(async (from, to) => {
+      await rename(from, to)
+      fs.writeFileSync(to, book({ A2: 1, B2: "Provide the schedule.", C2: "Colleague" }))
+    })
+    expect(yield* room.restore(first.restore!.id)).toBe("uncertain")
+    expect(yield* room.left).toMatchObject({ backups: 1, record: first.restore!.id })
+  }),
+)
 
 // The desktop app gives up on a slow Restore by closing the request, which interrupts it on the server.
 for (const held of ["staging", "replacing"] as const)
