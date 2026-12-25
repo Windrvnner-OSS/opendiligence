@@ -386,7 +386,8 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut failed_reads = 0;
     let mut log_failures = LogFailures::default();
     let mut progress = None;
-    let mut warnings: Vec<&str> = Vec::new();
+    // Each is kept once. The same words can be about other files, so the details count too.
+    let mut warnings: Vec<&opencode_kit::model::ToolWarning> = Vec::new();
     for st in steps {
         let Some(t) = st.tool_ref() else { continue };
         let sum = t.summary();
@@ -410,7 +411,9 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        warnings.extend(sum.warning().filter(|w| !w.minor).map(|w| w.summary.as_ref()));
+        if let Some(warning) = sum.warning().filter(|w| !w.minor && !warnings.contains(w)) {
+            warnings.push(warning);
+        }
         progress = crate::tools::progress(t.status, true, sum).or(progress);
         if rule.name == "read" && rules::failed_summary(t.name, t.status, sum) {
             failed_reads += 1;
@@ -527,7 +530,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // A shut group must still say that a result is not complete.
     let warned = match warnings[..] {
         [] => None,
-        [first, ref rest @ ..] if rest.iter().all(|w| *w == first) => Some(clause("warning", None, first.to_owned())),
+        [only] => Some(clause("warning", None, only.summary.to_string())),
         _ => Some(clause("warning", Some(warnings.len()), format!("{} warnings", warnings.len()))),
     };
     let other_clauses: Vec<Clause> = failures
