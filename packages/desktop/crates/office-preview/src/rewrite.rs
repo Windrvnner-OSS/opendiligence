@@ -532,11 +532,14 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
         ("AND" | "OR" | "XOR", args) if args.iter().any(list) => {
             cells.arrays.set(true);
             let one = match function {
-                "AND" => "MIN(ABS(LIST))",
-                "OR" => "MAX(ABS(LIST))",
-                _ => "ISODD(SUM(SIGN(ABS(LIST))))",
+                "AND" => "SMALL(_list,1)",
+                "OR" => "LARGE(_list,1)",
+                // `LARGE` gives the error for a list without any value.
+                _ => "ISODD(SUM(_list)+0*LARGE(_list,1))",
             };
-            let read = args.iter().map(|arg| if list(arg) { form(one, &[("LIST", arg)]) } else { Some(if empty(arg) { Expr::Number(0.0) } else { arg.clone() }) });
+            // They ignore texts in a list.
+            let one = format!("LET(_list,LIST,LET(_list,IF(ISTEXT(_list),\"\",SIGN(ABS(_list))),{one}))");
+            let read = args.iter().map(|arg| if list(arg) { form(&one, &[("LIST", arg)]) } else { Some(if empty(arg) { Expr::Number(0.0) } else { arg.clone() }) });
             Some(Expr::func_call(function, read.collect::<Option<_>>()?))
         }
         ("CONCATENATE", [first, rest @ ..]) if args.iter().any(|arg| cells.several(arg)) => {
