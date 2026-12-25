@@ -326,6 +326,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
+    if any_landed {
+        super::attention::read_requests(s);
+    }
     for (server, rows) in newly_failed.iter().filter(|(_, rows)| !rows.is_empty()) {
         crate::servers::runtime::with_server_no_snap(s, server, |s| {
             for row in rows {

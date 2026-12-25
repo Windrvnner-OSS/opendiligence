@@ -134,6 +134,17 @@ pub fn resync(s: &mut App) {
     super::source::invalidate_commands(s, &server, None, true);
 }
 
+/// Reads what the chats that still answer an automation wait for. A request from before the app started sends no event, and
+/// without a tab nothing else asks for it.
+pub fn read_requests(s: &mut App) {
+    let servers = &s.kernel.slots.untracked(&AUTOMATIONS).servers;
+    let rows = servers.get(crate::servers::runtime::active(s)).map_or(&[][..], |srv| &srv.rows);
+    let chats: Vec<String> = rows.iter().filter_map(|row| Some(row.replying.as_ref()?.session_id.clone())).collect();
+    for chat in chats {
+        s.read_requests(&chat);
+    }
+}
+
 /// The automation that `chat` still answers according to the list, for a run that began before the app saw its events.
 fn listed(s: &App, chat: &str) -> Option<Run> {
     let servers = &s.kernel.slots.get(&AUTOMATIONS).servers;
