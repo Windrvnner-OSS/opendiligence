@@ -192,7 +192,11 @@ fn same(a: &str, b: &str) -> bool {
 /// The headings that only other lists of the sheet have, with their row.
 fn elsewhere(sheet: &SheetCandidate) -> Vec<(String, u32)> {
     let own = heading_row(sheet).map_or(&[][..], |row| &row.cells);
-    let has = |row: &HeadingRow, field: &str| matches!(row.columns.get(field), Some(Some(_)));
+    // By a name the app knows, or the one chosen for this list.
+    let has = |row: &HeadingRow, field: &str| {
+        matches!(row.columns.get(field), Some(Some(_)))
+            || matches!(chosen(sheet, field), Some(Some(heading)) if row.cells.iter().any(|cell| same(cell, heading)))
+    };
     let lists = sheet.rows.iter().filter(|row| {
         // Group headings can be directly above the headings.
         sheet.header.is_some_and(|header| header.abs_diff(row.row) > 1)
