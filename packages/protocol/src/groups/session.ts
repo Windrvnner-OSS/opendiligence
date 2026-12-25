@@ -562,6 +562,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             "full",
             "missing",
             "backup",
+            "unchanged",
             "unavailable",
             "uncertain",
           ]),

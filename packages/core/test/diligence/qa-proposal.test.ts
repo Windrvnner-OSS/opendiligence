@@ -414,29 +414,6 @@ test("a question that is asked twice is added or corrected, and its line says so
   expect(add({}, {}, hidden).changes.at(-1)).toMatchObject({ cell: "B6", source: "Same question as hidden row 5" })
 })
 
-test("text that comes from a hidden cell says so in the approval, whichever file the chat read it in", () => {
-  const hidden = { G3: "Seller expects 4x EBITDA", G4: "North", H3: 5 }
-  const own = { ...sheet, hidden, hiddenColumns: [["G", "H"]] as const }
-  const source = (input: Prepare[1], sources?: Prepare[3]) =>
-    Workbook.prepare({ working: Workbook.log([own]) }, input, today, sources).changes.map((change) => change.source)
-  const from = (file: string) => `Text from hidden cells: ${file}, hidden column G`
-  // Also inside a longer text, with other punctuation.
-  const answer = { edits: [{ cell: "C3", value: "See VDR 1. Seller expects 4x (EBITDA)." }], undated: true }
-  expect(source(answer)).toEqual([from("the log")])
-  expect(source({ append: [{ question: "Is it right that the seller expects 4x EBITDA?" }] })).toContain(
-    from("the log"),
-  )
-  // A returned copy that was read before.
-  const read = [
-    { file: "Log.xlsx", sheet },
-    { file: "Return.xlsx", sheet: { ...own, name: "Return" } },
-  ]
-  expect(source(answer, read)).toEqual([from("Return.xlsx")])
-  // "North" is visible too, and numbers and part of a word say nothing.
-  for (const value of ["North", "See VDR 5.", "Sellers expect 4x EBITDA"])
-    expect(source({ edits: [{ cell: "C3", value }], undated: true })).toEqual([undefined])
-})
-
 test("a question in a hidden row can be answered, and the approval says that the row is hidden", () => {
   const { A4, B4, C4, D4, E4, ...cells } = sheet.cells
   const row = { cells, hidden: { A4, B4, D4, E4 }, hiddenRows: [[4, 4]] as const }
@@ -446,7 +423,7 @@ test("a question in a hidden row can be answered, and the approval says that the
     { cell: "C4", value: "VDR 2", before: "", source: "hidden row 4" },
     { cell: "F4", value: { date: today }, before: "", source: "hidden row 4" },
   ])
-  // The cell's own text isn't copied from somewhere hidden.
+  // An answer that is there can be corrected.
   expect(edit({ ...row.hidden, C4: "VDR" }).changes).toMatchObject([{ before: "VDR", source: "hidden row 4" }])
 })
 

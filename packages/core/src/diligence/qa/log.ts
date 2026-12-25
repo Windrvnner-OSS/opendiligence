@@ -366,28 +366,6 @@ export function marked(sheet: Sheet, cell = "") {
   const place = hiddenAt(sheet, cell)
   return text && place ? `[${place}] ${text}` : text
 }
-/** Punctuation doesn't make another text. */
-export const words = (text: string) =>
-  normalize(text)
-    .match(/[\p{L}\p{M}\p{N}]+/gu)
-    ?.join(" ") ?? ""
-export type Source = { file: string; sheet: Sheet }
-// Where the text of a change is hidden in a file that the model has read. Text that is visible too isn't a secret.
-const copiedFrom = (sources: readonly Source[]) => {
-  const visible = new Set(sources.flatMap(({ sheet }) => Object.values(sheet.cells).map((value) => words(`${value}`))))
-  const secrets = sources.flatMap(({ file, sheet }) =>
-    Object.entries(sheet.hidden).flatMap(([cell, value]) => {
-      const secret = typeof value === "string" ? words(value) : ""
-      return secret && !visible.has(secret) ? [{ file, sheet, cell, secret }] : []
-    }),
-  )
-  return (text: string, named: (sheet: Sheet, cell: string) => boolean) => {
-    const within = ` ${words(text)} `
-    return secrets
-      .filter(({ sheet, cell, secret }) => within.includes(` ${secret} `) && !named(sheet, cell))
-      .map(({ file, sheet, cell }) => `${file}, ${hiddenAt(sheet, cell)}`)
-  }
-}
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
   const [first, second] = rows.filter(recognized)
@@ -490,8 +468,6 @@ export function prepare(
   { working, create }: { working: Log; create?: boolean },
   input: typeof Proposal.Type,
   today: string,
-  // The sheets that the model has read in this chat.
-  sources: readonly Source[] = [{ file: "the log", sheet: working.sheet }],
 ) {
   const { sheet, header } = working
   const cells = { ...sheet.cells, ...sheet.hidden }
@@ -766,21 +742,6 @@ export function prepare(
     })
     change.source =
       [change.source, same.length && `Same question as ${same.join(", ")}`].filter(Boolean).join(" · ") || undefined
-  }
-  const typed = (["question", "answer", "party", "category", "reference"] as const).map((key) => w.columns[key])
-  const copied = copiedFrom(sources)
-  for (const change of changes) {
-    const { col, row } = split(change.cell)
-    if (typeof change.value !== "string" || row <= header || !typed.includes(col)) continue
-    // The cell itself, or the same question in the log, which is named already.
-    const twin = (from: Sheet, cell: string) =>
-      from === sheet &&
-      (cell === change.cell ||
-        ([col, w.columns.question].every((own) => own === split(cell).col) &&
-          normalize(`${cells[cell]}`) === normalize(`${change.value}`)))
-    const places = copied(change.value, twin)
-    if (places.length)
-      change.source = [change.source, `Text from hidden cells: ${places.join("; ")}`].filter(Boolean).join(" · ")
   }
   const own = Object.values(working.columns).map((col) => col + header)
   return {

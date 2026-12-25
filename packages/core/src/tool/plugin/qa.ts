@@ -159,14 +159,6 @@ export const Plugin = {
     const committed = yield* WorkbookRestore.afterCommit
     // Only live, location-local choices survive between adjacent chat requests. No durable approval tokens.
     const current = new Map<string, State>()
-    // The sheets that each chat has read, so that a proposal can say which hidden cells its text comes from.
-    const seen = new Map<string, readonly Workbook.Source[]>()
-    const remember = (sessionID: string, sources: readonly Workbook.Source[]) => {
-      const others = (seen.get(sessionID) ?? []).filter(({ file }) => !sources.some((source) => source.file === file))
-      seen.delete(sessionID)
-      if (seen.size >= 32) seen.delete(seen.keys().next().value!)
-      seen.set(sessionID, [...others, ...sources])
-    }
     const started = Date.now() - process.uptime() * 1000
     const onlyLead = () => failure("Only an active lead responding to a fresh banker request can change the log.")
     // What a save needs until the workbook is replaced: this selection, installation and running lead.
@@ -417,12 +409,8 @@ export const Plugin = {
               )
                 return yield* failure(stale)
               if (input.candidate) {
-                const { pin, sheets } = yield* inspect(scope, call, input.candidate)
+                const { sheets } = yield* inspect(scope, call, input.candidate)
                 yield* active(call, scope)
-                remember(
-                  call.sessionID,
-                  sheets.map((sheet) => ({ file: pin.file, sheet })),
-                )
                 return response({
                   old: inArchive(input.candidate) || undefined,
                   sheets: sheets.map((s) => {
@@ -461,12 +449,6 @@ export const Plugin = {
               const returned = logs.returned && page(logs.returned, input.returned!, cursors.returned)
               const sent = logs.sent && page(logs.sent, input.sent!, cursors.sent)
               const next = { working: working?.next, returned: returned?.next, sent: sent?.next }
-              remember(
-                call.sessionID,
-                [logs.working, logs.returned, logs.sent].flatMap((log, i) =>
-                  log ? [{ file: pins[i]!.file, sheet: log.sheet }] : [],
-                ),
-              )
               const inspection = crypto.randomUUID()
               if (current.size >= 32) current.delete(current.keys().next().value!)
               current.set(call.sessionID, {
@@ -558,7 +540,7 @@ export const Plugin = {
               const bytes = yield* attempt(() => WorkbookFiles.verifyInputs(scope, pins))
               const today = DateTime.formatIsoDate(DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal()))
               const batch = yield* validate(() => ({
-                ...(replies ?? Workbook.prepare(logs, input, today, seen.get(call.sessionID))),
+                ...(replies ?? Workbook.prepare(logs, input, today)),
                 sheet: logs.working.sheet.name,
               }))
               if (!batch.changes.length) {

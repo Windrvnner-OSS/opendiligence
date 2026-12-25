@@ -39,6 +39,7 @@ enum Failure {
     DiskFull,
     Missing,
     NoBackup,
+    Unchanged,
     Unavailable,
     Unconfirmed,
 }
@@ -321,6 +322,7 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
             Some("full") => Err(Failure::DiskFull),
             Some("missing") => Err(Failure::Missing),
             Some("backup") => Err(Failure::NoBackup),
+            Some("unchanged") => Err(Failure::Unchanged),
             Some("unavailable") => Err(Failure::Unavailable),
             _ => Err(Failure::Unconfirmed),
         };
@@ -393,6 +395,7 @@ fn notify(app: &mut App, session: &str, failure: Failure) {
         Failure::NoBackup => {
             "Nothing was restored. The app's copy of the earlier version is gone or damaged. Look for an earlier version in the Archive folder beside the log."
         }
+        Failure::Unchanged => "Nothing was restored. The Q&A log is unchanged. Try again.",
         Failure::Unavailable => "Nothing was restored. The workbook could not be verified.",
         Failure::Unconfirmed => {
             "Could not confirm the result. Check the workbook before trying again."
