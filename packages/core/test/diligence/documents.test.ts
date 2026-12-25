@@ -1937,6 +1937,36 @@ office("shows what Excel would calculate, with the formula from the file, in a w
   }),
 )
 
+office("reads a name inside another one from the sheet or workbook that it belongs to", () =>
+  Effect.gen(function* () {
+    // Two sheets have their own CASE and PICK. The workbook has a CASE too, and PLUS, which adds 1 to that one.
+    const own = (sheet: string, index: number) =>
+      `<definedName name="CASE" localSheetId="${index}">${sheet}!$D$2</definedName><definedName name="PICK" localSheetId="${index}">INDEX(${sheet}!$A$1:$C$1,0,CASE)</definedName>`
+    const names = `<definedName name="CASE">Other!$D$2</definedName><definedName name="PLUS">CASE+1</definedName>${own("One", 0)}${own("Two", 1)}`
+    const formulas = ["One!PICK", "Two!PICK", "PLUS"]
+    const rows = (first: number, chosen: number) =>
+      row(1, number("A1", first) + number("B1", first + 1) + number("C1", first + 2)) +
+      row(2, number("D2", chosen)) +
+      row(3, formulas.map((text, i) => `<c r="${"ABC"[i]}3"><f>${text}</f></c>`).join(""))
+    const doc = yield* extractWorkbook(
+      "model.xlsx",
+      [
+        ["One", rows(10, 3)],
+        ["Two", rows(20, 2)],
+        ["Other", rows(30, 1)],
+      ],
+      names,
+    )
+    ;["One", "Two", "Other"].forEach((sheet) =>
+      expect(["A3", "B3", "C3"].map((cell) => shown(doc, `${sheet}!${cell}`)?.split(" ")[0])).toEqual([
+        "12",
+        "21",
+        "2",
+      ]),
+    )
+  }),
+)
+
 office("reads a workbook whose formula chains many comparisons", () =>
   Effect.gen(function* () {
     const cells = Array.from({ length: 40 }, (_, i) => `A${i + 1}`)

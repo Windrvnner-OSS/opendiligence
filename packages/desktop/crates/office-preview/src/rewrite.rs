@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, Sheet, SheetId, WorkbookModel};
+use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, DefinedName, Sheet, SheetId, WorkbookModel};
 use xlsx_calc::{BinaryOp, Expr, UnaryOp, parse_formula};
 
 /// Stands for an argument left empty, which the printer would write as an empty text.
@@ -45,10 +45,30 @@ impl Cells<'_> {
         name.as_ref().map_or(Some(self.sheet), |name| Some(self.book.sheet_by_name(name)?.0))
     }
 
-    /// What a defined name stands for.
-    fn meaning(&self, expr: &Expr) -> Option<Expr> {
+    fn defined(&self, expr: &Expr) -> Option<&DefinedName> {
         let Expr::Name { scope, name } = expr else { return None };
-        parse_formula(&self.book.defined_name(self.sheet(scope)?, name)?.formula).ok()
+        self.book.defined_name(self.sheet(scope)?, name)
+    }
+
+    /// What a defined name stands for, on any sheet: other names in it belong to its own sheet or the workbook.
+    fn meaning(&self, expr: &Expr) -> Option<Expr> {
+        let defined = self.defined(expr)?;
+        let mut formula = parse_formula(&defined.formula).ok()?;
+        visit(&mut formula, &mut |expr| {
+            replace(expr, |expr| {
+                let Expr::Name { scope: None, name } = expr else { return None };
+                let home = defined.local_sheet.or_else(|| self.without(name))?;
+                self.book.defined_name(home, name)?;
+                Some(Expr::Name { scope: Some(self.book.sheets.get(home.0 as usize)?.name.clone()), name: name.clone() })
+            })
+        });
+        Some(formula)
+    }
+
+    /// If sheets have a `name` of their own, one that has none, from where it is the one of the workbook.
+    fn without(&self, name: &str) -> Option<SheetId> {
+        let own: Vec<_> = self.book.defined_names.iter().filter(|defined| defined.name.eq_ignore_ascii_case(name)).filter_map(|defined| defined.local_sheet).collect();
+        (0..self.book.sheets.len() as u32).map(SheetId).find(|sheet| !own.is_empty() && !own.contains(sheet))
     }
 
     /// The formula of a defined name, if the engine reads it differently.
@@ -65,7 +85,9 @@ impl Cells<'_> {
         visit(&mut formula, &mut |expr| replace(expr, |expr| self.named(expr)));
         let mut after = formula.clone();
         correct(&mut after, self);
-        let found = (after != before).then_some(formula);
+        // The engine looks for the names in one of the workbook on the sheet of the cell.
+        let misplaced = self.defined(expr).is_some_and(|defined| defined.local_sheet.is_none() && parse_formula(&defined.formula).is_ok_and(|read| read != before));
+        let found = (misplaced || after != before).then_some(formula);
         self.names.borrow_mut().insert(key, found.clone());
         found
     }
