@@ -12,8 +12,8 @@ use xlsx_calc::{BinaryOp, Expr, TableBand, UnaryOp, parse_formula};
 
 /// Stands for an argument left empty, which the printer would write as an empty text. No file can have this character.
 const LEFT_EMPTY: &str = "\u{1}";
-/// Begins the names that stand for one value of a list.
-const ONE: &str = "_one";
+/// Begins the names that stand for one value of a list. No name in a workbook can have a `$`.
+const ONE: &str = "_one$";
 /// A form can repeat its parts, so a long formula could grow without end. Past this it shows `TOO_LONG`, an error, because
 /// the engine would read the formula from the file differently without a word.
 const LONGEST: usize = 32_768;
@@ -335,7 +335,7 @@ fn each(function: &str, place: usize, args: &[Expr]) -> Option<bool> {
     })
 }
 
-/// `PMT(A1,{10,30},A2)` as `MAP({10,30},LAMBDA(_one0,PMT(A1,_one0,A2)))`, for the places where the engine only reads the first
+/// `PMT(A1,{10,30},A2)` as `MAP({10,30},LAMBDA(_one$0,PMT(A1,_one$0,A2)))`, for the places where the engine only reads the first
 /// value of a list. A list in `OFFSET` or `INDIRECT` gives several ranges, which only some functions take one by one.
 fn one_by_one(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
     let first_only = |place: usize| match function {
@@ -531,16 +531,21 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
     match (function, args) {
         ("AND" | "OR" | "XOR", args) if args.iter().any(list) => {
             cells.arrays.set(true);
+            // They ignore texts and empty cells in a list or range, and give an error if nothing else is left.
+            let used = "TOROW(LET(_list,LIST,IF(ISTEXT(_list)+ISBLANK(_list),\"\",SIGN(ABS(_list)))))";
+            let read = args.iter().map(|arg| match arg {
+                arg if empty(arg) => Some(Expr::Number(0.0)),
+                arg if reference(arg) || cells.several(arg) => form(used, &[("LIST", arg)]),
+                arg => form("--OR(VALUE)", &[("VALUE", arg)]),
+            });
+            let all = Expr::func_call("HSTACK", read.collect::<Option<_>>()?);
             let one = match function {
-                "AND" => "SMALL(_list,1)",
-                "OR" => "LARGE(_list,1)",
-                // `LARGE` gives the error for a list without any value.
-                _ => "ISODD(SUM(_list)+0*LARGE(_list,1))",
+                "AND" => "SMALL(ALL,1)=1",
+                "OR" => "LARGE(ALL,1)=1",
+                // `LARGE` gives that error.
+                _ => "LET(_all,ALL,ISODD(SUM(_all)+0*LARGE(_all,1)))",
             };
-            // They ignore texts in a list.
-            let one = format!("LET(_list,LIST,LET(_list,IF(ISTEXT(_list),\"\",SIGN(ABS(_list))),{one}))");
-            let read = args.iter().map(|arg| if list(arg) { form(&one, &[("LIST", arg)]) } else { Some(if empty(arg) { Expr::Number(0.0) } else { arg.clone() }) });
-            Some(Expr::func_call(function, read.collect::<Option<_>>()?))
+            form(one, &[("ALL", &all)])
         }
         ("CONCATENATE", [first, rest @ ..]) if args.iter().any(|arg| cells.several(arg)) => {
             rest.iter().try_fold(form("FIRST&\"\"", &[("FIRST", first)])?, |text, next| form("TEXT&NEXT", &[("TEXT", &text), ("NEXT", next)]))
