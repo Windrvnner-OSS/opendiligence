@@ -1,0 +1,68 @@
+export * as Rebuilt from "./rebuilt.js"
+
+import { isRecord } from "@opencode/util/record"
+
+const formula = / \[(?:approximate )?formula (?:=|not readable;)/
+// `[Hidden sheet] Model!B4: 3641.4 [display: 3,641] [formula =B3*2; verify result]`, as the Office engine writes a cell.
+const line = /^(?:\[[^\]]*\] )*(.+![A-Z]+\d+): (.*)$/s
+
+// A script can write a cell as 'My Sheet'!$B$4.
+const address = (cell: string) => {
+  const at = cell.lastIndexOf("!")
+  const sheet = cell.slice(0, at).replace(/^'(.*)'$/s, "$1")
+  return `${sheet.replaceAll("''", "'")}!${cell.slice(at + 1).replaceAll("$", "")}`.toLowerCase()
+}
+
+/**
+ * What to say about a calculation on a workbook's text. A script that rebuilds formulas returns its results for the
+ * unchanged inputs as `unchanged`, by cell. They must be the ones that the workbook holds. The chat shows `summary` on
+ * the calculation's row, and `details` when it is opened.
+ */
+export function warning(input: string, result: unknown) {
+  if (!formula.test(input)) return
+  const unchanged = isRecord(result) && isRecord(result.unchanged) ? Object.entries(result.unchanged) : []
+  const wanted = new Set(unchanged.map(([cell]) => address(cell)))
+  const saved = new Map(
+    (wanted.size ? input.split("\n") : []).flatMap((row) => {
+      const [, cell, text] = line.exec(row) ?? []
+      const end = text?.search(/ \[(?:display: |(?:approximate )?formula )/) ?? -1
+      if (!cell || !text || !wanted.has(address(cell)) || !formula.test(text)) return []
+      const value = text.slice(0, end)
+      return value === "[result unresolved]" ? [] : [[address(cell), value] as const]
+    }),
+  )
+  const compared = unchanged.flatMap(([cell, calculated]) => {
+    const value = saved.get(address(cell))
+    return value === undefined ? [] : [{ cell, saved: value, calculated }]
+  })
+  const different = compared.filter((item) => !matches(item.saved, item.calculated))
+  const missing = unchanged.flatMap(([cell]) => (saved.has(address(cell)) ? [] : [cell]))
+  const list = different.map((item) => `${item.cell} (saved ${item.saved}, calculated ${String(item.calculated)})`)
+  const details = [
+    ...(list.length
+      ? [
+          `Does not match the workbook: ${list.join(", ")}. The calculation can have left something out, or the saved values are out of date.`,
+        ]
+      : []),
+    ...(missing.length
+      ? [`Could not be compared, because the workbook has no saved formula result there: ${missing.join(", ")}.`]
+      : []),
+    ...(compared.length ? [] : ["Not compared with the results saved in the workbook."]),
+  ]
+  if (!details.length) return
+  if (!compared.length) return { summary: "Not compared with the workbook", details }
+  const summary = [
+    ...(list.length
+      ? [`${list.length} ${list.length === 1 ? "result differs" : "results differ"} from the workbook`]
+      : []),
+    ...(missing.length ? [`${missing.length} ${missing.length === 1 ? "result" : "results"} not compared`] : []),
+  ]
+  return { summary: summary.join(", "), details }
+}
+
+// The same tolerance as the recalculation in the Office engine.
+function matches(saved: string, calculated: unknown) {
+  if (typeof calculated !== "number") return saved.toLowerCase() === String(calculated).toLowerCase()
+  const difference = Math.abs(Number(saved) - calculated)
+  return difference <= 1e-6 * Math.max(Math.abs(Number(saved)), Math.abs(calculated)) || difference <= 1e-9
+}
