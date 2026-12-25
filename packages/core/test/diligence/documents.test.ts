@@ -2120,6 +2120,24 @@ office("reads a name inside another one from the sheet or workbook that it belon
   }),
 )
 
+office("reads a whole row as the cell in the formula's own column, but not in an array formula", () =>
+  Effect.gen(function* () {
+    const cases = [
+      ["SEARCH(C20,A4:E4)", 1],
+      ["IF(ISNUMBER(SEARCH(C20,A4:E4)),A1:E1,0)", 20],
+      ['IF(ISNUMBER(SEARCH("b*",A4:E4)),A1:E1,0)', 20],
+      ['IF(ISNUMBER(SEARCH("ap*",A4:E4)),A1:E1,0)', 0],
+      ['IF(SUM(--ISNUMBER(SEARCH("*an*",K1:K5)))=1,VLOOKUP(A4:E4,K1:L5,2,FALSE),0)', 40],
+      ['SUM(IF(ISNUMBER(SEARCH("*a*",A4:E4)),A1:E1,0))', 70, 't="array" ref="B35"'],
+    ] as const
+    const rows = cases.map(([text, , kind = ""], i) => row(i + 30, `<c r="B${i + 30}"><f ${kind}>${text}</f></c>`))
+    const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]])
+    expect(cases.map(([text], i) => [text, shown(doc, `Data!B${i + 30}`)?.split(" ")[0]])).toEqual(
+      cases.map(([text, value]) => [text, String(value)]),
+    )
+  }),
+)
+
 office("leaves out the prefixes that Excel saves with a formula, but not those in its texts", () =>
   Effect.gen(function* () {
     const text = 'IF(B1=1,"_xlfn.a",_xlfn.XLOOKUP(B1,B1:B2,C1:C2,,-1))'

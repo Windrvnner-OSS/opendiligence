@@ -2,11 +2,12 @@
 //! read the same. Only the engine sees that form: the app shows the formula from the file.
 //!
 //! No form adds a function that the engine only has for arrays, such as `LET`, unless the formula works on arrays anyway.
-//! With one inside, the engine no longer reads a whole row as its cell in the formula's own column.
+//! With one inside, the engine no longer reads a whole row as its cell in the formula's own column, so `own_cells` does.
 use std::cell::{self, RefCell};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::RangeInclusive;
 
-use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, DefinedName, Sheet, SheetId, WorkbookModel};
+use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, DefinedName, ErrorValue, Sheet, SheetId, WorkbookModel};
 use xlsx_calc::{BinaryOp, Expr, UnaryOp, parse_formula};
 
 /// Stands for an argument left empty, which the printer would write as an empty text.
@@ -18,6 +19,11 @@ const TOO_LONG: &str = "VALUE(\"too long\")";
 /// Functions that calculate with each argument as a number, even one that is a text such as `1,520`.
 const OF_NUMBERS: [&str; 21] = [
     "ABS", "CEILING", "EVEN", "EXP", "FLOOR", "FV", "INT", "LN", "LOG", "LOG10", "MOD", "MROUND", "ODD", "PMT", "POWER", "PV", "ROUND", "ROUNDDOWN", "ROUNDUP", "SQRT", "TRUNC",
+];
+/// Other functions that read a whole row as its cell in the formula's own column.
+const OF_ONE: [&str; 31] = [
+    "CHOOSE", "DATE", "EDATE", "EOMONTH", "EXACT", "FIND", "IF", "IFERROR", "IFNA", "IFS", "ISBLANK", "ISERR", "ISERROR", "ISNA", "ISNUMBER", "ISTEXT", "LEFT", "LEN", "LOWER", "MID", "NOT", "PROPER", "REPLACE",
+    "RIGHT", "SEARCH", "SUBSTITUTE", "SWITCH", "TEXT", "TRIM", "UPPER", "VALUE",
 ];
 /// Functions that the engine only has for cells, not for the values that `IF` gives.
 const OF_CELLS: [&str; 28] = [
@@ -31,7 +37,11 @@ pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)>
     let long: Vec<_> = sheets().map(|(_, sheet)| long_numbers(sheet)).collect();
     let names = RefCell::default();
     let formulas = sheets().flat_map(|(id, sheet)| sheet.iter_cells().filter_map(move |(at, cell)| Some((id, at, cell.formula.as_deref()?))));
-    formulas.filter_map(|(sheet, at, formula)| Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, too_long: cell::Cell::default() })?))).collect()
+    let written = formulas.filter_map(|(sheet, at, formula)| {
+        let own = book.sheets[sheet.0 as usize].array_formula(at).is_none().then_some(at);
+        Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, own, too_long: cell::Cell::default() })?))
+    });
+    written.collect()
 }
 
 /// What a formula on `sheet` finds in the workbook.
@@ -40,6 +50,8 @@ struct Cells<'a> {
     long: &'a [BTreeSet<(u32, u32)>],
     names: &'a RefCell<HashMap<(SheetId, String), Option<Expr>>>,
     sheet: SheetId,
+    /// The formula's cell, unless Excel calculates it as an array.
+    own: Option<CellRef>,
     /// A form of this formula got longer than `LONGEST`.
     too_long: cell::Cell<bool>,
 }
@@ -94,6 +106,19 @@ impl Cells<'_> {
         let found = (misplaced || after != before).then_some(formula);
         self.names.borrow_mut().insert(key, found.clone());
         found
+    }
+
+    /// The one cell of a whole row or column that a formula in `at` reads.
+    fn own_cell(&self, expr: &Expr, at: CellRef) -> Option<Expr> {
+        let (sheet, rows, columns) = match self.meaning(expr).as_ref().unwrap_or(expr) {
+            Expr::Range { sheet, range: CellRange { start, end } } => (sheet.clone(), start.row..=end.row, start.col..=end.col),
+            Expr::ColumnRange { sheet, range } => (sheet.clone(), 0..=u32::MAX, range.start..=range.end),
+            Expr::RowRange { sheet, range } => (sheet.clone(), range.start..=range.end, 0..=u32::MAX),
+            _ => return None,
+        };
+        let line = |lines: RangeInclusive<u32>, own: u32| if lines.start() == lines.end() { Some(*lines.start()) } else { lines.contains(&own).then_some(own) };
+        let cell = line(rows, at.row).zip(line(columns, at.col));
+        Some(cell.map_or(Expr::Error(ErrorValue::Value), |(row, column)| Expr::Ref { sheet, cell: CellRef::new(row, column) }))
     }
 
     /// `form`, unless one got too long.
@@ -199,7 +224,15 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
     visit(&mut before, &mut |expr| replace(expr, single));
     let mut after = before.clone();
     visit(&mut after, &mut |expr| replace(expr, |expr| cells.named(expr)));
+    let mut single = after.clone();
     correct(&mut after, cells);
+    let for_arrays = |expr: &Expr| ["HSTACK(", "MAP("].iter().any(|name| expr.to_formula().contains(name));
+    if let Some(at) = cells.own && for_arrays(&after) && !for_arrays(&before) {
+        own_cells(&mut single, at, cells);
+        cells.too_long.set(false);
+        correct(&mut single, cells);
+        after = single;
+    }
     if cells.too_long.get() {
             return Some(TOO_LONG.into());
     }
@@ -217,6 +250,28 @@ fn for_engine(formula: &str, cells: &Cells) -> Option<String> {
     // The engine also refuses one with too many functions inside each other.
     let reads = parse_formula(&text).is_ok_and(|read| read == after);
     Some(if reads { text } else { TOO_LONG.into() })
+}
+
+/// `SEARCH("x",A:A)` in row 3 as `SEARCH("x",A3)`, but not in a function that works on arrays, such as `SUM`.
+fn own_cells(expr: &mut Expr, at: CellRef, cells: &Cells) {
+    let name = if let Expr::FuncCall { name, .. } = &expr { bare(name).to_owned() } else { String::new() };
+    let reads_one = |place: usize| match &name[..] {
+        "" => true,
+        "HLOOKUP" | "VLOOKUP" => place != 1,
+        "LOOKUP" | "MATCH" | "RANK" | "XLOOKUP" | "XMATCH" => place == 0,
+        "INDEX" | "LARGE" | "OFFSET" | "SMALL" => place > 0,
+        "COUNTIF" | "SUMIF" => place == 1,
+        "COUNTIFS" => place % 2 == 1,
+        "AVERAGEIFS" | "SUMIFS" => place > 0 && place % 2 == 0,
+        name => OF_ONE.contains(&name) || OF_NUMBERS.contains(&name),
+    };
+    if let Some(cell) = cells.own_cell(expr, at) {
+        *expr = cell;
+        return;
+    }
+    // `AND` reads every cell of a range, but one result of a calculation.
+    let whole = |part: &Expr| ["AND", "OR", "XOR"].contains(&&name[..]) && !reference(part);
+    children(expr).into_iter().enumerate().filter(|(place, part)| reads_one(*place) || whole(part)).for_each(|(_, part)| own_cells(part, at, cells));
 }
 
 fn correct(formula: &mut Expr, cells: &Cells) {
