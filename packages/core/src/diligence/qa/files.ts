@@ -351,6 +351,8 @@ export async function archiveFolder(target: Pin) {
     if (!(await fs.promises.lstat(dir)).isDirectory() || !(await canonical(dir))) throw new Error(changed)
     return { dir, created: !folder }
   } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "EEXIST")
+      throw new Error(`${noArchive} A file named "Archive" is in the way.`, { cause })
     throw because(noArchive, cause)
   }
 }
@@ -366,11 +368,17 @@ function archiveName(absolute: string, backup: string) {
 
 // The only copy of the version before the save, and the one Restore puts back.
 // Confirming the log authorizes this one sibling file. No destination comes from the model.
+// It gets its name only once it is complete, so a crash never leaves half a copy that looks like a good one.
 export async function archive(scope: Diligence.Scope, target: Pin, saved: Prepared, original: Buffer) {
+  const { dir } = await archiveFolder(target)
   try {
     if (!saved.archive || !scope.logs.some((log) => log.file === target.file && !log.create)) throw new Error(changed)
-    const { dir } = await archiveFolder(target)
-    await exclusive(path.join(dir, saved.archive), original, target.absolute, true)
+    const file = path.join(dir, saved.archive)
+    const temp = temporary(file, saved.backup)
+    await exclusive(temp, original, target.absolute, true)
+    if (await exists(file)) throw new Error(changed)
+    await fs.promises.rename(temp, file)
+    return { file, stamp: stampOf(await currentStat(file), saved.hash) }
   } catch (cause) {
     throw because(noArchive, cause)
   }
@@ -424,11 +432,16 @@ export async function discard(data: string, saved: unknown): Promise<boolean> {
     )
 }
 
-// Removes the Archive copy of a save that did not happen, unless someone changed it. False means it is still there.
-export async function forget(scope: Diligence.Scope, saved: Pick<Prepared, "file" | "hash" | "archive">) {
+// Removes the Archive copy of a save that did not happen, unless someone changed it or the log no longer has that
+// content: the copy may then be the only one. False means it is still there.
+export async function forget(scope: Diligence.Scope, saved: Pick<Prepared, "file" | "hash" | "archive" | "backup">) {
   if (!saved.archive) return true
+  if (!(await undone(scope, saved))) return false
   try {
-    const file = await findArchived(path.join(scope.root, saved.file), saved.archive)
+    const absolute = path.join(scope.root, saved.file)
+    const partial = await findArchived(absolute, path.basename(temporary(absolute, saved.backup)))
+    if (partial) await fs.promises.unlink(partial)
+    const file = await findArchived(absolute, saved.archive)
     if (!file) return true
     if (digest((await readFile(file)).bytes) !== saved.hash) return false
     await fs.promises.unlink(file)
@@ -509,11 +522,20 @@ export async function settle(scope: Diligence.Scope, pins: readonly Pin[], saved
 
 // Only current stats, so the caller can run this and replace inside its database transaction
 // without holding the database across a long read or copy on a share.
-export async function confirm(scope: Diligence.Scope, pins: readonly Pin[], saved: Prepared) {
+export async function confirm(
+  scope: Diligence.Scope,
+  pins: readonly Pin[],
+  saved: Prepared,
+  copy?: Awaited<ReturnType<typeof archive>>,
+) {
   const target = pins[0]!
   if (target.stamp !== saved.before || target.parent !== saved.parent) throw new Error(changed)
   await sameFile(temporary(target.absolute, saved.backup), saved.stamp)
   await check(scope, pins)
+  if (copy)
+    await sameFile(copy.file, copy.stamp).catch((cause) => {
+      throw new Error("The copy in the Archive folder is gone or was changed, so nothing was saved.", { cause })
+    })
 }
 
 // Until this starts, the workbook is certainly unchanged. If it fails, only looking at the
@@ -574,7 +596,7 @@ export async function outcome(
 }
 
 // Whether the file is the version from before the save.
-export async function undone(scope: Diligence.Scope, saved: Saved & { file: string }) {
+export async function undone(scope: Diligence.Scope, saved: Pick<Prepared, "file" | "hash">) {
   try {
     return (await read(scope, saved.file)).pin.stamp.split("/")[5] === saved.hash
   } catch {
@@ -609,8 +631,11 @@ async function previousVersion(absolute: string, saved: Saved, data: string) {
     )
   const file = await findArchived(absolute, saved.archive)
   if (!file) return "archive-missing" as const
-  const { bytes } = await readFile(file)
-  return digest(bytes) === saved.hash ? bytes : ("archive-changed" as const)
+  // An empty or linked copy can't be the one that was saved. A fault of the disk is reported as such.
+  const copy = await readFile(file).catch((error: Error) => {
+    if ("code" in error) throw error
+  })
+  return copy && digest(copy.bytes) === saved.hash ? copy.bytes : ("archive-changed" as const)
 }
 
 // Reads the current workbook and its previous version, stages the copy and settles it, outside any
