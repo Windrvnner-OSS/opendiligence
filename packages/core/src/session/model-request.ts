@@ -558,8 +558,7 @@ export const layer = Layer.effect(
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
       const session = input.session
       const model = input.model
-      const db = Diligence.desktop ? Option.getOrThrow(database).db : undefined
-      const access = db && (yield* Diligence.check(db, session.id))
+      if (Diligence.desktop) yield* Diligence.check(Option.getOrThrow(database).db, session.id)
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
       const tools = input.tools ?? {
         definitions: [],
@@ -613,19 +612,6 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
-      // Retries can outlive the selected project revision used to prepare
-      // this request. A fresh prompt may already have reopened the same session.
-      const send = model.fetch
-      const scoped =
-        db && access && send
-          ? Object.assign(
-              async (input: Request | URL | string, init?: RequestInit) => {
-                await Effect.runPromise(Diligence.requireCurrent(db, access))
-                return send(input, init)
-              },
-              { preconnect: send.preconnect },
-            )
-          : send
       const bounds = mediaLimits?.bounds(session.id, model)
       const bounded = boundMedia(
         unsupportedParts(
@@ -655,7 +641,7 @@ export const layer = Layer.effect(
             "x-opencode-session": affinity,
             "x-opencode-client": app.name,
           },
-          fetch: scoped,
+          fetch: model.fetch,
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,

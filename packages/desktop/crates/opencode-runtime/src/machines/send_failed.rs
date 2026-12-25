@@ -141,7 +141,7 @@ pub enum Phase {
 impl Phase {
     /// Whether the server requires a new chat before this prompt can be submitted.
     pub fn requires_new_chat(&self) -> bool {
-        matches!(self, Self::Failed { why, .. } if why == send_reason::PROJECT_ACCESS_CHANGED)
+        matches!(self, Self::Failed { why, .. } if why == send_reason::NEEDS_NEW_CHAT)
     }
 }
 

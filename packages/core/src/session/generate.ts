@@ -1,6 +1,5 @@
 export * as SessionGenerate from "./generate.js"
 
-import { Diligence } from "../diligence/scope.js"
 import type { FileSystem } from "../filesystem.js"
 import { AI, AIError, type LLMRequest, Message, SystemPart } from "@opencode/ai/effect"
 import { Effect, type JsonSchema } from "effect"
@@ -86,8 +85,6 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
   const database = yield* Database.Service
   const llm = yield* AI.Service
   const bus = yield* Bus.Service
-  // A one-shot request can outlive its chat turn, including a later regrant.
-  const access = Diligence.desktop ? yield* Diligence.check(database.db, input.session.id) : undefined
 
   return yield* Effect.gen(function* () {
     yield* Plugin.awaitActivation
@@ -153,9 +150,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       providerID: prepared.model.ref.providerID,
       modelID: prepared.model.ref.id,
     })
-    const current = access ? Diligence.requireCurrent(database.db, access) : Effect.void
-    const send = (request: LLMRequest) =>
-      current.pipe(Effect.andThen(llm.generate(request, prepared.prepared.options)), ModelRetry.retry)
+    const send = (request: LLMRequest) => llm.generate(request, prepared.prepared.options).pipe(ModelRetry.retry)
     const run = send(prepared.prepared.request)
     // Providers or gateways that only accept tool_choice: "auto" reject named toolChoice (#45953). Fall back once to
     // "auto" with only the output tool offered, nudging the model to call it.
@@ -173,7 +168,6 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             }),
           ),
         )
-    yield* current
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: prepared.session.id, source: "generate", ...usage })
     const call =

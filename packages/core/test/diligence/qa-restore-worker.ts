@@ -100,12 +100,11 @@ await Effect.runPromise(
       const info = (yield* projects.list()).find((entry) => entry.id === project.id)
       assert(info)
       // Seed the accepted selection. These tests exercise persistence and byte replacement after workbook validation.
-      yield* Diligence.update(
-        kv,
-        info,
-        { files: [file], folders: [], experimental: { qa: { file, sheet: "Questions", create: false, columns } } },
-        db,
-      )
+      yield* Diligence.update(kv, info, {
+        files: [file],
+        folders: [],
+        experimental: { qa: { file, sheet: "Questions", create: false, columns } },
+      })
       yield* db.insert(SessionTable).values({
         id: session,
         project_id: project.id,
@@ -113,7 +112,7 @@ await Effect.runPromise(
         slug: "workbook-restart",
         version: "test",
       })
-      yield* Diligence.bind(db, session, project.id, projectRoot)
+      yield* Diligence.bind(db, session)
     }
 
     const scope = yield* Diligence.scopeFor(db, session)
@@ -190,7 +189,7 @@ await Effect.runPromise(
       }),
     )
     const restore = yield* WorkbookRestore.make
-    const saved = Diligence.scopeFor(db, session, "chat").pipe(Effect.map((scope) => scope?.qa?.columns))
+    const saved = Diligence.scopeFor(db, session).pipe(Effect.map((scope) => scope?.qa?.columns))
     if (scenario === "revoked") {
       yield* projects.update({ projectID: project.id, selection: { files: [], folders: [] } })
       assert.equal((yield* Diligence.scopeFor(db, session))?.qa, undefined)
@@ -230,7 +229,7 @@ await Effect.runPromise(
     assert(assistant?.content.some((part) => part.type === "text" && part.text.includes("workbook was saved")))
     assert.equal(yield* restore(session, previous), "stale")
     assert.deepEqual(yield* saved, Template.columns)
-    const latest = yield* Diligence.scopeFor(db, session, "chat")
+    const latest = yield* Diligence.scopeFor(db, session)
     assert(latest?.qa)
     // The banker chose a column in Settings after the save, and the added heading for another field.
     const chosen = { ...columns, status: "State", priority: "Status" }

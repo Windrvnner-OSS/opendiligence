@@ -259,19 +259,13 @@ const layer = Layer.effect(
           tools.definitions.map((tool) => tool.name),
           skill?.content,
         )
-        const current = Diligence.requireCurrent(db, scope)
         return {
           session,
           agent: { ...agent, info: { ...agent.info, system } },
           tools: {
             ...tools,
             execute: (input: Parameters<Tool.Snapshot["execute"]>[0]) =>
-              input.sessionID !== session.id
-                ? Effect.interrupt
-                : current.pipe(
-                    Effect.andThen(tools.execute(input)),
-                    Effect.tap(() => current),
-                  ),
+              input.sessionID !== session.id ? Effect.interrupt : tools.execute(input),
           },
           instructions: Instructions.combine([
             // The other built-ins describe the server's folders and platform, which deal chats leave out.

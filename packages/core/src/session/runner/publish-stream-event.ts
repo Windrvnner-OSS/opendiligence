@@ -22,7 +22,6 @@ import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
-  readonly isCurrent?: Effect.Effect<boolean>
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
@@ -201,7 +200,6 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       const value = current.pending
       // New chunks can arrive while the timer is publishing this batch.
       current.pending = ""
-      if (input.isCurrent && !(yield* input.isCurrent)) return
       current.values.push(value)
       yield* delta(id, value, current.ordinal)
       return undefined
@@ -235,17 +233,12 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (!current) return yield* Effect.die(new Error(`${name} end before start: ${id}`))
       if (current.timer) yield* Fiber.interrupt(current.timer)
       yield* publishDelta(id)
-      // Cancellation still closes open fragments. Keep only text already shown to the user.
-      if (input.isCurrent && !(yield* input.isCurrent)) {
-        yield* ended(id, delta ? current.values.join("") : "", current.ordinal)
-      } else {
-        yield* ended(
-          id,
-          value ?? current.values.join(""),
-          current.ordinal,
-          native === undefined ? current.native : { ...current.native, ...native },
-        )
-      }
+      yield* ended(
+        id,
+        value ?? current.values.join(""),
+        current.ordinal,
+        native === undefined ? current.native : { ...current.native, ...native },
+      )
       chunks.delete(id)
       return undefined
     })

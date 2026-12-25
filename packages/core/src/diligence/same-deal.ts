@@ -192,7 +192,6 @@ export const make = Effect.gen(function* () {
             const [kept, other] = changed(from) > changed(to) ? [from, to] : [to, from]
             const scope = yield* Diligence.current(db, kept.id, kept.worktree)
             const replaced = yield* Diligence.current(db, other.id, other.worktree)
-            yield* Diligence.pause(db, current(other), replaced.revision, scope.revision)
             // Restore can undo one save. If both deals saved the kept log, only the later can still match it.
             const [own, theirs] = [row(keys.save(kept)), row(keys.save(other))]
             const log = scope.qa

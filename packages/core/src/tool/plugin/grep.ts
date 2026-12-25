@@ -160,7 +160,11 @@ export const Plugin = {
         yield* context.progress({ searched: progress.searched, total: files.length })
       })
       const resolve = (file: string) =>
-        Effect.promise(() => Diligence.resolveRead(scope, file, "file").catch(() => undefined))
+        scoped(context.sessionID).pipe(
+          Effect.flatMap((latest) =>
+            Effect.promise(() => Diligence.resolveRead(latest, file, "file").catch(() => undefined)),
+          ),
+        )
       const changed = (file: string) => void notes.push(DealSearch.unavailable(file))
       const check = Effect.fnUntraced(function* (file: string) {
         const absolute = yield* resolve(file)
@@ -377,8 +381,9 @@ export const Plugin = {
               const root = target.absolute
               if (scope) {
                 const missing: string[] = []
+                const latest = yield* scoped(context.sessionID)
                 const targets = yield* Effect.promise(() =>
-                  Diligence.searchTargets(scope, input.path ?? ".", input.include, true, missing),
+                  Diligence.searchTargets(latest, input.path ?? ".", input.include, true, missing),
                 )
                 const notes: DealSearch.Note[] = missing.map(DealSearch.unavailable)
                 const general = new Set<string>()

@@ -18,7 +18,8 @@ export const pathType = (files: Environment.Files, absolute: string, display: st
     ),
   )
 
-export const unavailable = (file: string) => `Unreviewed ${file}: It changed or became unavailable.`
+export const unavailable = (file: string) =>
+  `Unreviewed ${file}: It changed, became unavailable or was removed from the deal.`
 
 export const partial = "Partial search: one or more files or folders could not be read."
 

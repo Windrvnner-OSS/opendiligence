@@ -8,8 +8,6 @@ import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
-import { Database } from "./database/database.js"
-import { Diligence } from "./diligence/scope.js"
 import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
 import { Machines } from "./machine/machines.js"
@@ -181,7 +179,6 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Permission") {}
 
 interface Pending {
-  readonly revision?: string
   readonly request: Request
   readonly agent?: Agent.ID
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
@@ -196,7 +193,6 @@ const layer = Layer.effect(
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
-    const db = Diligence.desktop ? Option.getOrThrow(yield* Effect.serviceOption(Database.Service)).db : undefined
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
@@ -334,8 +330,7 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
-          const revision = db ? (yield* Diligence.check(db, request.sessionID)).revision : undefined
-          const item = { request, agent, deferred, revision }
+          const item = { request, agent, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
@@ -398,37 +393,26 @@ const layer = Layer.effect(
       return (yield* evaluateInput(input)).effect === "allow"
     })
 
-    // A reopened chat can have exactly the same file names as an earlier
-    // selection. Each outstanding approval belongs to its original revision.
-    const current = (item: Pending) =>
-      db
-        ? Diligence.scopeFor(db, item.request.sessionID).pipe(
-            Effect.map((scope) => !!scope && scope.revision === item.revision),
-          )
-        : Effect.succeed(true)
-
     const reply = Effect.fn("Permission.reply")((input: ReplyInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing || (existing.request.action === "qa_write" && input.reply === "always"))
             return yield* new NotFoundError({ requestID: input.requestID })
-          // A late approval must not save a project rule after this chat lost access.
-          const decision = input.reply !== "reject" && !(yield* current(existing)) ? "reject" : input.reply
           yield* bus.publish(Permission.Event.Replied, {
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
-            reply: decision,
+            reply: input.reply,
           })
 
-          if (decision === "reject") {
+          if (input.reply === "reject") {
             yield* Deferred.fail(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
             )
             pending.delete(input.requestID)
             for (const [id, item] of pending) {
-              if (item.request.sessionID !== existing.request.sessionID || item.revision !== existing.revision) continue
+              if (item.request.sessionID !== existing.request.sessionID) continue
               if (item.request.source?.messageID !== existing.request.source?.messageID) continue
               yield* bus.publish(Permission.Event.Replied, {
                 sessionID: item.request.sessionID,
@@ -445,7 +429,7 @@ const layer = Layer.effect(
             return
           }
 
-          if (decision === "always" && existing.request.save?.length) {
+          if (input.reply === "always" && existing.request.save?.length) {
             yield* saved.add({
               projectID: location.project.id,
               action: existing.request.action,
@@ -454,11 +438,10 @@ const layer = Layer.effect(
           }
           yield* Deferred.succeed(existing.deferred, undefined)
           pending.delete(input.requestID)
-          if (decision !== "always" || !existing.request.save?.length) return
+          if (input.reply !== "always" || !existing.request.save?.length) return
 
           for (const [id, item] of pending) {
             if (item.request.metadata?.required === true) continue
-            if (!(yield* current(item))) continue
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
@@ -522,7 +505,5 @@ export const node = makeLocationNode({
     SessionStore.node,
     PermissionSaved.node,
     PluginHooks.node,
-    // A non-desktop location can supply its own session and permission stores without opening a database.
-    ...(Diligence.desktop ? [Database.node] : []),
   ],
 })

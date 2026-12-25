@@ -1,11 +1,9 @@
 export * as SessionExecution from "./execution.js"
 
-import { and, eq } from "drizzle-orm"
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Stream } from "effect"
 import { Installation } from "../diligence/installation.js"
 import { Credential } from "@opencode/schema/credential"
 import { Diligence } from "../diligence/scope.js"
-import { Project } from "@opencode/schema/project"
 import { Bus } from "../bus.js"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -25,7 +23,6 @@ import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
-import { SessionInboxTable, SessionTable } from "./sql.js"
 import { SessionSynthetic } from "./synthetic.js"
 import { toSessionError } from "./to-session-error.js"
 
@@ -126,7 +123,6 @@ export const layer = Layer.effect(
     const reviewStops = KeyedMutex.makeUnsafe<SessionSchema.ID>()
     const subagentReport = SubagentReport.make({
       store,
-      current: Diligence.desktop ? (id) => Diligence.scopeFor(db, id).pipe(Effect.map(Boolean)) : undefined,
       jobs,
       // Serialize the last stopping check and admission with Stop. A report that
       // entered first is visible to cleanup, one that arrives later is acknowledged quietly.
@@ -297,35 +293,6 @@ export const layer = Layer.effect(
             const saved = Installation.current()?.connection
             if (saved?.providerID !== data.integrationID || saved.credentialID === data.credentialID) return
             for (const id of yield* coordinator.active) yield* stop(id, "user")
-          }),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-      yield* bus.subscribe([Project.Event.Updated]).pipe(
-        Stream.runForEach(({ data }) =>
-          Effect.gen(function* () {
-            if (!data.selection) return
-            for (const id of yield* coordinator.active) {
-              const session = yield* store.get(id)
-              if (session?.projectID !== data.id || session.location.directory !== data.canonical) continue
-              if (!(yield* Diligence.scopeFor(db, id))) yield* stop(id, "user")
-            }
-            // Idle chats can also have pinned attachments or reviewer notices waiting.
-            const waiting = yield* db
-              .selectDistinct({ id: SessionInboxTable.session_id })
-              .from(SessionInboxTable)
-              .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
-              .where(and(eq(SessionTable.project_id, data.id), eq(SessionTable.directory, data.canonical)))
-              .all()
-              .pipe(Effect.orDie)
-            for (const { id } of waiting) {
-              yield* inbox.serialized(
-                id,
-                Effect.gen(function* () {
-                  if (!(yield* Diligence.scopeFor(db, id))) yield* inbox.discard(id)
-                }),
-              )
-            }
           }),
         ),
         Effect.forkScoped({ startImmediately: true }),

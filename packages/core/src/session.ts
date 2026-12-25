@@ -359,9 +359,7 @@ const layer = Layer.effect(
             },
             {
               location,
-              commit: Diligence.desktop
-                ? () => Diligence.bind(db, sessionID, project.id, location.directory, input.parentID)
-                : undefined,
+              commit: Diligence.desktop ? () => Diligence.bind(db, sessionID, input.parentID) : undefined,
             },
           )
           .pipe(
@@ -432,9 +430,7 @@ const layer = Layer.effect(
               ...inherited,
             },
             {
-              commit: Diligence.desktop
-                ? () => Diligence.bind(db, sessionID, parent.projectID, parent.location.directory, parent.id)
-                : undefined,
+              commit: Diligence.desktop ? () => Diligence.bind(db, sessionID, parent.id) : undefined,
             },
           )
           .pipe(Effect.provideService(SessionBlob.ForkMedia, media))

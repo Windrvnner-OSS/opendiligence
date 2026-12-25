@@ -87,9 +87,10 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               const missing: string[] = []
-              const targets = scope
+              const latest = scoped && (yield* scoped(context.sessionID))
+              const targets = latest
                 ? yield* Effect.promise(() =>
-                    Diligence.searchTargets(scope, searchPath, input.pattern, input.hidden ?? false, missing),
+                    Diligence.searchTargets(latest, searchPath, input.pattern, input.hidden ?? false, missing),
                   )
                 : undefined
               const notices = missing.map(ToolSearch.unavailable)
