@@ -558,12 +558,19 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const all = skipped("Archive (2), Evidence/Terms/00 - Archives (2), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease" })).toContain(all)
     expect(yield* text("glob", { pattern: "**/*", limit: 1 })).toContain(all)
+    // The user sees the same on the search itself.
+    const warned = { warning: { details: [all] } }
+    expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
+    expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
     expect(yield* text("deal_changes", {})).toContain(all)
     const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
     expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
     expect(yield* text("grep", { pattern: "Lease", path: past })).toContain(skipped("Evidence/Terms/00 - Archives (1)"))
     expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain("left out")
+    const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
+    expect(whole.metadata).not.toHaveProperty("warning")
+    expect(current.metadata).not.toHaveProperty("warning")
   }),
 )
 
@@ -895,6 +902,19 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(scan).toContain("No readable text on page 1")
       expect(scan).toContain("PDF attached for review")
       expect(yield* call("grep", { path: "VDR/scan.pdf", pattern: "PINEAPPLE" })).toContain("No readable text")
+      // The page was attached, so the headline doesn't say that it is missing. An excerpt has no attachment.
+      const headline = (input: unknown) =>
+        selected.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: session.id,
+            call: { type: "tool-call", name: "read", id: "headline", input },
+          })
+          .pipe(Effect.map((result) => result.metadata?.warning))
+      expect(yield* headline({ path: "VDR/scan.pdf" })).toMatchObject({ minor: true })
+      const cut = yield* headline({ path: "VDR/ranges/ranges.pdf", offset: 1 })
+      expect(cut).toMatchObject({ summary: "Some content not read" })
+      expect(cut).not.toHaveProperty("minor")
       const mixed = yield* call("read", { path: "VDR/mixed.pdf" })
       expect(mixed).toContain("Page 1: Q1")
       expect(mixed).toContain("application/pdf")
@@ -1555,19 +1575,26 @@ it.live("financial models receive only selected data and no host tools or bindin
       await Bun.write(path.join(location.directory, "Inputs/unicode.txt"), Buffer.from("\ufeff" + accounts, "utf16le"))
       await Bun.write(path.join(location.directory, "Inputs/windows.csv"), mixed)
     })
-    const read = (path: string, offset = 1) =>
-      selected.tools
-        .execute({
-          ...toolIdentity,
-          sessionID: lead.id,
-          call: { type: "tool-call", id: "read", name: "read", input: { path, offset } },
-        })
-        .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const open = (path: string, offset = 1) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", id: "read", name: "read", input: { path, offset } },
+      })
+    const read = (path: string, offset?: number) =>
+      open(path, offset).pipe(Effect.map((result) => JSON.stringify(result.content)))
     const unicode = yield* read("Inputs/unicode.txt")
     expect(unicode).toContain("1: Rückstellung")
     expect(unicode).not.toContain("Windows-1252")
     const windows = yield* read("Inputs/windows.csv", 2)
     for (const text of ["2: Forderung für Müller", "3: Größe", "read as Windows-1252"]) expect(windows).toContain(text)
+    // The user sees it too. Letters that were read, if only by a guess, stay out of the headline.
+    expect((yield* open("Inputs/unicode.txt")).metadata).not.toHaveProperty("warning")
+    expect((yield* open("Inputs/windows.csv")).metadata?.warning).toEqual({
+      summary: "Some letters were guessed",
+      details: [expect.stringContaining("Inputs/windows.csv")],
+      minor: true,
+    })
     // Search finds the same letters, on a slow drive too, where it uses saved copies.
     for (const slow of [Number.POSITIVE_INFINITY, 0]) {
       const found = yield* selected.tools
@@ -1602,6 +1629,11 @@ it.live("financial models receive only selected data and no host tools or bindin
       expect(text).toContain("Partial review of Inputs/large-windows.csv: It is too large to convert to UTF-8")
       expect(text).not.toContain("Partial review of Inputs/large.csv")
     }
+    const garbled = yield* open("Inputs/large-windows.csv", large.split("\n").length - 1)
+    expect(garbled.metadata?.warning).toEqual({
+      summary: "Some letters could not be read",
+      details: [expect.stringContaining("Inputs/large-windows.csv")],
+    })
     const names = "return input.split('\\r\\n').map((row) => row.split('\\t')[0]).slice(0, 2)"
     for (const file of ["Inputs/unicode.txt", "Inputs/windows.csv"])
       expect(JSON.stringify((yield* run(names, file)).content)).toContain("Forderung für Müller")

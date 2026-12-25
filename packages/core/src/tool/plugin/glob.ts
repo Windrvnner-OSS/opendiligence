@@ -115,8 +115,11 @@ export const Plugin = {
                   onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
                 }),
               )
+              const archives = leftOut(skipped.folders)
               return {
-                notices: [...ToolSearch.shown(notices), ...leftOut(skipped.folders)],
+                notices: [...ToolSearch.shown(notices), ...archives],
+                left: [...new Set(notices), ...archives],
+                partial: notices.length > 0,
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
                     ...entry,
@@ -140,7 +143,16 @@ export const Plugin = {
                     result.truncated,
                   ),
                 ].join("\n"),
-                metadata: { count: result.entries.length, truncated: result.truncated },
+                metadata: {
+                  count: result.entries.length,
+                  truncated: result.truncated,
+                  ...(result.left.length && {
+                    warning: {
+                      summary: result.partial ? "Some files not listed" : "Archive folders not listed",
+                      details: result.left,
+                    },
+                  }),
+                },
               })),
               Effect.mapError((error) =>
                 error instanceof Ripgrep.InvalidGlobError
