@@ -47,5 +47,7 @@ case $1 in
   342) echo "$locked" > "$marker"; MODEL_XLSX=$here/Model.xlsx bun_test ./test/repro/citation.ts ;;
   # Also needs the workbook helper, opencode-workbook, beside the Office engine.
   337|341|354|355) unset OPENDILIGENCE_INSTALLATION; REPRO_OUT=$home/out.txt bun test --timeout 100000 ./test/repro/workbook-launch.ts; cat "$home/out.txt" ;;
+  # The same helper. KEEP is the folder for the saved logs.
+  474|476) unset OPENDILIGENCE_INSTALLATION; mkdir -p "${KEEP:=$home/keep}"; export KEEP; ZZ_FILE=qa.ts REPRO_OUT=$home/out.txt bun test --timeout 200000 ./test/repro/workbook-launch.ts; cat "$home/out.txt" ;;
   *) echo "No case for $1"; exit 2 ;;
 esac
