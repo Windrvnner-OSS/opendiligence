@@ -193,7 +193,7 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
 pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p: &Pal, project: &Project) -> El {
     let body = col().w_full().py(16.0).gap(8.0)
         .child(text("Agent file access").font(TITLE).color(p.text))
-        .child(text("Select what the agent can read. Folder access includes new files. Adding access keeps reviews running. Removing access cancels current and queued work in this project. You can continue in the same chat.").font(COPY).color(p.muted).wrap());
+        .child(text("Select what the agent can read. Folder access includes new files. If you remove access, chats go on but can't open those files any more.").font(COPY).color(p.muted).wrap());
     let settings = &s.settings_pages().project;
     if project.directory != settings.dir { return body; }
     let state = &settings.access;
@@ -260,7 +260,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             let confirm = button("Remove access", ButtonVariant::Danger)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Removing access to {} cancels current and queued work in this project. Your chats and unsent drafts stay here. You can continue with the remaining sources.", item.name);
+            let message = format!("Chats go on, but can no longer open {}. Text they have already read stays in the chat.", item.name);
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }
