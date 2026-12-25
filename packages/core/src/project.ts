@@ -22,6 +22,7 @@ import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { WorkbookEngine } from "./diligence/qa/engine.js"
 import { Workbook } from "./diligence/qa/log.js"
 import { WorkbookFiles } from "./diligence/qa/files.js"
+import { SavedText } from "./diligence/saved-text.js"
 import { Diligence } from "./diligence/scope.js"
 import { Installation } from "./diligence/installation.js"
 import { KV } from "./kv.js"
@@ -241,6 +242,7 @@ const layer = Layer.effect(
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
     const global = yield* Global.Service
+    const texts = yield* SavedText.Service
     const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
     const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
@@ -472,14 +474,34 @@ const layer = Layer.effect(
       const { project, previous } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
         : persist
+      const { selection } = project
+      const notices: string[] = []
+      // Before the event, which makes ReadAhead read and save the files that are still selected.
+      if (Diligence.desktop && input.selection && selection)
+        yield* texts
+          .removeFiles(project.id, (files) =>
+            Effect.succeed(
+              files.filter((file) => !Diligence.includes({ ...selection, root: project.canonical }, file)),
+            ),
+          )
+          .pipe(
+            Effect.catchCause((cause) => {
+              // ReadAhead deletes it when the deal is next opened.
+              notices.push(
+                "Your changes were saved, but text saved from removed files could not be deleted from this computer. OpenDiligence tries again when you next open the project.",
+              )
+              return Effect.logWarning("Saved document text could not be deleted", cause)
+            }),
+          )
       yield* bus.publish(ProjectSchema.Event.Updated, project)
-      if (previous === undefined || (yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous))))
-        return project
-      yield* Effect.logWarning("Could not discard revoked workbook backup")
-      // WorkbookRestore.recover deletes it at the next start.
-      const notice =
-        "Your changes were saved, but a private copy of the Q&A log could not be deleted from this computer. OpenDiligence tries again when it next starts."
-      return { ...project, experimental: { notice } }
+      if (previous !== undefined && !(yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous)))) {
+        yield* Effect.logWarning("Could not discard revoked workbook backup")
+        // WorkbookRestore.recover deletes it at the next start.
+        notices.push(
+          "Your changes were saved, but a private copy of the Q&A log could not be deleted from this computer. OpenDiligence tries again when it next starts.",
+        )
+      }
+      return notices.length ? { ...project, experimental: { notice: notices.join(" ") } } : project
     })
 
     const activated = new Map<ID, number>()
@@ -747,7 +769,17 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, EnvironmentHost.node, Database.node, KV.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
+    deps: [
+      Bus.node,
+      EnvironmentHost.node,
+      Database.node,
+      KV.node,
+      FSUtil.node,
+      Global.node,
+      Git.node,
+      AppProcess.node,
+      SavedText.node,
+    ],
   })
 }
 
