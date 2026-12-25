@@ -8,7 +8,9 @@ import { afterAll, expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
+import { BlobStore } from "@opencode/core/blob-store"
 import { Database } from "@opencode/core/database/database"
+import { Flag } from "@opencode/core/flag"
 import { FSUtil } from "@opencode/util/fs-util"
 import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
@@ -26,6 +28,7 @@ import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Permission } from "@opencode/core/permission"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Clock, Deferred, Effect, Exit, Fiber, Layer, Schedule } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -108,6 +111,7 @@ const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
       Agent.node,
+      BlobStore.node,
       SessionInbox.node,
       Bus.node,
       Skill.node,
@@ -872,11 +876,50 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
       files: [{ uri: pathToFileURL(file).href, name: "teaser.pdf" }],
       resume: false,
     })
-    // Only a selected file on disk can be attached, so there is always a path to read.
-    const inline = `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`
-    for (const uri of [inline, `media:${"0".repeat(64)}`]) {
+    // Bytes that the user pastes go with the message. A file outside the selection doesn't.
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    yield* sessions.prompt({
+      sessionID: session.id,
+      text: "And these",
+      files: [
+        { uri: `data:image/png;base64,${png}`, name: "pasted-image-1.png" },
+        { uri: `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`, name: "inline.pdf" },
+      ],
+      resume: false,
+    })
+    // With `media_blob` on, an edited queued prompt names the pasted image by its stored ref.
+    const queued = yield* sessions.create({ location })
+    const edited = yield* Effect.forEach(
+      [`data:image/png;base64,${png}`, `media:${BlobStore.Bytes.of(Buffer.from(png, "base64")).hash}`],
+      (uri) =>
+        sessions.prompt({
+          sessionID: queued.id,
+          text: "Look",
+          files: [{ uri, name: "pasted-image-1.png" }],
+          resume: false,
+        }),
+    ).pipe(
+      Effect.provide(
+        Flag.testLayer([
+          new Document({
+            type: "document",
+            info: new Info({ experimental: new ConfigExperimental.Info({ media_blob: true }) }),
+          }),
+        ]),
+      ),
+    )
+    expect(edited).toMatchObject([
+      { payload: { files: [{ mime: "image/png", data: png }] } },
+      { payload: { files: [{ mime: "image/png", data: png }] } },
+    ])
+    const outside = path.join(location.directory, "Private.png")
+    yield* Effect.promise(() => fs.writeFile(outside, Buffer.from(png, "base64")))
+    for (const input of [
+      { files: [{ uri: pathToFileURL(outside).href, name: "Private.png" }] },
+      { metadata: { attachments: [{ name: "Private.png", mime: "image/png", path: outside }] } },
+    ]) {
       const refused = yield* sessions
-        .prompt({ sessionID: session.id, text: "Summarize", files: [{ uri, name: "inline.pdf" }], resume: false })
+        .prompt({ sessionID: session.id, text: "Summarize", ...input, resume: false })
         .pipe(Effect.flip)
       expect(refused.message).toBe("Choose a file enabled in Project Settings.")
     }
@@ -890,8 +933,20 @@ it.live("a PDF attached to a prompt is left to the read tool when the model can'
         message.role === "user" ? message.content : [],
       )
     const text = [TextPart.make("Summarize @teaser.pdf"), TextPart.make(`Attached file: ${file}`)]
-    expect(sent(["text", "image"])).toEqual(text)
-    expect(sent(["text", "pdf"])).toMatchObject([...text, { type: "media", filename: "teaser.pdf" }])
+    const image = { type: "media", filename: "pasted-image-1.png" }
+    const pdf = { type: "media", filename: "inline.pdf" }
+    const unread = (name: string, kind: string) =>
+      TextPart.make(`ERROR: Cannot read "${name}" (this model does not support ${kind} input). Inform the user.`)
+    const pasted = TextPart.make("And these")
+    // An inline PDF has no path to read, so the model is told that it can't see it. The newest message comes first.
+    expect(sent(["text", "image"])).toMatchObject([pasted, image, unread("inline.pdf", "pdf"), ...text])
+    expect(sent(["text", "pdf"])).toMatchObject([
+      pasted,
+      unread("pasted-image-1.png", "image"),
+      pdf,
+      ...text,
+      { type: "media", filename: "teaser.pdf" },
+    ])
 
     // The read tool returns pages it found no text on as a PDF. The model has no other way to see those.
     const scan = Message.tool(
