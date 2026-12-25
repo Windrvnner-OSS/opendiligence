@@ -283,7 +283,8 @@ fn providers_page_frame(p: &Pal, switcher: Option<El>, connected_rows: Vec<El>, 
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let integrations = s.integrations(None).unwrap_or_default();
-    if let Some(i) = integrations.first()
+    let installed = opencode_kit::integration::installed(integrations);
+    if let Some(i) = installed
         && let Some(InstallationState::Unavailable { base_url, message }) = i.installation.as_ref().map(|it| &it.state)
     {
         let id = i.id.clone();
@@ -293,7 +294,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         let description = format!("You’re signed out of {} at {base_url}. {}", i.name, message.as_deref().unwrap_or("Sign in to reopen your projects and chats."));
         return page(p, "settings-providers-page", super::header(p, t!("settings.providers.title"), &description), button);
     }
-    if let Some(i) = integrations.first()
+    if let Some(i) = installed
         && let Some(InstallationState::Locked { base_url, .. }) = i.installation.as_ref().map(|it| &it.state)
     {
         let account = i.connections.iter().find(|c| c.credential);

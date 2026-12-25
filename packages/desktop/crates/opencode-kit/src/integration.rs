@@ -261,6 +261,12 @@ pub fn parse_integration(v: &Value) -> Integration {
     }
 }
 
+/// The installed app's AI provider, or the first one to choose from before setup. The list also holds the sign-ins to
+/// the user's MCP servers, in the same order by name.
+pub fn installed(list: &[std::sync::Arc<Integration>]) -> Option<&Integration> {
+    list.iter().map(AsRef::as_ref).find(|i| i.installation.is_some())
+}
+
 pub fn parse_integrations(v: &Value) -> Vec<Integration> {
     list(v).iter().map(parse_integration).collect()
 }

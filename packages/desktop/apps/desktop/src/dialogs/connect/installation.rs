@@ -16,7 +16,7 @@ pub(super) fn connection(s: &App) -> Option<(&Integration, &InstallationState)> 
         return None;
     }
     let id = crate::dirs::installation_id()?;
-    let provider = s.integrations(None)?.first()?;
+    let provider = opencode_kit::integration::installed(s.integrations(None)?)?;
     let installation = provider.installation.as_ref()?;
     (installation.id == id).then_some((provider, &installation.state))
 }
