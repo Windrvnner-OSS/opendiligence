@@ -218,7 +218,14 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const research = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("explore") })
     for (const reviewer of [child, research]) {
       const snapshot = yield* context.select(reviewer.id)
-      expect(snapshot.tools.definitions.map((t) => t.name)).toEqual(["glob", "grep", "read"])
+      expect(snapshot.tools.definitions.map((t) => t.name)).toEqual([
+        "deal_changes",
+        "financial_model",
+        "glob",
+        "grep",
+        "read",
+        "recalculate_workbook",
+      ])
       const invoke = (name: string, input: unknown) =>
         snapshot.tools.execute({
           ...toolIdentity,
@@ -229,9 +236,16 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect(JSON.stringify((yield* invoke("read", { path: "VDR/claim.txt" })).content)).toContain(
         "Atlas unique phrase",
       )
-      for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"])
+      const code = "return input.includes('Atlas')"
+      expect(JSON.stringify((yield* invoke("financial_model", { code, source: "VDR/claim.txt" })).content)).toContain(
+        '\\"result\\":true',
+      )
+      expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("changes")
+      for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"]) {
         expect((yield* invoke("read", { path }).pipe(Effect.result))._tag).toBe("Failure")
-      for (const tool of ["subagent", "webfetch", "write"])
+        expect((yield* invoke("financial_model", { code, source: path }).pipe(Effect.result))._tag).toBe("Failure")
+      }
+      for (const tool of ["subagent", "question", "qa_inspect", "qa_write", "webfetch", "write"])
         expect((yield* invoke(tool, {}).pipe(Effect.result))._tag).toBe("Failure")
     }
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
@@ -358,16 +372,26 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect(persistent.effect).toBe("ask")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     yield* permissions.reply({ requestID: revoked.requestID, reply: "once" })
-    expect(Exit.isFailure(yield* Fiber.await(revoked.fiber))).toBe(true)
+    // The approval came after the file was removed from the deal.
+    expect((yield* Fiber.join(revoked.fiber).pipe(Effect.flip)).message).toBe(Diligence.removed)
     const late = Session.ID.create()
-    expect(Exit.isFailure(yield* sessions.create({ id: late, parentID: lead.id }).pipe(Effect.exit))).toBe(true)
-    expect((yield* sessions.get(late).pipe(Effect.result))._tag).toBe("Failure")
+    yield* sessions.create({ id: late, parentID: lead.id })
     expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
-    expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
-    expect(Exit.isFailure(yield* context.select(child.id).pipe(Effect.exit))).toBe(true)
+    expect((yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.flip)).message).toBe(Diligence.removed)
+    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("read")
     const missing = yield* sessions.create({ location })
-    yield* (yield* KV.Service).remove("selection.session." + missing.id)
+    const kv = yield* KV.Service
+    const binding = "selection.session." + missing.id
+    const own = yield* kv.get(binding)
+    if (typeof own !== "string") throw new Error("The chat has no binding")
+    // As older versions saved it, also for a chat that they put on hold.
+    const older = own.slice(0, -1) + ',"earlier selection"]'
+    for (const value of [older, "paused:" + older]) {
+      yield* kv.set(binding, value)
+      expect((yield* Diligence.scopeFor(db, missing.id))?.root).toBe(root)
+    }
+    yield* kv.set(binding, older.replace('["', '["another-'))
     const failure = yield* sessions
       .prompt({ sessionID: missing.id, text: "Follow up", resume: false })
       .pipe(Effect.flip)
@@ -385,22 +409,20 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
     expect(yield* names(current.id)).toContain("read")
     expect(yield* names(lead.id)).toContain("read")
-    expect(Exit.isFailure(yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.exit))).toBe(true)
-    // "Always" settles matching requests only in chats that still have access.
+    // "Always" settles matching requests in the deal's other chats too.
     const matching = yield* permissions.ask({ sessionID: current.id, ...claim })
     const grant = yield* permissions.ask({ sessionID: current.id, ...claim, save: claim.resources })
     expect(matching.effect).toBe("ask")
     yield* permissions.reply({ requestID: grant.id, reply: "always" })
     expect(yield* permissions.get(matching.id)).toBeUndefined()
-    expect(yield* permissions.get(persistent.id)).toBeDefined()
-    yield* permissions.reply({ requestID: persistent.id, reply: "always" })
+    expect(yield* permissions.get(persistent.id)).toBeUndefined()
     const saved = yield* PermissionSaved.Service
     expect((yield* saved.list({ projectID: project.id })).map((rule) => rule.resource)).toEqual(claim.resources)
     expect(yield* Effect.promise(() => Bun.file(path.join(root, "Private.txt")).text())).toBe("Excluded")
   }),
 )
 
-it.live("withdrawal discards a mid-read result and queued work but keeps the conversation across regrant", () =>
+it.live("removing a file only ends access to it, and the chat and its queued messages continue", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
     const location = yield* Location.Service
@@ -434,12 +456,15 @@ it.live("withdrawal discards a mid-read result and queued work but keeps the con
     yield* select(["kept.txt"])
     yield* prompt("Continue here")
     expect(yield* sessions.messages({ sessionID })).toEqual(history)
-    expect(yield* sessions.inbox(sessionID)).toMatchObject([{ payload: { text: "Continue here" } }])
+    expect(yield* sessions.inbox(sessionID)).toMatchObject([
+      { payload: { text: "Old queued request" } },
+      { payload: { text: "Continue here" } },
+    ])
     expect(JSON.stringify((yield* read("kept.txt")).content)).toContain("retained contents")
-    expect(Exit.isFailure(yield* read("held.txt").pipe(Effect.exit))).toBe(true)
-    yield* select(["held.txt", "kept.txt"])
+    expect((yield* read("held.txt").pipe(Effect.flip)).message).toBe(Diligence.removed)
     yield* Deferred.succeed(release, undefined)
-    expect(Exit.isFailure(yield* Fiber.await(stale))).toBe(true)
+    expect((yield* Fiber.join(stale).pipe(Effect.flip)).message).toBe(Diligence.removed)
+    yield* select(["held.txt", "kept.txt"])
     expect(JSON.stringify((yield* read("held.txt")).content)).toContain("withdrawn contents")
   }),
 )
@@ -590,7 +615,7 @@ const running = testEffect(
   ]),
 )
 
-running.live("only removing access stops active sessions in the affected project", () =>
+running.live("removing access stops no active session", () =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
@@ -635,14 +660,16 @@ running.live("only removing access stops active sessions in the affected project
     expect((yield* execution.active).size).toBe(4)
     // Adding a file while dropping a folder is a revocation.
     yield* projects.update({ projectID: atlas.id, selection: { folders: ["VDR"], files: ["Log.txt"] } })
-    for (const session of [lead, child, parallel]) yield* execution.awaitIdle(session.id)
-    expect([...(yield* execution.active)]).toEqual([switched.id])
-    yield* projects.update({ projectID: atlas.id, selection: { folders: expanded.folders, files: ["Log.txt"] } })
+    // Whoever listens for the change has had time to act on it.
+    yield* Effect.sleep(200)
+    expect((yield* execution.active).size).toBe(4)
     const db = (yield* Database.Service).db
-    for (const session of [lead, child, parallel]) expect(yield* Diligence.scopeFor(db, session.id)).toBeUndefined()
-    expect(yield* execution.isActive(switched.id)).toBe(true)
-    yield* execution.interrupt(switched.id)
-    yield* execution.awaitIdle(switched.id)
+    for (const session of [lead, child, parallel])
+      expect((yield* Diligence.scopeFor(db, session.id))?.folders).toEqual(["VDR"])
+    for (const session of [lead, child, parallel, switched]) {
+      yield* execution.interrupt(session.id)
+      yield* execution.awaitIdle(session.id)
+    }
   }),
 )
 
@@ -928,17 +955,21 @@ it.live("searching and listing say which selected files they could not reach", (
     yield* Effect.promise(() => fs.rename(at("Drive"), at("Offline")))
     const offline = yield* search()
     expect(offline).toContain("Found 2 matches")
-    expect(offline).toContain("Unreviewed Drive: It changed or became unavailable.")
-    expect(yield* search({ path: "Drive" })).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect(offline).toContain("Unreviewed Drive: It changed, became unavailable or was removed from the deal.")
+    expect(yield* search({ path: "Drive" })).toContain(
+      "Unreviewed Drive: It changed, became unavailable or was removed from the deal.",
+    )
     const remaining = yield* list()
     expect(remaining).toContain("b.txt")
-    expect(remaining).toContain("Unreviewed Drive: It changed or became unavailable.")
-    expect(yield* list({ path: "Drive" })).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect(remaining).toContain("Unreviewed Drive: It changed, became unavailable or was removed from the deal.")
+    expect(yield* list({ path: "Drive" })).toContain(
+      "Unreviewed Drive: It changed, became unavailable or was removed from the deal.",
+    )
     const reachable = yield* call("read", { path: "." })
     expect(reachable).toContain("Reach")
-    expect(reachable).toContain("Unreviewed Drive: It changed or became unavailable.")
+    expect(reachable).toContain("Unreviewed Drive: It changed, became unavailable or was removed from the deal.")
     expect((yield* call("read", { path: "Drive" }).pipe(Effect.flip)).message).toContain(
-      "Unreviewed Drive: It changed or became unavailable.",
+      "Unreviewed Drive: It changed, became unavailable or was removed from the deal.",
     )
     yield* Effect.promise(() => fs.rename(at("Offline"), at("Drive")))
 
@@ -948,8 +979,8 @@ it.live("searching and listing say which selected files they could not reach", (
     const lost = yield* list()
     const top = yield* call("read", { path: "." })
     for (const file of gone) {
-      expect(lost).toContain(`Unreviewed ${file}: It changed or became unavailable.`)
-      expect(top).toContain(`Unreviewed ${file}: It changed or became unavailable.`)
+      expect(lost).toContain(`Unreviewed ${file}: It changed, became unavailable or was removed from the deal.`)
+      expect(top).toContain(`Unreviewed ${file}: It changed, became unavailable or was removed from the deal.`)
     }
 
     yield* Effect.acquireRelease(
@@ -1359,6 +1390,20 @@ it.live("financial models use full-precision cells and label estimates and incom
       outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
       scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
     })
+    // A helper recalculates the same model.
+    const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    const delegated = yield* (yield* context.select(helper.id)).tools.execute({
+      ...toolIdentity,
+      sessionID: helper.id,
+      agent: Agent.ID.make("general"),
+      call: {
+        type: "tool-call",
+        id: "recalculate",
+        name: "recalculate_workbook",
+        input: { source, outputs: ["Forecast!A4"], scenarios: [[{ cell: "Forecast!A1", value: 2000 }]] },
+      },
+    })
+    expect(delegated.content).toEqual(recalculated.content)
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
     yield* Effect.promise(async () =>
@@ -1493,7 +1538,7 @@ it.live("financial models receive only selected data and no host tools or bindin
         )
     yield* write("Private.xlsx", "")
     yield* write("Inputs/old.xls", "")
-    expect(yield* recalculate("Private.xlsx")).toContain("Choose a file or folder enabled in Project Settings")
+    expect(yield* recalculate("Private.xlsx")).toContain(Diligence.removed)
     expect(yield* recalculate("Inputs/old.xls")).toContain("Save it as .xlsx in Excel first")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
