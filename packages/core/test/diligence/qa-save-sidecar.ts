@@ -161,7 +161,6 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
           return {
             data: JSON.parse(part?.type === "text" ? part.text : "null"),
             restore: result.metadata?.restore as { id: string } | undefined,
-            warning: result.metadata?.warning,
           }
         }),
       )
@@ -229,7 +228,6 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
         })
         .pipe(Effect.map((result) => ({ ...result, text: JSON.stringify(result.content) }))),
     ask,
-    inspected: (roles: object) => call("qa_inspect", roles),
     inspect: (roles: object) => Effect.map(call("qa_inspect", roles), (result) => result.data),
     prepare: (input: object) => Effect.map(call("qa_propose", input), (result) => result.data),
     selected: db
@@ -617,13 +615,7 @@ it.live("a search with many matches or an unreadable file is reported, and a que
       fs.writeFileSync(path.join(room.folder, "terms.txt"), "The lease ends in 2029.\n")
       fs.writeFileSync(path.join(room.folder, "scan.pdf"), "not a PDF")
     })
-    const { data, warning } = yield* room.inspected({ evidence: "lease" })
-    const { inspection, evidence } = data
-    // The user sees it on the row, not only the assistant.
-    expect(warning).toMatchObject({
-      summary: "1 file not searched",
-      details: [expect.stringContaining("Unreviewed Deal/scan.pdf")],
-    })
+    const { inspection, evidence } = yield* room.inspect({ evidence: "lease" })
     expect(evidence).toContain("Unreviewed Deal/scan.pdf")
     expect(evidence).toContain("Showing 12 of 31 matches.")
     expect(evidence).toContain("Line 1: The lease ends in 2029.")

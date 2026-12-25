@@ -179,7 +179,7 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
-  | { readonly kind: "type" | "images" | "letters"; readonly file: string }
+  | { readonly kind: "type" | "images"; readonly file: string }
 
 export const unavailable = (file: string): Note => ({
   kind: "unread",
@@ -195,11 +195,6 @@ export const unreadable = (file: string): Note => ({ kind: "unread", file, text:
 const routine =
   /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
 
-/** For a text file in UTF-16 without its mark, or in UTF-32. */
-export const unknown = "Its text encoding is not known. Save it as UTF-8 to search it."
-/** For a text file whose letters were read as Windows-1252, though it can be another old encoding, such as DOS. */
-export const guessed = "Some letters were guessed."
-
 /** What the user is told on a tool's row. A minor one, such as only pictures or formatting, stays out of the headline. */
 export interface Warning {
   readonly summary: string
@@ -209,12 +204,10 @@ export interface Warning {
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
-  if (warnings.includes(unknown)) return [{ kind: "unread", file, text: unknown }]
-  const missed = warnings.filter((warning) => warning !== guessed && !routine.test(warning))
+  const missed = warnings.filter((warning) => !routine.test(warning))
   return [
-    ...(warnings.includes(guessed) ? [{ kind: "letters" as const, file }] : []),
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
-    ...(warnings.some((warning) => routine.test(warning)) ? [{ kind: "images" as const, file }] : []),
+    ...(missed.length < warnings.length ? [{ kind: "images" as const, file }] : []),
   ]
 }
 
@@ -227,7 +220,6 @@ export const notes = (input: readonly Note[], whole = false) => {
   const types = Map.groupBy(files("type"), (file) => path.extname(file).toLowerCase() || "no extension")
   const part = sorted.flatMap((note) => (note.kind === "part" ? [note] : []))
   const images = files("images")
-  const letters = files("letters")
   return [
     ...Map.groupBy(
       sorted.flatMap((note) => (note.kind === "unread" ? [note] : [])),
@@ -257,11 +249,6 @@ export const notes = (input: readonly Note[], whole = false) => {
     ...(images.length
       ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
       : []),
-    ...(letters.length
-      ? [
-          `Some letters in ${names(letters, whole ? letters.length : 5)} were guessed, because the text is not UTF-8. Words with umlauts or accents can be missed.`,
-        ]
-      : []),
   ]
 }
 
@@ -270,7 +257,6 @@ export const warning = (
   input: readonly Note[],
   general: readonly string[] = [],
   archives: readonly string[] = [],
-  pattern = "",
 ): Warning | undefined => {
   const details = [...general, ...notes(input, true), ...archives]
   if (!details.length) return
@@ -284,12 +270,7 @@ export const warning = (
   if (missed) return { summary: `${files(missed)} not searched${part ? `, ${part} in part` : ""}`, details }
   if (part) return { summary: `${files(part)} searched in part`, details }
   if (general.length) return { summary: "Some files not searched", details }
-  const letters = guessed.slice(0, -1)
-  // Text in plain English letters is found whatever the others were guessed to be.
-  if (/[^\x00-\x7f]/.test(pattern) && input.some((note) => note.kind === "letters"))
-    return { summary: letters, details }
   if (archives.length) return { summary: "Archive folders not searched", details }
-  if (input.every((note) => note.kind === "letters")) return { summary: letters, details, minor: true }
   return { summary: "Some details not searched", details, minor: true }
 }
 

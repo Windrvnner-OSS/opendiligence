@@ -231,16 +231,6 @@ test("the user sees how many files a search left out, and every one by name", ()
     expect(warning).not.toHaveProperty("minor")
   expect(DealSearch.warning(images)).toMatchObject({ summary: "Some details not searched", minor: true })
   expect(DealSearch.warning([])).toBeUndefined()
-  // A guessed letter only hides a match if the searched text has one that plain English doesn't.
-  const letters = DealSearch.coverage("Deal/old.csv", [DealSearch.guessed])
-  expect(DealSearch.warning(letters, [], [], "Mueller")).toMatchObject({
-    summary: "Some letters were guessed",
-    minor: true,
-  })
-  expect(DealSearch.warning(letters, [], [], "Müller")).toEqual({
-    summary: "Some letters were guessed",
-    details: [expect.stringContaining("Deal/old.csv")],
-  })
 })
 
 test("charts count as missing content, pictures and formatting don't", () => {
