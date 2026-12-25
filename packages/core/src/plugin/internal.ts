@@ -323,6 +323,8 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
     BrowserTunnelHost.Reference,
     gateway.hostForLocation(flags.enabled("browser_stream_tunnel")),
   )
+  // The installed app's MCP is off by default. Without these plugins it has no servers, so nothing else is switched.
+  const ownMcp = yield* flags.enabled("own_mcp")
   const resolve = (plugins: readonly InternalPlugin[]) =>
     plugins.map(
       (plugin) =>
@@ -354,11 +356,15 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             DealChangesTool.Plugin,
             GrepTool.Plugin,
             ReadAhead.Plugin,
-            ConfigMcpPlugin.Plugin,
-            McpCodeModeDefaultsPlugin.Plugin,
-            McpNoticePlugin.Plugin,
-            McpEventTools.Plugin,
-            McpResourceTools.Plugin,
+            ...(ownMcp
+              ? [
+                  ConfigMcpPlugin.Plugin,
+                  McpCodeModeDefaultsPlugin.Plugin,
+                  McpNoticePlugin.Plugin,
+                  McpEventTools.Plugin,
+                  McpResourceTools.Plugin,
+                ]
+              : []),
             SkillTool.Plugin,
             SubagentTool.Plugin,
             WebFetchTool.Plugin,
@@ -372,7 +378,7 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             ConfigAgentPlugin.Plugin,
             ConfigSkillPlugin.CompatibilityPlugin,
             ConfigSkillPlugin.Plugin,
-            McpSkillPlugin.Plugin,
+            ...(ownMcp ? [McpSkillPlugin.Plugin] : []),
             // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,
             ConfigObservers.toolOutput,

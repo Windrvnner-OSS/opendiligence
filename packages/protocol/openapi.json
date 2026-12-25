@@ -22907,6 +22907,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "own_mcp": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
