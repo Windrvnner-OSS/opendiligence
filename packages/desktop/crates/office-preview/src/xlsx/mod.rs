@@ -6,6 +6,7 @@ pub(crate) mod addresses;
 mod charts;
 pub mod copy;
 mod links;
+mod rows;
 mod scene;
 mod text;
 
@@ -139,6 +140,7 @@ impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
         let bytes = addressed(bytes);
+        let bytes = rows::show(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let bytes = geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let bytes = colors::resolve(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let (mut workbook, _) = open_workbook(&bytes, now_serial)?;
