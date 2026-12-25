@@ -249,6 +249,10 @@ impl session_view::TimelineHost for App {
     fn session_directory(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).map(|i| i.directory.as_str())
     }
+    fn session_web_access(&self, session: &str) -> bool {
+        let project = self.session_untracked(session).and_then(|info| self.project_for_session(info));
+        project.and_then(|p| opencode_kit::model::project_meta(&p.id).selection).is_some_and(|s| s.experimental.web)
+    }
     fn session_title(&self, session: &str) -> Option<String> {
         let _paused = rune::tracked::Paused::new();
         self.mention_title(session)
@@ -682,7 +686,7 @@ impl session_view::TimelineHost for App {
     }
     fn message_footer(&self, p: &palette::Pal, info: &session_view::timeline::MessageFooterInfo<'_>) -> Vec<rune::El> {
         let mut footer = plugin_host::message_footer_slots(self, p, info);
-        footer.extend(super::workbook::action(self, p, info));
+        footer.extend(super::workbook::actions(self, p, info));
         footer
     }
     fn message_footer_version(&self) -> u64 {

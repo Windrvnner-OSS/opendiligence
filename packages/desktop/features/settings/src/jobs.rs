@@ -2,28 +2,28 @@
 //! `SettingsReply`) and applied back on the UI thread via [`apply_reply`].
 
 use opencode_i18n::t;
-use opencode_kit::client::{PluginEndpoint, Server};
+use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::project::SheetCandidate;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_search::query::percent_encode;
-use rune::Tx;
 use serde_json::{Value, json};
 
-use crate::host::SettingsHost;
-use crate::pages::extensions;
-use crate::pages::plugin_update;
-use crate::pages::project::{access, qa_dialog};
+use crate::pages::own_files::OwnFiles;
+use crate::pages::project::{access, allowed, qa_dialog};
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
-use crate::pages::secrets;
 use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
 
-/// Background server request dispatched by [`SettingsHost::spawn_job`].
+mod apply;
+
+pub use apply::apply_reply;
+
+/// Background server request dispatched by [`crate::host::SettingsHost::spawn_job`].
 #[derive(Clone, Debug)]
 pub enum SettingsJob {
     /// Run `request` against the window's active server.
@@ -35,6 +35,7 @@ pub enum SettingsJob {
 /// Off-thread server work executed by [`execute_request`].
 #[derive(Clone, Debug)]
 pub enum SettingsRequest {
+    LoadOwnFiles,
     LoadExtensions {
         server: ServerKey,
         active_dir: Option<String>,
@@ -65,6 +66,7 @@ pub enum SettingsRequest {
         dir: String,
     },
     LoadWorkbookSheets { id: String, file: String, attempt: u64 },
+    SyncAllowed { dir: String, remove: Option<String> },
     PatchProject {
         id: String,
         field: ProjectField,
@@ -183,6 +185,8 @@ pub enum PluginUpdateResult {
 /// Result of a [`SettingsRequest`], applied on the UI thread by [`apply_reply`].
 #[derive(Clone, Debug)]
 pub enum SettingsReply {
+    /// `None` while the service can't answer; what was read before stays.
+    OwnFilesLoaded(Option<OwnFiles>),
     ExtensionsLoaded {
         server: ServerKey,
         plugins: Result<Vec<PluginInfo>, ()>,
@@ -229,6 +233,7 @@ pub enum SettingsReply {
         attempt: u64,
         result: Result<Vec<SheetCandidate>, String>,
     },
+    AllowedSynced { dir: String, result: Result<Vec<allowed::Rule>, WireError> },
     ProjectPatched {
         id: String,
         field: ProjectField,
@@ -329,32 +334,14 @@ fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
     srv.list_skills(dir).ok().map(|ep| ep.into_option().unwrap_or_default())
 }
 
-/// Why the workbook request failed, in the server's words when it gave a reason.
-fn workbook_error(error: &WireError, fallback: &str) -> String {
-    if matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError") {
-        return "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.".to_owned();
-    }
-    error.message().unwrap_or(fallback).to_owned()
-}
-
-fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
-    let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
-    let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
-    let mut value = srv.get(&path).map_err(|error| workbook_error(&error, invalid))?;
-    let sheets = value.get_mut("sheets").map(Value::take).unwrap_or_default();
-    let sheets: Vec<SheetCandidate> = serde_json::from_value(sheets).map_err(|_| invalid.to_owned())?;
-    if sheets.is_empty() {
-        return Err("No worksheets were found in this workbook.".to_owned());
-    }
-    Ok(sheets)
-}
-
 /// The saved project, and what the user must know about the change, in the server's words.
 type Patched = (Option<Project>, Option<String>);
 
-fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Patched, WireError> {
+fn patch_project(srv: &Server, id: &str, body: Value, workbook: bool) -> Result<Patched, WireError> {
     let path = format!("/api/project/{}", percent_encode(id));
-    srv.write("PATCH", &path, Some(body)).map(|v| {
+    // Choosing a log reads its workbook.
+    let saved = if workbook { srv.write_within("PATCH", &path, Some(body), WORKBOOK_TIMEOUT) } else { srv.write("PATCH", &path, Some(body)) };
+    saved.map(|v| {
         let v = v.get("data").unwrap_or(&v);
         let notice = v["experimental"]["notice"].as_str().map(str::to_owned);
         (opencode_kit::project::with_project_scope(srv.project_scope(), || parse_project(v)), notice)
@@ -373,6 +360,9 @@ fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<Co
 /// Executes a [`SettingsRequest`] off the UI thread against `srv`.
 pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply {
     match request {
+        SettingsRequest::LoadOwnFiles => {
+            SettingsReply::OwnFilesLoaded(ep_ok(srv.config_entries(None)).ok().flatten().and_then(|entries| OwnFiles::parse(&entries)))
+        }
         SettingsRequest::LoadExtensions { server, active_dir } => {
             let plugins = load_plugins(srv, None);
             // 503 until the server's plugins load; a list that still fails keeps the last one.
@@ -436,17 +426,20 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::ProjectLocationChecked { entries: access::entries(srv, &dir), dir, missing }
         }
         SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
-            SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
+            SettingsReply::WorkbookSheetsLoaded { result: qa_dialog::workbook_sheets(srv, &id, &file), id, attempt }
+        }
+        SettingsRequest::SyncAllowed { dir, remove } => {
+            SettingsReply::AllowedSynced { result: allowed::sync(srv, &dir, remove.as_deref()), dir }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            let (result, notice) = match patch_project(srv, &id, body) {
+            let (result, notice) = match patch_project(srv, &id, body, matches!(field, ProjectField::Workbook(_))) {
                 Ok((project, notice)) => (Ok(project), notice),
                 Err(error) => (Err(error), None),
             };
             SettingsReply::ProjectPatched { field, result, notice, id }
         }
         SettingsRequest::RenameProject { id, name } => {
-            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })).map(|(project, _)| project) }
+            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name }), false).map(|(project, _)| project) }
         }
         SettingsRequest::DisconnectProvider { server, id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
@@ -555,243 +548,6 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                     .map_err(|e| Skip::Failed(Some(format_wire_error(&e)))),
             };
             SettingsReply::WorktreeDeleted { attempt, target, result }
-        }
-    }
-}
-
-fn check_extensions_server(host: &dyn SettingsHost, server: &ServerKey, tx: &mut Tx) -> bool {
-    tx.instant();
-    host.settings_pages().extensions.server == *server
-}
-
-fn apply_plugins_list(host: &mut dyn SettingsHost, plugins: Result<Vec<PluginInfo>, ()>, tx: &mut Tx) {
-    let flags = plugins.as_ref().ok().map(|list| plugin_update::package_flags(list));
-    host.settings_pages_mut().extensions.plugins = Some(plugins);
-    if let Some(outdated) = flags {
-        extensions::dispatch_update(host, plugin_update::Event::ListLoaded { outdated }, tx);
-    }
-}
-
-/// Applies a completed [`SettingsReply`] back onto `host` on the UI thread.
-pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut Tx) {
-    match reply {
-        SettingsReply::ExtensionsLoaded { server, plugins, skills, sources } => {
-            if !check_extensions_server(host, &server, tx) {
-                return;
-            }
-            let ext = &mut host.settings_pages_mut().extensions;
-            if skills.is_some() {
-                ext.skills = skills;
-            }
-            ext.sources.apply(sources);
-            apply_plugins_list(host, plugins, tx);
-        }
-        SettingsReply::PluginsReloaded { server, plugins } => {
-            if check_extensions_server(host, &server, tx) {
-                apply_plugins_list(host, plugins, tx);
-            }
-        }
-        SettingsReply::SkillsReloaded { server, skills } => {
-            if check_extensions_server(host, &server, tx) && skills.is_some() {
-                host.settings_pages_mut().extensions.skills = skills;
-            }
-        }
-        SettingsReply::ConsoleSourcesReloaded { server, sources } => {
-            if check_extensions_server(host, &server, tx) {
-                host.settings_pages_mut().extensions.sources.apply(sources);
-            }
-        }
-        SettingsReply::PluginCheckSettled { server, attempt, result } => {
-            if !check_extensions_server(host, &server, tx) {
-                return;
-            }
-            let event = match result {
-                PluginCheckResult::Supported(list) => plugin_update::Event::CheckSucceeded {
-                    attempt,
-                    outdated: plugin_update::package_flags(&list),
-                },
-                PluginCheckResult::Unsupported => plugin_update::Event::CheckUnsupported { attempt },
-                PluginCheckResult::Failed(message) => plugin_update::Event::CheckFailed { attempt, message },
-            };
-            extensions::dispatch_update(host, event, tx);
-        }
-        SettingsReply::PluginUpdateSettled { server, id, result } => {
-            if !check_extensions_server(host, &server, tx) {
-                return;
-            }
-            let event = match result {
-                PluginUpdateResult::Succeeded => plugin_update::Event::UpdateSucceeded { id },
-                PluginUpdateResult::Unsupported => plugin_update::Event::UpdateUnsupported { id },
-                PluginUpdateResult::Failed(message) => plugin_update::Event::UpdateFailed { id, message },
-            };
-            extensions::dispatch_update(host, event, tx);
-        }
-        SettingsReply::ProjectExtensionsLoaded { dir, plugins, skills, sources, lsps } => {
-            tx.instant();
-            let st = &mut host.settings_pages_mut().project.extensions;
-            if st.dir != dir {
-                return;
-            }
-            st.apply_loaded(plugins, skills, sources, lsps);
-        }
-        SettingsReply::ProjectLocationChecked { dir, missing, entries } => {
-            let st = &host.settings_pages().project;
-            if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
-                return;
-            }
-            host.settings_pages_mut().project.access.step(access::Event::Loaded(entries));
-            if let Some(missing) = missing {
-                tx.instant();
-                host.settings_pages_mut().project.missing = missing;
-            }
-        }
-        SettingsReply::WorkbookSheetsLoaded { id, attempt, result } => {
-            qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
-        }
-        SettingsReply::ProjectPatched { field, result, notice, id } => {
-            if let Some(notice) = notice {
-                host.toast_fail("Private copy not deleted".to_owned(), notice);
-            }
-            if matches!(field, ProjectField::Access | ProjectField::Workbook(_)) {
-                let st = &host.settings_pages().project;
-                if st.server.as_ref() == Some(&host.active_server_key()) && host.project_at(&st.dir).is_some_and(|p| p.id == id) {
-                    host.settings_pages_mut().project.access.step(access::Event::Saved);
-                } else if field == ProjectField::Access {
-                    return;
-                }
-            }
-            tx.instant();
-            match (field, result) {
-                (ProjectField::Workbook(attempt), result) => {
-                    let fallback = "Check the workbook and choose the sheet again.";
-                    let error = match result {
-                        Ok(Some(project)) => {
-                            host.apply_project(project);
-                            None
-                        }
-                        Ok(None) => Some(fallback.to_owned()),
-                        Err(error) => Some(workbook_error(&error, fallback)),
-                    };
-                    qa_dialog::save_settled(host, attempt, error);
-                }
-                (_, Ok(Some(project))) => host.apply_project(project),
-                (_, Ok(None) | Err(_)) => {
-                    host.settings_pages_mut().project.failed.push(field);
-                    host.toast_say(t!("common.requestFailed").into(), t!("rune.settings.project.saveFailed").into());
-                }
-            }
-        }
-        SettingsReply::ProjectRenamed { result } => {
-            tx.instant();
-            match result {
-                Ok(Some(updated)) => host.apply_project(updated),
-                Ok(None) => {}
-                Err(e) => host.toast_failed_wire(t!("rune.settings.project.saveFailed").into(), &e),
-            }
-        }
-        SettingsReply::ProviderDisconnected { server, name, result } => {
-            let ok = result.is_ok();
-            let installed = host.integrations(None).and_then(|items| items.first()).is_some_and(|i| i.installation.is_some());
-            match result {
-                Ok(()) if installed => host.toast_succeed(
-                    format!("Signed out of {name}"),
-                    "Sign in again to reopen your projects and chats.".to_owned(),
-                ),
-                Ok(()) => host.toast_succeed(
-                    t!("provider.disconnect.toast.disconnected.title", provider = name),
-                    t!("provider.disconnect.toast.disconnected.description", provider = name),
-                ),
-                Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
-            }
-            if ok {
-                crate::pages::go_usage::invalidate(host, &server);
-            }
-            host.sync_catalogs(None);
-        }
-        SettingsReply::ModelAdded { attempt, model, result } => {
-            tx.instant();
-            if result.is_ok() {
-                host.toast_succeed("Model added".into(), model);
-            }
-            crate::pages::model_entry::step(&mut host.settings_pages_mut().model_entry, crate::pages::model_entry::Event::Settled { attempt, result });
-            host.sync_catalogs(None);
-        }
-        SettingsReply::AccountWriteSettled { server, title, description, result } => {
-            let ok = result.is_ok();
-            match result {
-                Ok(()) if !title.is_empty() => host.toast_succeed(title, description),
-                Ok(()) => {}
-                Err(e) => host.toast_fail(t!("common.requestFailed").into(), e),
-            }
-            if ok {
-                crate::pages::go_usage::invalidate(host, &server);
-            }
-            host.sync_catalogs(None);
-        }
-        SettingsReply::ServerShellsLoaded { key, list, current } => {
-            tx.instant();
-            let st = host.settings_pages_mut().servers.shells.entry(key).or_default();
-            if let Some(list) = list {
-                st.list = list;
-            }
-            if let Some(current) = current {
-                st.current = current;
-            }
-        }
-        SettingsReply::ServerShellSaved { key, previous, failed } => {
-            if let Some(e) = failed {
-                tx.instant();
-                host.settings_pages_mut().servers.shells.entry(key).or_default().current = previous;
-                host.toast_failed_wire(t!("common.requestFailed").into(), &e);
-            } else {
-                host.on_server_shell_changed(&key);
-            }
-        }
-        SettingsReply::GoUsageLoaded { key, generation, go } => {
-            tx.instant();
-            crate::pages::go_usage::apply_loaded(host, key, generation, go);
-        }
-        SettingsReply::AgentModelsLoaded { key, snapshot } => {
-            if let Some(snapshot) = snapshot {
-                tx.instant();
-                host.settings_pages_mut().roles.by_server.insert(key, snapshot);
-            }
-        }
-        SettingsReply::AgentModelSaved { key, agent_id, previous, failed } => {
-            if let Some(e) = failed {
-                tx.instant();
-                host.settings_pages_mut().roles.set_model(key, &agent_id, previous);
-                host.toast_failed_wire(t!("common.requestFailed").into(), &e);
-            }
-        }
-        SettingsReply::SecretsLoaded { server, result } => secrets::apply_loaded(host, server, result, tx),
-        SettingsReply::SecretSaved { server, rotate, name, result } => secrets::apply_saved(host, server, rotate, name, result, tx),
-        SettingsReply::SecretRemoved { server, key, name, result } => secrets::apply_removed(host, server, key, name, result, tx),
-        SettingsReply::WorktreeInspected { attempt, inspection } => {
-            tx.instant();
-            worktrees::dispatch(
-                host,
-                match inspection {
-                    Some(inspection) => worktrees::Event::InspectSucceeded { attempt, inspection },
-                    None => worktrees::Event::InspectFailed { attempt },
-                },
-            );
-        }
-        SettingsReply::WorktreeDeleted { attempt, target, result } => {
-            tx.instant();
-            let key = target.key.clone();
-            worktrees::dispatch(
-                host,
-                match result {
-                    Ok(()) => worktrees::Event::DeleteSucceeded { attempt, target },
-                    Err(reason) => worktrees::Event::DeleteSkipped { attempt, reason },
-                },
-            );
-            // The deleted row closes up on its own curve (`.settings-workspaces-row-motion`).
-            if host.settings_pages().worktrees.delete.row(&key).1 {
-                tx.animated();
-                tx.motion_curve(worktrees::COLLAPSE);
-            }
         }
     }
 }

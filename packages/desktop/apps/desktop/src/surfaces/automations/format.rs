@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use opencode_i18n::date::{self, Moment, Style, Unit, Width};
 use opencode_i18n::{list, t};
-use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
+use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationProblem, AutomationStatus, AutomationTrigger};
 
 /// Fallback reference instant (2026-01-01T00:00:00Z) when a record has no timestamp yet.
 const FALLBACK_REF_MS: i64 = 1_767_225_600_000;
@@ -642,6 +642,24 @@ pub fn status_label(row: &AutomationInfo) -> &'static str {
         (AutomationStatus::Active, _) => t!("automations.status.active"),
         (AutomationStatus::Paused, _) => t!("automations.status.paused"),
         (AutomationStatus::Done, _) => t!("automations.status.done"),
+    }
+}
+
+/// What keeps the automation from running now, in a word or two.
+pub fn problem_note(problem: AutomationProblem) -> &'static str {
+    match problem {
+        AutomationProblem::ChatDeleted => "Chat deleted",
+        AutomationProblem::FolderUnavailable => "Folder not available",
+    }
+}
+
+/// What the last run needs the reader to know when it didn't simply run on time. A failure has its own card.
+pub fn outcome_note(row: &AutomationInfo) -> Option<&'static str> {
+    match row.last_outcome? {
+        AutomationOutcome::Late => Some(t!("rune.automations.outcome.late")),
+        AutomationOutcome::Skipped => Some(t!("rune.automations.outcome.skipped")),
+        AutomationOutcome::Disabled => Some(t!("rune.automations.outcome.disabled")),
+        _ => None,
     }
 }
 

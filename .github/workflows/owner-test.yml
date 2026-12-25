@@ -61,9 +61,19 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
           key: owner-${{ matrix.target }}-${{ hashFiles('packages/desktop/rust-toolchain.toml', 'packages/**/Cargo.lock', 'bun.lock') }}
+      - uses: ./.github/actions/engines-key
+        id: engines
+      # A release, which is a manual run, builds the engines itself.
+      - name: Reuse finished engines
+        if: github.event_name == 'push'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/engines
+          key: engines-${{ matrix.target }}-${{ steps.engines.outputs.key }}
       - name: Compile engines, backend and desktop, then package
         shell: pwsh
         env:
+          OD_ENGINES: ${{ runner.temp }}/engines
           OD_OUTPUT: ${{ runner.temp }}/packages
           OD_TARGET: ${{ matrix.target }}
           CARGO_PROFILE_RELEASE_DEBUG: '0'

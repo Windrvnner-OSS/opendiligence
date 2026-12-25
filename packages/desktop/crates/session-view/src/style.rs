@@ -37,6 +37,8 @@ pub use opencode_ui::style::*;
 pub const REPLY_DIALECT: rune_kit::markdown::Dialect =
     rune_kit::markdown::Dialect::new().autolink_code(true);
 
+const NOTICE: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+
 /// Whether streaming Markdown motion (diagram piece transitions and token word-reveal) is active.
 #[inline]
 pub(crate) fn streaming_motion<S: TimelineHost>(s: &S) -> bool {
@@ -595,12 +597,17 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
             },
             split_opts.code_index_offset,
         );
+        let notice = media.as_ref().filter(|_| has_img).and_then(|m| m.store.web_notice(m.directory.as_deref(), md_src));
         let (md, favicons_only) = match media {
             Some(m) if has_img => (crate::images::markdown_pictures::<S>(p, md, m), None),
             Some(m) if has_link => (md, Some(m.store)),
             _ => (md, None),
         };
-        outline::finish_markdown_el(p, md, md_src, animate, fade, tentative, favicons_only)
+        let body = outline::finish_markdown_el(p, md, md_src, animate, fade, tentative, favicons_only);
+        match notice {
+            Some(notice) => rune::col().w_full().gap(8.0).child(body).child(rune::text(notice).font(NOTICE).color(p.muted).wrap()),
+            None => body,
+        }
     };
     if hints.is_some_and(|h| !h.has_pipe) {
         build(&crate::table_fmt::EnhancedView::borrowed(raw_src))

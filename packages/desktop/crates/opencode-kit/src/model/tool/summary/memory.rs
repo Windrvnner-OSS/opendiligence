@@ -78,7 +78,8 @@ impl ToolSummary {
                 .into_iter().fold(size_of::<MetaFields>(), |a, s| a.saturating_add(os(s)))
                 .saturating_add(o.job_id.as_str().map_or(0, str::len))
                 .saturating_add(diags_b(&o.diagnostics)).saturating_add(slice_str(&o.loaded))
-                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute, &mut seen)),
+                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute, &mut seen))
+                .saturating_add(o.warning.as_deref().map_or(0, |w| size_of::<super::ToolWarning>().saturating_add(w.summary.len()).saturating_add(slice_str(&w.details)))),
         };
         self.input.heap_bytes().saturating_add(meta)
     }

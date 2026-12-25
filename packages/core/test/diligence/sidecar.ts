@@ -4,7 +4,7 @@ import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
 import SQLite from "bun:sqlite"
-import { afterAll, expect } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import fs from "node:fs/promises"
@@ -31,22 +31,29 @@ import { Environment } from "@opencode/core/environment/index"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { transformEnvironmentFiles } from "../fixture/environment"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
-import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
+import { AIError, Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
+import { keepDatabase } from "../fixture/keep-database"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -55,6 +62,19 @@ import { toolIdentity } from "../lib/tool"
 
 const room = await tmpdir()
 afterAll(() => room[Symbol.asyncDispose]())
+
+// The tools of a lead whose deal has no selected files.
+const withoutFiles = [
+  "automation_create",
+  "automation_delete",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_update",
+  "question",
+  "read",
+  "skill",
+]
 
 // Hold a real read after bytes have arrived, before they reach the tool result.
 const reading = Deferred.makeUnsafe<void>()
@@ -70,6 +90,20 @@ const savedFiles = (data: string) => {
 }
 // Every document read, and a file that disappears once it was read whole.
 const documentReads: string[] = []
+// The web as these tests see it.
+const longPage = Array.from({ length: 2_100 }, (_, index) => `Row ${index + 1}`).join("\n")
+const requests: string[] = []
+const web = HttpClient.make((request) =>
+  Effect.sync(() => {
+    requests.push(request.url)
+    return HttpClientResponse.fromWeb(
+      request,
+      new Response(request.url.endsWith("/long") ? longPage : "Page marker", {
+        headers: { "content-type": "text/plain" },
+      }),
+    )
+  }),
+)
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -90,6 +124,7 @@ const it = testEffect(
       Plugin.node,
       Location.node,
       SavedText.node,
+      ToolOutput.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
@@ -126,6 +161,7 @@ const it = testEffect(
         ]),
       ),
       offlineModels,
+      httpClient.replace(Layer.succeed(HttpClient.HttpClient, web)),
     ],
   ),
 )
@@ -133,6 +169,40 @@ const it = testEffect(
 // The same size as before, so the positions in its cross-reference table stay right.
 const withImage = (pdf: string) =>
   pdf.replace(/BT .* ET/, (s) => "BT /F1 9 Tf (Q1) Tj ET BI /W 1 /H 1 /BPC 8 /CS /G ID X EI".padEnd(s.length))
+
+test("a certificate failure gives advice that works in the installed app", () => {
+  const message = (code: string, detail: string) =>
+    toSessionError(
+      new AIError({
+        reason: new AIError.Network({
+          message: detail,
+          code,
+          transport: "http",
+          operation: "request",
+          url: "https://api.example.com/v1/chat/completions",
+        }),
+      }),
+    ).message
+  const untrusted = message("SELF_SIGNED_CERT_IN_CHAIN", "self signed certificate in certificate chain")
+  expect(untrusted).toContain("api.example.com")
+  expect(untrusted).toContain("install your company's certificate")
+  expect(untrusted).toContain("restart the computer")
+  expect(untrusted).toContain("SELF_SIGNED_CERT_IN_CHAIN")
+  // Installing a company certificate fixes neither of these.
+  const invalid = [
+    message("CERT_HAS_EXPIRED", "certificate has expired"),
+    message(
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+      'ERR_TLS_CERT_ALTNAME_INVALID fetching "https://api.example.com/". For more information, pass `verbose: true`',
+    ),
+  ]
+  for (const text of invalid) {
+    expect(text).toContain("date and time")
+    expect(text).toContain("sign in to the network")
+    expect(text).not.toContain("install your company's certificate")
+  }
+  for (const text of [untrusted, ...invalid]) expect(text).not.toMatch(/opencode|NODE_EXTRA|verbose/i)
+})
 
 it.live("desktop Core limits real tool snapshots, attachments and restored sessions", () =>
   Effect.gen(function* () {
@@ -170,7 +240,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const project = yield* projects.resolve(root)
     const lead = yield* sessions.create({ location })
     const names = (id: Session.ID) => context.select(id).pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name)))
-    expect(yield* names(lead.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(withoutFiles)
     yield* sessions.prompt({
       sessionID: lead.id,
       text: "Reply",
@@ -188,7 +258,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         .pipe(Effect.result)
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    expect(yield* names(lead.id)).toContain("read")
+    expect(yield* names(lead.id)).toContain("glob")
     // Rune file_source stores the viewer path in source.subject, not the display label.
     const quote = (sessionID: Session.ID, subject: string, icon = "file") =>
       sessions
@@ -225,6 +295,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "grep",
         "read",
         "recalculate_workbook",
+        "skill",
       ])
       const invoke = (name: string, input: unknown) =>
         snapshot.tools.execute({
@@ -263,6 +334,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
+        ...withoutFiles.filter((name) => name.startsWith("automation_")),
         "deal_changes",
         "financial_model",
         "glob",
@@ -270,6 +342,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "question",
         "read",
         "recalculate_workbook",
+        "skill",
         "subagent",
       ])
     }
@@ -285,7 +358,30 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     // Reply due dates and expiry dates mean nothing without it.
     expect((yield* readInitial(selected.instructions)).text).toContain("Today's date: ")
     expect((yield* readInitial(selected.instructions)).text).not.toContain(".opencode")
-    expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
+    // A link is named wherever its files are left out, and never followed.
+    const linked = "Not included, because links to files and folders are not followed: VDR/outside."
+    const folder = yield* call("read", { path: "VDR" })
+    expect(folder.output).toMatchObject({ entries: ["claim.txt", "denied.txt"] })
+    for (const result of [
+      folder,
+      yield* call("glob", { pattern: "**/*.txt" }),
+      yield* call("glob", { pattern: "**/*.txt", path: "VDR/outside" }),
+      yield* call("grep", { pattern: "Excluded" }),
+      yield* call("deal_changes", {}),
+    ]) {
+      const content = JSON.stringify(result.content)
+      expect(content).toContain(linked)
+      // The user sees it too, not only the assistant.
+      expect(result.metadata).toMatchObject({ warning: { details: expect.arrayContaining([linked]) } })
+      expect(content).not.toContain("Private.txt")
+    }
+    expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", path: "VDR/claim.txt" })).content)).not.toContain(
+      "outside",
+    )
+    expect((yield* call("read", { path: "VDR/outside" }).pipe(Effect.flip)).message).toBe(linked)
+    expect((yield* call("read", { path: "VDR/outside/Private.txt" }).pipe(Effect.flip)).message).toBe(
+      linked.replace("outside", "outside/Private.txt"),
+    )
     expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
       "Atlas unique phrase",
@@ -307,8 +403,18 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
-    const initial = JSON.stringify((yield* call("deal_changes", {})).content)
+    const checked = yield* call("deal_changes", {})
+    // The user sees the notes too, not only the assistant.
+    expect(checked.metadata).toMatchObject({
+      warning: {
+        summary: "Some files not checked",
+        details: [expect.stringContaining("This deal was first checked at "), linked],
+      },
+    })
+    const initial = JSON.stringify(checked.content)
     expect(initial).not.toContain("claim.txt")
+    // Without this, a first check looks the same as a deal in which nothing changed.
+    expect(initial).toContain("This deal was first checked at ")
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
@@ -321,15 +427,30 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("VDR/claim.txt", "Atlas unique phrase. Revised source")
     yield* write("VDR/denied.txt", "Still denied")
     yield* write("VDR/00 - Archives/past.txt", "Superseded")
-    const report = JSON.stringify((yield* call("deal_changes", {})).content)
+    // Files that this chat may not read are not named in the notes either.
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.join(root, "VDR/linked"))
+      await fs.symlink(path.join(root, "Private.txt"), path.join(root, "VDR/linked/denied.txt"))
+    })
+    const latest = yield* call("deal_changes", {})
+    expect(JSON.stringify(latest.metadata)).toContain(linked)
+    expect(JSON.stringify(latest.metadata)).not.toContain("denied.txt")
+    const search = yield* call("grep", { pattern: "Excluded" })
+    expect(search.metadata).toMatchObject({
+      warning: {
+        details: expect.arrayContaining(["Partial search: read permission unavailable for one or more files.", linked]),
+      },
+    })
+    expect(JSON.stringify(search.content)).not.toContain("denied.txt")
+    const report = JSON.stringify(latest.content)
     for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
-    for (const value of ["Private.txt", "outside", "denied.txt", "past.txt", "Revised source", root])
+    for (const value of ["Private.txt", "denied.txt", "past.txt", "Revised source", root])
       expect(report).not.toContain(value)
     expect((yield* Diligence.check(db, child.id)).folders).toContain("Fees")
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
     const general = yield* sessions.create({ location: scratch })
     expect(general.projectID.startsWith("scratch-")).toBe(true)
-    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)]).toEqual(["question"])
+    expect([...Diligence.tools(yield* Diligence.check(db, general.id), false)].toSorted()).toEqual(withoutFiles)
     expect((yield* quote(general.id, path.join(root, "VDR/claim.txt")))._tag).toBe("Failure")
     expect((yield* prompt(general.id, "VDR/claim.txt"))._tag).toBe("Failure")
     yield* sessions.prompt({ sessionID: general.id, text: "Hello", resume: false })
@@ -379,7 +500,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.flip)).message).toBe(Diligence.removed)
-    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("read")
+    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("glob")
     const missing = yield* sessions.create({ location })
     const kv = yield* KV.Service
     const binding = "selection.session." + missing.id
@@ -400,15 +521,15 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       message: expect.stringContaining("Start a new chat"),
     })
     yield* sessions.prompt({ sessionID: lead.id, text: "Follow up", resume: false })
-    expect(yield* names(lead.id)).toEqual(["question"])
+    expect(yield* names(lead.id)).toEqual(withoutFiles)
     const current = yield* sessions.create({ location, permissions: rules })
-    expect(yield* names(current.id)).toEqual(["question"])
+    expect(yield* names(current.id)).toEqual(withoutFiles)
     expect((yield* readInitial((yield* context.select(current.id)).instructions)).text).not.toContain(
       "Atlas unique phrase",
     )
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    expect(yield* names(current.id)).toContain("read")
-    expect(yield* names(lead.id)).toContain("read")
+    expect(yield* names(current.id)).toContain("glob")
+    expect(yield* names(lead.id)).toContain("glob")
     // "Always" settles matching requests in the deal's other chats too.
     const matching = yield* permissions.ask({ sessionID: current.id, ...claim })
     const grant = yield* permissions.ask({ sessionID: current.id, ...claim, save: claim.resources })
@@ -525,12 +646,28 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const all = skipped("Archive (2), Evidence/Terms/00 - Archives (2), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease" })).toContain(all)
     expect(yield* text("glob", { pattern: "**/*", limit: 1 })).toContain(all)
-    expect(yield* text("deal_changes", {})).toContain(all)
+    // The user sees the same on the search itself.
+    const warned = { warning: { details: [all] } }
+    expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
+    expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
+    const checked = yield* call("deal_changes", {})
+    expect(JSON.stringify(checked.content)).toContain(all)
+    expect(checked.metadata).toMatchObject({ warning: { summary: "Archive folders not checked" } })
+    expect(checked.metadata).not.toHaveProperty("warning.minor")
     const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
     expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
     expect(yield* text("grep", { pattern: "Lease", path: past })).toContain(skipped("Evidence/Terms/00 - Archives (1)"))
     expect(yield* text("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })).not.toContain("left out")
+    const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
+    expect(whole.metadata).not.toHaveProperty("warning")
+    expect(current.metadata).not.toHaveProperty("warning")
+    // Every check says since when changes are known. Alone, that must not look like something is missing.
+    yield* write("Lease.txt", "Lease")
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["Lease.txt"] } })
+    expect((yield* call("deal_changes", {})).metadata).toMatchObject({
+      warning: { summary: "Earlier changes not known", minor: true },
+    })
   }),
 )
 
@@ -862,6 +999,19 @@ it.live("selected documents carry source locations through read and grep for lea
       expect(scan).toContain("No readable text on page 1")
       expect(scan).toContain("PDF attached for review")
       expect(yield* call("grep", { path: "VDR/scan.pdf", pattern: "PINEAPPLE" })).toContain("No readable text")
+      // The page was attached, so the headline doesn't say that it is missing. An excerpt has no attachment.
+      const headline = (input: unknown) =>
+        selected.tools
+          .execute({
+            ...toolIdentity,
+            sessionID: session.id,
+            call: { type: "tool-call", name: "read", id: "headline", input },
+          })
+          .pipe(Effect.map((result) => result.metadata?.warning))
+      expect(yield* headline({ path: "VDR/scan.pdf" })).toMatchObject({ minor: true })
+      const cut = yield* headline({ path: "VDR/ranges/ranges.pdf", offset: 1 })
+      expect(cut).toMatchObject({ summary: "Some content not read" })
+      expect(cut).not.toHaveProperty("minor")
       const mixed = yield* call("read", { path: "VDR/mixed.pdf" })
       expect(mixed).toContain("Page 1: Q1")
       expect(mixed).toContain("application/pdf")
@@ -1311,6 +1461,92 @@ it.live("a search covers every file of a large deal, whose documents were read w
   }),
 )
 
+it.live("removing or deleting a file also deletes its saved text, but not while its drive is away", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const location = yield* Location.Service
+    const global = yield* Global.Service
+    const saved = yield* SavedText.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const root = location.directory
+    const names = ["Cabinet/a.pdf", "Cabinet/b.pdf", "Shelf/k.pdf", "loose.pdf"]
+    const late = "Shelf/late.pdf"
+    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
+    yield* Effect.promise(async () => {
+      await Promise.all(["Cabinet", "Shelf"].map((name) => fs.mkdir(path.join(root, name))))
+      await Promise.all(names.map((name) => fs.copyFile(pdf, path.join(root, name))))
+    })
+    const select = (folders: string[], files: string[] = []) =>
+      projects.update({ projectID: project.id, selection: { folders, files } })
+    const stored = () =>
+      savedFiles(global.data)
+        .map((row) => path.relative(root, row.file).split(path.sep).join("/"))
+        .filter((name) => [...names, late].includes(name))
+    const until = (expected: string[]) =>
+      Effect.sync(stored).pipe(
+        Effect.repeat({
+          until: (found) => Bun.deepEquals(found, expected.toSorted()),
+          schedule: Schedule.spaced("10 millis"),
+        }),
+        Effect.timeout("10 seconds"),
+        Effect.orElseSucceed(() => expect(stored()).toEqual(expected.toSorted())),
+      )
+    yield* saved.has(path.join(root, "loose.pdf"), ["none"])
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
+    yield* until(names)
+
+    // Deleted from the folder. The app notices when it reads the deal again. It then lists the deal, and Windows
+    // refuses to rename a folder meanwhile: the text of a new file is only saved after that.
+    yield* Effect.promise(async () => {
+      await fs.rm(path.join(root, "Cabinet/b.pdf"))
+      await fs.copyFile(pdf, path.join(root, late))
+    })
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
+    yield* until(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
+
+    // A drive that is away: its folder is missing, or an empty one is in its place.
+    const away = root + "-away"
+    yield* Effect.promise(() => fs.rename(root, away))
+    const reads = saved.removals(project.id)
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
+    // One look by the save, one by the read that follows it.
+    const looked = (count: number) =>
+      Effect.sync(() => saved.removals(project.id)).pipe(
+        Effect.repeat({ until: (now) => now >= reads + count, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+        Effect.andThen(saved.has("none", ["none"])),
+      )
+    yield* looked(2)
+    yield* Effect.promise(() => fs.mkdir(root))
+    yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
+    yield* looked(4)
+    yield* Effect.sleep("100 millis")
+    expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
+    yield* Effect.promise(async () => {
+      await fs.rmdir(root)
+      await fs.rename(away, root)
+    })
+
+    // Removed from the deal. The text is gone when the change is saved.
+    expect((yield* select(["Shelf"])).experimental?.notice).toBeUndefined()
+    expect(stored()).toEqual(["Shelf/k.pdf", late])
+
+    // If the text can't be deleted, the user is told.
+    const file = path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`)
+    const release = yield* Effect.promise(() => {
+      const db = new SQLite(file)
+      db.run("CREATE TRIGGER refuse BEFORE DELETE ON document_text BEGIN SELECT RAISE(ABORT, 'refused'); END")
+      db.close()
+      return keepDatabase(file)
+    })
+    expect((yield* select([])).experimental?.notice).toContain("text saved from removed files could not be deleted")
+    yield* Effect.promise(release)
+    expect((yield* select([], ["another.pdf"])).experimental?.notice).toBeUndefined()
+    expect(stored()).toEqual([])
+  }),
+)
+
 it.live("financial models use full-precision cells and label estimates and incomplete sources", () =>
   Effect.gen(function* () {
     const projects = yield* Project.Service
@@ -1557,19 +1793,26 @@ it.live("financial models receive only selected data and no host tools or bindin
       await Bun.write(path.join(location.directory, "Inputs/unicode.txt"), Buffer.from("\ufeff" + accounts, "utf16le"))
       await Bun.write(path.join(location.directory, "Inputs/windows.csv"), mixed)
     })
-    const read = (path: string, offset = 1) =>
-      selected.tools
-        .execute({
-          ...toolIdentity,
-          sessionID: lead.id,
-          call: { type: "tool-call", id: "read", name: "read", input: { path, offset } },
-        })
-        .pipe(Effect.map((result) => JSON.stringify(result.content)))
+    const open = (path: string, offset = 1) =>
+      selected.tools.execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        call: { type: "tool-call", id: "read", name: "read", input: { path, offset } },
+      })
+    const read = (path: string, offset?: number) =>
+      open(path, offset).pipe(Effect.map((result) => JSON.stringify(result.content)))
     const unicode = yield* read("Inputs/unicode.txt")
     expect(unicode).toContain("1: Rückstellung")
     expect(unicode).not.toContain("Windows-1252")
     const windows = yield* read("Inputs/windows.csv", 2)
     for (const text of ["2: Forderung für Müller", "3: Größe", "read as Windows-1252"]) expect(windows).toContain(text)
+    // The user sees it too. Letters that were read, if only by a guess, stay out of the headline.
+    expect((yield* open("Inputs/unicode.txt")).metadata).not.toHaveProperty("warning")
+    expect((yield* open("Inputs/windows.csv")).metadata?.warning).toEqual({
+      summary: "Some letters were guessed",
+      details: [expect.stringContaining("Inputs/windows.csv")],
+      minor: true,
+    })
     // Search finds the same letters, on a slow drive too, where it uses saved copies.
     for (const slow of [Number.POSITIVE_INFINITY, 0]) {
       const found = yield* selected.tools
@@ -1604,6 +1847,11 @@ it.live("financial models receive only selected data and no host tools or bindin
       expect(text).toContain("Partial review of Inputs/large-windows.csv: It is too large to convert to UTF-8")
       expect(text).not.toContain("Partial review of Inputs/large.csv")
     }
+    const garbled = yield* open("Inputs/large-windows.csv", large.split("\n").length - 1)
+    expect(garbled.metadata?.warning).toEqual({
+      summary: "Some letters could not be read",
+      details: [expect.stringContaining("Inputs/large-windows.csv")],
+    })
     const names = "return input.split('\\r\\n').map((row) => row.split('\\t')[0]).slice(0, 2)"
     for (const file of ["Inputs/unicode.txt", "Inputs/windows.csv"])
       expect(JSON.stringify((yield* run(names, file)).content)).toContain("Forderung für Müller")
@@ -1655,5 +1903,130 @@ it.live("financial models receive only selected data and no host tools or bindin
     expect(yield* recalculate("Inputs/old.xls")).toContain("Save it as .xlsx in Excel first")
     yield* projects.update({ projectID: project.id, selection: { folders: [], files: [] } })
     expect(Exit.isFailure(yield* run("return input", source).pipe(Effect.exit))).toBe(true)
+  }),
+)
+
+it.live("page reading follows the project's web access setting", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const set = (web?: boolean) =>
+      projects.update({
+        projectID: project.id,
+        selection: { folders: ["VDR"], files: [], ...(web !== undefined && { experimental: { web } }) },
+      })
+    yield* set()
+    const lead = yield* sessions.create({ location })
+    const child = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    const offered = (id: Session.ID) =>
+      context
+        .select(id)
+        .pipe(Effect.map((x) => x.tools.definitions.map((t) => t.name).filter((name) => name.startsWith("web"))))
+    for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
+    yield* set(true)
+    for (const session of [lead, child]) {
+      expect(yield* offered(session.id)).toEqual(["webfetch"])
+      const selected = yield* context.select(session.id)
+      requests.length = 0
+      const page = yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID: session.id,
+        agent: selected.agent.id,
+        call: {
+          type: "tool-call",
+          name: "webfetch",
+          id: "webfetch",
+          input: { url: "https://example.com/filing", format: "text" },
+        },
+      })
+      expect(JSON.stringify(page.content)).toContain("Page marker")
+      expect(requests).toEqual(["https://example.com/filing"])
+    }
+    // A reply that started with web access can't open a page after it is turned off.
+    const started = yield* context.select(lead.id)
+    requests.length = 0
+    yield* set(false)
+    const late = yield* started.tools
+      .execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        agent: started.agent.id,
+        call: { type: "tool-call", name: "webfetch", id: "late", input: { url: "https://example.com/late" } },
+      })
+      .pipe(Effect.flip)
+    expect(late.message).toBe("Web access is turned off for this project.")
+    expect(requests).toEqual([])
+    for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
+  }),
+)
+
+it.live("a chat reads the rest of a long web page it opened, and no other saved output", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const output = yield* ToolOutput.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    yield* projects.update({
+      projectID: project.id,
+      selection: { folders: ["VDR"], files: [], experimental: { web: true } },
+    })
+    const lead = yield* sessions.create({ location })
+    const other = yield* sessions.create({ location })
+    const run = Effect.fnUntraced(function* (sessionID: Session.ID, name: string, input: Record<string, unknown>) {
+      const selected = yield* context.select(sessionID)
+      return yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID,
+        agent: selected.agent.id,
+        call: { type: "tool-call", name, id: name, input },
+      })
+    })
+    // What the runner does with a finished call.
+    const record = Effect.fnUntraced(function* (name: string, result: Tool.NormalizedResult) {
+      const saved = yield* output.truncate(result)
+      const step = { sessionID: lead.id, assistantMessageID: SessionMessage.ID.create() }
+      yield* bus.publish(SessionEvent.Step.Started, {
+        ...step,
+        agent: Agent.defaultID,
+        model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+        started: 0,
+      })
+      const call = { ...step, id: name }
+      yield* bus.publish(SessionEvent.Tool.Input.Started, { ...call, name })
+      yield* bus.publish(SessionEvent.Tool.Called, { ...call, input: {}, executed: false })
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        ...call,
+        content: [{ type: "text", text: "Preview" }],
+        metadata: saved.metadata,
+        executed: false,
+      })
+      return String(saved.metadata?.outputPath)
+    })
+    const page = yield* run(lead.id, "webfetch", { url: "https://example.com/long", format: "text" })
+    const file = yield* record("webfetch", page)
+    expect(JSON.stringify((yield* run(lead.id, "read", { path: file, offset: 2_001 })).content)).toContain("Row 2100")
+
+    const refused = (sessionID: Session.ID, path: string) =>
+      run(sessionID, "read", { path }).pipe(
+        Effect.flip,
+        Effect.map((error) =>
+          expect(String(error.message)).toContain("This file was removed from the deal, or was never added to it."),
+        ),
+      )
+    yield* refused(other.id, file)
+    // The same for a long result of an MCP server that the user added, also once that server is gone.
+    const result = yield* record("files_echo", page)
+    expect(JSON.stringify((yield* run(lead.id, "read", { path: result, offset: 2_001 })).content)).toContain("Row 2100")
+    yield* refused(other.id, result)
+    yield* refused(lead.id, path.dirname(file))
+    yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
   }),
 )

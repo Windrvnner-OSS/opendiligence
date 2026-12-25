@@ -483,6 +483,8 @@ export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
+export type AutomationProblem = "chat-deleted" | "folder-unavailable"
+
 export type ArtifactCapability =
   | "static"
   | "spa"
@@ -1131,7 +1133,10 @@ export type McpResourceContent = { server: string; uri: string; contents: Array<
 export type ProjectSavedSelection = {
   folders: Array<string>
   files: Array<string>
-  experimental?: { qa: { file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string } }
+  experimental?: {
+    qa?: Array<{ file: string; sheet: string; create: boolean; columns?: ProjectColumns; revision: string }>
+    web?: boolean
+  }
   revision: string
 }
 
@@ -2350,6 +2355,15 @@ export type ConfigUpdated = {
   data: {}
 }
 
+export type InstructionDiscoveryUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "instruction-discovery.updated"
+  location?: LocationRef
+  data: {}
+}
+
 export type SkillUpdated = {
   id: EventID
   created: number
@@ -3282,7 +3296,7 @@ export type ConfigEntry =
         }
       }
     }
-  | { type: "directory"; path: AbsolutePath }
+  | { type: "directory"; path: AbsolutePath; experimental?: { problems?: Array<string>; instructions?: Array<string> } }
 
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
@@ -3432,6 +3446,7 @@ export type AutomationInfo = {
   lastOutput?: string
   timeout?: AutomationDuration
   running?: boolean
+  problem?: AutomationProblem
   state?: JsonValue
   time: { created: number; updated: number }
 }
@@ -3689,6 +3704,7 @@ export type V2Event =
   | WorktreeResolved
   | CommandUpdated
   | ConfigUpdated
+  | InstructionDiscoveryUpdated
   | SkillUpdated
   | PtyCreated
   | PtyUpdated
@@ -4714,7 +4730,7 @@ export type ExperimentalSessionCitationInput = {
 }
 
 export type ExperimentalSessionCitationOutput = {
-  status: "available" | "stale" | "unavailable"
+  status: "available" | "stale" | "unreadable" | "unavailable"
   directory?: string
   visibility?: "hidden" | "unknown"
   version?: string
@@ -4731,6 +4747,8 @@ export type ExperimentalSessionRestoreWorkbookOutput = {
     | "readonly"
     | "full"
     | "missing"
+    | "archive-missing"
+    | "archive-changed"
     | "backup"
     | "unchanged"
     | "unavailable"
@@ -5201,7 +5219,7 @@ export type ProjectUpdateInput = {
         readonly folders: ReadonlyArray<string>
         readonly files: ReadonlyArray<string>
         readonly experimental?: {
-          readonly qa?: {
+          readonly qa?: ReadonlyArray<{
             readonly file: string
             readonly sheet: string
             readonly create: boolean
@@ -5217,7 +5235,8 @@ export type ProjectUpdateInput = {
               readonly answer: string | null
               readonly reference: string | null
             }
-          } | null
+          }>
+          readonly web?: boolean
         }
       }
     | undefined
@@ -5466,6 +5485,7 @@ export type EventSubscribeInput = {
         | "worktree.resolved"
         | "command.updated"
         | "config.updated"
+        | "instruction-discovery.updated"
         | "skill.updated"
         | "pty.created"
         | "pty.updated"

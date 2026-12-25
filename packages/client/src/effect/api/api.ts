@@ -597,7 +597,7 @@ export type ExperimentalSessionCitationInput = {
   readonly location?: string | undefined
 }
 export type ExperimentalSessionCitationOutput = {
-  readonly status: "available" | "stale" | "unavailable"
+  readonly status: "available" | "stale" | "unreadable" | "unavailable"
   readonly directory?: string
   readonly visibility?: "hidden" | "unknown"
   readonly version?: string
@@ -616,6 +616,8 @@ export type ExperimentalSessionRestoreWorkbookOutput = {
     | "readonly"
     | "full"
     | "missing"
+    | "archive-missing"
+    | "archive-changed"
     | "backup"
     | "unchanged"
     | "unavailable"
@@ -2111,14 +2113,14 @@ export type ProjectUpdateInput = {
         readonly experimental?:
           | {
               readonly qa?:
-                | {
+                | ReadonlyArray<{
                     readonly file: string
                     readonly sheet: string
                     readonly create: boolean
                     readonly columns?: Project.Columns | undefined
-                  }
-                | null
+                  }>
                 | undefined
+              readonly web?: boolean | undefined
             }
           | undefined
       }
@@ -2426,6 +2428,7 @@ export type EventSubscribeInput = {
         | "worktree.resolved"
         | "command.updated"
         | "config.updated"
+        | "instruction-discovery.updated"
         | "skill.updated"
         | "pty.created"
         | "pty.updated"

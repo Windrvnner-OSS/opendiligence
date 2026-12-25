@@ -1,6 +1,7 @@
 import { Environment } from "../../environment/index.js"
 import { Diligence } from "../../diligence/scope.js"
 import { leftOut, skipping } from "../../diligence/archive.js"
+import { DealChanges } from "../../diligence/changes.js"
 export * as GlobTool from "./glob.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
@@ -87,10 +88,11 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               const missing: string[] = []
+              const links: string[] = []
               const latest = scoped && (yield* scoped(context.sessionID))
               const targets = latest
                 ? yield* Effect.promise(() =>
-                    Diligence.searchTargets(latest, searchPath, input.pattern, input.hidden ?? false, missing),
+                    Diligence.searchTargets(latest, searchPath, input.pattern, input.hidden ?? false, missing, links),
                   )
                 : undefined
               const notices = missing.map(ToolSearch.unavailable)
@@ -115,8 +117,13 @@ export const Plugin = {
                   onUnreadable: scope ? Effect.sync(() => void notices.push(ToolSearch.partial)) : undefined,
                 }),
               )
+              if (latest) links.push(...(yield* DealChanges.links(latest, searchPath)))
+              const linked = ToolSearch.linked([...new Set(links)].toSorted())
+              const archives = leftOut(skipped.folders)
               return {
-                notices: [...ToolSearch.shown(notices), ...leftOut(skipped.folders)],
+                notices: [...ToolSearch.shown(notices), ...linked, ...archives],
+                left: [...new Set(notices), ...linked, ...archives],
+                partial: notices.length + linked.length > 0,
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({
                     ...entry,
@@ -140,7 +147,16 @@ export const Plugin = {
                     result.truncated,
                   ),
                 ].join("\n"),
-                metadata: { count: result.entries.length, truncated: result.truncated },
+                metadata: {
+                  count: result.entries.length,
+                  truncated: result.truncated,
+                  ...(result.left.length && {
+                    warning: {
+                      summary: result.partial ? "Some files not listed" : "Archive folders not listed",
+                      details: result.left,
+                    },
+                  }),
+                },
               })),
               Effect.mapError((error) =>
                 error instanceof Ripgrep.InvalidGlobError

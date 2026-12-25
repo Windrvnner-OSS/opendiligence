@@ -43,7 +43,8 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected
         let open = !done || st.show_done || has_query;
         let mut section = col().key(format!("auto-group-{}", status.as_str())).w_full();
         if done {
-            section = section.child(done_toggle(p, open, items.len()));
+            let failed = items.iter().any(|e| e.row.last_outcome == Some(AutomationOutcome::Failed));
+            section = section.child(done_toggle(p, open, items.len(), failed));
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
             section = section.child(
@@ -75,8 +76,10 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected
     session_view::scroller::scroller("automations-list-scroll").bar(session_view::scroller::Bar::ScrollView).build::<App>(p, viewport, content)
 }
 
-fn done_toggle(p: &Pal, open: bool, count: usize) -> El {
+/// `failed` marks the group, which starts folded, when a run in it failed.
+fn done_toggle(p: &Pal, open: bool, count: usize, failed: bool) -> El {
     let label = t!("automations.status.done");
+    let note = t!("automations.note.failed");
     let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 14.0)
         .color(p.icon_muted)
         .group_color(p.icon)
@@ -86,7 +89,7 @@ fn done_toggle(p: &Pal, open: bool, count: usize) -> El {
     row()
         .key("auto-group-done-toggle")
         .role("button")
-        .label(label)
+        .label(if failed { format!("{label}, {note}") } else { label.to_owned() })
         .expanded(open)
         .w_full()
         .h(32.0)
@@ -102,6 +105,7 @@ fn done_toggle(p: &Pal, open: bool, count: usize) -> El {
         })
         .child(text(label).font(GROUP_LABEL).color(p.muted).group_color(p.text))
         .child(text(opencode_i18n::integer(count as i64)).font(ROW_SUB).color(p.faint))
+        .children(failed.then(|| el().size(6.0, 6.0).radius(3.0).fill(p.danger).help(note)))
         .child(triangle)
 }
 
@@ -113,12 +117,18 @@ pub(super) fn action_icon(action: &AutomationAction) -> &'static rune::Icon {
     }
 }
 
-fn row_dot(info: &opencode_kit::model::AutomationInfo) -> Option<(bool, &'static str)> {
-    if info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done {
-        return Some((true, t!("automations.note.failed")));
+fn row_dot(p: &Pal, info: &opencode_kit::model::AutomationInfo) -> Option<(Color, &'static str)> {
+    if let Some(problem) = info.problem {
+        return Some((p.danger, super::format::problem_note(problem)));
+    }
+    if info.last_outcome == Some(AutomationOutcome::Failed) {
+        return Some((p.danger, t!("automations.note.failed")));
+    }
+    if let Some(note) = super::format::outcome_note(info) {
+        return Some((p.warning, note));
     }
     if info.status == AutomationStatus::Active && matches!(info.trigger, AutomationTrigger::Event { .. }) {
-        return Some((false, t!("automations.note.live")));
+        return Some((p.success, t!("automations.note.live")));
     }
     None
 }
@@ -126,7 +136,7 @@ fn row_dot(info: &opencode_kit::model::AutomationInfo) -> Option<(bool, &'static
 fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
     let info = &entry.row;
     let key = entry.key.clone();
-    let dot = row_dot(info);
+    let dot = row_dot(p, info);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
     let mut glyph_box = row().size(16.0, 16.0).center().child(if running {
@@ -135,9 +145,8 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
         icon(action_icon(&info.action), 16.0).color(icon_color).group_color(p.icon)
     });
     if !running
-        && let Some((danger, tip)) = dot
+        && let Some((fill, tip)) = dot
     {
-        let fill = if danger { p.danger } else { p.success };
         glyph_box = glyph_box.child(
             el().pin(None, Some(-1.0), Some(-2.0), None)
                 .size(6.0, 6.0)

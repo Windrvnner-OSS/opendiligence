@@ -630,7 +630,7 @@ impl App {
         let media = server.clone();
         self.composer_ext.attach.set_fetch(std::sync::Arc::new(move |hash: &str| media.media(hash).map_err(|e| e.to_string())));
         // Markdown images read through the server as Desktop's `readLocalImage` does; web
-        // images and link favicons come from the web, as the browser fetches them for Desktop.
+        // pictures come from the web, and only for a project with web access (`MdStore::set_web`).
         let files = server.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
@@ -654,7 +654,7 @@ impl App {
                 let encoded = crate::review::data::encode_fs_path(path);
                 files.get_bytes(&format!("/api/fs/read/{encoded}?location%5Bdirectory%5D={}", crate::switcher::encode(directory))).map_err(|e| e.kind.to_string())
             }),
-            std::sync::Arc::new(|_| Err("Remote document images are disabled.".to_owned())),
+            std::sync::Arc::new(crate::web_fetch::get),
         );
     }
 

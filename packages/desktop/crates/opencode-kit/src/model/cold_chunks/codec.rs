@@ -283,6 +283,7 @@ pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notic
             w.os(data.as_deref()); w.b(*required); w.os(shell.as_deref()); w.os(child.as_deref());
         }
         NoticeKind::Text(t) => { w.push(6); w.s(t); }
+        NoticeKind::Automation(t) => { w.push(13); w.s(t); }
         NoticeKind::Idle => w.push(7),
         NoticeKind::Job { id, description, script, required, body } if lossless_cold => {
             w.push(8); w.s(id); w.s(description);
@@ -321,6 +322,7 @@ pub(in crate::model) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> 
             data: r.os()?, required: r.b()?, shell: r.os()?, child: r.os()?,
         }),
         6 => NoticeKind::Text(r.s()?),
+        13 => NoticeKind::Automation(r.s()?),
         7 => NoticeKind::Idle,
         8 if lossless_cold => {
             let (id, description) = (r.s()?, r.s()?);

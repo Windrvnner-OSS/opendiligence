@@ -12,6 +12,7 @@ import { Event } from "./event.js"
 import { FileSystem } from "./filesystem.js"
 import { FileSystemV1 } from "./filesystem-v1.js"
 import { Form } from "./form.js"
+import { InstructionDiscovery } from "./instruction-discovery.js"
 import { InstallationEvent } from "./installation-event.js"
 import { Job } from "./job.js"
 import { Integration } from "./integration.js"
@@ -64,6 +65,7 @@ const featureDefinitions = Event.inventory(
   ...Worktree.Event.Definitions,
   ...Command.Event.Definitions,
   ...Config.Event.Definitions,
+  ...InstructionDiscovery.Event.Definitions,
   ...Skill.Event.Definitions,
   ...Pty.Event.Definitions,
   ...PersistentPty.Event.Definitions,
