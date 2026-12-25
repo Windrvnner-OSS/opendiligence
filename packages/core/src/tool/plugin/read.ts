@@ -117,7 +117,9 @@ export const Plugin = {
                       message.content.some(
                         (part) =>
                           part.type === "tool" &&
-                          (part.name === WebFetchTool.name || Diligence.mcpTools.has(part.name)) &&
+                          // Not by the MCP tools known now: a server may be off or removed since.
+                          (part.name === WebFetchTool.name ||
+                            !Diligence.toolNames.some((name) => name === part.name)) &&
                           part.state.status === "completed" &&
                           part.state.metadata?.outputPath === absolute,
                       ),
