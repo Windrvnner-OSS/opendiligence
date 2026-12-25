@@ -1,0 +1,106 @@
+// Throwaway measurement: PR 123's own background reading and search over a mounted folder. Never committed.
+import SQLite from "bun:sqlite"
+import path from "node:path"
+import fs from "node:fs"
+import { Global } from "@opencode/util/global"
+import { FSUtil } from "@opencode/util/fs-util"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Effect, Fiber } from "effect"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { Config } from "@opencode/core/config"
+import { Database } from "@opencode/core/database/database"
+import { SavedText } from "@opencode/core/diligence/saved-text"
+import { KV } from "@opencode/core/kv"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Permission } from "@opencode/core/permission"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { Project } from "@opencode/core/project"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
+import { SessionExecution } from "@opencode/core/session/execution"
+import { offlineModels } from "../fixture/models"
+import { promptLocationNode } from "../fixture/prompt-location"
+import { testEffect } from "../lib/effect"
+import { toolIdentity } from "../lib/tool"
+
+const { ROOT, DATA, STATS, OUT } = process.env as Record<string, string>
+const during = process.env.DURING === "1"
+const expected = Number(process.env.EXPECT ?? 0)
+const it = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([Agent.node, Bus.node, Database.node, KV.node, FSUtil.node, Global.node, Permission.node, Project.node,
+      Session.node, SessionContext.node, PluginSupervisor.node, Plugin.node, Location.node, SavedText.node]),
+    [
+      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(ROOT!) })),
+      Global.node.replace(Global.layerWith({ data: DATA! })),
+      LocationServiceMap.node.replace(promptLocationNode),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+      Bus.node.replace(Bus.configured({ persist: true })),
+      Config.node.replace(Config.testLayer([])),
+      offlineModels,
+    ],
+  ),
+)
+const saved = () => {
+  const name = fs.readdirSync(DATA!).find((n) => /^opendiligence-text-.*\.db$/.test(n))
+  if (!name) return 0
+  try {
+    const db = new SQLite(path.join(DATA!, name), { readonly: true })
+    const n = db.query<{ n: number }, []>("SELECT count(*) n FROM document_text").get()!.n
+    db.close()
+    return n
+  } catch { return 0 }
+}
+const stats = () => (STATS && fs.existsSync(STATS) ? fs.readFileSync(STATS, "utf8") : "{}")
+const log = (event: string, data: object) => {
+  const line = JSON.stringify({ event, ...data, net: JSON.parse(stats() || "{}") })
+  fs.appendFileSync(OUT!, line + "\n")
+}
+let peak = 0
+setInterval(() => { peak = Math.max(peak, process.memoryUsage.rss()) }, 200).unref()
+
+it.live("bench", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    const before = saved()
+    const start = performance.now()
+    const since = () => Math.round(performance.now() - start) / 1000
+    yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
+    const lead = yield* sessions.create({ location })
+    const selected = yield* context.select(lead.id)
+    const search = (label: string, pattern: string) =>
+      Effect.gen(function* () {
+        const from = performance.now()
+        const r = yield* selected.tools.execute({ ...toolIdentity, sessionID: lead.id, call: { type: "tool-call", name: "grep", id: label, input: { pattern } } })
+        yield* Effect.sleep("250 millis")
+        const text = JSON.stringify(r.content)
+        log(label, { seconds: Math.round(performance.now() - from - 250) / 1000, at: since(), matches: (r.output as unknown[]).length, unreviewed: [...new Set(text.match(/Unreviewed [^:]+: [^.]+/g) ?? [])].slice(0, 12), saved: saved() })
+      })
+    const early = during ? yield* Effect.sleep("3 seconds").pipe(Effect.andThen(search("search while reading", "zzz-in-no-file")), Effect.forkChild) : undefined
+    const seen = { n: before, at: performance.now() }
+    log("start", { savedBefore: before })
+    while (true) {
+      const n = saved()
+      if (n !== seen.n) Object.assign(seen, { n, at: performance.now() })
+      if ((expected && n >= expected) || performance.now() - seen.at > 100_000) break
+      yield* Effect.sleep("200 millis")
+    }
+    log("background reading done", { seconds: Math.round(seen.at - start) / 1000, saved: seen.n, peakMB: Math.round(peak / 1e6) })
+    if (early) yield* Fiber.join(early)
+    yield* search("search 1, no match", "zzz-in-no-file")
+    yield* search("search 2, no match", "zzz-in-no-file")
+    yield* search("search 3, common word", "covenant")
+    const size = fs.readdirSync(DATA!).filter((n) => n.startsWith("opendiligence-text-")).reduce((s, n) => s + fs.statSync(path.join(DATA!, n)).size, 0)
+    log("end", { dbMB: size / 1e6, peakMB: Math.round(peak / 1e6), at: since() })
+  }),
+)

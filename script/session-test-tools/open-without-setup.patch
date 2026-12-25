@@ -1,0 +1,45 @@
+diff --git a/packages/desktop/apps/desktop/src/dialogs/connect/installation.rs b/packages/desktop/apps/desktop/src/dialogs/connect/installation.rs
+index a589e16593..d4fa2375d0 100644
+--- a/packages/desktop/apps/desktop/src/dialogs/connect/installation.rs
++++ b/packages/desktop/apps/desktop/src/dialogs/connect/installation.rs
+@@ -22,7 +22,7 @@ pub(super) fn connection(s: &App) -> Option<(&Integration, &InstallationState)>
+ }
+ 
+ pub(crate) fn applies(s: &App) -> bool {
+-    cfg!(not(target_arch = "wasm32")) && s.live() && s.fixture_run.stage.is_none()
++    std::env::var_os("OD_TEST").is_none() && s.live() && s.fixture_run.stage.is_none()
+ }
+ 
+ pub(crate) fn required(s: &App) -> bool {
+diff --git a/packages/desktop/apps/desktop/src/lib.rs b/packages/desktop/apps/desktop/src/lib.rs
+index 9b56f4be92..cf93c81288 100644
+--- a/packages/desktop/apps/desktop/src/lib.rs
++++ b/packages/desktop/apps/desktop/src/lib.rs
+@@ -527,11 +527,12 @@ pub fn run_native() {
+         std::process::exit(1);
+     }
+     let reinstall = flag("--reinstall");
+-    if std::env::args().skip(1).any(|arg| !matches!(arg.as_str(), "--live" | "--reinstall")) || headless() {
++    let od_test = std::env::var_os("OD_TEST").is_some();
++    if !od_test && (std::env::args().skip(1).any(|arg| !matches!(arg.as_str(), "--live" | "--reinstall")) || headless()) {
+         eprintln!("OpenDiligence requires a local desktop session.");
+         std::process::exit(1);
+     }
+-    match servers::sidecar::prepare(reinstall) {
++    match if od_test { Ok(true) } else { servers::sidecar::prepare(reinstall) } {
+         Ok(true) => {}
+         Ok(false) => return,
+         Err(message) => {
+diff --git a/packages/desktop/apps/desktop/src/workspace/system/dirs.rs b/packages/desktop/apps/desktop/src/workspace/system/dirs.rs
+index 61fef184fe..4d3886c0de 100644
+--- a/packages/desktop/apps/desktop/src/workspace/system/dirs.rs
++++ b/packages/desktop/apps/desktop/src/workspace/system/dirs.rs
+@@ -35,7 +35,7 @@ pub(crate) fn app() -> Option<&'static AppDirs> {
+ 
+ pub fn rooted() -> bool { app().is_some_and(AppDirs::is_rooted) }
+ 
+-pub(crate) fn installed() -> bool { cfg!(not(target_arch = "wasm32")) }
++pub(crate) fn installed() -> bool { cfg!(not(target_arch = "wasm32")) && std::env::var_os("OD_TEST").is_none() }
+ 
+ pub(crate) fn installation_id() -> Option<&'static str> {
+     Some(INSTALLATION.get()?.0.as_str())
