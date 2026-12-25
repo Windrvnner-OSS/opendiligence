@@ -789,6 +789,33 @@ it.live("a scheduled run whose reply fails shows as failed until the next run", 
   }),
 )
 
+it.live("a run whose folder or chat went away says so, and works again once the folder is back", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    const folder = path.dirname(path.dirname(room.workbook))
+    yield* Effect.promise(() => fs.promises.rename(folder, folder + "-away"))
+    // The folder's services are still loaded.
+    yield* room.automations.runNow(automation.id)
+    expect(yield* room.automations.list()).toMatchObject([
+      {
+        status: "active",
+        problem: "folder-unavailable",
+        runCount: 0,
+        lastOutcome: "failed",
+        lastOutput: `This folder can't be found: ${folder}`,
+      },
+    ])
+    yield* Effect.promise(() => fs.promises.rename(folder + "-away", folder))
+    yield* room.automations.runNow(automation.id)
+    yield* room.settled(1)
+    expect(yield* room.automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
+    expect((yield* room.automations.get(automation.id)).problem).toBeUndefined()
+    yield* room.sessions.remove(room.sessionID)
+    expect(yield* room.automations.get(automation.id)).toMatchObject({ status: "active", problem: "chat-deleted" })
+  }),
+)
+
 it.live("a scheduled run that finds its last message still waiting is skipped and says why", () =>
   Effect.gen(function* () {
     const room = yield* deal

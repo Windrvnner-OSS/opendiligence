@@ -12591,6 +12591,14 @@ AutomationOutcome {
 }
 }
 
+literal_enum! {
+/// `Automation.Problem`
+AutomationProblem {
+    ChatDeleted => "chat-deleted",
+    FolderUnavailable => "folder-unavailable",
+}
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutomationInfo {
     pub id: AutomationID,
@@ -12630,6 +12638,8 @@ pub struct AutomationInfo {
     pub timeout: Option<AutomationDuration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<AutomationProblem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<serde_json::Value>,
     pub time: BlobImageTime,

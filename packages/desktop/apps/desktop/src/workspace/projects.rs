@@ -476,16 +476,22 @@ impl App {
                 tx.blur();
             }
             s.forget_history(App::session_id_in_removed_project);
-            // Only frees disk space, so a failure is not worth a message.
             let removed = id.to_owned();
             s.job(move |server| {
+                // Otherwise they keep sending files of a deal that the user no longer sees.
+                let automations = match crate::automations::source::pause_project(server, &removed, &proj_dir).as_deref() {
+                    Ok([]) => String::new(),
+                    Ok([name]) => format!(" Its automation \"{name}\" is paused. You can resume it on the Automations page."),
+                    Ok(names) => format!(" Its {} automations are paused. You can resume them on the Automations page.", names.len()),
+                    Err(_) => " Its automations could not be paused and may still run. Check the Automations page.".to_owned(),
+                };
+                // Only frees disk space, so a failure is not worth a message.
                 server.remove_project_text(&removed).ok();
-                Box::new(|_: &mut App, _: &mut Tx| {}) as crate::jobs::Apply
+                Box::new(move |s: &mut App, _: &mut Tx| {
+                    crate::status_toast::say(s, "Project removed", &format!("Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.{automations}"));
+                }) as crate::jobs::Apply
             });
         });
-        if installed {
-            crate::status_toast::say(self, "Project removed", "Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.");
-        }
     }
 
     /// Opens Settings directly to project `id` on `server` (`opencode#69108`).
