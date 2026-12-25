@@ -383,19 +383,26 @@ export const settle = (current: Record, run: Run, outcome: Outcome): Record | un
     history: outcome.ran === undefined ? history : { ...history, runCount: run.runCount + 1, lastRunAt: outcome.ran },
     updated: outcome.updated ?? current.updated,
     schedule: isDeepStrictEqual(current.schedule.trigger, run.trigger)
-      ? advance(current, run, outcome.ended, outcome.done === true, status)
+      ? advance(current, run, outcome, status)
       : held(current.schedule, status),
   }
 }
 
-const advance = (current: Record, run: Run, ended: number, done: boolean, status: "Active" | "Paused"): Schedule => {
+const advance = (
+  current: Record,
+  run: Run,
+  { ended, ran, done = false }: Outcome,
+  status: "Active" | "Paused",
+): Schedule => {
   const schedule = current.schedule
   if (schedule._tag === "Watch") {
     const cursor = run.claim._tag === "Event" ? run.claim.cursor : schedule.lifecycle.cursor
     return Watch.make({ ...schedule, lifecycle: done ? WatchDone.make({ cursor }) : watchIn(status, cursor) })
   }
   if (schedule.lifecycle._tag === "Done") return schedule
-  if (run.claim._tag !== "Scheduled")
+  // A Run now takes the place of a slot that was already overdue, such as one waiting to be tried again. A slot that
+  // falls due during the run stays due.
+  if (run.claim._tag !== "Scheduled" && !(ran !== undefined && schedule.lifecycle.nextDue <= ran))
     return done ? Timer.make({ ...schedule, lifecycle: TimerDone.make({}) }) : held(schedule, status)
   const next = following(schedule.trigger, current.tz, schedule.lifecycle.nextDue, ended)
   return Timer.make({

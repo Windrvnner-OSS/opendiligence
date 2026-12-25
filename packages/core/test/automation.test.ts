@@ -1881,8 +1881,40 @@ describe("Automation", () => {
       yield* map.invalidate(folder)
       yield* TestClock.adjust("5 minutes")
       yield* automations.tick
-      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", lastOutcome: "late", runCount: 1 })
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "active",
+        lastOutcome: "late",
+        runCount: 1,
+      })
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
+    }),
+  )
+
+  it.effect("a Run now takes the place of the slot that waits to be tried again", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const [poll, once] = yield* Effect.forEach(
+        [every("1 hour"), { type: "at" as const, at: "in 1 hour" }],
+        (trigger) => automations.create({ sessionID, name: "poll", trigger, action: prompt("poll") }),
+      )
+      const map = yield* LocationServiceMap.Service
+      const folder = Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) })
+      folders.missingNow = true
+      yield* map.invalidate(folder)
+      yield* TestClock.adjust("1 hour")
+      yield* automations.tick
+      folders.missingNow = false
+      yield* map.invalidate(folder)
+
+      yield* TestClock.adjust("1 minute")
+      const ran = yield* automations.runNow(poll.id)
+      expect(ran).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(ran.nextDueAt)).toBe("1970-01-01T02:00:00.000Z")
+      expect(yield* automations.runNow(once.id)).toMatchObject({ status: "done", runCount: 1 })
+      yield* TestClock.adjust("5 minutes")
+      yield* automations.tick
+      expect((yield* automations.get(poll.id)).runCount).toBe(1)
+      expect((yield* automations.get(once.id)).runCount).toBe(1)
     }),
   )
 
