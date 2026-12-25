@@ -458,6 +458,45 @@ it.effect("says why North could not take a PDF and leaves no upload behind", () 
   }),
 )
 
+it.effect("sends North the newest 20 images and names the others once in the chat", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const image = (name: string) => ({
+      type: "media" as const,
+      media: Media.fromDataUrl("data:image/png;base64," + Buffer.from(name).toString("base64")),
+      filename: name,
+    })
+    const read = Message.tool({
+      id: "call-image",
+      name: "read",
+      resultType: "content",
+      result: [{ type: "file", mime: "image/png", uri: "data:image/png;base64,QUJD", name: "plan.png" }],
+    })
+    const call = Message.assistant({ type: "tool-call", name: "read", id: "call-image", input: {} })
+    const names = Array.from({ length: 20 }, (_, i) => `photo-${i + 1}.png`)
+    const log = recording(...Array.from({ length: 3 }, () => Response.json(answer)))
+    const ask = Effect.fnUntraced(function* (...messages: Message[]) {
+      const result = yield* ai.generate({ model, messages }).pipe(Effect.provide(AI.layer), Effect.provide(log.http))
+      const body = yield* Effect.promise(() => log.sent[log.sent.length - 1].text())
+      return { text: Message.text(result.message), sent: body.split('"image_url":{').length - 1, body }
+    })
+    const all = [Message.user(names.map(image))]
+    expect(yield* ask(...all)).toMatchObject({ text: "hello", sent: 20 })
+
+    const more = [call, read, ...all, Message.user([image("late.png")])]
+    const cut = yield* ask(...more)
+    expect(cut.sent).toBe(20)
+    expect(cut.text).toBe(
+      "[North takes at most 20 images at once, so the oldest 2 weren't sent: plan.png, photo-1.png. Attach an image again to ask about it.]\nhello",
+    )
+    expect(cut.body).toContain("This image (plan.png) wasn't sent")
+    expect(yield* ask(...more, Message.assistant(cut.text), Message.user("and now?"))).toMatchObject({
+      text: "hello",
+      sent: 20,
+    })
+  }),
+)
+
 it.effect("preserves inline user and tool images locally without a file API or remote media fetch", () =>
   Effect.gen(function* () {
     const model = yield* language()

@@ -126,6 +126,9 @@ function reported(login: string, said?: string | null, code?: string | null) {
 const invalid = (message: string) => new AIError({ reason: new AIError.InvalidRequest({ message }) })
 const failed = (message: string) => new AIError({ reason: new AIError.InvalidOutput({ message }) })
 
+/** https://private.docs.cohere.com/north/docs/north-large-01-2026, "known limitations". */
+const maxImages = 20
+
 const inlineImage = (media: Media.Asset) => {
   const image = media.kind === "image" && media.inline()
   return image
@@ -136,6 +139,23 @@ const inlineImage = (media: Media.Asset) => {
 // One request carries the whole context OpenCode prepared, in order. Nothing is filtered against an earlier request.
 const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Media.Asset) {
   const messages: object[] = []
+  const unsent: string[] = []
+  let excess = -maxImages
+  for (const message of request.messages)
+    for (const part of message.content) {
+      if (part.type === "media" && part.media !== uploaded && message.role !== "assistant") excess++
+      if (part.type === "tool-result" && !part.providerExecuted && part.result.type === "content")
+        excess += part.result.value.filter((item) => item.type === "file").length
+    }
+  // The newest images go to North. The model and the user both learn which ones don't.
+  const image = (media: Media.Asset, name?: string) => {
+    if (unsent.length >= excess) return inlineImage(media)
+    unsent.push(name ?? "an image without a name")
+    return Effect.succeed({
+      type: "text" as const,
+      text: `[This image${name ? ` (${name})` : ""} wasn't sent, because North takes at most ${maxImages} images at once. Don't describe it from memory. If you need it, read the file again or ask the user to attach it again.]`,
+    })
+  }
   if (request.system.length)
     messages.push({ role: "system", content: request.system.map((part) => part.text).join("\n\n") })
   const sent = new Set<string>()
@@ -153,7 +173,7 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
                 (item): Effect.Effect<object, AIError> =>
                   item.type === "text"
                     ? Effect.succeed({ type: "text", text: item.text })
-                    : inlineImage(Media.fromToolFile(item)),
+                    : image(Media.fromToolFile(item), item.name),
               )
             : typeof result.value === "string"
               ? result.value
@@ -192,14 +212,14 @@ const history = Effect.fnUntraced(function* (request: LLMRequest, uploaded?: Med
     for (const part of message.content) {
       if (part.type === "text") content.push({ type: "text", text: part.text })
       if (part.type !== "media" || part.media === uploaded) continue
-      content.push(yield* inlineImage(part.media))
+      content.push(yield* image(part.media, part.filename))
     }
     messages.push({
       role: message.role,
       content: content.length === 1 && content[0].type === "text" ? content[0].text : content,
     })
   }
-  return { messages, sent }
+  return { messages, sent, unsent }
 })
 
 const chat = Effect.fn("North.chat")(function* (
@@ -439,6 +459,16 @@ const chat = Effect.fn("North.chat")(function* (
     )
   } else if (omitted && omitted !== "thinking") text("\n[Unsupported North content omitted.]")
   if (raw === "MAX_TOKENS") text("\n[North response truncated.]")
+  const older = input.unsent.length
+  const note =
+    older > 0 &&
+    `[North takes at most ${maxImages} images at once, so ${older === 1 ? "the oldest wasn't" : `the oldest ${older} weren't`} sent: ${input.unsent.slice(0, 10).join(", ")}${older > 10 ? ` and ${older - 10} more` : ""}. Attach an image again to ask about it.]\n`
+  if (note && !request.messages.some((m) => m.role === "assistant" && Message.text(m).includes(note)))
+    events.unshift(
+      StreamEvent.textStart({ id: "note" }),
+      StreamEvent.textDelta({ id: "note", text: note }),
+      StreamEvent.textEnd({ id: "note" }),
+    )
   const inputTokens = reply.usage?.tokens?.input_tokens ?? undefined
   const outputTokens = reply.usage?.tokens?.output_tokens ?? undefined
   const cacheReadInputTokens = reply.usage?.cached_tokens ?? undefined
