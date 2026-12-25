@@ -112,6 +112,7 @@ export function page(log: Log, file: string, start: number | undefined) {
     header: log.header,
     headings: Object.fromEntries([...log.headings.map((cell) => [cell.col, cell.value]), ...hidden]),
     columns: log.all.columns,
+    repeated: Workbook.capital(Workbook.repeated(log)) || undefined,
     rows: left.slice(0, 35).map(({ row, values, note }) => [row, ...values, ...(note ? [note] : [])]),
     next: left[35]?.row,
   }
@@ -387,7 +388,7 @@ export const Plugin = {
           input: Inspect,
           description:
             descriptions +
-            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Text from a hidden row or column has a mark in front, such as [hidden row 3]. Tell the banker about hidden rows and columns, cells that can't be read and rows without a text question, and count them separately. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
+            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Text from a hidden row or column has a mark in front, such as [hidden row 3]. repeated names the question numbers that are used more than once. Tell the banker, and name such a question by its row and text too. Tell the banker about hidden rows and columns, cells that can't be read and rows without a text question, and count them separately. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)

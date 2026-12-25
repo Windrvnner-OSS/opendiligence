@@ -410,6 +410,16 @@ test("a question in a hidden row can be answered, and the approval says that the
   expect(() => edit({ ...row.hidden, C4 })).toThrow("C4 already records an exchange")
 })
 
+test("a proposal says which question numbers are used more than once", () => {
+  const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, A4: 7 } }])
+  const note = "Number 7 is used in rows 3 and 4"
+  expect(prepare({ working }, { edits: [{ cell: "C3", value: "VDR 1" }] }).notes).toContain(note)
+  expect(prepare({ working }, { append: [{ question }] }).notes).toContain(note)
+  expect(prepare({ working: Workbook.log([sheet]) }, { append: [{ question }] }).notes.join()).not.toContain(
+    "is used in",
+  )
+})
+
 test("new questions follow the last one, whatever is between the others, and only content below stops them", () => {
   // Row 3 is a section, and rows 4 to 6 are empty.
   const { A4, B4, C4, D4, E4, ...first } = sheet.cells

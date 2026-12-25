@@ -625,6 +625,13 @@ export function prepare(
     if (!secret.length) return []
     return [`Hidden cells in the ${name} were compared too: ${Workbook.whereHidden(sheet, secret.map(Workbook.split))}`]
   })
+  const twice = [
+    { name: "log", log: working },
+    { name: "returned copy", log: returned },
+  ].flatMap(({ name, log }) => {
+    const numbers = Workbook.repeated(log)
+    return numbers ? [`In the ${name}, ${numbers}`] : []
+  })
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
     ...own,
@@ -634,6 +641,7 @@ export function prepare(
       total,
       ...checked.map(({ note }) => note),
       ...firmless,
+      ...twice,
       ...others,
       ...compared,
       ...outcomes.flatMap(({ note }) => note ?? []),

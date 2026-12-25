@@ -89,6 +89,14 @@ test("a page leaves out no question or hidden cell, and says what is hidden or c
   }
 })
 
+test("a page says which question numbers are used more than once", () => {
+  const twice = { ...sheet, cells: { ...sheet.cells, A7: " 3 ", A9: 2 } }
+  const chosen = { ...none, ...named }
+  const page = WorkbookTools.page(Workbook.log([twice], sheet.name, chosen), "Log.xlsx", 1)!
+  expect(page.repeated).toBe("Number 2 is used in rows 3 (hidden) and 9; number 3 is used in rows 4 and 7")
+  expect(WorkbookTools.page(log(), "Log.xlsx", 1)!.repeated).toBeUndefined()
+})
+
 test("the headings of hidden columns are listed with their mark", () => {
   const { hidden, ...rest } = sheet
   const working = Workbook.log([{ ...rest, hidden: { ...hidden, F1: "Comments" } }], sheet.name, { ...none, ...named })

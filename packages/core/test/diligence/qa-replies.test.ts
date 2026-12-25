@@ -992,6 +992,16 @@ test("hidden cells are compared, copied and shown, always with where they are hi
   expect(asked.questions[0]!.text.replaceAll("\\", "")).toContain("Reference: [hidden column J] South")
 })
 
+test("the notes say which question numbers the log or the copy uses more than once", () => {
+  const rows = others.map((row) => ({ ...row, "No.": 2 }))
+  const { notes } = Replies.prepare({
+    working: log(rows.slice(0, 2)),
+    returned: copy(rows.map((row) => answer(row, "Yes."))),
+  })
+  expect(notes).toContain("In the log, number 2 is used in rows 3 and 4")
+  expect(notes).toContain("In the returned copy, number 2 is used in rows 3, 4 and 5")
+})
+
 test("a return that names another deal is matched, with a note that shows both names", () => {
   const file = (project: string, target: string, Answer = "") => {
     const own = sheet([{ Question: lease, Answer }], { title: project })

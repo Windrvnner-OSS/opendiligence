@@ -73,6 +73,7 @@ const unreadable = (sheet: Sheet, cell: string) =>
   (!isMerged(sheet, cell) || sheet.merged.some(([first]) => first === cell))
 export const isHidden = (sheet: Sheet, row: number) =>
   sheet.hiddenRows.some(([first, last]) => first <= row && row <= last)
+export const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1)
 export const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
 export const aliases = new Map<string, Field>([
   ["request id", "number"],
@@ -310,6 +311,18 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
 }
+/** The question numbers that are used more than once, such as "number 2 is used in rows 3 and 4", or an empty string. */
+export function repeated({ sheet, header, all }: Log) {
+  const rows = all.filled("question", header).map(({ row }) => row)
+  const numbered = rows.filter((row) => normalize(all.get("number", row)))
+  return [...Map.groupBy(numbered, (row) => normalize(all.get("number", row)))]
+    .filter(([, rows]) => rows.length > 1)
+    .map(([number, rows]) => {
+      const places = rows.map((row) => `${row}${isHidden(sheet, row) ? " (hidden)" : ""}`)
+      return `number ${number} is used in rows ${new Intl.ListFormat("en-GB").format(places)}`
+    })
+    .join("; ")
+}
 // Every row with a question, an answer or hidden content, for the model, and what is unusual about it.
 export function listed({ sheet, header, all }: Log) {
   // The hidden heading row is listed with the headings.
@@ -488,6 +501,8 @@ export function prepare(
   const notes: string[] = []
   if (hidden.length && (input.append?.length || input.headings?.length))
     notes.push(`Hidden in this sheet: ${whereHidden(sheet, hidden)}`)
+  const twice = repeated(working)
+  if (twice) notes.push(capital(twice))
   const changes: Change[] = []
   const columns = { ...working.columns }
   const untitled = working.headings.find(
