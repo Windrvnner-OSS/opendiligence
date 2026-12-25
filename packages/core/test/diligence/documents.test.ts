@@ -1744,7 +1744,9 @@ const tables = [
     number("E20", 1),
     label("F20", "$1,520.50"),
     label("G20", "one, two"),
+    formula("H20", "B20*1", 20),
   ),
+  row(21, formula("H21", "B20*1", 20)),
 ].join("")
 const definitions =
   '<definedName name="PICK">INDEX(Data!$A$1:$E$1,0,Data!$D$20)</definedName><definedName name="FIND_B">MATCH("b*",Data!$K$1:$K$5,0)</definedName><definedName name="Odd?">INDEX(Data!$A$1:$E$1,0,2)</definedName>'
@@ -1838,6 +1840,15 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ['COUNT(IF(K1:K3<>"cherry",I1:J2,0))', 6, 6, 6, 6, 6],
   ['SUM(IFERROR(IF(K1:K3<>"cherry",I1:J2,B20),0))', 74, 84, 44, 74, 74],
   ['SUM(IFERROR(IF(K1:K3<>"cherry",OFFSET(I1,0,0,2,2),B20),0))', 74, 84, 44, 74, 74],
+  ["SUMPRODUCT(--(H20:H21>=A1:B2*1))", 4, 4, 2, 4, 4],
+  // A list of places or keys gives a result for each.
+  ["SUM(VLOOKUP(C20,K1:L5,{1,2,2},FALSE))", 80, 80, 80, 60, 80],
+  ["SUM(HLOOKUP(C20,A4:E5,{2;2},FALSE))", 40, 40, 40, 60, 40],
+  ["SUM(VLOOKUP(I1:I2,I1:L5,{1,2},FALSE))+B20", 54, 59, 39, 54, 54],
+  ["SUM(IFERROR(VLOOKUP(10,I1:J5,{1,3},FALSE),0))+B20", 30, 35, 15, 30, 30],
+  ["SUM(VLOOKUP(C20,CHOOSE({1,2,3},K1:K5,J1:J5,I1:I5),{2,3},FALSE))", 22.5, 22.5, 22.5, 33.5, 22.5],
+  ["SUM(VLOOKUP(K1:K2,CHOOSE({1,2},K1:K5,L1:L5),2,FALSE))+B20", 110, 115, 95, 110, 110],
+  ["SUM(LOOKUP({10,30},A1:E1,A2:E2))*B20", 100, 125, 25, 100, 100],
   ['SUM(_xlfn.SWITCH(C20,"banana",A1:E1,"c*",A2:E2))', 150, 150, 150, 17.5, "#N/A"],
   // A list picks cell by cell, whatever its shape, and one cell counts for the whole column.
   ["SUM(CHOOSE({1;2},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],

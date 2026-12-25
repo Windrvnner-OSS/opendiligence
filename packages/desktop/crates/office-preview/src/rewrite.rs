@@ -210,7 +210,7 @@ fn correct(formula: &mut Expr, cells: &Cells) {
                 Expr::FuncCall { name, args, .. } => call(bare(name), args, cells),
                 _ => None,
             };
-            form.filter(|form| form.to_formula().len() <= LONGEST)
+            form.map(|form| choice(&form, cells).unwrap_or(form)).filter(|form| form.to_formula().len() <= LONGEST)
         })
     });
 }
@@ -232,7 +232,7 @@ fn choice(expr: &Expr, cells: &Cells) -> Option<Expr> {
         if all == *test { Some(all) } else { form("TEST+0*ISERROR(ALL)", &[("TEST", test), ("ALL", &all)]) }
     };
     match (bare(name), test) {
-        ("CHOOSE" | "IF", Expr::ArrayLiteral { cols, values }) if let Some(columns) = beside(bare(name), *cols, values, choices, cells) => Some(columns),
+        ("CHOOSE" | "IF", Expr::ArrayLiteral { cols, values }) if choices.iter().any(|choice| cells.several(choice)) && let Some(columns) = beside(bare(name), *cols, values, choices, cells) => Some(columns),
         ("IF", _) => {
             let args = [&[widened()?], choices].concat();
             (args[0] != *test).then(|| Expr::func_call("IF", args))
@@ -325,6 +325,8 @@ fn comparison(op: BinaryOp, lhs: &Expr, rhs: &Expr, cells: &Cells) -> Option<Exp
 }
 
 fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
+    // The text itself that a key with such signs finds.
+    let text = FOUND.replace(PLACES, "CELLS");
     match (function, args) {
         // An argument left empty counts as 0.
         ("AND" | "AVERAGE" | "COUNT" | "COUNTA" | "MAX" | "MEDIAN" | "MIN" | "PRODUCT", args) if args.iter().any(empty) => {
@@ -343,15 +345,36 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             let found = FOUND.replace(PLACES, "ROW(XFD1:INDEX(XFD1:XFD1048576,ROWS(CELLS)))");
             wildcards(key, &found, "MATCH(KEY,CELLS,0)", &[("CELLS", table)])
         }
+        // The engine reads one place of a list such as `{2,3}`, and one key of a list.
+        ("VLOOKUP" | "HLOOKUP", [key, table, at, mode @ ..]) if reference(table) && cells.several(at) => {
+            let last = match (at, cells.shape(table)) {
+                (Expr::ArrayLiteral { values, .. }, _) => values.iter().filter_map(number).fold(0.0, f64::max) as u32,
+                (_, size) => size.map(|(rows, columns)| if function == "VLOOKUP" { columns } else { rows })?,
+            };
+            let found = (1..=last.min(254)).map(|at| {
+                let look = [&[key.clone(), table.clone(), Expr::Number(at.into())], mode].concat();
+                call(function, &look, cells).unwrap_or_else(|| Expr::func_call(function, look))
+            });
+            Some(Expr::func_call("CHOOSE", std::iter::once(at.clone()).chain(found).collect()))
+        }
+        ("LOOKUP", [key, table, values @ ..]) if cells.several(key) && cells.shape(table).is_some_and(|(rows, columns)| rows == 1 || columns == 1) => {
+            let found = form("XLOOKUP(KEY,CELLS,VALUES,NA(),-1,-1)", &[("KEY", key), ("CELLS", table), ("VALUES", values.first().unwrap_or(table))])?;
+            if let Expr::FuncCall { args, .. } = &found { call("XLOOKUP", args, cells).or(Some(found)) } else { None }
+        }
         ("VLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
-            wildcards(key, "INDEX(TABLE,FOUND,AT)", "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
+            wildcards(key, &format!("VLOOKUP({text},TABLE,AT,FALSE)"), "VLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,0,1)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
         ("HLOOKUP", [key, table, at, mode]) if reference(table) && zero(mode) => {
-            wildcards(key, "INDEX(TABLE,AT,FOUND)", "HLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,1,0)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
+            wildcards(key, &format!("HLOOKUP({text},TABLE,AT,FALSE)"), "HLOOKUP(KEY,TABLE,AT,FALSE)", &[("CELLS", &form("INDEX(TABLE,1,0)", &[("TABLE", table)])?), ("TABLE", table), ("AT", at)])
         }
         // A lookup to the left: VLOOKUP(key,CHOOSE({1,2},keys,values),2,0). Its table is written out already.
         ("VLOOKUP", [key, Expr::FuncCall { name, args, .. }, at, mode @ ..]) if bare(name) == "HSTACK" => {
             let columns = args.iter().flat_map(|arg| (1..=cells.width(arg)).map(|at| cells.column(arg, at))).collect::<Option<Vec<_>>>()?;
+            if cells.several(key) {
+                let pattern = if mode.first().is_some_and(zero) { "XLOOKUP(KEY,CELLS,VALUES,NA(),2)" } else { "XLOOKUP(KEY,CELLS,VALUES,NA(),-1,-1)" };
+                let values = columns.iter().map(|column| form(pattern, &[("KEY", key), ("CELLS", &columns[0]), ("VALUES", column)]));
+                return Some(Expr::func_call("CHOOSE", std::iter::once(Some(at.clone())).chain(values).collect::<Option<_>>()?));
+            }
             let look = vec![key.clone(), columns.first()?.clone(), mode.first().map_or(Expr::Number(1.0), Expr::clone)];
             let found = call("MATCH", &look, cells).unwrap_or_else(|| Expr::func_call("MATCH", look));
             let values = columns.into_iter().map(|column| Expr::func_call("INDEX", vec![column, found.clone()]));
