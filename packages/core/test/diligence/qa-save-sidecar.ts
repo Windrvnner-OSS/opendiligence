@@ -1,5 +1,4 @@
 // Drives the real qa_write tool in its own process, started by qa-save.test.ts with a stand-in workbook engine.
-import { Database as Sqlite } from "bun:sqlite"
 import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
@@ -956,7 +955,8 @@ it.live("the record of a save is on the disk before the log is replaced", () =>
     const cutPower = Effect.sync(() => fs.copyFileSync(file, cut))
     const { second } = yield* interfere(room, "reading everything again", cutPower)
     expect(Exit.isSuccess(second)).toBe(true)
-    using db = new Sqlite(cut)
+    const { Database } = yield* Effect.promise(() => import("bun:sqlite"))
+    using db = new Database(cut)
     const records = db.query<{ value: string }, []>(`SELECT value FROM kv WHERE key LIKE '["qa.lastSave"%'`).all()
     expect(records.map(({ value }) => JSON.parse(value))).toMatchObject([
       { id: Exit.isSuccess(second) && second.value.restore!.id, before: expect.any(String) },
