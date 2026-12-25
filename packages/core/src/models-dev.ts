@@ -6,6 +6,7 @@ import { ModelsDev } from "@opencode/schema/models-dev"
 import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
 import { App } from "./app.js"
+import { ApprovedModels } from "./diligence/approved-models.js"
 import { Installation } from "./diligence/installation.js"
 import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
@@ -1061,7 +1062,7 @@ export const layer = (options?: Options) =>
       )
 
       const source = options?.url || defaultSource
-      const fetch = !Installation.desktop && (options?.fetch ?? true)
+      const fetch = options?.fetch ?? true
       const background = fetch && !process.argv.includes("--get-yargs-completions")
       const scope = yield* Effect.scope
       const useKV = !options?.file
@@ -1088,6 +1089,7 @@ export const layer = (options?: Options) =>
           readonly dateCosts: readonly DateCost[]
         }
         meta?: typeof CacheMeta.Type
+        checked?: boolean
       } = {}
 
       const consumePending = () => {
@@ -1132,6 +1134,8 @@ export const layer = (options?: Options) =>
             HttpClientRequest.setHeader("User-Agent", userAgent),
             HttpClientRequest.setHeaders(etag ? { "If-None-Match": etag } : {}),
             http.execute,
+            // Its host needs no trace IDs.
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
             Effect.flatMap((res) =>
               etag && res.status === 304
                 ? Effect.undefined
@@ -1183,8 +1187,6 @@ export const layer = (options?: Options) =>
       })
 
       const populate = Effect.fn("ModelsDev.populate")(function* () {
-        // An old cache or OPENCODE_MODELS_PATH must not replace the desktop's bundled routes.
-        if (Installation.desktop) return yield* bundledSnapshot
         const fromFile = options?.file
           ? yield* fs.readJson(options.file).pipe(
               Effect.flatMap(Schema.decodeUnknownEffect(Catalog)),
@@ -1215,12 +1217,20 @@ export const layer = (options?: Options) =>
         )
       }, Effect.orDie)
 
-      const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(populate(), Duration.infinity)
+      // A refreshed list, an old cache or OPENCODE_MODELS_PATH must not replace the desktop's bundled routes.
+      const approved = Effect.gen(function* () {
+        const latest = yield* populate()
+        const bundled = yield* bundledSnapshot
+        return latest === bundled ? bundled : ApprovedModels.approve(bundled, latest)
+      }).pipe(Effect.orDie)
+      const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(
+        Installation.desktop ? approved : populate(),
+        Duration.infinity,
+      )
       const get = (speeds = false, promotions = false) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
       const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
-        if (Installation.desktop) return
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -1230,10 +1240,13 @@ export const layer = (options?: Options) =>
                     Schema.decodeUnknownOption(CacheMeta)((yield* kv.get(metaKey)) ?? (yield* kv.get(key))),
                   )
               const stored = memory.meta ?? (kvMeta?.version === app.version ? kvMeta : undefined)
-              if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
+              // The desktop checks at start and then once a day. A failed check is tried again after `ttl`.
+              const age = Installation.desktop && memory.checked ? Duration.days(1) : ttl
+              if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(age))
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
               const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
+              memory.checked = true
               const digest = response ? bodyDigest(response.text) : undefined
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {

@@ -42,9 +42,11 @@ const catalog = Effect.gen(function* () {
 
 // Check the same prepared catalog the provider will register, before consuming a setup grant.
 // A speed cannot qualify on its own, since it also requires its base model.
-export const setupModels = Effect.gen(function* () {
-  const get = yield* catalog
-  const data = snapshots(yield* get)
+// Yields the current catalog each time, since a refresh can add models.
+export const setupModels = Effect.map(catalog, (get) => Effect.map(get, setup))
+
+const setup = (loaded: readonly ModelsDev.Snapshot[]) => {
+  const data = snapshots(loaded)
   const usable = (provider: string, allowed: (model: Model.Info) => boolean, allowFree = false) =>
     data
       .find((item) => item.info.id === provider)
@@ -57,7 +59,7 @@ export const setupModels = Effect.gen(function* () {
           allowed(model),
       ) ?? false
   return { usable, get: (id: string) => data.find((item) => item.info.id === id) }
-})
+}
 
 export const ModelsDevPlugin = define({
   id: "opencode.models.dev",

@@ -5,8 +5,9 @@ import { ConfigProviderPlugin } from "../../config/plugin/provider.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { AI, AIError, ai } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Result } from "effect"
+import { Effect, Result, Stream } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
+import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
@@ -18,6 +19,7 @@ import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { Model } from "../../model.js"
+import { ModelsDev } from "../../models-dev.js"
 import { Provider } from "../../provider.js"
 import { setupModels } from "../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -44,7 +46,9 @@ export const AccountModelsPlugin = define({
     const http = yield* HttpClient.HttpClient
     const send = yield* FetchHttpClient.Fetch
     const kv = yield* KV.Service
-    const catalog = Installation.desktop ? yield* setupModels : undefined
+    const setup = Installation.desktop ? yield* setupModels : undefined
+    // Provider transforms can't wait for the catalog, so they read this copy. A refresh replaces it.
+    const state = { catalog: setup && (yield* setup) }
     const azure = azureBearer(yield* AppProcess.Service)
     // One deliberate `Reply OK` on the model's own route: no history, files, tools, retry or fallback.
     const test = (
@@ -56,7 +60,7 @@ export const AccountModelsPlugin = define({
       Effect.gen(function* () {
         const baseURL = candidate?.baseURL
         if (!baseURL) return yield* Effect.fail(new Error(Installation.restore))
-        const bundled = catalog?.get(provider)
+        const bundled = state.catalog?.get(provider)
         const item = candidate.account && bundled ? DiligenceAccount.fill(bundled, candidate) : bundled
         const info: Model.Info =
           item?.models.find((entry) => (entry.modelID ?? entry.id) === model) ??
@@ -141,14 +145,13 @@ export const AccountModelsPlugin = define({
           return new Error(`${model} did not return a complete reply. Check the model ID and try again.`)
         }),
       )
-    if (catalog) {
+    if (setup) {
       yield* ctx.integration.transform((editor) => {
         editor.update(custom, (item) => {
           item.name = customName
         })
         editor.method.update({ integrationID: custom, method: Installation.keyMethod(custom) })
       })
-      const { usable } = catalog
       const config = yield* Config.Service
       const integrations = yield* Integration.Service
       yield* integrations.transform((editor) =>
@@ -165,7 +168,7 @@ export const AccountModelsPlugin = define({
               return { baseURL: copilotBaseURL(value.metadata), account }
             }
             const saved = Installation.current()?.connection
-            const bundled = catalog.get(provider)
+            const bundled = state.catalog?.get(provider)
             // A typed or published address already says where requests go.
             if (!bundled || value.metadata?.baseURL !== undefined || (saved && !saved.account)) return
             if (Installation.defaultBase(provider, bundled.info.settings?.baseURL)) return
@@ -195,7 +198,7 @@ export const AccountModelsPlugin = define({
             if (denied) return yield* Effect.fail(new Error(denied.message))
             const free = value.metadata?.allowFreeModels === true || Installation.free()
             if (model !== undefined) {
-              const known = catalog.get(provider)?.models.find((m) => m.id === model)
+              const known = state.catalog?.get(provider)?.models.find((m) => m.id === model)
               if (known && ((known.modelID ?? known.id) !== model || !known.enabled || !Model.isChat(known)))
                 return yield* Effect.fail(new Error(`${model} is not an available chat model.`))
               // OpenCode needs a supported catalog route. Only known free models require consent.
@@ -211,7 +214,7 @@ export const AccountModelsPlugin = define({
             // North and ChatGPT validate their own native model lists.
             if (!ids) return
             if (provider === custom && Array.from(ids).some((id) => ManualModels.normalize(id) === id)) return
-            if (usable(provider, (model) => ids.has(model.modelID ?? model.id), free)) return
+            if (state.catalog?.usable(provider, (model) => ids.has(model.modelID ?? model.id), free)) return
             const hint =
               provider === "opencode" && !free
                 ? "Check model access or select “Allow OpenCode free models”."
@@ -241,6 +244,7 @@ export const AccountModelsPlugin = define({
           | undefined,
         reload: ctx.provider.reload(),
         load: Effect.fnUntraced(function* (_, options) {
+          if (setup) state.catalog = yield* setup
           const integrationID = provider()
           const connection = yield* active
           if (!integrationID || connection?.type !== "credential" || connection.method === "oauth")
@@ -249,7 +253,7 @@ export const AccountModelsPlugin = define({
             .resolve(connection)
             .pipe(Effect.orElseSucceed(() => undefined))
           const saved = Installation.current()?.connection
-          const item = saved?.account && catalog?.get(integrationID)
+          const item = saved?.account && state.catalog?.get(integrationID)
           if (saved && item) {
             const found = yield* ModelResolver.accountModels(DiligenceAccount.fill(item, saved), credential)
             const ids = new Set(
@@ -275,7 +279,14 @@ export const AccountModelsPlugin = define({
           return { connection, value: { connection, manual } }
         }),
       })
-      if (Installation.desktop) yield* ProviderRefresh.onModelEdit(listed.refresh)
+      if (Installation.desktop) {
+        yield* ProviderRefresh.onModelEdit(listed.refresh)
+        const bus = yield* Bus.Service
+        yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
+          Stream.runForEach(() => listed.refresh),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+      }
       yield* ctx.provider.transform((providers) => {
         const integrationID = provider()
         if (!integrationID) return
@@ -314,7 +325,7 @@ export const AccountModelsPlugin = define({
         const item = providers.get(integrationID)
         // ChatGPT sign-in already supplies an account-bound model list. A cloud account keeps the models its sign-in can
         // use; OpenCode's Azure plugin then narrows them to the resource's deployments.
-        const account = saved?.account && catalog?.get(integrationID)
+        const account = saved?.account && state.catalog?.get(integrationID)
         if (item && saved && account) {
           const filled = DiligenceAccount.fill(account, saved)
           providers.add({

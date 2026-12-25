@@ -11,7 +11,8 @@
   egress.py check DIR                 end the capture, write DIR/summary.json, and exit 1 on any failure
 
 The checks talk only to local stand-ins, so an OpenDiligence process (or a helper it started) that reaches
-any other address, or looks up any name, is a failure; so is any process reaching bun.report. Two lookups are
+any other address, or looks up any name, is a failure; so is any process reaching bun.report. One host is
+allowed: models.opencode.ai over HTTPS, where the app gets OpenCode's public list of models. Two other lookups are
 allowed because the name is fixed and carries no user data: Windows proxy auto-discovery (wpad), and the
 machine's own loopback address.
 
@@ -33,6 +34,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -45,7 +47,8 @@ WIN = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
 HERE = Path(__file__).resolve().parent
 APP = re.compile(r"opencode|opendiligence", re.I)
-ALLOWED_NAMES = re.compile(r"(wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
+MODEL_LIST = "models.opencode.ai"
+ALLOWED_NAMES = re.compile(r"(models\.opencode\.ai|wpad(\.[\w.-]+)?|localhost|\d+\.\d+\.\d+\.127\.in-addr\.arpa|1\.(0\.){31}ip6\.arpa)\.?", re.I)
 # Chromium checks for IPv6 by connecting a UDP socket here, which sends nothing. Anything sent on it counts.
 IPV6_PROBE = ("2001:4860:4860::8888", "443")
 IPV6_PROBE_PEER = "->[{}]:{}]>".format(*IPV6_PROBE)
@@ -288,12 +291,18 @@ def check(d):
     names = {}
     for item in dns:
         for address in item["answers"]:
-            names.setdefault(address, set()).add(item["name"])
+            names.setdefault(address, set()).add(item["name"].rstrip("."))
+    # The capture can miss the answer to a lookup, for example one the system had cached.
+    try:
+        for *_, address in socket.getaddrinfo(MODEL_LIST, 443, type=socket.SOCK_STREAM):
+            names.setdefault(address[0], set()).add(MODEL_LIST)
+    except OSError as error:
+        print(f"Could not look up {MODEL_LIST}: {error}")
     app_flows, app_dns, bun_report = Counter(), Counter(), Counter()
     for flow in flows:
         host = ",".join(sorted(names.get(flow["remote"], ())))
         key = (phase_of(flow["time"]), flow["process"], flow["proto"], f"{flow['remote']}:{flow['port']}", host)
-        if flow["app"]:
+        if flow["app"] and not (host == MODEL_LIST and str(flow["port"]) == "443"):
             app_flows[key] += 1
         if "bun.report" in host:
             bun_report[key] += 1
@@ -472,9 +481,13 @@ def linux_events(d):
                 if lookup:
                     # The local stub resolver (127.0.0.53) makes a lookup look like loopback traffic, so a
                     # connect or send to port 53 counts as a lookup; a send also names what was looked up.
+                    # Connecting a UDP socket sends nothing. The send that follows is judged by its name.
+                    if call == "connect" and udp:
+                        continue
                     packet = re.search(r'"((?:\\x[0-9a-f]{2})+)"', rest) if call != "connect" else None
                     dns.append({"time": stamp, "process": process, "app": app,
                                 "name": dns_name(unhex(packet[1])) if packet else "?", "answers": []})
+                    continue
                 if not address:
                     continue
                 remote = remote_address(unhex(address[2]).decode("ascii", "replace"))

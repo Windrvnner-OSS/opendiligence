@@ -1,6 +1,6 @@
 OpenDiligence 0.1.3 searches **every file of a large deal**, reads **Word contracts** with their clause numbers and tracked changes, and matches **replies in a returned Q&A log** itself.
 
-OpenDiligence sends no telemetry or crash reports. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them.
+OpenDiligence sends no telemetry or crash reports. It downloads OpenCode's public list of AI models from `models.opencode.ai` at each start and once a day. Your prompts and relevant document content go to the AI provider you choose, so make sure you're authorized to share that data with them.
 
 **Check Excel figures you took from version 0.1.2 or earlier.** Those versions recalculated Excel files themselves, and could show an error or a wrong number where Excel had saved the right one. One cause is an `INDEX` formula with an empty row, such as `INDEX(A1:C1,,2)`. This version shows the results that Excel saved. It calculates a workbook itself only if a formula has no saved result or the file asks to be calculated when it opens, as files from some other programs do. The same goes for a Q&A log with formulas that this app has saved, until you save it again in Excel. The AI is then told that the figures are not Excel's. The preview doesn't show this.
 
@@ -19,6 +19,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.
 - **Approvals.** A quick second click can no longer approve something before you have read it, and an answered request no longer comes back.
 - **More providers.** Amazon Bedrock, Azure, Google Vertex, Databricks and GitHub Copilot can be connected. They have not been tested with real accounts yet. OpenCode Go can be chosen in Connect.
+- **New models.** Models that your provider adds later appear without an app update, as long as they use an address the app already has for that provider.
 - **Proxies.** The app uses your computer's own proxy settings, including setup scripts (PAC), automatic detection and SOCKS. Proxies that need a sign-in are not supported yet.
 - **Updates.** Installing a new version replaces the background service of the old one. On Windows, the app no longer fails to start for up to a minute after an update.
 

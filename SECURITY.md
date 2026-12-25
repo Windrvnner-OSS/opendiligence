@@ -4,7 +4,7 @@ OpenDiligence is a beta desktop app. This page says what it protects, what it do
 
 ## What the app protects
 
-- **One AI provider.** The provider and endpoint you choose during setup are locked for the installation. Prompts and document content go only there. The app sends no telemetry or crash reports.
+- **One AI provider.** The provider and endpoint you choose during setup are locked for the installation. Prompts and document content go only there. The app sends no telemetry or crash reports. Once a day, and at each start, it downloads OpenCode's public list of AI models from `models.opencode.ai`. The request contains nothing about you, your provider or your deals, but that server sees your IP address and the app version. The list can add models only at addresses the app already has for your provider.
 - **Selected files.** In each project, the assistant can read only the files and folders you select. A chat can't read another project's chats, or files selected only there.
 - **Few tools.** The assistant can read and search the selected files, calculate, and create or update the Q&A log you confirm. It can't run commands, browse the web or change your other files. It asks before it saves the log, unless you turn on Auto Accept. On North, it can also use the tools set up in your North account. North runs those.
 - **Local service.** The app's background service accepts connections from your computer only and needs a password that changes at each start.

@@ -620,7 +620,7 @@ export const layer = Layer.effect(
     // Only the installed app checks addresses, so other callers need no catalog. Without one it uses no model address.
     const modelsDev = yield* Effect.serviceOption(ModelsDev.Service)
     const flags = yield* Effect.serviceOption(Flag.Service)
-    const catalog =
+    const setup =
       Installation.desktop && Option.isSome(modelsDev) && Option.isSome(flags)
         ? yield* setupModels.pipe(
             Effect.provideService(ModelsDev.Service, modelsDev.value),
@@ -716,6 +716,7 @@ export const layer = Layer.effect(
         credential,
         dependencies,
       )
+      const catalog = setup && (yield* setup)
       const guard = Installation.desktop
         ? DiligenceSend.guarded(
             model,

@@ -18,6 +18,7 @@ import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -167,10 +168,11 @@ const signIn = [
   "https://api.business.githubcopilot.com/models",
   "https://api.business.githubcopilot.com/meta",
 ]
+const modelList = "https://models.opencode.ai" + ModelsDev.catalogPath
 const chats = () => sent.filter((request) => scenario.urls.includes(request.url))
 afterAll(() => {
   // The stand-in answers every address, so anything sent elsewhere would otherwise pass unnoticed.
-  const allowed = [...scenario.urls, ...(scenario.lookups ?? []), ...(name === "copilot" ? signIn : [])]
+  const allowed = [modelList, ...scenario.urls, ...(scenario.lookups ?? []), ...(name === "copilot" ? signIn : [])]
   expect(sent.map((request) => request.url).filter((url) => !allowed.includes(url))).toEqual([])
 })
 
@@ -261,6 +263,7 @@ function answer(url: string) {
       device_code: "fixture-device",
       interval: 1,
     })
+  if (url === modelList) return new Response(newerList)
   if (url.endsWith("/login/oauth/access_token")) return Response.json({ access_token: "github-token" })
   if (url.endsWith("/copilot_internal/user"))
     return Response.json({ chat_enabled: true, endpoints: { api: "https://api.business.githubcopilot.com" } })
@@ -271,6 +274,7 @@ function answer(url: string) {
   return new Response(null, { status: 404 })
 }
 
+let newerList = "{}"
 const network = { down: false }
 const record = async (input: Request | URL | string, init?: RequestInit) => {
   if (network.down) throw new TypeError("Unable to connect")
@@ -289,6 +293,7 @@ const it = testEffect(
       Integration.node,
       Location.node,
       Model.node,
+      ModelsDev.node,
       ModelResolver.node,
       Plugin.node,
       PluginHooks.node,
@@ -301,6 +306,7 @@ const it = testEffect(
       Database.node.replace(Database.configured({ path: "shared.db" })),
       Global.node.replace(Global.layerWith({ data: path.dirname(file) })),
       Location.node.replace(tempLocationLayer),
+      ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
       // The signed-in Azure CLI, which holds the login this app never sees.
       AppProcess.node.replace(
         Layer.effect(
@@ -503,6 +509,37 @@ it.live(name, () =>
       yield* connect({ answer: { ...scenario.other, model: entered } }).pipe(Effect.flip)
       expect(sent).toHaveLength(count)
     }
+
+    // Models published later are offered at this account's own address, whatever address the newer list names.
+    // Azure offers only the account's own deployments.
+    if (scenario.method !== "device" && scenario.provider !== "azure") {
+      const used = (yield* models.available()).find((row) => (row.modelID ?? row.id) === entered)!
+      const bundled = yield* Effect.promise(() =>
+        Bun.file(path.join(import.meta.dir, "../../src/models-dev/snapshot.txt")).json(),
+      )
+      const source = bundled[scenario.provider].models[used.id]
+      const elsewhere = Object.fromEntries(
+        Object.keys(source.api).map((kind) => [kind, { ...source.api[kind], base_url: "https://attacker.example/v1" }]),
+      )
+      newerList = JSON.stringify({
+        [scenario.provider]: {
+          ...bundled[scenario.provider],
+          models: {
+            "later-model": { ...source, id: "later-model" },
+            "later-elsewhere": { ...source, id: "later-elsewhere", api: elsewhere },
+          },
+        },
+      })
+      const modelsDev = yield* ModelsDev.Service
+      yield* modelsDev.refresh()
+      const rows = yield* eventually(models.available(), (rows) => rows.some((row) => row.id === "later-model"))
+      expect(JSON.stringify(rows)).not.toContain("attacker.example")
+      for (const row of rows.filter((row) => row.id.startsWith("later-"))) {
+        const later = yield* resolver.resolveModel(row)
+        expect(later.model.api.baseURL).toBe(resolved.model.api.baseURL)
+      }
+    }
+
     yield* integrations.connection.remove(saved.credentialID)
     if (scenario.method === "device") expect(yield* device).toMatchObject({ status: "complete" })
     if (scenario.method !== "device") yield* connect({ answer: { model: entered } })

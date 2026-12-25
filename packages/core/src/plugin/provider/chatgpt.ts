@@ -320,10 +320,11 @@ export const ChatGPTPlugin = define({
     })
     if (Installation.desktop) {
       const integrations = yield* Integration.Service
-      const { usable, get } = yield* setupModels
+      const setup = yield* setupModels
       yield* integrations.transform((editor) =>
         editor.checkGrant(
           Effect.fnUntraced(function* (grant, model) {
+            const { usable, get } = yield* setup
             const listed = grant.methodID === methodID ? yield* account.preflight(grant) : undefined
             if (source) yield* account.refresh
             if (!listed)

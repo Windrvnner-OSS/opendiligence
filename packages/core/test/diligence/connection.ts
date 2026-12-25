@@ -98,8 +98,11 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "google",
     ],
     "https://zenmux.ai": ["zenmux"],
+    "https://models.opencode.ai": ["zenmux"],
     "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only", "go-routes"],
-  }).flatMap(([origin, scenarios]) => scenarios.map((name) => [name, [origin]])),
+  })
+    .flatMap(([origin, scenarios]) => scenarios.map((name) => [name, origin] as const))
+    .reduce((all, [name, origin]) => all.set(name, [...(all.get(name) ?? []), origin]), new Map<string, string[]>()),
 )
 const afterSignIn: string[] = []
 const strays = () => afterSignIn.filter((url) => !provider[scenario].includes(new URL(url).origin))
@@ -156,6 +159,35 @@ const goRoutes = {
 }
 const mini = "minimax/minimax-m3.1-flash"
 const glm = "z-ai/glm-5.1"
+const modelList = "https://models.opencode.ai" + ModelsDev.catalogPath
+const source = (id: string, name: string, kind: "messages" | "chat-completions", baseURL: string) => ({
+  id,
+  name,
+  type: "chat",
+  release_date: "2026-01-01",
+  modalities: { input: ["text"], output: ["text"] },
+  capabilities: { tools: { supported: true }, reasoning: { supported: false }, temperature: true },
+  cost: { text: { input: { price: 1 }, output: { price: 1 } } },
+  api: {
+    [kind]: {
+      base_url: baseURL,
+      sdk: { opencodeai: `@opencode/ai/providers/${kind === "messages" ? "anthropic" : "openai"}-compatible` },
+    },
+  },
+})
+// A newer list with a model at one of ZenMux's bundled addresses, and two that name another service.
+const refreshed = () => ({
+  zenmux: {
+    id: "zenmux",
+    name: "ZenMux",
+    env: ["ZENMUX_API_KEY"],
+    models: {
+      "new-model": source("new-model", "New", "messages", "https://zenmux.ai/api/anthropic/v1"),
+      "moved-model": source("moved-model", "Moved", "messages", "https://other.example/v1"),
+      [glm]: source(glm, "Renamed", "chat-completions", "https://other.example/v1"),
+    },
+  },
+})
 const google = "https://company.example/tenant/v1beta"
 const gemini = "gemini-2.5-flash-lite"
 const list = "https://api.openai.com/v1/models"
@@ -207,6 +239,7 @@ const it = testEffect(
       SessionContext.node,
       Location.node,
       KV.node,
+      ModelsDev.node,
     ]),
     [
       App.node.replace(App.configured({ channel: "latest" })),
@@ -226,7 +259,7 @@ const it = testEffect(
               ),
             ),
           ]
-        : []),
+        : [ModelsDev.node.replace(ModelsDev.configured({ fetch: false }))]),
       Database.node.replace(Database.configured({ path: "shared.db" })),
       Global.node.replace(Global.layerWith({ data: path.dirname(file) })),
       Config.node.replace(
@@ -312,7 +345,9 @@ const it = testEffect(
             return Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "my-chat" }] })
           if (req.url === copilot + "/models")
             return Response.json({ data: [{ id: "claude-sonnet-4.6" }, { id: "gpt-6-luna" }] })
-          if (req.url === zenmux + "/models") return Response.json({ data: [{ id: mini }, { id: glm }] })
+          if (req.url === zenmux + "/models")
+            return Response.json({ data: [mini, glm, "new-model", "moved-model"].map((id) => ({ id })) })
+          if (req.url === modelList) return Response.json(refreshed())
           if (req.url === cohere + "/models")
             return Response.json({ models: [{ name: "embed", endpoints: ["embed"] }], next_page_token: "more+1" })
           if (req.url === cohere + "/models?page_token=more%2B1")
@@ -1679,6 +1714,23 @@ it.live("sidecar connection: " + scenario, () =>
       const available = yield* eventually(models.available(), (rows) => rows.length >= 2)
       yield* record(available.find((model) => model.id === mini)!)
       yield* record(available.find((model) => model.id === glm)!)
+      expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual([
+        "https://zenmux.ai/api/anthropic/v1/messages",
+        zenmux + "/chat/completions",
+      ])
+      // A model published after this version works at once, at an address the bundled list already gives ZenMux.
+      const modelsDev = yield* ModelsDev.Service
+      sent.length = 0
+      yield* modelsDev.refresh()
+      expect(sent.map((request) => [request.method, request.url, request.headers.get("authorization")])).toEqual([
+        ["GET", modelList, null],
+      ])
+      const later = yield* eventually(models.available(), (rows) => rows.some((model) => model.id === "new-model"))
+      expect(later.map((model) => model.id)).not.toContain("moved-model")
+      expect(later.find((model) => model.id === glm)?.name).toBe("GLM 5.1")
+      sent.length = 0
+      yield* record(later.find((model) => model.id === "new-model")!)
+      yield* record(later.find((model) => model.id === glm)!)
       expect(sent.filter((request) => request.method === "POST").map((request) => request.url)).toEqual([
         "https://zenmux.ai/api/anthropic/v1/messages",
         zenmux + "/chat/completions",

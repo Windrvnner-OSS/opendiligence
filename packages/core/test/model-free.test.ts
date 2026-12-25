@@ -9,6 +9,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
+import { ModelsDev } from "@opencode/core/models-dev"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -31,7 +32,10 @@ const layer = AppNodeBuilder.build(
     Integration.node,
     Credential.node,
   ]),
-  [Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(ref)))],
+  [
+    Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(ref))),
+    ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
+  ],
 )
 const free = Model.ID.make("big-pickle")
 const paid = Model.ID.make("paid")
