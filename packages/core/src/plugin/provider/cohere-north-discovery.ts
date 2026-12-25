@@ -144,6 +144,8 @@ export const probe = Effect.fn("North.probe")(
         model,
         messages: [{ role: "user", content: "Reply OK" }],
         max_tokens: 1024,
+        // A model that thinks first could use up the limit before it answers.
+        thinking: { type: "disabled" },
       }),
     )
     const reply = yield* send(baseURL, request, {

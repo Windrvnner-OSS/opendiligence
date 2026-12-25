@@ -2490,6 +2490,7 @@ it.live("sidecar connection: " + scenario, () =>
         stream: false,
         visibility: "hidden",
         max_tokens: 1024,
+        thinking: { type: "disabled" },
       })
       const [entered] = yield* eventually(models.available(), (xs) => xs.length === 1)
       expect(entered).toMatchObject({
