@@ -67,7 +67,7 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected
             for entry in items {
                 let is_selected = selected.is_some_and(|cur| cur.key == entry.key);
                 let running = super::source::is_running(s, entry);
-                section = section.child(list_row(p, entry, running, is_selected)).child(parts::rule(p));
+                section = section.child(list_row(s, p, entry, running, is_selected)).child(parts::rule(p));
             }
         }
         content = content.child(section);
@@ -117,9 +117,13 @@ pub(super) fn action_icon(action: &AutomationAction) -> &'static rune::Icon {
     }
 }
 
-fn row_dot(p: &Pal, info: &opencode_kit::model::AutomationInfo) -> Option<(Color, &'static str)> {
+fn row_dot(s: &App, p: &Pal, entry: &Entry) -> Option<(Color, &'static str)> {
+    let info = &entry.row;
+    if let Some(note) = super::attention::waiting(s, &entry.server, info) {
+        return Some((p.warning, note));
+    }
     if let Some(problem) = info.problem {
-        return Some((p.danger, super::format::problem_note(problem)));
+        return Some((super::format::problem_ink(p, problem), super::format::problem_note(problem)));
     }
     if info.last_outcome == Some(AutomationOutcome::Failed) {
         return Some((p.danger, t!("automations.note.failed")));
@@ -133,10 +137,10 @@ fn row_dot(p: &Pal, info: &opencode_kit::model::AutomationInfo) -> Option<(Color
     None
 }
 
-fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
+fn list_row(s: &App, p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
     let info = &entry.row;
     let key = entry.key.clone();
-    let dot = row_dot(p, info);
+    let dot = row_dot(s, p, entry);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
     let mut glyph_box = row().size(16.0, 16.0).center().child(if running {

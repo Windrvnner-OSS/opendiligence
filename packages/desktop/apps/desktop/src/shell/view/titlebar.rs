@@ -222,8 +222,8 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
 
 fn automations_button(s: &App, p: &Pal) -> El {
     let open = *s.route == Route::Automations && !s.settings_open();
-    nav_button(p, "automations", t!("automations.title"), &crate::automations::CLOCK, open)
-        .help(t!("automations.title"))
+    let button = nav_button(p, "automations", t!("automations.title"), &crate::automations::CLOCK, open).help(t!("automations.title"));
+    crate::automations::attention::mark(s, p, button, 10.0)
         .matched(NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
 }

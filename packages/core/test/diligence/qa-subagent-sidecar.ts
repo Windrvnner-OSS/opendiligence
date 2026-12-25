@@ -4,7 +4,7 @@ import { expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { AI } from "@opencode/ai/effect"
+import { AI, AIError } from "@opencode/ai/effect"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/core/automation"
@@ -850,6 +850,57 @@ it.live("a run whose folder or chat went away says so, and works again once the 
   }),
 )
 
+it.live("a run says when it ran and that it still waits for the provider", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    yield* room.then(
+      Effect.succeed(
+        Stream.fail(
+          new AIError({
+            reason: new AIError.Network({
+              message: "Unable to connect",
+              transport: "http",
+              operation: "request",
+              code: "ECONNREFUSED",
+            }),
+          }),
+        ),
+      ),
+    )
+    yield* room.automations.runNow(automation.id)
+    const automations = room.automations.list().pipe(Effect.map((all) => all.map((item) => item.problem)))
+    yield* automations.pipe(
+      Effect.repeat({ until: ([problem]) => problem === "provider-retrying", schedule: Schedule.spaced("5 millis") }),
+      Effect.timeout("10 seconds"),
+    )
+    expect(yield* room.automations.get(automation.id)).toMatchObject({
+      replying: { sessionID: room.sessionID, run: 1 },
+    })
+    // The next run waits behind it, for the same reason.
+    yield* room.automations.runNow(automation.id)
+    expect(yield* automations).toEqual(["provider-retrying"])
+    expect(yield* room.automations.get(automation.id)).toMatchObject({
+      replying: { sessionID: room.sessionID, run: 1 },
+    })
+    // Another automation that waits in the same chat isn't being answered.
+    const other = yield* schedule(room)
+    yield* room.automations.runNow(other.id)
+    const queued = yield* room.automations.get(other.id)
+    expect(queued.replying).toBeUndefined()
+    expect(queued.problem).toBeUndefined()
+    yield* room.automations.remove(other.id)
+    yield* room.settled(1)
+    expect(yield* automations).toEqual([undefined])
+    expect((yield* room.automations.get(automation.id)).replying).toBeUndefined()
+    const [run] = yield* room.sessions.messages({ sessionID: room.sessionID, order: "asc" })
+    expect(run).toMatchObject({
+      type: "synthetic",
+      description: expect.stringMatching(/^Automation "Update the log" · [A-Z][a-z]+ \d+, \d+:\d\d\s[AP]M$/),
+    })
+  }),
+)
+
 it.live("a scheduled run that finds its last message still waiting is skipped and says why", () =>
   Effect.gen(function* () {
     const room = yield* deal
@@ -860,7 +911,8 @@ it.live("a scheduled run that finds its last message still waiting is skipped an
     yield* room.automations.runNow(automation.id)
     expect(yield* room.automations.runNow(automation.id)).toMatchObject({
       lastOutcome: "skipped",
-      lastOutput: "The last run's message is still waiting in the chat",
+      lastOutput:
+        "The chat hasn't got to the last run's message yet. If it is waiting for your approval, answer it there.",
     })
   }),
 )

@@ -613,15 +613,28 @@ fn detect_local_tz_name() -> Option<String> {
     env_tz_name()
 }
 
+/// How long ago something happened. The page's clock counts whole minutes, so it can be behind.
+pub fn since(at_ms: i64, now_ms: i64) -> String {
+    if now_ms - at_ms < 60_000 {
+        return "less than a minute ago".to_owned();
+    }
+    relative_time(at_ms, now_ms)
+}
+
+/// How long until something is due.
+pub fn until(at_ms: i64, now_ms: i64) -> String {
+    if at_ms - now_ms < 60_000 {
+        return "in less than a minute".to_owned();
+    }
+    relative_time(at_ms, now_ms)
+}
+
 /// Relative time matching Intl.RelativeTimeFormat(locale, { numeric: "auto" })
-/// (format.ts:relativeTime).
-pub fn relative_time(at_ms: i64, now_ms: i64) -> String {
+/// (format.ts:relativeTime), from a minute on.
+fn relative_time(at_ms: i64, now_ms: i64) -> String {
     let seconds = (at_ms - now_ms) as f64 / 1000.0;
     let minutes = seconds / 60.0;
     let hours = minutes / 60.0;
-    if seconds.abs() < 60.0 {
-        return date::relative(0, Unit::Second);
-    }
     if minutes.abs() < 60.0 {
         return date::relative(minutes.round() as i64, Unit::Minute);
     }
@@ -650,11 +663,35 @@ pub fn problem_note(problem: AutomationProblem) -> &'static str {
     match problem {
         AutomationProblem::ChatDeleted => "Chat deleted",
         AutomationProblem::FolderUnavailable => "Folder not available",
+        AutomationProblem::ProviderRetrying => "No answer from the AI provider, trying again",
     }
+}
+
+/// The chat a prompt run went to, when that is all its output says (`deliverySummary`).
+pub fn delivered(row: &AutomationInfo) -> Option<&str> {
+    let output = row.last_output.as_deref()?;
+    let chat = output.strip_prefix("Prompted ").or_else(|| output.strip_prefix("Started subagent "))?;
+    (chat.starts_with("ses_") && !chat.contains('\n')).then_some(chat)
+}
+
+/// A run that goes on by itself isn't an error yet.
+pub fn problem_ink(p: &opencode_ui::palette::Pal, problem: AutomationProblem) -> rune::Color {
+    match problem {
+        AutomationProblem::ProviderRetrying => p.warning,
+        AutomationProblem::ChatDeleted | AutomationProblem::FolderUnavailable => p.danger,
+    }
+}
+
+/// Whether the automation's end time passed before it ran at all, as when the app was closed.
+pub fn never_ran(row: &AutomationInfo) -> bool {
+    row.status == AutomationStatus::Done && row.last_outcome == Some(AutomationOutcome::Expired) && row.run_count == 0
 }
 
 /// What the last run needs the reader to know when it didn't simply run on time. A failure has its own card.
 pub fn outcome_note(row: &AutomationInfo) -> Option<&'static str> {
+    if never_ran(row) {
+        return Some("Ended without a run");
+    }
     match row.last_outcome? {
         AutomationOutcome::Late => Some(t!("rune.automations.outcome.late")),
         AutomationOutcome::Skipped => Some(t!("rune.automations.outcome.skipped")),

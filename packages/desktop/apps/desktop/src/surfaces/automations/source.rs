@@ -213,6 +213,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     };
     let any_landed = !landed.is_empty();
+    let mut newly_failed = Vec::new();
     for msg in landed {
         match msg {
             BgResult::List { server, res } => {
@@ -226,6 +227,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     let (event, next_rows) = match res {
                         Ok(AutomationEndpoint::Supported(rows)) => {
                             let rows_changed = srv.rows != rows;
+                            newly_failed.push((server.clone(), super::attention::newly_failed(&srv.rows, &rows)));
                             (FetchEvent::ListSupported { rows_changed, now }, Some(rows))
                         }
                         Ok(AutomationEndpoint::Unsupported) => {
@@ -322,6 +324,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 }
             }
         }
+    }
+
+    for (server, rows) in newly_failed.iter().filter(|(_, rows)| !rows.is_empty()) {
+        crate::servers::runtime::with_server_no_snap(s, server, |s| {
+            for row in rows {
+                crate::notifications::automation_failed(s, row);
+            }
+        });
     }
 
     let open = *s.route == Route::Automations && !s.settings_open();

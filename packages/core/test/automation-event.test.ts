@@ -786,6 +786,13 @@ it.effect("validates permission, push capability and arguments before creating a
 test("automation notices use the first nonempty top-level string and bound every field to one line", () => {
   const label = (data: Record<string, Schema.Json>) => AutomationEvent.description("  Watch\nbuild ", trigger, data)
   const base = 'Automation "Watch build" · ci/build.changed'
+  const [due, ran] = [new Date(2026, 11, 24, 23, 5).getTime(), new Date(2026, 11, 25, 8, 12).getTime()]
+  expect(
+    AutomationEvent.description("Daily", { type: "every", every: "1 day" }, undefined, { ran, due }).replace(
+      /\s/g,
+      " ",
+    ),
+  ).toBe('Automation "Daily" · Dec 25, 8:12 AM, late (due Dec 24, 11:05 PM)')
   expect(label({ description: "  Build\r\n\tready\u2028\u009b\u202e now ", summary: "B", title: "C" })).toBe(
     `${base}: Build ready now`,
   )

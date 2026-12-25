@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attention;
 mod delete_dialog;
 mod detail;
 mod fold;
@@ -58,6 +59,8 @@ pub struct State {
     pub query: TextEdit,
     pub selected: Option<String>,
     pub show_done: bool,
+    /// The chats that are answering an automation right now.
+    pub runs: attention::Runs,
     /// The long prompts, code and outputs the reader opened in the inspector.
     pub folds: fold::Folds,
     pub mutate: MutatePhase,
@@ -80,6 +83,7 @@ impl Default for State {
             query: TextEdit::default(),
             selected: None,
             show_done: false,
+            runs: attention::Runs::new(),
             folds: fold::Folds::default(),
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,

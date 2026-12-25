@@ -145,6 +145,7 @@ fn name(c: &Call) -> String {
         "websearch" => opencode_i18n::t!("ui.tool.searchWeb").to_owned(),
         "webfetch" => opencode_i18n::t!("ui.tool.fetch").to_owned(),
         "multiedit" => crate::turns::tool_title("edit").to_owned(),
+        tool if tool.starts_with("automation_") => "Automations".to_owned(),
         other => crate::turns::tool_title(other).to_owned(),
     }
 }

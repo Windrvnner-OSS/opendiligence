@@ -21391,6 +21391,21 @@
           "running": {
             "type": "boolean"
           },
+          "replying": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "run": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["sessionID", "run"],
+            "additionalProperties": false
+          },
           "problem": {
             "$ref": "#/components/schemas/Automation.Problem"
           },
@@ -21418,7 +21433,7 @@
       },
       "Automation.Problem": {
         "type": "string",
-        "enum": ["chat-deleted", "folder-unavailable"]
+        "enum": ["chat-deleted", "folder-unavailable", "provider-retrying"]
       },
       "Automation.PromptActionInput": {
         "type": "object",
