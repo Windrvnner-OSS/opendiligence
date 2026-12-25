@@ -334,7 +334,7 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
 fn lists_the_ranges_that_formulas_and_names_read() {
     let mut model = Workbook::open(LOG).unwrap().model().clone();
     let summary = "COUNTA('Q&A'!$K$6:$K$7)+COUNTA('Q&A'!K:K)+COUNTA(Questions)";
-    let same = (9..=30).map(|row| (0, format!("A{row}"), summary));
+    let same = ((9..=30).chain([40])).map(|row| (0, format!("A{row}"), summary));
     let own = [
         ("T1", "COUNTIF(E6:K7,\"Open\")+K7+SUM(E6:F6)"),
         ("T2", "COUNTA(Offset(M5,1,0,2,1))"),
@@ -359,11 +359,11 @@ fn lists_the_ranges_that_formulas_and_names_read() {
     }
     let first = model.sheets[0].name.clone();
     let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
-    // The app only needs a few of the cells.
-    let places = (9..19).map(|row| format!("{first}!A{row}"));
+    // Every cell is named, neighbours in a column together.
+    let places = ["A9:A30", "A40"].map(|cells| format!("{first}!{cells}"));
     let reads = json!([
         ["E6", "K7", ["Q&A!T1"]],
-        ["K6", "K7", places.collect::<Vec<_>>()],
+        ["K6", "K7", places],
         ["L6", "L7", ["the name Questions"]],
         ["M6", "M7", ["Q&A!T2"]]
     ]);
