@@ -218,6 +218,11 @@ it.live("reads all Unicode text from a PDF page larger than the read budget", ()
     const rest = yield* Documents.read(proc, files, file, "long.pdf", { offset: result.output.next })
     if (rest.output.type !== "text") throw new Error("Expected continued PDF text")
     expect(rest.notice).toContain("Vector drawings on page 1")
+    expect(rest.warning).toEqual({
+      summary: "Some details not read",
+      details: [expect.stringContaining("Vector drawings on page 1")],
+      minor: true,
+    })
     expect(rest.attachment).toBeUndefined()
     expect(rest.output.offset).toBe(result.output.next)
     expect(rest.output.next).toBeUndefined()
@@ -543,6 +548,57 @@ it.live("reads a saved document again after a restart only if it changed", () =>
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(1)
     expect(yield* openPdf(data, "long.pdf", "atlas")).toBe(0)
     expect(yield* openPdf(data, "long.pdf", "atlas", new Uint8Array([...longPdf(), 10]))).toBe(1)
+  }),
+)
+
+it.live("reads a PDF again that was replaced by one of the same size and time, also after a restart", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    const data = (yield* tmpdirScoped()).path
+    const file = AbsolutePath.make(path.join(root, "Offer.pdf"))
+    const time = new Date("2026-01-05T10:00:00Z")
+    const replace = (price: string) =>
+      Effect.promise(async () => {
+        await Bun.write(file + ".new", pdfOf(1, () => `Price: EUR ${price}`))
+        await fs.utimes(file + ".new", time, time)
+        await fs.rename(file + ".new", file)
+      })
+    const read = Effect.gen(function* () {
+      const store = yield* SavedText.Service
+      const proc = yield* AppProcess.Service
+      // A new file system has no extraction in memory, as after a restart.
+      const files = { ...Environment.localFiles }
+      const price = Documents.extract(proc, files, file, "Offer.pdf", { store, deal: "atlas" }).pipe(
+        Effect.map((doc) => doc.lines[0]?.[1]),
+      )
+      return { price, stat: files.stat(file) }
+    })
+    const app = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+      use.pipe(
+        Effect.provide(AppNodeBuilder.build(SavedText.node, [Global.node.replace(Global.layerWith({ data }))])),
+        Effect.scoped,
+      )
+
+    yield* replace("10m")
+    const before = yield* app(
+      Effect.gen(function* () {
+        const { price, stat } = yield* read
+        expect(yield* price).toBe("Price: EUR 10m")
+        const before = yield* stat
+        yield* replace("90m")
+        expect(yield* price).toBe("Price: EUR 90m")
+        return before
+      }),
+    )
+    yield* replace("45m")
+    yield* app(
+      Effect.gen(function* () {
+        const { price, stat } = yield* read
+        expect(yield* price).toBe("Price: EUR 45m")
+        const { size, mtimeMs } = yield* stat
+        expect({ size, mtimeMs }).toEqual({ size: before.size, mtimeMs: before.mtimeMs })
+      }),
+    )
   }),
 )
 

@@ -169,6 +169,24 @@ test("the banker is told which formulas miss a new question", () => {
   expect(notes([["B3", "B4", many]])).toEqual([
     "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9, A!A10",
   ])
+  // An added column counts too, also when it is hidden.
+  const reading = { reads: [["H3", "H4", summary]] } as const
+  expect(add({ H2: "Amount" }, {}, reading).notes).toEqual([missed])
+  const hidden = { hidden: { H2: "Amount" }, hiddenColumns: [["H", "H"]] } as const
+  expect(add({}, {}, { ...reading, ...hidden }).notes).toContain(missed)
+  // So does one without a heading of its own, as below a merged one.
+  expect(add({ H3: 10 }, {}, reading).notes).toEqual([missed])
+  // But not the column of another table beside the log.
+  const own = { columns: ["A", "F"], rows: [2, 4], totals: false } as const
+  expect(add({ H2: "Amount" }, {}, { ...reading, tables: [own] }).notes).toEqual([missed])
+  const firms = { columns: ["H", "I"], rows: [2, 4], totals: false } as const
+  expect(add({ H2: "Firm" }, {}, { ...reading, tables: [own, firms] }).notes).toEqual([])
+  // One above or below the log doesn't matter.
+  for (const rows of [
+    [1, 2],
+    [9, 11],
+  ] as const)
+    expect(add({ H2: "Amount" }, {}, { ...reading, tables: [{ ...firms, rows }] }).notes).toEqual([missed])
   // One reads the new row already, one ends above the last question, and one reads a column beside the log.
   expect(
     notes([
@@ -417,17 +435,40 @@ test("new questions follow the last one, whatever is between the others, and onl
     rows: [2, last],
     totals,
   })
-  const totals = (own: ReturnType<typeof table>, count: number, hiddenRows: Sheet["hiddenRows"] = []) => {
-    const working = Workbook.log([{ ...sheet, tables: [own], hiddenRows }])
+  const totals = (
+    own: ReturnType<typeof table>,
+    count: number,
+    hiddenRows: Sheet["hiddenRows"] = [],
+    other: Partial<Sheet> = {},
+  ) => {
+    const working = Workbook.log([{ ...sheet, tables: [own], hiddenRows, ...other }])
     return prepare({ working }, { append: Array.from({ length: count }, (_, i) => ({ question: `New ${i}` })) }).notes
   }
-  expect(totals(table(5), 1)).toEqual(["The totals row moves down to row 6"])
+  const stays = "Any comments on it, and charts, colour rules, dropdowns or links that use it, stay with row"
+  const moves = (row: number) => `The totals row moves down to row ${row}. ${stays} 5`
+  expect(totals(table(5), 1)).toEqual([moves(6)])
   expect(totals(table(7), 2)).toEqual([])
-  expect(totals(table(7), 4)).toEqual(["The totals row moves down to row 9"])
+  expect(totals(table(7), 4)).toEqual([`The totals row moves down to row 9. ${stays} 7`])
   expect(totals(table(5, true, ["H", "I"]), 1)).toEqual([])
   // It stays hidden, and the question that takes its row is shown.
-  expect(totals(table(5), 2, [[5, 6]])).toEqual(["The totals row moves down to row 7", "New question in hidden row 6"])
+  expect(totals(table(5), 2, [[5, 6]])).toEqual([moves(7), "New question in hidden row 6"])
   expect(totals(table(5, true, ["H", "I"]), 1, [[5, 5]])).toEqual(["New question in hidden row 5"])
+  // Hidden content beside it can keep the question out of its row.
+  const beside = { hidden: { H5: null }, hiddenColumns: [["H", "H"]] } as const
+  expect(totals(table(5), 1, [], beside)).toEqual(["Hidden in this sheet: column H", moves(7)])
+  // So can an old number below it, and then the totals row stays.
+  const old = { cells: { ...sheet.cells, A7: 8 }, hidden: { H7: null }, hiddenColumns: [["H", "H"]] } as const
+  expect(totals(table(5), 1, [], old)).toEqual(["Hidden in this sheet: column H"])
+  // The helper changes a range that ends at the totals row. One beside the table stays as it is.
+  const reads = [
+    ["B3", "B5", ["Summary!A1"]],
+    ["D3", "D5", ["Summary!A2"]],
+  ] as const
+  const working = Workbook.log([{ ...sheet, tables: [table(5, true, ["A", "C"])], reads }])
+  expect(prepare({ working }, { append: [{ question }, { question: "Other" }] }).notes).toEqual([
+    moves(7),
+    "Formulas that will miss new questions: Summary!A2",
+  ])
   // Below the log's table, hidden content would keep the new question out of it.
   const hide = (hidden: Sheet["hidden"], own = table(4, false), cells = {}) =>
     add(cells, {}, { tables: [own], hidden, hiddenRows: [[6, 6]] }).changes.at(-1)?.cell
