@@ -153,12 +153,11 @@ impl Choice {
     }
 }
 
-/// Fills in the saved columns on the row that still has the most of their headings. A column whose
-/// heading is gone stays open, because a guess could send answers to the wrong one.
+/// Fills in the saved columns on the row that still has the most of their headings, then those that only
+/// another list has. A column whose heading is gone stays open, because a guess could send answers to the
+/// wrong one.
 fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
     let header = sheet.header;
-    // The server ignores case, spaces and line breaks in headings too.
-    let same = |a: &str, b: &str| one_line(a).to_lowercase() == one_line(b).to_lowercase();
     let rows = sheet.rows.iter_mut().rev().map(|row| {
         let found = saved.iter().filter_map(|(field, heading)| {
             let Some(heading) = heading else { return Some((field.clone(), None)) };
@@ -171,10 +170,42 @@ fn restore(sheet: &mut SheetCandidate, saved: &LogColumns) {
         let held = columns.values().any(Option::is_some);
         sheet.header = Some(row.row);
         row.columns = columns;
+        let others = elsewhere(sheet);
+        for (field, heading) in saved.iter().filter_map(|(field, heading)| Some((field, heading.as_ref()?))) {
+            if let Some((cell, _)) = others.iter().find(|(cell, _)| same(cell, heading))
+                && let Some(row) = sheet.rows.iter_mut().find(|row| Some(row.row) == sheet.header)
+            {
+                row.columns.entry(field.clone()).or_insert_with(|| Some(cell.clone()));
+            }
+        }
         if held {
             settle(sheet);
         }
     }
+}
+
+/// The server ignores case, spaces and line breaks in headings too.
+fn same(a: &str, b: &str) -> bool {
+    one_line(a).to_lowercase() == one_line(b).to_lowercase()
+}
+
+/// The headings that only other lists of the sheet have, with their row.
+fn elsewhere(sheet: &SheetCandidate) -> Vec<(String, u32)> {
+    let own = heading_row(sheet).map_or(&[][..], |row| &row.cells);
+    let has = |row: &HeadingRow, field: &str| matches!(row.columns.get(field), Some(Some(_)));
+    let lists = sheet.rows.iter().filter(|row| {
+        // Group headings can be directly above the headings.
+        sheet.header.is_some_and(|header| header.abs_diff(row.row) > 1)
+            && has(row, "question")
+            && (has(row, "answer") || has(row, "number"))
+    });
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for (cell, row) in lists.flat_map(|row| row.cells.iter().map(|cell| (cell, row.row))) {
+        if !own.iter().chain(out.iter().map(|(cell, _)| cell)).any(|other| same(other, cell)) {
+            out.push((cell.clone(), row));
+        }
+    }
+    out
 }
 
 /// Two rows look like heading rows. A chosen column doesn't settle that, a chosen row does.
@@ -344,9 +375,14 @@ fn choices<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, choice: &Choic
     let rows = sheet.rows.iter().map(|row| (Pick::Row(row.row), format!("Row {}", row.row)));
     out.push(select(s, p, "Heading row", rows.collect(), sheet.header.map(Pick::Row), on));
     let cells = heading_row(sheet).map_or(&[][..], |row| &row.cells);
+    let others = elsewhere(sheet);
     out.extend(FIELDS.iter().map(|&(field, label)| {
         let headings = cells.iter().map(|cell| (Pick::Column(field, Some(cell.clone())), one_line(cell)));
-        let options = std::iter::once((Pick::Column(field, None), "Not in this sheet".to_owned())).chain(headings);
+        let others = others.iter().map(|(cell, row)| {
+            (Pick::Column(field, Some(cell.clone())), format!("{} (row {row})", one_line(cell)))
+        });
+        let none = (Pick::Column(field, None), "Not in this sheet".to_owned());
+        let options = std::iter::once(none).chain(headings).chain(others);
         let current = chosen(sheet, field).map(|heading| Pick::Column(field, heading.clone()));
         select(s, p, label, options.collect(), current, on)
     }));

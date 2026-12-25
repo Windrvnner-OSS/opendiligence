@@ -165,6 +165,15 @@ test("the chosen headings are found in whichever list has them", () => {
   expect(log.spelled).toMatchObject({ status: "Status", category: " category ", question: "Question", party: null })
 })
 
+test("Project Settings gets the headings of every list on a sheet", () => {
+  const long = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`C${14 + i}`, `Question ${i}`]))
+  const third = { A60: "No.", B60: "Question", C60: "Answer", D60: "Category" }
+  expect(Workbook.describe(sheet({ ...cells, ...long, ...third })).rows.at(-1)).toMatchObject({
+    row: 60,
+    columns: { category: "Category" },
+  })
+})
+
 test("the totals row of a list above another one stays where it is", () => {
   const list = (header: number, last: number) =>
     read(header, cells, {

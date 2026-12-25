@@ -544,7 +544,7 @@ export function describe(sheet: Sheet) {
     header: header?.row,
     second: second?.row,
     rows: rows
-      .filter((row, i) => i < 20 || row === header || row === second)
+      .filter((row, i) => i < 20 || row === header || recognized(row))
       .map(({ row, texts, pairs }) => {
         // A field that two columns match is left to the banker.
         const single = pairs.filter(({ key }) => pairs.filter((pair) => pair.key === key).length === 1)
