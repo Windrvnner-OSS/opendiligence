@@ -148,7 +148,7 @@ pub fn open_new_automation(s: &mut App, prompt: Option<&str>, tx: &mut Tx) {
     s.new_session_in(&directory, tx);
     crate::new_worktree::forget_new_worktree(s);
     let prefix = "/automation ";
-    let placeholder = prompt.unwrap_or_else(|| opencode_i18n::t!("automations.placeholder"));
+    let placeholder = prompt.unwrap_or_else(|| opencode_i18n::t!("rune.automations.placeholder"));
     let text = if placeholder.starts_with(prefix) { placeholder.to_owned() } else { format!("{prefix}{placeholder}") };
     let start = prefix.len().min(text.len());
     let end = text.len();
@@ -222,7 +222,6 @@ impl Feature<App> for AutomationsFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&AUTOMATIONS);
-        if crate::dirs::installed() { return; }
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",
