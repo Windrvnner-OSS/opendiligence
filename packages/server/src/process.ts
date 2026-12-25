@@ -308,7 +308,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "POST" && /^\/api\/experimental\/automation\/aut_\w+\/(pause|resume|run)$/.test(path)) return true
   if (
     get &&
-    /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/(usage|raw)))$/.test(
+    /^\/api\/(location|config|skill|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/(usage|raw)))$/.test(
       path,
     )
   )
