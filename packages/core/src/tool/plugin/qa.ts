@@ -84,7 +84,9 @@ const names = (pins: readonly WorkbookFiles.Pin[]) => pins.map((pin) => pin.file
 const failure = (message: string) => new ToolFailure({ message })
 const message = (e: unknown) => {
   if (Environment.isUnavailable(e)) return failure(Environment.unavailableMessage)
-  return failure(e instanceof Error && !("code" in e) ? e.message : stale)
+  const reason = WorkbookFiles.explain(e)
+  if (reason) return failure(`Nothing was saved. ${reason}`)
+  return failure(e instanceof Error ? e.message : stale)
 }
 const validate = <T>(fn: () => T) => Effect.try({ try: fn, catch: message })
 const attempt = <T>(fn: () => Promise<T>) => Effect.tryPromise({ try: fn, catch: message })
@@ -317,7 +319,8 @@ export const Plugin = {
       const resource = create ? path.dirname(absolute) : absolute
       yield* Effect.tryPromise({
         try: () => Diligence.resolveRead(scope, resource, create ? undefined : "file"),
-        catch: (e) => (Environment.isUnavailable(e) ? message(e) : failure(reason)),
+        catch: (e) =>
+          Environment.isUnavailable(e) || (reason === stale && WorkbookFiles.explain(e)) ? message(e) : failure(reason),
       })
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
@@ -712,7 +715,13 @@ export const Plugin = {
                     transaction,
                   )
                   yield* committed(settled)
-                  if (settled?.status === "original") yield* WorkbookRestore.forget(global.data, prepared, archived)
+                  // A share can lose the reply to a rename it carried out.
+                  if (settled?.status === "saved" || settled?.status === "created") return { pending, finished: true }
+                  if (settled?.status !== "original") {
+                    yield* Effect.logWarning("Could not confirm a workbook save", result.cause)
+                    return yield* failure(WorkbookRestore.unconfirmed)
+                  }
+                  yield* WorkbookRestore.forget(global.data, prepared, archived)
                   return yield* Effect.failCause(result.cause)
                 }, Effect.uninterruptible)
                 // Nothing cuts staging short, so the staged copy is always removed again. A Stop

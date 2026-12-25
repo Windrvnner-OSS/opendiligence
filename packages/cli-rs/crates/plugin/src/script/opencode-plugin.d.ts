@@ -3087,6 +3087,21 @@ declare module "opencode:plugin" {
     archived?: number
   }
 
+  export type ProjectUpdateResult = {
+    id: ProjectID
+    canonical: AbsolutePath
+    vcs?: ProjectVcs
+    name?: string
+    icon?: ProjectIcon
+    commands?: ProjectCommands
+    selection?: ProjectSavedSelection
+    time: ProjectTime
+    sandboxes: string[]
+    experimental?: {
+      notice: string
+    }
+  }
+
   export type ProjectUpdated = _Event1<"project.updated", {
     id: ProjectID
     canonical: AbsolutePath
@@ -5607,7 +5622,7 @@ declare module "opencode:plugin" {
           sessionID: string
           saveID: string
         }) => Promise<{
-          status: "restored" | "changed" | "locked" | "stale" | "unavailable"
+          status: "restored" | "changed" | "locked" | "stale" | "readonly" | "full" | "missing" | "backup" | "unchanged" | "unavailable" | "uncertain"
         }>
         skill: (input: {
           sessionID: string
@@ -5950,7 +5965,7 @@ declare module "opencode:plugin" {
         name?: string
         icon?: ProjectIcon
         commands?: ProjectCommands
-      }) => Promise<Project>
+      }) => Promise<ProjectUpdateResult>
     }
     provider: {
       get: (input: {

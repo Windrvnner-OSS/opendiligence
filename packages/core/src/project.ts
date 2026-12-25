@@ -169,7 +169,7 @@ export interface Interface {
     projectID: ID,
     file: string,
   ) => Effect.Effect<{ sheets: ReturnType<typeof Workbook.describe>[] }, NotFoundError | WorkbookError>
-  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError | WorkbookError>
+  readonly update: (input: UpdateInput) => Effect.Effect<ProjectSchema.UpdateResult, NotFoundError | WorkbookError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -472,10 +472,14 @@ const layer = Layer.effect(
       const { project, previous } = yield* input.selection
         ? db.transaction(() => persist, { behavior: "immediate" }).pipe(Effect.catchTag("SqlError", Effect.die))
         : persist
-      if (previous !== undefined && !(yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous))))
-        yield* Effect.logWarning("Could not discard revoked workbook backup")
       yield* bus.publish(ProjectSchema.Event.Updated, project)
-      return project
+      if (previous === undefined || (yield* Effect.promise(() => WorkbookFiles.discard(global.data, previous))))
+        return project
+      yield* Effect.logWarning("Could not discard revoked workbook backup")
+      // WorkbookRestore.recover deletes it at the next start.
+      const notice =
+        "Your changes were saved, but a private copy of the Q&A log could not be deleted from this computer. OpenDiligence tries again when it next starts."
+      return { ...project, experimental: { notice } }
     })
 
     const activated = new Map<ID, number>()
