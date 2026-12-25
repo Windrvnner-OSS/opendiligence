@@ -47,6 +47,7 @@ pub fn write(bytes: &[u8], request: &[u8], now: Option<f64>, out: impl std::io::
 fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     let (scenarios, outputs): (Vec<Vec<(String, Value)>>, Vec<String>) = serde_json::from_slice(request)?;
     let parts = unzip_parts(&crate::xlsx::addressed(bytes)).map_err(|_| anyhow!("Locked or unreadable workbook."))?;
+    let filtered = crate::xlsx::filtered_tables(&parts)?;
     let parsed = parse_workbook_with_owned_package(parts).map_err(|_| anyhow!("Locked or unreadable workbook."))?;
     let saved = parsed.workbook;
     let outputs = outputs.iter().map(|range| cells(&saved, range)).collect::<Result<Vec<_>>>()?.concat();
@@ -54,7 +55,7 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
     let change = |(cell, value): &(String, Value)| change(&saved, cell, value);
     let scenarios = scenarios.iter().map(|changes| changes.iter().map(change).collect::<Result<Vec<_>>>()).collect::<Result<Vec<_>>>()?;
 
-    let (book, mut graph, held) = calculate(&saved, now)?;
+    let (book, mut graph, held) = calculate(&saved, &filtered, now)?;
     let unevaluated = graph.unevaluated_cells();
     let unsettled = unsettled(&book, &mut graph, now)?;
     let gaps = gaps(&saved, &book, &graph, unevaluated, &held, &unsettled, &data_tables(&parsed.package, &saved)?);
@@ -113,9 +114,9 @@ fn answer(bytes: &[u8], request: &[u8], now: Option<f64>) -> Result<Value> {
 
 /// Calculates every formula. Each circular reference is opened at one cell, which holds its saved value until the rest gives
 /// that value back.
-fn calculate(saved: &WorkbookModel, now: Option<f64>) -> Result<(WorkbookModel, DepGraph, Vec<Held>)> {
+fn calculate(saved: &WorkbookModel, filtered: &[String], now: Option<f64>) -> Result<(WorkbookModel, DepGraph, Vec<Held>)> {
     let mut book = saved.clone();
-    for (sheet, at, formula) in rewritten(saved) {
+    for (sheet, at, formula) in rewritten(saved, filtered) {
         book.sheets[sheet.0 as usize].cell_mut(at).context("Missing cell.")?.formula = Some(formula);
     }
     let (mut graph, result) = rebuild_and_recalc_all_with_seed(&mut book, now, RANDOM);

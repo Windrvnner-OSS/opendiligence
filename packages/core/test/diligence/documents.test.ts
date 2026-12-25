@@ -42,7 +42,7 @@ function shown(doc: { readonly lines: ReadonlyArray<readonly [string, string]> }
 }
 
 // Writes a generated workbook into a memory file system and extracts it.
-function extractWorkbook(name: string, sheets: ReadonlyArray<readonly [string, string]>, names?: string) {
+function extractWorkbook(name: string, sheets: Parameters<typeof workbook>[0], names?: string) {
   return extractFile(name, workbook(sheets, names))
 }
 
@@ -87,10 +87,12 @@ function word(body: string, levels: ReadonlyArray<readonly [number, string]>) {
 // fixture.
 // Cells with s="1" take the first of the number formats, and so on. A name without rows is a chart sheet.
 function workbook(
-  sheets: ReadonlyArray<readonly [string, string?]>,
+  // The name of each, its rows and what follows them.
+  sheets: ReadonlyArray<readonly [string, string?, string?]>,
   names = "",
   calculation = "",
   formats: readonly string[] = [],
+  parts: ReadonlyArray<readonly [string, string]> = [],
 ) {
   const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
   const relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -119,12 +121,13 @@ function workbook(
       "xl/styles.xml",
       `<styleSheet xmlns="${main}"><numFmts>${formats.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code}"/>`).join("")}</numFmts><cellXfs><xf/>${formats.map((_, i) => `<xf numFmtId="${164 + i}"/>`).join("")}</cellXfs></styleSheet>`,
     ],
-    ...sheets.map(([, rows], i) =>
+    ...parts,
+    ...sheets.map(([, rows, after = ""], i) =>
       rows === undefined
         ? ([`xl/chartsheets/sheet${i + 1}.xml`, `<chartsheet xmlns="${main}"/>`] as const)
         : ([
             `xl/worksheets/sheet${i + 1}.xml`,
-            `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData></worksheet>`,
+            `<worksheet xmlns="${main}"><sheetData>${rows}</sheetData>${after}</worksheet>`,
           ] as const),
     ),
   ])
@@ -2446,6 +2449,119 @@ office("finds cells that an array formula fills, in a workbook without results",
     expect(
       ["Data!B1", "Data!B2", "Data!B3", "Summary!A1", "Summary!B1"].map((at) => Number.parseFloat(shown(doc, at)!)),
     ).toEqual([20, 30, 40, 80, 81])
+  }),
+)
+
+// Of 1, 2, 4 … 128, a filter hides rows 4 and 5, and row 8 below it is hidden by hand.
+const hiddenRows = (texts: readonly string[], filter: string) => {
+  const line = (at: number) => `${number(`A${at}`, 1)}${number(`C${at}`, 2 ** (at - 2))}`
+  const debt = Array.from(
+    { length: 8 },
+    (_, i) => `<row r="${i + 2}"${[4, 5, 8].includes(i + 2) ? ' hidden="1"' : ""}>${line(i + 2)}</row>`,
+  )
+  return [
+    ["Debt", row(1, label("A1", "Lender"), label("B1", "Kind"), label("C1", "Amount")) + debt.join(""), filter],
+    [
+      "Sum",
+      texts.map((text, i) => row(i + 1, `<c r="A${i + 1}"><f>${text}</f></c>`)).join("") + row(99, number("C99", 109)),
+    ],
+  ] as const
+}
+const filtered =
+  '<autoFilter ref="A1:C7"><filterColumn colId="0"><filters><filter val="1"/></filters></filterColumn></autoFilter>'
+
+office("leaves hidden rows out of SUBTOTAL and AGGREGATE as Excel does", () =>
+  Effect.gen(function* () {
+    // As LibreOffice calculates them, first with rows hidden by a filter and then all by hand.
+    const cases = [
+      ["SUBTOTAL(9,Debt!C2:C9)", 243, 255],
+      ["SUBTOTAL(109,Debt!C2:C9)", 179, 179],
+      ["SUBTOTAL(9,Debt!C:C)", 243, 255],
+      ["SUBTOTAL(103,Debt!2:9)", 10, 10],
+      ["SUBTOTAL(3,Debt!A2:A9)", 6, 8],
+      ["SUBTOTAL(9,Debt!A2:A9,Debt!C2:C9)", 249, 263],
+      ["SUBTOTAL(C99,DEBT)", 179, 179],
+      ["SUBTOTAL(C99-100,DEBT)", 243, 255],
+      ["SUBTOTAL(109,Debt!C4:C5)", 0, 0],
+      ["SUBTOTAL(109,Debt!C2:C3)", 3, 3],
+      ["_xlfn.AGGREGATE(9,5,Debt!C2:C9)", 179, 179],
+      ["_xlfn.AGGREGATE(9,4,Debt!C2:C9)", 255, 255],
+      ["_xlfn.AGGREGATE(9,C99-102,Debt!C2:C9)", 179, 179],
+      ["_xlfn.AGGREGATE(14,7,Debt!C2:C9,3)", 16, 16],
+      ["_xlfn.AGGREGATE(15,6,Debt!C2:C9/(Debt!C2:C9&gt;2),1)", 4, 4],
+    ] as const
+    const texts = cases.map(([text]) => text)
+    const name = '<definedName name="DEBT">Debt!$C$2:$C$9</definedName>'
+    for (const [filter, at] of [
+      [filtered, 1],
+      ['<autoFilter ref="A1:C7"/>', 2],
+    ] as const) {
+      const doc = yield* extractWorkbook("model.xlsx", hiddenRows(texts, filter), name)
+      const results = cases.map((_, i) => Number.parseFloat(shown(doc, `Sum!A${i + 1}`)!))
+      expect(results.map((result, i) => [texts[i], result])).toEqual(cases.map((item) => [item[0], item[at]]))
+    }
+  }),
+)
+
+office("changes an input under the total of a filtered list", () =>
+  Effect.gen(function* () {
+    const [debt] = hiddenRows([], filtered)
+    const sum = ["Sum", row(1, formula("A1", "SUBTOTAL(9,Debt!C2:C9)", 243))] as const
+    const result = yield* recalculate([debt, sum], [[["Debt!C2", 11]], [["Debt!C4", 1000]]], ["Sum!A1"])
+    expect(result).toMatchObject({ formulas: 1, matching: 1 })
+    expect(result.scenarios.map((scenario) => scenario.results["Sum!A1"])).toEqual([253, 243])
+  }),
+)
+
+office("knows the rows that the filter of a table hides", () =>
+  Effect.gen(function* () {
+    const main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    const relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    const columns = ["Lender", "Kind", "Amount"]
+      .map((name, i) => `<tableColumn id="${i + 1}" name="${name}"/>`)
+      .join("")
+    const data = workbook(
+      hiddenRows(
+        ["SUBTOTAL(9,Loans[Amount])", "SUBTOTAL(109,Loans[Amount])", "SUBTOTAL(9,Debt!C2:C9)"],
+        `<tableParts count="1"><tablePart xmlns:r="${relationships}" r:id="rId1"/></tableParts>`,
+      ),
+      "",
+      "",
+      [],
+      [
+        [
+          "xl/worksheets/_rels/sheet1.xml.rels",
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${relationships}/table" Target="../tables/table1.xml"/></Relationships>`,
+        ],
+        [
+          "xl/tables/table1.xml",
+          `<table xmlns="${main}" id="1" name="Loans" displayName="Loans" ref="A1:C7">${filtered}<tableColumns count="3">${columns}</tableColumns></table>`,
+        ],
+      ],
+    )
+    const doc = yield* extractFile("model.xlsx", data)
+    expect([1, 2, 3].map((at) => Number.parseFloat(shown(doc, `Sum!A${at}`)!))).toEqual([51, 51, 243])
+  }),
+)
+
+office("gives no total for hidden rows that it cannot tell", () =>
+  Effect.gen(function* () {
+    const texts = [
+      "SUMPRODUCT(SUBTOTAL(103,OFFSET(Debt!A2,ROW(Debt!A2:A9)-ROW(Debt!A2),0)))",
+      "SUBTOTAL(9,INDIRECT(&quot;Debt!C2:C9&quot;))",
+      "SUBTOTAL(9,OFFSET(C99,0,0,1,1))",
+    ]
+    const doc = yield* extractWorkbook("model.xlsx", hiddenRows(texts, filtered))
+    expect(shown(doc, "Sum!A1")).toStartWith("#VALUE!")
+    expect(shown(doc, "Sum!A2")).toStartWith("#VALUE!")
+    expect(shown(doc, "Sum!A3")).toStartWith("109 ")
+    // Excel's advanced filter only leaves the name of its list, also after it has been removed.
+    const list = '<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Debt!$A$1:$C$7</definedName>'
+    const sums = ["SUBTOTAL(9,Debt!C2:C9)", "SUBTOTAL(109,Debt!C2:C9)", "SUBTOTAL(9,Debt!C2:C3)"]
+    const advanced = yield* extractWorkbook("model.xlsx", hiddenRows(sums, ""), list)
+    expect(shown(advanced, "Sum!A1")).toStartWith("#VALUE!")
+    expect(shown(advanced, "Sum!A2")).toStartWith("179 ")
+    expect(shown(advanced, "Sum!A3")).toStartWith("3 ")
   }),
 )
 

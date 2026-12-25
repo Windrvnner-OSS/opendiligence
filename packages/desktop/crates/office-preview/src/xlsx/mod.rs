@@ -11,7 +11,7 @@ mod text;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, SheetId, Viewport, Workbook};
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
@@ -20,7 +20,7 @@ use xlsx_calc::graph::UnevaluatedCell;
 
 use crate::fonts::{FontPacks, cjk_text};
 use crate::recalculate::{RANDOM, found};
-use crate::rewrite::rewritten;
+use crate::rewrite::{filters, rewritten};
 use crate::shared::PageScene;
 
 pub use betteroffice_xlsx::GridMeta;
@@ -99,8 +99,9 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
     if has_results && !asks_for_calculation(bytes)? {
         return Ok((workbook, Results::Saved, Originals::new()));
     }
+    let tables = unzip_parts_where(bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part.starts_with("xl/tables/")).map_err(|e| anyhow!(e))?;
     let (mut originals, mut ops) = (Originals::new(), Vec::new());
-    for (sheet, at, formula) in rewritten(workbook.model()) {
+    for (sheet, at, formula) in rewritten(workbook.model(), &filtered_tables(&tables)?) {
         let stored = workbook.model().sheets[sheet.0 as usize].cell(at).context("Missing cell")?;
         // Excel saves a prefix with the name of a newer function, and does not show it. Every second part is a text in quotes.
         let named = |part: &str| part.replace("_xlfn.", "").replace("_xlws.", "").replace("_xlpm.", "");
@@ -154,6 +155,25 @@ fn asks_for_calculation(bytes: &[u8]) -> Result<bool> {
             _ => {}
         }
     }
+}
+
+/// The tables of which a filter hides rows. BetterOffice doesn't keep their filters.
+pub(crate) fn filtered_tables(parts: &[(String, Vec<u8>)]) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    for (_, data) in parts.iter().filter(|(part, data)| part.starts_with("xl/tables/") && filters(data)) {
+        let mut reader = Reader::from_reader(data.as_slice());
+        let node = loop {
+            match reader.read_event()? {
+                Event::Start(node) => break node,
+                Event::Eof => bail!("Unreadable table."),
+                _ => {}
+            }
+        };
+        if let Some(name) = node.try_get_attribute("displayName")? {
+            found.push(String::from_utf8(name.value.into_owned())?);
+        }
+    }
+    Ok(found)
 }
 
 impl Xlsx {

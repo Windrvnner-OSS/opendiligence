@@ -10,6 +10,11 @@ use std::ops::RangeInclusive;
 use betteroffice_xlsx::{Cell, CellRange, CellRef, CellValue, DefinedName, ErrorValue, Sheet, SheetId, WorkbookModel};
 use xlsx_calc::{BinaryOp, Expr, TableBand, UnaryOp, parse_formula};
 
+use hidden::Hidden;
+pub(crate) use hidden::filters;
+
+mod hidden;
+
 /// Stands for an argument left empty, which the printer would write as an empty text. No file can have this character.
 const LEFT_EMPTY: &str = "\u{1}";
 /// Begins the names that stand for one value of a list. No name in a workbook can have a `$`.
@@ -44,15 +49,17 @@ const OF_CELLS: [&str; 22] = [
     "XLOOKUP", "XMATCH",
 ];
 
-/// Each formula in `book` that the engine reads differently from Excel, written for the engine.
-pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)> {
+/// Each formula in `book` that the engine reads differently from Excel, written for the engine. `filtered` names the tables
+/// of which a filter hides rows.
+pub(crate) fn rewritten(book: &WorkbookModel, filtered: &[String]) -> Vec<(SheetId, CellRef, String)> {
     let sheets = || (0..).map(SheetId).zip(&book.sheets);
     let long: Vec<_> = sheets().map(|(_, sheet)| long_numbers(sheet)).collect();
+    let hidden: Vec<_> = sheets().map(|(id, _)| Hidden::on(id, book, filtered)).collect();
     let names = RefCell::default();
     let formulas = sheets().flat_map(|(id, sheet)| sheet.iter_cells().filter_map(move |(at, cell)| Some((id, at, cell.formula.as_deref()?))));
     let written = formulas.filter_map(|(sheet, at, formula)| {
         let own = book.sheets[sheet.0 as usize].array_formula(at).is_none().then_some(at);
-        Some((sheet, at, for_engine(formula, &Cells { book, long: &long, names: &names, sheet, own, arrays: cell::Cell::default(), too_long: cell::Cell::default() })?))
+        Some((sheet, at, for_engine(formula, &Cells { book, long: &long, hidden: &hidden, names: &names, sheet, own, arrays: cell::Cell::default(), too_long: cell::Cell::default() })?))
     });
     written.collect()
 }
@@ -61,6 +68,7 @@ pub(crate) fn rewritten(book: &WorkbookModel) -> Vec<(SheetId, CellRef, String)>
 struct Cells<'a> {
     book: &'a WorkbookModel,
     long: &'a [BTreeSet<(u32, u32)>],
+    hidden: &'a [Hidden],
     names: &'a RefCell<HashMap<(SheetId, String), Option<Expr>>>,
     sheet: SheetId,
     /// The formula's cell, unless Excel calculates it as an array.
@@ -614,6 +622,7 @@ fn call(function: &str, args: &[Expr], cells: &Cells) -> Option<Expr> {
             let turned = args.iter().enumerate().map(|(i, arg)| if i == 0 || i % 2 == 1 { turn(arg) } else { arg.clone() });
             Some(turn(&Expr::func_call("SORTBY", turned.collect())))
         }
+        ("AGGREGATE" | "SUBTOTAL", args) => hidden::without(function, args, cells),
         ("TEXT", [value, format]) if empty(format) => form("IF(ISTEXT(KEY),KEY,TEXT(KEY,\"\"))", &[("KEY", value)]),
         ("VALUE", [text]) => {
             let number = form("VALUE(SUBSTITUTE(SUBSTITUTE(KEY,\",\",\"\"),\"$\",\"\"))", &[("KEY", text)])?;
