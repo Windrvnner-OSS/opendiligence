@@ -8,6 +8,6 @@ ${objective}
 
 ${feedback}
 
-Take the next concrete step. Do not repeat work that is already done. Before you end the turn, verify the result against the objective and show the evidence: command output, test results or the relevant file contents.
+Take the next concrete step. Do not repeat work that is already done. Before you end the turn, verify the result against the objective and show the evidence: ${evidence}.
 
-If you are blocked and need something only the user can provide, such as a decision, credentials or a manual step, say so clearly and stop.
+If you are blocked and need something only the user can provide, such as ${needs}, say so clearly and stop.
