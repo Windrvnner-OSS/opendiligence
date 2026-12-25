@@ -1,6 +1,7 @@
 //! Format-neutral chart geometry: a chart plus a rectangle in, an ordered
 //! [`PlotOp`] stream out. Hosts translate the ops into their own primitives.
 
+mod dates;
 mod table;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -11,6 +12,7 @@ use crate::fmath;
 use super::model::{
     CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, ErrorBars, LEVELS, Paint,
 };
+use dates::{DateAxis, emit_date_labels};
 use table::TableFit;
 use xlsx_model::{CellValue, DateSystem};
 
@@ -1063,6 +1065,13 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
                 primary_category_axis.is_some_and(|primary| std::ptr::eq(axis, primary))
             });
     }
+    // Secondary values without a category axis of their own have the first one.
+    let axis = |family: &PlotFamily<'_>| {
+        let own = family.category_axis;
+        let axis = own.filter(|axis| !(family.secondary && axis.hidden));
+        axis.or(primary_category_axis)
+            .map(|axis| std::ptr::from_ref(axis).cast::<()>())
+    };
     // Families on the same value axis share its scale, and the first of them draws it.
     for index in 0..families.len() {
         let family = families[index];
@@ -1079,13 +1088,6 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             .filter(shares)
             .map(|family| data_range(*family))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
-        // Secondary values without a category axis of their own have the first one.
-        let axis = |family: &PlotFamily<'_>| {
-            let own = family.category_axis;
-            let axis = own.filter(|axis| !(family.secondary && axis.hidden));
-            axis.or(primary_category_axis)
-                .map(|axis| std::ptr::from_ref(axis).cast::<()>())
-        };
         let count = families
             .iter()
             .filter(|other| !other.measured_across() && axis(other) == axis(&family))
@@ -1096,6 +1098,24 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         families[index].axis_drawn = axis_drawn;
         families[index].name_room = width / 2.0 / (outer_levels(family).len() + 1) as f64;
         families[index].suppress_category_labels |= axis_drawn;
+    }
+    let dates: Vec<_> = families
+        .iter()
+        .map(|family| {
+            let shared = |other: &&PlotFamily<'_>| {
+                !family.measured_across() && !other.measured_across() && axis(other) == axis(family)
+            };
+            DateAxis::new(
+                &families
+                    .iter()
+                    .copied()
+                    .filter(|other| shared(&other))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    for (family, dates) in families.iter_mut().zip(&dates) {
+        family.dates = dates.as_ref();
     }
     let table = TableFit::new(ops, &families, width);
     let table_height = table.as_ref().map_or(0.0, |table| table.height);
@@ -1366,6 +1386,7 @@ fn plot_families<'a>(
                 trends: &[],
                 count: 0,
                 below_labels: 0.0,
+                dates: None,
             })
             .into_iter()
             .collect();
@@ -1408,6 +1429,7 @@ fn plot_families<'a>(
                 trends: &[],
                 count: 0,
                 below_labels: 0.0,
+                dates: None,
             }
         })
         .collect()
@@ -1530,6 +1552,13 @@ impl LabelFit {
             return fit;
         }
         let style = &family.category_text();
+        if let Some(dates) = family.dates {
+            let labels = dates.labels(ops, family, extent);
+            let lines = labels.iter().map(|(_, label)| label.split('\n').count());
+            fit.lines = lines.max().unwrap_or(1);
+            fit.broken_height = (fit.lines - 1) as f64 * style.font.size_px * LABEL_LINE_EM;
+            return fit;
+        }
         if family.transposed() {
             // The names are one above the other.
             fit.lines = (0..count.min(MAX_PLOT_DATA_SCAN))
@@ -1548,12 +1577,7 @@ impl LabelFit {
             let label = fit.broken(ops, &own, style);
             fit.lines = fit.lines.max(label.split('\n').count());
             added = added.max(label.split('\n').count() - own.split('\n').count());
-            let lines = label.split('\n');
-            widths.push(
-                lines
-                    .map(|line| drawn_width(line, style, ops))
-                    .fold(0.0, f64::max),
-            );
+            widths.push(widest_line(ops, &label, style));
         }
         fit.every = labels_apart(&widths, slot, sampled);
         // In a table, each has a cell.
@@ -1652,6 +1676,47 @@ fn drawn_width<S: PlotSink + ?Sized>(
     };
     measured_text_width(label, style, ops)
         .unwrap_or_else(|| estimated_width(label, &style.font, advance))
+}
+
+/// How far the last of the labels below a plot reaches beyond it.
+fn last_label_overhang<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    width: f64,
+) -> f64 {
+    let style = &family.category_text();
+    let count = family.count().max(1) - 1;
+    let reversed = family.category_axis.is_some_and(|axis| axis.reversed);
+    let label = match family.dates {
+        Some(dates) if reversed => dates.labels(ops, family, width).into_iter().next(),
+        Some(dates) => dates.labels(ops, family, width).pop(),
+        None => {
+            let fit = LabelFit::new(ops, family, width);
+            let last = if reversed {
+                0
+            } else {
+                count - count % fit.every
+            };
+            let label = fit.broken(ops, &category_label(family.series, last), style);
+            Some((last as i64, label))
+        }
+    };
+    let Some((place, label)) = label else {
+        return 0.0;
+    };
+    let half = widest_line(ops, &label, style) / 2.0;
+    let at = slot_middle(family, place as f64);
+    let beyond = if reversed { at } else { 1.0 - at };
+    (half - beyond * width).max(0.0)
+}
+
+fn widest_line<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    label: &str,
+    style: &ResolvedText,
+) -> f64 {
+    let widths = label.split('\n').map(|line| drawn_width(line, style, ops));
+    widths.fold(0.0, f64::max)
 }
 
 /// The bands a family's drawn axis labels need.
@@ -1784,7 +1849,9 @@ fn axis_bands<S: PlotSink + ?Sized>(
     } else {
         // A scatter's x labels sit centred on their ticks, so the last one
         // hangs half its width past the plot.
-        let x_overhang = if scatter_x_labels {
+        let x_overhang = if category_labels {
+            last_label_overhang(ops, family, width)
+        } else if scatter_x_labels {
             let scale = scatter_x_scale(
                 family,
                 PlotArea {
@@ -2026,6 +2093,8 @@ struct PlotFamily<'a> {
     trends: &'a [SeriesView<'a>],
     /// The height of the table below the names of the categories.
     below_labels: f64,
+    /// Its axis goes along dates.
+    dates: Option<&'a DateAxis<'a>>,
     /// How many categories its axis has, also for other families.
     count: usize,
 }
@@ -2066,13 +2135,38 @@ impl<'a> PlotFamily<'a> {
         }
     }
 
+    /// How many places its axis has.
+    fn slots(&self) -> usize {
+        self.dates.map_or_else(|| self.count(), |dates| dates.slots)
+    }
+
+    /// The first `count` categories, in the order in which a line goes through them.
+    fn order(&self, count: usize) -> Vec<usize> {
+        match self.dates {
+            Some(dates) => {
+                let order = dates.order().iter().copied();
+                order.filter(|index| *index < count).collect()
+            }
+            None => (0..count).collect(),
+        }
+    }
+
+    /// Its axis reaches to the category.
+    fn shows(&self, index: usize) -> bool {
+        self.dates.is_none_or(|dates| {
+            let place = dates.place(index);
+            place.is_some_and(|place| (0..dates.slots as i64).contains(&place))
+        })
+    }
+
     fn count(&self) -> usize {
         // A point may sit on the end of the axis, or half a category before it.
         let beyond = match self.axis.and_then(|axis| axis.cross_between) {
             Some("midCat") => 0.0,
             _ => 0.5,
         };
-        let trends = self.trends.iter().filter(|_| !self.measured_across());
+        let by_place = !self.measured_across() && self.dates.is_none();
+        let trends = self.trends.iter().filter(|_| by_place);
         trends
             .flat_map(|trend| trend.series.x_values)
             .map(|x| (x - beyond).ceil().min(MAX_PLOT_DATA_SCAN as f64) as usize)
@@ -2811,18 +2905,17 @@ fn emit_trends<S: PlotSink + ?Sized>(
     let along = family
         .measured_across()
         .then(|| scatter_x_scale(family, plot));
-    let count = family.count().max(1) as f64;
     let turned = family.category_axis.is_some_and(|axis| axis.reversed) != family.transposed();
     // How far a point is along its axis, from 0 to 1.
     let position = |x: f64| {
-        let at = match (&along, family.axis.and_then(|axis| axis.cross_between)) {
-            (Some(along), _) => return (along.fraction(x), along.reversed),
-            (None, Some("midCat")) if family.chart_type != "column" && !family.transposed() => {
-                (x - 1.0) / (count - 1.0).max(1.0)
-            }
-            _ => (x - 0.5) / count,
+        if let Some(along) = &along {
+            return (along.fraction(x), along.reversed);
+        }
+        let place = match family.dates {
+            Some(dates) => dates.along(x).unwrap_or(f64::NAN),
+            None => x - 1.0,
         };
-        (at, turned)
+        (slot_middle(family, place), turned)
     };
     for (index, series) in family.trends.iter().enumerate() {
         let points: LinePoints = (0..series.length())
@@ -2919,7 +3012,7 @@ fn emit_up_down_bars<S: PlotSink + ?Sized>(
     };
     let (first, last) = (ends(lines.first()), ends(lines.last()));
     let gap = family.group.and_then(|group| group.gap_width);
-    let slot = plot.w / family.count().max(1) as f64;
+    let slot = plot.w / family.slots().max(1) as f64;
     let width = slot / (1.0 + gap.unwrap_or(150.0).clamp(0.0, 500.0) / 100.0);
     let reversed = value_scale(family).reversed;
     for (index, (x, from)) in first {
@@ -4981,12 +5074,33 @@ fn bar_bands(family: PlotFamily<'_>, categories: usize, extent: f64) -> BarBands
 }
 
 /// Category slot in screen order.
-fn category_position(family: PlotFamily<'_>, index: usize, count: usize) -> usize {
+fn category_position(family: PlotFamily<'_>, index: usize, count: usize) -> i64 {
+    match family.dates {
+        Some(dates) => turned(family, dates.place(index).unwrap_or(0), dates.slots),
+        None => turned(family, index as i64, count),
+    }
+}
+
+/// The place in screen order, where the axis may start at the other end.
+fn turned(family: PlotFamily<'_>, place: i64, count: usize) -> i64 {
     let reversed = family.category_axis.is_some_and(|axis| axis.reversed);
     if reversed != family.transposed() {
-        count.saturating_sub(1).saturating_sub(index)
+        count as i64 - 1 - place
     } else {
-        index
+        place
+    }
+}
+
+/// How far the middle of a place is along the axis, from 0 to 1. A point sits
+/// mid-band, or on the category's tick when the value axis crosses there
+/// (`midCat`).
+fn slot_middle(family: PlotFamily<'_>, place: f64) -> f64 {
+    let slots = family.slots().max(1) as f64;
+    let on_ticks = family.axis.and_then(|axis| axis.cross_between) == Some("midCat");
+    if on_ticks && family.chart_type != "column" && !family.transposed() {
+        place / (slots - 1.0).max(1.0)
+    } else {
+        (place + 0.5) / slots
     }
 }
 
@@ -5041,12 +5155,18 @@ fn emit_bar<S: PlotSink + ?Sized>(
     let stacked = family.stacking() != Stacking::None;
     emit_axes(ops, family, plot);
     let scale = value_scale(family);
-    let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
+    let extent = if horizontal { plot.h } else { plot.w };
+    let bands = bar_bands(family, family.slots(), extent);
     let category_style = &family.category_text();
-    let fit = LabelFit::new(ops, family, if horizontal { plot.h } else { plot.w });
+    let fit = LabelFit::new(ops, family, extent);
+    if let Some(dates) = family.dates {
+        emit_date_labels(ops, family, dates, plot);
+    }
+    let shown = family.order(cat_count).into_iter();
+    let shown: Vec<_> = shown.filter(|index| family.shows(*index)).collect();
     let spans = &mut Vec::with_capacity(family.series.len());
     let mut ends: Vec<LinePoints> = vec![Vec::new(); family.series.len()];
-    for cat_idx in 0..cat_count {
+    for &cat_idx in &shown {
         if ops.exhausted() {
             return;
         }
@@ -5061,30 +5181,15 @@ fn emit_bar<S: PlotSink + ?Sized>(
         let lift = step * (label.split('\n').count() - 1) as f64 / 2.0;
         if !family.suppress_category_labels
             && !axis_labels_hidden(family.category_axis)
+            && family.dates.is_none()
             && cat_idx % fit.every == 0
         {
             for (line, text) in label.split('\n').enumerate() {
                 if horizontal {
-                    let text = text.trim();
-                    let width = axis_text_width(text, category_style, ops);
-                    push_text_aligned(
-                        ops,
-                        text,
-                        if axis_labels_far(family.category_axis, family.axis, false) {
-                            plot.x + plot.w + label_gap(category_style)
-                        } else {
-                            plot.x - label_gap(category_style) - width
-                        },
-                        baseline_centred(plot.y + slot + bands.slot / 2.0, category_style) - lift
-                            + step * line as f64,
-                        width,
-                        category_style,
-                        if axis_labels_far(family.category_axis, family.axis, false) {
-                            TextAnchor::Start
-                        } else {
-                            TextAnchor::End
-                        },
-                    );
+                    let middle = plot.y + slot + bands.slot / 2.0;
+                    let baseline = baseline_centred(middle, category_style) - lift;
+                    let baseline = baseline + step * line as f64;
+                    push_beside(ops, family, plot, text.trim(), baseline, category_style);
                 } else {
                     push_text_aligned(
                         ops,
@@ -5112,7 +5217,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
             }
             let (start, end) = spans.get(ser_idx).copied().unwrap_or((0.0, 0.0));
             let lane = if family.stacking() == Stacking::None {
-                category_position(family, ser_idx, family.series.len()) as f64
+                turned(family, ser_idx as i64, family.series.len()) as f64
             } else {
                 0.0
             };
@@ -5240,10 +5345,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
         stacked_spans(family, index, spans);
         spans.iter().map(|(_, end)| *end).collect::<Vec<_>>()
     };
-    for index in 1..cat_count {
-        let (from, to) = (ends(index - 1), ends(index));
-        let [a, b] = [index - 1, index].map(|index| category_position(family, index, cat_count));
-        let facing = |own: usize, other: usize| {
+    for pair in shown.windows(2) {
+        let (from, to) = (ends(pair[0]), ends(pair[1]));
+        let [a, b] = [pair[0], pair[1]].map(|index| category_position(family, index, cat_count));
+        let facing = |own: i64, other: i64| {
             bands.slot * own as f64 + bands.lead + if other > own { bands.bar } else { 0.0 }
         };
         for (from, to) in from.into_iter().zip(to) {
@@ -5257,17 +5362,28 @@ fn emit_bar<S: PlotSink + ?Sized>(
     }
 }
 
-/// Where the `index`th of `count` categories sits along a line or area axis.
-/// A point sits mid-band, or on the category's tick when the value axis
-/// crosses there (`midCat`).
-fn line_x(family: PlotFamily<'_>, plot: PlotArea, index: usize, count: usize) -> f64 {
-    let position = category_position(family, index, count) as f64;
-    if family.axis.and_then(|axis| axis.cross_between) == Some("midCat") {
-        let denom = count.saturating_sub(1).max(1) as f64;
-        plot.x + plot.w * position / denom
+/// A line of the name beside a category of a bar chart.
+fn push_beside<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    text: &str,
+    baseline: f64,
+    style: &ResolvedText,
+) {
+    let width = axis_text_width(text, style, ops);
+    let (x, anchor) = if axis_labels_far(family.category_axis, family.axis, false) {
+        (plot.x + plot.w + label_gap(style), TextAnchor::Start)
     } else {
-        plot.x + plot.w * (position + 0.5) / count.max(1) as f64
-    }
+        (plot.x - label_gap(style) - width, TextAnchor::End)
+    };
+    push_text_aligned(ops, text, x, baseline, width, style, anchor);
+}
+
+/// Where the `index`th of `count` categories sits along a line or area axis.
+fn line_x(family: PlotFamily<'_>, plot: PlotArea, index: usize, count: usize) -> f64 {
+    let place = category_position(family, index, count) as f64;
+    plot.x + plot.w * slot_middle(family, place)
 }
 
 fn emit_category_labels<S: PlotSink + ?Sized>(
@@ -5277,6 +5393,10 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
     count: usize,
 ) {
     if family.suppress_category_labels || axis_labels_hidden(family.category_axis) {
+        return;
+    }
+    if let Some(dates) = family.dates {
+        emit_date_labels(ops, family, dates, plot);
         return;
     }
     let style = &family.category_text();
@@ -5322,7 +5442,7 @@ fn emit_line<S: PlotSink + ?Sized>(
     let mut lines: Vec<LinePoints> = Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         let mut points = Vec::with_capacity(cat_count);
-        for i in 0..cat_count {
+        for i in family.order(cat_count) {
             let value = if stacking == Stacking::None {
                 if series.connects(i) {
                     continue;
@@ -5342,24 +5462,26 @@ fn emit_line<S: PlotSink + ?Sized>(
         }
         lines.push(points);
     }
+    let cut = cut_at_ends(family, plot, &mut lines);
+    let runs = cut.as_ref().unwrap_or(&lines);
     emit_verticals(ops, family, plot, &lines);
     let paint = Paint::read(family.series[0].series.color.unwrap_or_default());
     // The bars are over all lines, and under all markers and labels.
     let bars = paint.up.is_some() || paint.down.is_some();
     if bars {
-        for (ser_idx, (series, points)) in family.series.iter().zip(&lines).enumerate() {
+        for (ser_idx, (series, points)) in family.series.iter().zip(runs).enumerate() {
             push_runs(ops, points, series.series, ser_idx);
-            push_errors(ops, family, plot, ser_idx, points);
+            push_errors(ops, family, plot, ser_idx, &lines[ser_idx]);
         }
         emit_up_down_bars(ops, family, plot, &lines, &paint);
     }
     let markers = family.group.and_then(|group| group.markers) != Some(false);
-    for (ser_idx, (series, points)) in family.series.iter().zip(lines).enumerate() {
+    for (ser_idx, (series, points)) in family.series.iter().zip(&lines).enumerate() {
         if !bars {
-            push_runs(ops, &points, series.series, ser_idx);
-            push_errors(ops, family, plot, ser_idx, &points);
+            push_runs(ops, &runs[ser_idx], series.series, ser_idx);
+            push_errors(ops, family, plot, ser_idx, points);
         }
-        for (i, (x, y)) in points.into_iter().flatten() {
+        for &(i, (x, y)) in points.iter().flatten() {
             if ops.exhausted() {
                 return;
             }
@@ -5388,6 +5510,20 @@ fn emit_line<S: PlotSink + ?Sized>(
     }
 }
 
+/// The lines as far as an axis along dates goes. Of the points themselves, only those on the axis are left.
+fn cut_at_ends(
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    lines: &mut [LinePoints],
+) -> Option<Vec<LinePoints>> {
+    let dates = family.dates?;
+    let cut = lines.iter().map(|line| dates.cut(line, plot)).collect();
+    for point in lines.iter_mut().flatten() {
+        *point = point.filter(|(index, _)| family.shows(*index));
+    }
+    Some(cut)
+}
+
 fn emit_area<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
     family: PlotFamily<'_>,
@@ -5403,14 +5539,15 @@ fn emit_area<S: PlotSink + ?Sized>(
     emit_category_labels(ops, family, plot, cat_count);
     let vertices = cat_count.min(MAX_PLOT_POLYGON_POINTS);
     let spans = &mut Vec::with_capacity(family.series.len());
+    let order = family.order(vertices);
     let mut tops: Vec<LinePoints> = Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         if ops.exhausted() {
             return;
         }
-        let mut upper = Vec::with_capacity(vertices);
-        let mut lower = Vec::with_capacity(vertices);
-        for i in 0..vertices {
+        let mut upper: LinePoints = Vec::with_capacity(vertices);
+        let mut lower: LinePoints = Vec::with_capacity(vertices);
+        for &i in &order {
             let x = line_x(family, plot, i, cat_count);
             let (base, top) = if stacking == Stacking::None {
                 (scale.baseline(), series.value(i))
@@ -5418,18 +5555,28 @@ fn emit_area<S: PlotSink + ?Sized>(
                 stacked_spans(family, i, spans);
                 spans.get(ser_idx).copied().unwrap_or((0.0, 0.0))
             };
-            upper.push((x, scale.y(plot, top)));
-            lower.push((x, scale.y(plot, base)));
+            upper.push(Some((i, (x, scale.y(plot, top)))));
+            lower.push(Some((i, (x, scale.y(plot, base)))));
         }
+        let mut both = [upper, lower];
+        let [over, under] = match cut_at_ends(family, plot, &mut both) {
+            Some(cut) => [cut[0].clone(), cut[1].clone()],
+            None => both.clone(),
+        }
+        .map(|line| {
+            let points = line.into_iter().flatten().map(|(_, point)| point);
+            points.collect::<Vec<_>>()
+        });
+        let [upper, _] = both;
         let mut commands = Vec::with_capacity(vertices * 2 + 2);
-        for (index, (x, y)) in upper.iter().enumerate() {
+        for (index, (x, y)) in over.iter().enumerate() {
             commands.push(if index == 0 {
                 GeometryPathCommand::Move { x: *x, y: *y }
             } else {
                 GeometryPathCommand::Line { x: *x, y: *y }
             });
         }
-        for (x, y) in lower.iter().rev() {
+        for (x, y) in under.iter().rev() {
             commands.push(GeometryPathCommand::Line { x: *x, y: *y });
         }
         commands.push(GeometryPathCommand::Close);
@@ -5438,23 +5585,23 @@ fn emit_area<S: PlotSink + ?Sized>(
         let plain = line.is_none();
         push_path(ops, plot, commands, &color, line.and_then(outline));
         if plain {
-            push_polyline(ops, &upper, &color, 1.5);
+            push_polyline(ops, &over, &color, 1.5);
         }
-        for (i, (x, y)) in upper.iter().enumerate() {
+        for &(i, (x, y)) in upper.iter().flatten() {
             push_point_label(
                 ops,
                 family,
                 series,
                 ser_idx,
                 i,
-                *x,
-                *y - 3.0,
+                x,
+                y - 3.0,
                 48.0,
                 category_total(family, i),
                 TextAnchor::Start,
             );
         }
-        tops.push(upper.into_iter().enumerate().map(Some).collect());
+        tops.push(upper);
     }
     for (ser_idx, points) in tops.iter().enumerate() {
         push_errors(ops, family, plot, ser_idx, points);
@@ -5919,16 +6066,25 @@ fn emit_stock<S: PlotSink + ?Sized>(
     }
     emit_axes(ops, family, plot);
     let scale = value_scale(family);
-    let bands = bar_bands(family, cat_count, plot.w);
+    let bands = bar_bands(family, family.slots(), plot.w);
+    if let Some(dates) = family.dates {
+        emit_date_labels(ops, family, dates, plot);
+    }
     let hi_lo = family.group.is_none_or(|group| group.hi_low_lines) || open.is_none();
     let up_down = open.is_some() && family.group.is_none_or(|group| group.up_down_bars);
-    for cat_idx in 0..cat_count {
+    for cat_idx in family.order(cat_count) {
+        if !family.shows(cat_idx) {
+            continue;
+        }
         if ops.exhausted() {
             return;
         }
         let slot = bands.slot * category_position(family, cat_idx, cat_count) as f64;
         let center = plot.x + slot + bands.slot / 2.0;
-        if !family.suppress_category_labels && !axis_labels_hidden(family.category_axis) {
+        if !family.suppress_category_labels
+            && !axis_labels_hidden(family.category_axis)
+            && family.dates.is_none()
+        {
             push_text(
                 ops,
                 &category_label(family.series, cat_idx),

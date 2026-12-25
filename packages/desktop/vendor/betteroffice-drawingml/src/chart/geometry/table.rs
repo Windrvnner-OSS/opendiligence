@@ -136,7 +136,7 @@ impl TableFit {
 
         let write = |ops: &mut Emitter<'_, S>, category: usize, cell: &str, middle: f64| {
             let place = match self.headed {
-                true => category,
+                true => category as i64,
                 false => category_position(first, category, count),
             };
             push_text_aligned(

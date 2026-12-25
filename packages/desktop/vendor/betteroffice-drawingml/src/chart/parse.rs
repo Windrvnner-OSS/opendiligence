@@ -1,5 +1,6 @@
 //! `c:chartSpace` parsing, generic over the host's XML element type.
 
+mod dates;
 mod statistics;
 
 use std::collections::HashSet;
@@ -103,6 +104,11 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         .iter()
         .map(|chart| parse_plot_group(*chart, budget))
         .collect::<Vec<_>>();
+    let system = match child(chart_space, "date1904") {
+        Some(node) if !matches!(val_attr(Some(node)), Some("0" | "false")) => DateSystem::V1904,
+        _ => DateSystem::V1900,
+    };
+    let dated = dates::place_by_date(plot_area, &chart_elements, &mut plot_groups, system, budget);
     let statistics = chart_elements
         .iter()
         .zip(&plot_groups)
@@ -121,12 +127,8 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             }
         }
     }
-    let dates = match child(chart_space, "date1904") {
-        Some(node) if !matches!(val_attr(Some(node)), Some("0" | "false")) => DateSystem::V1904,
-        _ => DateSystem::V1900,
-    };
     for (chart, group) in chart_elements.iter().zip(&mut plot_groups) {
-        format_categories(plot_area, *chart, group, dates);
+        format_categories(plot_area, *chart, group, system);
     }
     let linked = |axis: &E| {
         let id = val_attr(child(axis, "axId"))?;
@@ -181,14 +183,25 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             number_format: with_display_unit(
                 axis,
                 axis_format(axis, || linked(axis)).filter(|code| {
-                    dates == DateSystem::V1900
-                        || format_as_cell(1000.0, code, dates)
+                    system == DateSystem::V1900
+                        || format_as_cell(1000.0, code, system)
                             == format_as_cell(1000.0, code, DateSystem::V1900)
                 }),
             ),
             ..parse_axis(axis)
         })
         .collect::<Vec<_>>();
+    for axis in &mut axis_list {
+        if let Some(dated) = dated
+            .iter()
+            .find(|dated| axis.id.as_deref() == Some(dated.id))
+        {
+            axis.number_format = dated.format.clone();
+            for end in [&mut axis.min, &mut axis.max] {
+                *end = end.map(|end| end + dated.shift);
+            }
+        }
+    }
     let axes = parse_axes(plot_area, series.first());
     let mut errors = Vec::new();
     for (group, (trends, bars)) in plot_groups.iter_mut().zip(statistics) {

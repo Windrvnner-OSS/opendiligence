@@ -1,6 +1,6 @@
 //! Trend lines and error bars, from the values of the series that they belong to.
 
-use super::super::model::{ErrorBars, Trend};
+use super::super::model::{DateUnit, ErrorBars, Trend};
 use super::*;
 use crate::fmath;
 
@@ -24,10 +24,20 @@ pub(super) fn statistics<E: ChartXml>(
         Some("column" | "bar" | "line" | "area") => !stacked,
         _ => false,
     };
+    let first = group.series.first();
+    let dates = first.and_then(|first| {
+        let steps = Paint::read(&first.color).dates?;
+        Some((steps.unit, first.x_values.as_deref()?))
+    });
     let (mut lines, mut bars) = (Vec::new(), Vec::new());
     for (position, (element, series)) in children(chart, "ser").zip(&group.series).enumerate() {
         if trends {
-            lines.extend(trend_lines(element, series, position, budget));
+            let along = match (&dates, child(element, "yVal")) {
+                (Some((unit, x)), None) => Along::Dates(*unit, x),
+                (_, Some(_)) => Along::Values(series.x_values.as_deref().unwrap_or_default()),
+                _ => Along::Categories,
+            };
+            lines.extend(trend_lines(element, series, position, along, budget));
         }
         let own = error_bars(element, series, budget);
         bars.push(own.iter().map(ErrorBars::write).collect());
@@ -35,31 +45,44 @@ pub(super) fn statistics<E: ChartXml>(
     (lines, bars)
 }
 
+/// What the values of a series are measured along.
+#[derive(Clone, Copy)]
+enum Along<'a> {
+    Categories,
+    Dates(DateUnit, &'a [f64]),
+    Values(&'a [f64]),
+}
+
 /// The trend lines of `series`, each a series of points along it.
 fn trend_lines<E: ChartXml>(
     element: &E,
     series: &ChartSeries,
     position: usize,
+    along: Along<'_>,
     budget: &mut Budget,
 ) -> Vec<ChartSeries> {
-    let across = child(element, "yVal").is_some();
-    let points: Vec<(f64, f64)> = series
+    let mut points: Vec<(f64, f64)> = series
         .values
         .iter()
         .enumerate()
         .map(|(index, value)| {
-            let x = match series.x_values.as_ref().filter(|_| across) {
-                Some(x) => x.get(index).copied().unwrap_or(f64::NAN),
-                None => index as f64 + 1.0,
+            let x = match along {
+                Along::Categories => index as f64 + 1.0,
+                Along::Dates(_, x) | Along::Values(x) => x.get(index).copied().unwrap_or(f64::NAN),
             };
             (x, *value)
         })
         .filter(|(x, y)| x.is_finite() && y.is_finite())
         .collect();
+    let mut period = 1.0;
+    if let Along::Dates(unit, _) = along {
+        points.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        period = unit.days();
+    }
     let cap = budget.series_cap();
     let lines: Vec<_> = children(element, "trendline")
         .take(cap)
-        .filter_map(|line| trend_line(line, series, position, &points, budget))
+        .filter_map(|line| trend_line(line, series, position, &points, period, budget))
         .collect();
     budget.spend_series(lines.len());
     lines
@@ -70,6 +93,7 @@ fn trend_line<E: ChartXml>(
     series: &ChartSeries,
     position: usize,
     points: &[(f64, f64)],
+    unit: f64,
     budget: &mut Budget,
 ) -> Option<ChartSeries> {
     let number = |name: &str| parse_number(val_attr(child(line, name)));
@@ -92,8 +116,8 @@ fn trend_line<E: ChartXml>(
     } else {
         let fit = fit.as_ref()?;
         let ends = |pick: fn(f64, f64) -> f64| points.iter().map(|(x, _)| *x).reduce(pick);
-        let from = ends(f64::min)? - number("backward").unwrap_or(0.0).max(0.0);
-        let to = ends(f64::max)? + number("forward").unwrap_or(0.0).max(0.0);
+        let from = ends(f64::min)? - unit * number("backward").unwrap_or(0.0).max(0.0);
+        let to = ends(f64::max)? + unit * number("forward").unwrap_or(0.0).max(0.0);
         (0..=TREND_STEPS)
             .map(|step| from + (to - from) * step as f64 / TREND_STEPS as f64)
             .map(|x| (x, fit.at(x)))

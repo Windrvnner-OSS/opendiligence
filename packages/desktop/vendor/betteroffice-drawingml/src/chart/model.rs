@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use xlsx_model::DateSystem;
 
 /// Stands among the values of a series for one that is missing but that a line goes on past. Other missing ones are NaN.
 pub(super) const CONNECTED: f64 = f64::INFINITY;
@@ -33,6 +34,8 @@ pub(super) struct Paint {
     pub joined: Option<ChartLine>,
     /// The table below the chart. The first series of the chart has it.
     pub table: Option<DataTable>,
+    /// The axis goes along dates. The first series of a plot group has it, with the dates as its x values.
+    pub dates: Option<DateSteps>,
     /// The series is a trend line.
     pub trend: Option<Trend>,
     /// The legend leaves it out.
@@ -61,6 +64,7 @@ impl Paint {
                 Some(("drop", line)) => paint.drop = Some(ChartLine::read(line)),
                 Some(("joined", line)) => paint.joined = Some(ChartLine::read(line)),
                 Some(("table", table)) => paint.table = DataTable::read(table),
+                Some(("dates", dates)) => paint.dates = DateSteps::read(dates),
                 Some(("trend", trend)) => paint.trend = Some(Trend::read(trend)),
                 _ => paint.unlisted = true,
             }
@@ -77,6 +81,7 @@ impl Paint {
         let marker = self.marker.as_ref().map(|fill| format!(";marker={fill}"));
         let table = self.table.as_ref();
         let table = table.map(|table| format!(";table={}", table.write()));
+        let dates = self.dates.map(|dates| format!(";dates={}", dates.write()));
         let trend = self.trend.as_ref();
         let trend = trend.map(|trend| format!(";trend={}", trend.write()));
         let bar = |name: &str, bar: &Option<(String, ChartLine)>| {
@@ -85,7 +90,7 @@ impl Paint {
                 .unwrap_or_default()
         };
         format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}{}",
             self.fill,
             line("line", &self.line),
             marker.unwrap_or_default(),
@@ -96,6 +101,7 @@ impl Paint {
             line("drop", &self.drop),
             line("joined", &self.joined),
             table.unwrap_or_default(),
+            dates.unwrap_or_default(),
             trend.unwrap_or_default(),
             if self.unlisted { ";unlisted" } else { "" },
         )
@@ -162,6 +168,136 @@ pub struct Trend {
     pub label: Option<String>,
     pub x: f64,
     pub y: f64,
+}
+
+/// The steps of an axis along dates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DateSteps {
+    /// What it counts in: each day, month or year has the same width.
+    pub unit: DateUnit,
+    /// From one label to the next, if the file says so.
+    pub step: Option<(i64, DateUnit)>,
+}
+
+impl DateSteps {
+    fn read(steps: &str) -> Option<Self> {
+        let mut parts = steps.split(',');
+        let unit = DateUnit::read(parts.next()?)?;
+        let step = parts.next().and_then(|step| step.parse().ok());
+        Some(Self {
+            unit,
+            step: step.zip(parts.next().and_then(DateUnit::read)),
+        })
+    }
+
+    fn write(self) -> String {
+        let step = self
+            .step
+            .map(|(step, unit)| format!(",{step},{}", unit.name()));
+        format!("{}{}", self.unit.name(), step.unwrap_or_default())
+    }
+}
+
+/// The last day that Excel knows, 31 December 9999.
+pub(super) const LAST_DATE: f64 = 2_958_465.0;
+/// 1 January 1970 in Excel, if 1900 had not had a 29 February there.
+const UNIX_EPOCH: i64 = 25_568;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum DateUnit {
+    Days,
+    Months,
+    Years,
+}
+
+impl DateUnit {
+    pub fn read(name: &str) -> Option<Self> {
+        [Self::Days, Self::Months, Self::Years]
+            .into_iter()
+            .find(|unit| unit.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Days => "days",
+            Self::Months => "months",
+            Self::Years => "years",
+        }
+    }
+
+    /// About how many days it has.
+    pub fn days(self) -> f64 {
+        match self {
+            Self::Days => 1.0,
+            Self::Months => 365.25 / 12.0,
+            Self::Years => 365.25,
+        }
+    }
+
+    /// The number of the day, month or year that a date is in.
+    pub fn number(self, date: f64) -> Option<i64> {
+        if !(1.0..LAST_DATE + 1.0).contains(&date) {
+            return None;
+        }
+        let (year, month, _) = calendar(date);
+        Some(match self {
+            Self::Days => date as i64,
+            Self::Months => year * 12 + month - 1,
+            Self::Years => year,
+        })
+    }
+
+    /// The first day of the day, month or year with that number.
+    pub fn date(self, number: i64) -> f64 {
+        match self {
+            Self::Days => number as f64,
+            Self::Months => date(number.div_euclid(12), number.rem_euclid(12) + 1, 1),
+            Self::Years => date(number, 1, 1),
+        }
+    }
+
+    /// The number of the day, month or year `count` times `step` after the one with the number `first`.
+    pub fn later(self, first: i64, count: i64, step: Self) -> i64 {
+        match (self, step) {
+            (Self::Months, Self::Years) => first + 12 * count,
+            (Self::Days, Self::Months | Self::Years) => {
+                let (year, month, day) = calendar(first as f64);
+                let months = if step == Self::Years { 12 } else { 1 };
+                let month = Self::Months.date(year * 12 + month - 1 + count * months);
+                // A month may not have that day.
+                let days = calendar(month + 31.0).2;
+                month as i64 + day.min(32 - days).max(1) - 1
+            }
+            _ => first + count,
+        }
+    }
+}
+
+/// The year, month and day of a date.
+fn calendar(date: f64) -> (i64, i64, i64) {
+    // Excel has a 29 February 1900, which there was not.
+    let days = DateSystem::V1900.serial_to_unix_days(date);
+    let day = days.unwrap_or(date as i64 - 1 - UNIX_EPOCH) + 719_468;
+    let era = day.div_euclid(146_097);
+    let day = day.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    (
+        year + era * 400 + i64::from(month >= 10),
+        (month + 2) % 12 + 1,
+        day - (153 * month + 2) / 5 + 1,
+    )
+}
+
+/// The date of a year, month and day.
+fn date(year: i64, month: i64, day: i64) -> f64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year = year.rem_euclid(400);
+    let day = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day = era * 146_097 + year * 365 + year / 4 - year / 100 + day - 719_468 + UNIX_EPOCH;
+    (day + i64::from(day >= 60)) as f64
 }
 
 impl Trend {
