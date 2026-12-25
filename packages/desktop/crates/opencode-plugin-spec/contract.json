@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.21",
+  "contract": "1.22",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -2213,7 +2213,8 @@
       { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." },
       { "name": "directory", "type": "string?", "since": "1.15", "doc": "Optional workspace directory scope sent as the request location." },
       { "name": "headers", "type": "{ [string]: string }?", "since": "1.15", "doc": "Optional extra HTTP request headers (authorization and hop-by-hop headers are ignored)." },
-      { "name": "timeout", "type": "number?", "since": "1.15", "doc": "Optional request timeout in seconds, clamped to 1..300." }
+      { "name": "timeout", "type": "number?", "since": "1.15", "doc": "Optional request timeout in seconds, clamped to 1..300." },
+      { "name": "tag", "type": "string?", "since": "1.22", "doc": "Names the request so `Server.Abort` can end it (`Server.RequestAsync` only)." }
     ] },
     { "name": "ServerResourceOptions", "kind": "record", "rust": true, "doc": "Options for `Server.Resource`.", "fields": [
       { "name": "server", "type": "string?", "since": "1.14", "doc": "Target server key (`ServerInfo.key`, `local` for the app's own server). Defaults to the window's active server." }
@@ -2697,6 +2698,7 @@
       { "name": "IsLocal", "kind": "method", "sig": "() -> boolean", "doc": "It runs on this machine." },
       { "name": "IsLive", "kind": "method", "sig": "() -> boolean", "since": "1.5", "doc": "The window works with a live server rather than an offline fixture." },
       { "name": "CanWrite", "kind": "method", "sig": "() -> boolean", "doc": "The app may change things on it." },
+      { "name": "Abort", "kind": "method", "sig": "(tag: string) -> ()", "since": "1.22", "doc": "Ends this plugin's unanswered requests sent with `tag`: each settles with `ok` false, and the server stops working on it." },
       { "name": "PairAsync", "kind": "method", "sig": "(options: ServerRequestOptions?) -> PairingCode?", "yields": true, "since": "1.15", "doc": "Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure." },
       { "name": "RpcAsync", "kind": "method", "sig": "(rpcId: string, method: string, input: any?, options: ServerRequestOptions?) -> ServerResponse", "yields": true, "since": "1.15", "doc": "Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`)." },
       { "name": "Connected", "kind": "signal", "payload": "boolean", "doc": "Fires as its event connection goes up or down." }

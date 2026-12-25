@@ -2,7 +2,7 @@ export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
 import { AI, AIError, type LLMRequest, Message, SystemPart } from "@opencode/ai/effect"
-import { Effect, type JsonSchema } from "effect"
+import { Clock, Effect, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -24,6 +24,7 @@ import { Tool } from "@opencode/schema/tool"
 import type { Snapshot } from "../tool.js"
 import type { SessionRunnerModel } from "./runner/model.js"
 import type { SessionSchema } from "./schema.js"
+import { toSessionError } from "./to-session-error.js"
 import { SessionUsage } from "./usage.js"
 
 export type Error =
@@ -55,6 +56,8 @@ export interface Input {
   readonly system?: string
   /** Serve this request with another model than the Session's. */
   readonly model?: Model.Ref
+  /** Publishes each retry's wait under this ID, for a caller that shows it. */
+  readonly requestID?: string
   /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
 }
@@ -150,7 +153,22 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       providerID: prepared.model.ref.providerID,
       modelID: prepared.model.ref.id,
     })
-    const send = (request: LLMRequest) => llm.generate(request, prepared.prepared.options).pipe(ModelRetry.retry)
+    const requestID = input.requestID
+    const send = (request: LLMRequest) =>
+      ModelRetry.retry(
+        llm.generate(request, prepared.prepared.options),
+        requestID === undefined
+          ? undefined
+          : Effect.fnUntraced(function* (retry) {
+              yield* bus.publish(SessionEvent.GenerateRetryScheduled, {
+                sessionID: prepared.session.id,
+                requestID,
+                attempt: retry.attempt,
+                at: (yield* Clock.currentTimeMillis) + retry.delay,
+                error: toSessionError(retry.cause),
+              })
+            }),
+      )
     const run = send(prepared.prepared.request)
     // Providers or gateways that only accept tool_choice: "auto" reject named toolChoice (#45953). Fall back once to
     // "auto" with only the output tool offered, nudging the model to call it.

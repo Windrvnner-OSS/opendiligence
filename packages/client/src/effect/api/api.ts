@@ -331,6 +331,9 @@ export type SessionGenerateInput = {
   readonly prompt: string
   readonly files?: ReadonlyArray<PromptInput.FileAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
+  readonly experimental?:
+    | { readonly model?: Model.Ref | undefined; readonly requestID?: string | undefined }
+    | undefined
 }
 export type SessionGenerateOutput = {
   readonly text: string
@@ -2376,6 +2379,7 @@ export type EventSubscribeInput = {
         | "session.archived"
         | "session.unarchived"
         | "session.usage.updated"
+        | "session.generate.retry.scheduled"
         | "session.deleted"
         | "session.forked"
         | "session.inbox.delivered"

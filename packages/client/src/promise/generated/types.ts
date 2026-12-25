@@ -2219,6 +2219,15 @@ export type SessionUsageUpdated = {
   data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
 }
 
+export type SessionGenerateRetryScheduled = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.generate.retry.scheduled"
+  location?: LocationRef
+  data: { sessionID: SessionID; requestID: string; attempt: number; at: number; error: SessionStructuredError }
+}
+
 export type SessionTextDelta = {
   id: EventID
   created: number
@@ -3652,6 +3661,7 @@ export type V2Event =
   | SessionArchived
   | SessionUnarchived
   | SessionUsageUpdated
+  | SessionGenerateRetryScheduled
   | SessionDeleted
   | SessionForked
   | SessionInboxDelivered
@@ -4376,6 +4386,13 @@ export type SessionGenerateInput = {
         readonly id: string
         readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
       }>
+    | undefined
+  readonly experimental?:
+    | {
+        readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
+        readonly requestID?: string | null
+      }
+    | null
     | undefined
 }
 
@@ -5433,6 +5450,7 @@ export type EventSubscribeInput = {
         | "session.archived"
         | "session.unarchived"
         | "session.usage.updated"
+        | "session.generate.retry.scheduled"
         | "session.deleted"
         | "session.forked"
         | "session.inbox.delivered"

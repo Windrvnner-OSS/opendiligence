@@ -2325,6 +2325,21 @@ pub struct SessionInboxUpdateInput {
     pub delivery: SessionInboxDelivery,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionGenerateInputExperimental {
+    /// Answer with this model. The session keeps its own.
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<ModelRef>>,
+    /// Announce each retry as a session.generate.retry.scheduled event with this ID.
+    #[serde(
+        rename = "requestID",
+        default,
+        deserialize_with = "crate::de::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_id: Option<Option<String>>,
+}
+
 /// Input of `Client::session_generate`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionGenerateInput {
@@ -2332,6 +2347,7 @@ pub struct SessionGenerateInput {
     pub prompt: String,
     pub files: Option<Vec<PromptInputFileAttachment>>,
     pub skills: Option<Vec<PromptInputSkillAttachment>>,
+    pub experimental: Option<Option<SessionGenerateInputExperimental>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -9108,6 +9124,30 @@ pub struct SessionUsageUpdated {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionGenerateRetryScheduledData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "requestID")]
+    pub request_id: String,
+    pub attempt: i64,
+    pub at: i64,
+    pub error: SessionStructuredError,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionGenerateRetryScheduled {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionGenerateRetryScheduled,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionGenerateRetryScheduledData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionTextDeltaData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
@@ -10591,6 +10631,7 @@ pub enum V2Event {
     SessionArchived(SessionArchived),
     SessionUnarchived(SessionUnarchived),
     SessionUsageUpdated(SessionUsageUpdated),
+    SessionGenerateRetryScheduled(SessionGenerateRetryScheduled),
     SessionDeleted(SessionDeleted),
     SessionForked(SessionForked),
     SessionInboxDelivered(SessionInboxDelivered),
@@ -10715,6 +10756,7 @@ impl V2Event {
             Some("session.archived") => raw.variant().map(Self::SessionArchived),
             Some("session.unarchived") => raw.variant().map(Self::SessionUnarchived),
             Some("session.usage.updated") => raw.variant().map(Self::SessionUsageUpdated),
+            Some("session.generate.retry.scheduled") => raw.variant().map(Self::SessionGenerateRetryScheduled),
             Some("session.deleted") => raw.variant().map(Self::SessionDeleted),
             Some("session.forked") => raw.variant().map(Self::SessionForked),
             Some("session.inbox.delivered") => raw.variant().map(Self::SessionInboxDelivered),
@@ -10835,6 +10877,7 @@ impl V2Event {
             Self::SessionArchived(value) => value.r#type.as_str(),
             Self::SessionUnarchived(value) => value.r#type.as_str(),
             Self::SessionUsageUpdated(value) => value.r#type.as_str(),
+            Self::SessionGenerateRetryScheduled(value) => value.r#type.as_str(),
             Self::SessionDeleted(value) => value.r#type.as_str(),
             Self::SessionForked(value) => value.r#type.as_str(),
             Self::SessionInboxDelivered(value) => value.r#type.as_str(),
@@ -10953,6 +10996,7 @@ impl V2Event {
             Self::SessionArchived(value) => value.id.as_str(),
             Self::SessionUnarchived(value) => value.id.as_str(),
             Self::SessionUsageUpdated(value) => value.id.as_str(),
+            Self::SessionGenerateRetryScheduled(value) => value.id.as_str(),
             Self::SessionDeleted(value) => value.id.as_str(),
             Self::SessionForked(value) => value.id.as_str(),
             Self::SessionInboxDelivered(value) => value.id.as_str(),
@@ -11071,6 +11115,7 @@ impl V2Event {
             Self::SessionArchived(value) => Some(value.created),
             Self::SessionUnarchived(value) => Some(value.created),
             Self::SessionUsageUpdated(value) => Some(value.created),
+            Self::SessionGenerateRetryScheduled(value) => Some(value.created),
             Self::SessionDeleted(value) => Some(value.created),
             Self::SessionForked(value) => Some(value.created),
             Self::SessionInboxDelivered(value) => Some(value.created),
@@ -11188,6 +11233,7 @@ impl V2Event {
             Self::SessionArchived(value) => value.metadata.as_ref(),
             Self::SessionUnarchived(value) => value.metadata.as_ref(),
             Self::SessionUsageUpdated(value) => value.metadata.as_ref(),
+            Self::SessionGenerateRetryScheduled(value) => value.metadata.as_ref(),
             Self::SessionDeleted(value) => value.metadata.as_ref(),
             Self::SessionForked(value) => value.metadata.as_ref(),
             Self::SessionInboxDelivered(value) => value.metadata.as_ref(),
@@ -11344,6 +11390,7 @@ impl V2Event {
             | Self::ModelUpdated(_)
             | Self::AgentUpdated(_)
             | Self::SessionUsageUpdated(_)
+            | Self::SessionGenerateRetryScheduled(_)
             | Self::SessionTextDelta(_)
             | Self::SessionReasoningDelta(_)
             | Self::SessionToolInputDelta(_)
@@ -11462,6 +11509,7 @@ impl V2Event {
             | Self::ModelUpdated(_)
             | Self::AgentUpdated(_)
             | Self::SessionUsageUpdated(_)
+            | Self::SessionGenerateRetryScheduled(_)
             | Self::SessionTextDelta(_)
             | Self::SessionReasoningDelta(_)
             | Self::SessionToolInputDelta(_)
@@ -11580,6 +11628,7 @@ impl V2Event {
             | Self::ModelUpdated(_)
             | Self::AgentUpdated(_)
             | Self::SessionUsageUpdated(_)
+            | Self::SessionGenerateRetryScheduled(_)
             | Self::SessionTextDelta(_)
             | Self::SessionReasoningDelta(_)
             | Self::SessionToolInputDelta(_)
@@ -11662,6 +11711,7 @@ pub enum EventKind {
     SessionArchived,
     SessionUnarchived,
     SessionUsageUpdated,
+    SessionGenerateRetryScheduled,
     SessionDeleted,
     SessionForked,
     SessionInboxDelivered,
@@ -11759,7 +11809,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 112;
+    pub const COUNT: usize = 113;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11783,6 +11833,7 @@ impl EventKind {
             "session.archived" => Self::SessionArchived,
             "session.unarchived" => Self::SessionUnarchived,
             "session.usage.updated" => Self::SessionUsageUpdated,
+            "session.generate.retry.scheduled" => Self::SessionGenerateRetryScheduled,
             "session.deleted" => Self::SessionDeleted,
             "session.forked" => Self::SessionForked,
             "session.inbox.delivered" => Self::SessionInboxDelivered,
@@ -11908,6 +11959,7 @@ impl V2Event {
             Self::SessionArchived(_) => EventKind::SessionArchived,
             Self::SessionUnarchived(_) => EventKind::SessionUnarchived,
             Self::SessionUsageUpdated(_) => EventKind::SessionUsageUpdated,
+            Self::SessionGenerateRetryScheduled(_) => EventKind::SessionGenerateRetryScheduled,
             Self::SessionDeleted(_) => EventKind::SessionDeleted,
             Self::SessionForked(_) => EventKind::SessionForked,
             Self::SessionInboxDelivered(_) => EventKind::SessionInboxDelivered,
@@ -16349,8 +16401,8 @@ pub mod tag {
         SessionExecutionInterrupted = "session.execution.interrupted",
         SessionExecutionStarted = "session.execution.started",
         SessionExecutionSucceeded = "session.execution.succeeded", SessionForked = "session.forked",
-        SessionIdle = "session.idle", SessionInboxCancelled = "session.inbox.cancelled",
-        SessionInboxDelivered = "session.inbox.delivered",
+        SessionGenerateRetryScheduled = "session.generate.retry.scheduled", SessionIdle = "session.idle",
+        SessionInboxCancelled = "session.inbox.cancelled", SessionInboxDelivered = "session.inbox.delivered",
         SessionInboxDeliveryChanged = "session.inbox.delivery.changed", SessionInboxEnqueued = "session.inbox.enqueued",
         SessionInstructionsUpdated = "session.instructions.updated",
         SessionMessageContentUpdated = "session.message.content.updated",

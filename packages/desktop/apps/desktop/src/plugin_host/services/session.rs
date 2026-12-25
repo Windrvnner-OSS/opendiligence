@@ -681,6 +681,11 @@ impl server_binding::Service for ServerHost {
         self.server_flag("Server.CanWrite", |app, _| app.can_write())
     }
 
+    fn abort(&self, _ctx: &mut HostCtx<'_>, tag: String) -> JsResult<()> {
+        self.vmx.half.abort_requests(&tag);
+        Ok(())
+    }
+
     fn pair_async(
         &self,
         _ctx: &mut HostCtx<'_>,

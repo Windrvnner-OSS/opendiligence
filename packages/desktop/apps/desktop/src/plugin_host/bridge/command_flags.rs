@@ -10,7 +10,6 @@ use crate::App;
 enum NativeFlag {
     AlwaysFalse,
     AlwaysTrue,
-    NotNarrow,
     NotMemoryLogActive,
     RoutedSessionInProject,
     ComposerOrLive,
@@ -34,8 +33,6 @@ fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
                 | "browser.inspect",
             "enabled",
         ) => Some(NativeFlag::AlwaysFalse),
-        // `plugins/btw/init.js`: `enabled: () => !Layout.Narrow()`.
-        ("btw", "btw.ask", "enabled") => Some(NativeFlag::NotNarrow),
         // `plugins/debug/init.js`: `const [visible, closable] = barView(); return closable || !visible;`
         // simplifies to `!pinned` (`!memory_log_active()`).
         ("debug", "debug.toggle", "enabled") => Some(NativeFlag::NotMemoryLogActive),
@@ -82,7 +79,6 @@ pub(crate) fn evaluate(app: &App, plugin_id: &str, key: &str, flag: &str) -> Opt
     Some(match lookup(plugin_id, key, flag)? {
         NativeFlag::AlwaysFalse => false,
         NativeFlag::AlwaysTrue => true,
-        NativeFlag::NotNarrow => !app.narrow(),
         NativeFlag::NotMemoryLogActive => !crate::plugin_host::services::diag::memory_log_active(),
         NativeFlag::RoutedSessionInProject => app
             .active_session_id()

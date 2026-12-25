@@ -8,6 +8,7 @@ mod response;
 use std::rc::Rc;
 use std::time::Duration;
 
+use opencode_kit::client::RequestAbort;
 use opencode_plugin_runtime::bindings::{TypedCompleter, services::{http as http_binding, server as server_binding}};
 use opencode_plugin_spec as spec;
 
@@ -71,6 +72,8 @@ struct ServerReqParams {
     directory: Option<String>,
     headers: Vec<(String, String)>,
     timeout: Option<Duration>,
+    /// `Server.Abort` ends the request through this.
+    abort: Option<RequestAbort>,
 }
 
 fn server_opts_from_spec(
@@ -84,14 +87,15 @@ fn server_opts_from_spec(
         .timeout
         .filter(|t| t.is_finite() && *t > 0.0)
         .and_then(|t| Duration::try_from_secs_f64(t.clamp(1.0, 300.0)).ok());
-    (explicit_server, ServerReqParams { directory, headers, timeout })
+    (explicit_server, ServerReqParams { directory, headers, timeout, abort: None })
 }
 
 fn decode_server_opts(
     ctx: &HostCtx<'_>,
     options: Val,
+    half: &Half,
 ) -> JsResult<(Option<String>, ServerReqParams)> {
-    let opts: Option<spec::ServerRequestOptions> = if options.is_nullish() {
+    let mut opts: Option<spec::ServerRequestOptions> = if options.is_nullish() {
         None
     } else {
         Some(
@@ -100,7 +104,10 @@ fn decode_server_opts(
                 .map_err(|e| JsError::runtime(format!("ServerRequestOptions: {e}")))?,
         )
     };
-    Ok(server_opts_from_spec(opts))
+    let tag = opts.as_mut().and_then(|o| o.tag.take());
+    let (explicit_server, mut params) = server_opts_from_spec(opts);
+    params.abort = tag.map(|tag| half.track_request(tag));
+    Ok((explicit_server, params))
 }
 
 fn dispatch_server(
@@ -182,7 +189,7 @@ fn request(
     let path = arg_str(ctx, args, 1)?;
     let body_val = arg_val(args, 2);
     let options = arg_val(args, 3);
-    let (explicit_server, params) = decode_server_opts(ctx, options)?;
+    let (explicit_server, params) = decode_server_opts(ctx, options, half)?;
     let body = if body_val.is_nullish() {
         None
     } else {
@@ -215,6 +222,7 @@ pub(super) fn pair_spec(
                     params.directory.as_deref(),
                     &params.headers,
                     params.timeout,
+                    None,
                 )
                 .ok()
                 .filter(|(status, _, _)| (200..300).contains(status))

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::client::{Server, encode_component};
+use crate::client::{RequestAbort, Server, encode_component};
 
 /// Read-only installation data supplied by the local server in integration metadata.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -412,6 +412,7 @@ impl Server {
         directory: Option<&str>,
         headers: &[(String, String)],
         timeout: Option<Duration>,
+        abort: Option<&RequestAbort>,
     ) -> Result<(u16, Option<Value>, String), String> {
         let path = with_location_query(path, directory);
         // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and
@@ -469,9 +470,12 @@ impl Server {
             None if method == "GET" => Some(Duration::from_secs(30)),
             None => Some(Duration::from_secs(600)),
         };
-        let answer = self
-            .exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra)
-            .map_err(|e| e.to_string())?;
+        let send = |server: &Server| server.exchange(method, &path, body_bytes.as_deref(), effective_timeout, &extra);
+        let answer = match abort {
+            Some(abort) => abort.run(self, send).ok_or("Request ended")?,
+            None => send(self),
+        }
+        .map_err(|e| e.to_string())?;
         let status = answer.status;
         let text = String::from_utf8_lossy(&answer.body).into_owned();
         let json = crate::json::from_slice::<Value>(&answer.body).ok();

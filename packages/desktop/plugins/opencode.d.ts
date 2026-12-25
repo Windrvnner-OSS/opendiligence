@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -8266,6 +8266,11 @@ interface ServerRequestOptions {
      * @since 1.15
      */
     timeout?: number;
+    /**
+     * Names the request so `Server.Abort` can end it (`Server.RequestAsync` only).
+     * @since 1.22
+     */
+    tag?: string;
 }
 
 /** Options for `Server.Resource`. */
@@ -9870,6 +9875,11 @@ interface ServerService {
     IsLive(): boolean;
     /** The app may change things on it. */
     CanWrite(): boolean;
+    /**
+     * Ends this plugin's unanswered requests sent with `tag`: each settles with `ok` false, and the server stops working on it.
+     * @since 1.22
+     */
+    Abort(tag: string): void;
     /**
      * Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15

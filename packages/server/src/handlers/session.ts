@@ -713,8 +713,9 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.generate",
         Effect.fnUntraced(function* (ctx) {
+          const { experimental, ...input } = ctx.payload
           const result = yield* Effect.catchTags(
-            session.generate({ sessionID: ctx.params.sessionID, ...ctx.payload }),
+            session.generate({ sessionID: ctx.params.sessionID, ...input, ...experimental }),
             { "Session.NotFoundError": missingSession, ...promptErrors },
             (error) => new ServiceUnavailableError({ message: error.message, service: "session generation" }),
           )

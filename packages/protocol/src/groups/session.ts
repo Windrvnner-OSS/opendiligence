@@ -855,6 +855,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           prompt: Schema.String,
           files: PromptInput.Prompt.fields.files,
           skills: PromptInput.Prompt.fields.skills,
+          experimental: Schema.Struct({
+            model: Model.Ref.pipe(Schema.optional).annotateKey({
+              description: "Answer with this model. The session keeps its own.",
+            }),
+            requestID: Schema.String.pipe(Schema.optional).annotateKey({
+              description: "Announce each retry as a session.generate.retry.scheduled event with this ID.",
+            }),
+          }).pipe(Schema.optional),
         }),
         success: Schema.Struct({
           // Same `tokens` and `cost` an assistant message reports for a step.

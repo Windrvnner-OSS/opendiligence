@@ -46,6 +46,7 @@ pub static SERVER_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "IsLocal", yields: false, halves: &[], params: &[], ret: "boolean" },
         MethodSpec { name: "IsLive", yields: false, halves: &[], params: &[], ret: "boolean" },
         MethodSpec { name: "CanWrite", yields: false, halves: &[], params: &[], ret: "boolean" },
+        MethodSpec { name: "Abort", yields: false, halves: &[], params: &[ParamSpec { name: "tag", ty: "string", optional: false }], ret: "()" },
         MethodSpec { name: "PairAsync", yields: true, halves: &[], params: &[ParamSpec { name: "options", ty: "ServerRequestOptions", optional: true }], ret: "PairingCode?" },
         MethodSpec { name: "RpcAsync", yields: true, halves: &[], params: &[ParamSpec { name: "rpcId", ty: "string", optional: false }, ParamSpec { name: "method", ty: "string", optional: false }, ParamSpec { name: "input", ty: "any", optional: true }, ParamSpec { name: "options", ty: "ServerRequestOptions", optional: true }], ret: "ServerResponse" },
     ],

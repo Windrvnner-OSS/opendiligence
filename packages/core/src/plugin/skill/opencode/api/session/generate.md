@@ -8,11 +8,13 @@ Body:
 - `prompt: string`
 - `files?: PromptInput.FileAttachment[]`
 - `skills?: PromptInput.SkillAttachment[]`
+- `experimental?: { model?: Model.Ref; requestID?: string }`
 
 Returns: `SessionGenerateResponse`
 
 ## Types
 
+- `Model.Ref`: `{ id: string; providerID: string; variant?: string }`
 - `Prompt.FileSource`: `{ type: "inline" } | { type: "uri"; uri: string }`
 - `Prompt.Mention`: `{ start: number; end: number; text: string }`
 - `PromptInput.FileAttachment`: `{ uri: string; source?: Prompt.FileSource; name?: string; description?: string; mention?: Prompt.Mention }`

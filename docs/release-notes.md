@@ -22,6 +22,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Several Q&A logs.** A project can have several logs, such as one for each counterparty. You can add, change and remove them in **Project Settings**.
 - **Saving a Q&A log.** The app checks the parts of the workbook it changed, and doesn't save if it finds damage. Text with an invisible character, such as a manual line break pasted from Word, is saved correctly.
 - **Archive folder.** The app can read the Archive folder it creates beside your Q&A log.
+- **Side questions.** `/btw` followed by a question now uses the model shown in the message box, shows when it is waiting to try again and why, and stops when you close its tab. In a new chat or a narrow window it says why it can't be used, instead of sending the question as an ordinary message.
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.
 - **Approvals.** A quick second click can no longer approve something before you have read it, and an answered request no longer comes back.
 - **More providers.** Amazon Bedrock, Azure, Google Vertex, Databricks and GitHub Copilot can be connected. They have not been tested with real accounts yet. OpenCode Go can be chosen in Connect.

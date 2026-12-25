@@ -4491,6 +4491,49 @@
                     "items": {
                       "$ref": "#/components/schemas/PromptInput.SkillAttachment"
                     }
+                  },
+                  "experimental": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "model": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/Model.Ref"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "allOf": [
+                              {
+                                "description": "Answer with this model. The session keeps its own."
+                              }
+                            ]
+                          },
+                          "requestID": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "allOf": [
+                              {
+                                "description": "Announce each retry as a session.generate.retry.scheduled event with this ID."
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["prompt"],
@@ -12395,6 +12438,7 @@
                     "session.archived",
                     "session.unarchived",
                     "session.usage.updated",
+                    "session.generate.retry.scheduled",
                     "session.deleted",
                     "session.forked",
                     "session.inbox.delivered",
@@ -12514,6 +12558,7 @@
                           "session.archived",
                           "session.unarchived",
                           "session.usage.updated",
+                          "session.generate.retry.scheduled",
                           "session.deleted",
                           "session.forked",
                           "session.inbox.delivered",
@@ -33687,6 +33732,9 @@
             "$ref": "#/components/schemas/session.usage.updated"
           },
           {
+            "$ref": "#/components/schemas/session.generate.retry.scheduled"
+          },
+          {
             "$ref": "#/components/schemas/session.deleted"
           },
           {
@@ -36727,6 +36775,55 @@
           }
         },
         "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.generate.retry.scheduled": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.generate.retry.scheduled"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "requestID": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              "at": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "error": {
+                "$ref": "#/components/schemas/Session.StructuredError"
+              }
+            },
+            "required": ["sessionID", "requestID", "attempt", "at", "error"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
       "session.idle": {

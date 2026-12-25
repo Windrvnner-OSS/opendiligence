@@ -428,6 +428,9 @@ pub fn session_generate(input: &SessionGenerateInput) -> Call<SessionGenerateOut
     if let Some(value) = &input.skills {
         call.field("skills", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -2882,6 +2885,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 prompt: field(input, "prompt")?,
                 files: field(input, "files")?,
                 skills: field(input, "skills")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),

@@ -277,7 +277,7 @@ fn finish_server_request(
 ) {
     let m = normalize_method(method);
     let custom =
-        params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();
+        params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some() || params.abort.is_some();
     if m == "GET" && !custom {
         let answer = srv
             .get_text_ready(path)
@@ -310,6 +310,7 @@ fn finish_server_request(
         params.directory.as_deref(),
         &params.headers,
         params.timeout,
+        params.abort.as_ref(),
     ) {
         Ok((status, json, text)) => {
             let ok = (200..300).contains(&status);

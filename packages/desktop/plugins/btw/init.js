@@ -19,6 +19,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Sessions = ctx.GetService("Sessions");
     const Server = ctx.GetService("Server");
+    const Composer = ctx.GetService("Composer");
     const Layout = ctx.GetService("Layout");
     const System = ctx.GetService("System");
     const Toast = ctx.GetService("Toast");
@@ -52,7 +53,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // this attempt, so only a current attempt marks its tab.
     function settle(session, id, attempt, event) {
         const chat = state.sessions[session] && state.sessions[session][id];
-        const current = chat != null && chat.status.kind === "running" && chat.status.attempt === attempt;
+        const current = chat != null && chat.status.attempt === attempt;
         dispatch(session, event);
         if (current && Layout.PanelState(id, session) !== "visible") {
             unread[`${session}\n${id}`] = true;
@@ -60,13 +61,52 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function generate(session, id, attempt, question) {
+    // Names an attempt's request, to hear of its retries and to end it.
+    function requestID(id, attempt) {
+        return `${id}/${attempt}`;
+    }
+
+    // Counts down to the retry the tab shows, as the chat does.
+    function tick(session, id, attempt, at) {
+        task.delay(1, () => {
+            const chat = state.sessions[session] && state.sessions[session][id];
+            if (chat == null || chat.status.attempt !== attempt || chat.status.at !== at) {
+                return;
+            }
+            refresh();
+            if (System.Now() < at) {
+                tick(session, id, attempt, at);
+            }
+        });
+    }
+
+    Server.OnEvent("session.generate.retry.scheduled").Connect((event) => {
+        const data = event.data;
+        const [id, attempt] = data.requestID.split("/");
+        dispatch(data.sessionID, {
+            type: "retry-scheduled",
+            session: data.sessionID,
+            id,
+            attempt: Number(attempt),
+            retry: data.attempt,
+            at: data.at,
+            message: data.error.message,
+        });
+    });
+
+    function generate(session, id, attempt, question, model) {
         // No client deadline: the server ends a stalled request with the provider's timeouts and
         // answers it as a failure (`packages/gui-plugins/src/btw/model.ts`, `opencode#67674`).
         task.spawn(async () => {
-            const res = await Server.RequestAsync("POST", `/api/session/${session}/generate`, {
-                prompt: `${INSTRUCTIONS}\n\n${question}`,
-            });
+            const res = await Server.RequestAsync(
+                "POST",
+                `/api/session/${session}/generate`,
+                {
+                    prompt: `${INSTRUCTIONS}\n\n${question}`,
+                    experimental: { model: model ?? undefined, requestID: requestID(id, attempt) },
+                },
+                { tag: requestID(id, attempt) }
+            );
             if (!res.ok) {
                 const message = res.error ? res.error.trim() : null;
                 settle(session, id, attempt, {
@@ -138,20 +178,25 @@ module.exports = plugin.defineWindow((ctx) => {
                     }
                 });
             } else if (effect.type === "generate") {
-                generate(session, effect.id, effect.attempt, effect.question);
+                generate(session, effect.id, effect.attempt, effect.question, effect.model);
+            } else if (effect.type === "count-down") {
+                tick(session, effect.id, effect.attempt, effect.at);
+            } else if (effect.type === "abort") {
+                Server.Abort(requestID(effect.id, effect.attempt));
             }
         }
     }
 
-    // The routed session's agent and model, as the app has them.
+    // The routed session, its agent, and the model that the message box shows (else its own).
     function routed() {
         const s = Sessions.Routed();
         if (s == null || s.id === "") {
             return [null, null, null];
         }
+        const m = Composer.Model() ?? s;
         const model =
-            s.modelId && s.modelId !== ""
-                ? { providerID: s.providerId || "", id: s.modelId, variant: s.variant }
+            m.modelId && m.modelId !== ""
+                ? { providerID: m.providerId || "", id: m.modelId, variant: m.variant }
                 : null;
         return [s, s.agent, model];
     }
@@ -188,17 +233,17 @@ module.exports = plugin.defineWindow((ctx) => {
         section: "session",
         slash: { name: "btw", arguments: true },
         hidden: true,
-        // Offered only while a session is open in a desktop-width window.
-        requiresSession: true,
-        enabled: () => !Layout.Narrow(),
+        // Always known, so the chat never gets `/btw …` as a message; `run` says why it can't be used.
         run: (input) => {
             const question = (input || "").trim();
-            if (question === "") {
-                Toast.Info(I18n.T("question.required"));
+            const [session, agent, model] = routed();
+            if (session == null || Layout.Narrow()) {
+                Toast.Info(I18n.T(session == null ? "unavailable.newChat" : "unavailable.narrow"));
+                Composer.SetText(`/btw ${question}`);
                 return null;
             }
-            const [session, agent, model] = routed();
-            if (session == null) {
+            if (question === "") {
+                Toast.Info(I18n.T("question.required"));
                 return null;
             }
             const now = System.Now();
@@ -212,6 +257,16 @@ module.exports = plugin.defineWindow((ctx) => {
             });
             return null;
         },
+    });
+
+    ctx.Disposing.Connect(() => {
+        for (const chats of Object.values(state.sessions)) {
+            for (const [id, chat] of Object.entries(chats)) {
+                if (machine.pending(chat)) {
+                    Server.Abort(requestID(id, chat.status.attempt));
+                }
+            }
+        }
     });
 
     // One tab per question, titled by it.

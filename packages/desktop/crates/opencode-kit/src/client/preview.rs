@@ -144,7 +144,7 @@ impl PreviewAbort {
         }
     }
 
-    fn register_agent(&self, agent: &ureq::Agent) -> Option<AgentLease> {
+    pub(super) fn register_agent(&self, agent: &ureq::Agent) -> Option<AgentLease> {
         let token = NEXT_ABORT_TOKEN.fetch_add(1, Ordering::Relaxed);
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if g.aborted {
@@ -167,7 +167,7 @@ impl PreviewAbort {
     }
 }
 
-struct AgentLease {
+pub(super) struct AgentLease {
     inner: Arc<Mutex<AbortState>>,
     token: u64,
 }

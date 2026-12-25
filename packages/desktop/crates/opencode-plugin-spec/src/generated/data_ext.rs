@@ -314,8 +314,10 @@ pub struct ServerRequestOptions {
     pub headers: Option<BTreeMap<String, String>>,
     /// Optional request timeout in seconds, clamped to 1..300.
     pub timeout: Option<f64>,
+    /// Names the request so `Server.Abort` can end it (`Server.RequestAsync` only).
+    pub tag: Option<String>,
 }
-impl_record!(ServerRequestOptions, ["server", "directory", "headers", "timeout"], [], []);
+impl_record!(ServerRequestOptions, ["server", "directory", "headers", "timeout", "tag"], [], []);
 
 /// Options for `Server.Resource`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

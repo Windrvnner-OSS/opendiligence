@@ -23,10 +23,17 @@ function trim(s) {
     return (s || "").trim();
 }
 
-// The running chat of `attempt`, if it still is.
+// Whether the chat's request is unanswered: `running`, or `retrying` after the provider failed it.
+function pending(chat) {
+    return chat.status.kind === "running" || chat.status.kind === "retrying";
+}
+
+machine.pending = pending;
+
+// The unanswered chat of `attempt`, if it still is.
 function running(state, session, id, attempt) {
     const c = live(state, session, id);
-    if (c && c.status.kind === "running" && c.status.attempt === attempt) {
+    if (c && pending(c) && c.status.attempt === attempt) {
         return [c.info, c.status.started];
     }
     return [null, 0];
@@ -48,7 +55,7 @@ machine.step = function (state, event) {
         return [
             { type: "persist-question", id: event.id, info },
             { type: "open-tab", id: event.id },
-            { type: "generate", id: event.id, attempt, question },
+            { type: "generate", id: event.id, attempt, question, model: info.model },
         ];
     } else if (event.type === "retried") {
         // A stored chat this window never asked (one restored after a reload) is retryable too.
@@ -75,7 +82,18 @@ machine.step = function (state, event) {
             info,
             status: { kind: "running", attempt, started: event.now },
         });
-        return [{ type: "generate", id: event.id, attempt, question: info.question }];
+        return [{ type: "generate", id: event.id, attempt, question: info.question, model: info.model }];
+    } else if (event.type === "retry-scheduled") {
+        const [info, started] = running(state, event.session, event.id, event.attempt);
+        if (info == null) {
+            return [];
+        }
+        const { attempt, retry, at, message } = event;
+        put(state, event.session, event.id, {
+            info,
+            status: { kind: "retrying", attempt, started, retry, at, message },
+        });
+        return [{ type: "count-down", id: event.id, attempt, at }];
     } else if (event.type === "succeeded") {
         const [info, started] = running(state, event.session, event.id, event.attempt);
         if (info == null) {
@@ -115,7 +133,7 @@ machine.step = function (state, event) {
         }
         return [];
     }
-    // A request still running answers into no chat (its attempt is gone), so it needs no abort.
+    const closed = live(state, event.session, event.id);
     const chats = state.sessions[event.session];
     if (chats) {
         delete chats[event.id];
@@ -123,7 +141,10 @@ machine.step = function (state, event) {
             delete state.sessions[event.session];
         }
     }
-    return [{ type: "delete-chat", id: event.id }];
+    return [
+        { type: "delete-chat", id: event.id },
+        ...(closed && pending(closed) ? [{ type: "abort", id: event.id, attempt: closed.status.attempt }] : []),
+    ];
 };
 
 function find(saved, id) {
@@ -154,6 +175,8 @@ machine.view = function (state, saved, session, id) {
         const st = c.status;
         if (st.kind === "running") {
             return [{ kind: "running" }, c.info];
+        } else if (st.kind === "retrying") {
+            return [{ kind: "retrying", retry: st.retry, at: st.at, message: st.message }, c.info];
         } else if (st.kind === "failed") {
             return [{ kind: "failed", failure: st.failure }, c.info];
         }

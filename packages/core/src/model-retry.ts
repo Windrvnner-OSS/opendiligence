@@ -97,8 +97,14 @@ export const policy = Effect.gen(function* () {
     })
 })
 
-/** Retry a buffered model call from scratch; failed attempts never contribute to its returned output. */
-export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
+/**
+ * Retry a buffered model call from scratch; failed attempts never contribute to its returned output.
+ * `waiting` runs before each wait, so the caller can show it.
+ */
+export const retry = <A, R>(
+  effect: Effect.Effect<A, AIError, R>,
+  waiting?: (input: { cause: AIError; attempt: number; delay: number }) => Effect.Effect<void>,
+) =>
   Effect.gen(function* () {
     const decide = yield* policy
     while (true) {
@@ -106,6 +112,7 @@ export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
       if (result._tag === "Success") return result.success
       const decision = yield* decide({ cause: result.failure, retry: result.failure.isRetryable })
       if (!decision?.retry) return yield* result.failure
+      if (waiting) yield* waiting({ cause: result.failure, attempt: decision.attempt, delay: decision.delay })
       yield* Effect.sleep(Duration.millis(decision.delay))
     }
   })

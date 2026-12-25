@@ -497,6 +497,52 @@ it.effect("regenerates a failed partial answer without mutating Session history"
   }).pipe(Effect.provide(TestLLM.layer())),
 )
 
+it.effect("announces each retry under the caller's ID, outside the Session history", () =>
+  Effect.gen(function* () {
+    instruction = "Initial context"
+    const { db, bus, instructions, session, instances } = yield* setup
+    yield* InstructionState.prepare(db, bus, instructions, sessionID)
+    const before = yield* durableState(db, sessionID)
+    const llm = yield* TestLLM.Test
+    const limited = TestLLM.failAfter(
+      new AIError({ reason: new AIError.RateLimit({ message: "Slow down", retryAfterMs: 5_000 }) }),
+    )
+    const announced: unknown[] = []
+    yield* bus.subscribe(SessionEvent.GenerateRetryScheduled).pipe(
+      Stream.runForEach((event) => Effect.sync(() => announced.push(event.data))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    const ask = (requestID?: string) =>
+      Effect.gen(function* () {
+        const sent = (yield* llm.requests()).length
+        yield* llm.push(limited, TestLLM.text("Answer", "success"))
+        const result = yield* SessionGenerate.generate({ session, prompt: "Aside", requestID }).pipe(
+          Effect.provideService(Instance.Service, instances),
+          Effect.provideService(AI.Service, TestAI.make(llm)),
+          Effect.forkChild({ startImmediately: true }),
+        )
+        yield* llm.wait(sent + 1)
+        yield* TestClock.adjust("5 seconds")
+        expect((yield* Fiber.join(result)).text).toBe("Answer")
+      })
+
+    yield* ask()
+    expect(announced).toEqual([])
+    yield* ask("aside-1")
+    expect(announced).toEqual([
+      {
+        sessionID,
+        requestID: "aside-1",
+        attempt: 2,
+        // The first question took five seconds on the test clock.
+        at: 10_000,
+        error: { type: "provider.rate-limit", message: "Slow down", retryAfterMs: 5_000 },
+      },
+    ])
+    expect(yield* durableState(db, sessionID)).toEqual(before)
+  }).pipe(Effect.provide(TestLLM.layer())),
+)
+
 it.effect("includes the selected skill and rejects unknown skills before generation", () =>
   Effect.gen(function* () {
     requests.length = 0

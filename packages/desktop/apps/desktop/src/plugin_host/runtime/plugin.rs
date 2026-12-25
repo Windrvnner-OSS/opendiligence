@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use opencode_kit::client::RequestAbort;
 use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
 };
@@ -51,6 +52,8 @@ pub struct Half {
     pub signal_mask: Cell<u8>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
+    /// Requests under way that `Server.Abort` can end, by their `tag`.
+    requests: RefCell<Vec<(String, RequestAbort)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
     pub fire: RefCell<HashMap<u64, JsFn>>,
     /// Per-VM count of unsettled host async Promises (`async_method` / `tracked_async_fn`).
@@ -233,6 +236,7 @@ impl Half {
             in_flight_async: RefCell::default(),
             hot_save: RefCell::default(),
             hot_load: RefCell::default(),
+            requests: RefCell::default(),
             editors_made: Cell::new(0),
             resources: RefCell::default(),
             resource_attempt: Cell::new(0),
@@ -259,6 +263,25 @@ impl Half {
     pub fn has_in_flight_async(&self) -> bool {
         let Some(vm) = self.adopted_vm.get() else { return false };
         self.in_flight_async.borrow().get(&vm).is_some_and(|c| c.load(Ordering::Relaxed) > 0)
+    }
+
+    /// A handle on a new request sent with `tag`, for [`Half::abort_requests`].
+    pub fn track_request(&self, tag: String) -> RequestAbort {
+        let abort = RequestAbort::default();
+        let mut requests = self.requests.borrow_mut();
+        requests.retain(|(_, r)| r.in_use());
+        requests.push((tag, abort.clone()));
+        abort
+    }
+
+    /// Ends the requests sent with `tag` that are still under way.
+    pub fn abort_requests(&self, tag: &str) {
+        self.requests.borrow_mut().retain(|(t, r)| {
+            if t == tag {
+                r.abort();
+            }
+            t != tag
+        });
     }
 
     /// Whether this half belongs to the genuinely bundled built-in plugin `id` (`Tier::Bundled`,

@@ -37,6 +37,7 @@ pub const KEY_VERSION: Key = Key::new("Version");
 pub const KEY_IS_LOCAL: Key = Key::new("IsLocal");
 pub const KEY_IS_LIVE: Key = Key::new("IsLive");
 pub const KEY_CAN_WRITE: Key = Key::new("CanWrite");
+pub const KEY_ABORT: Key = Key::new("Abort");
 pub const KEY_PAIR_ASYNC: Key = Key::new("PairAsync");
 pub const KEY_RPC_ASYNC: Key = Key::new("RpcAsync");
 
@@ -56,6 +57,8 @@ pub trait Service: 'static {
     fn is_live(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
     /// The app may change things on it.
     fn can_write(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
+    /// Ends this plugin's unanswered requests sent with `tag`: each settles with `ok` false, and the server stops working on it.
+    fn abort(&self, ctx: &mut HostCtx<'_>, tag: String) -> JsResult<()>;
     /// Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure.
     fn pair_async(&self, ctx: &mut HostCtx<'_>, options: Option<spec::ServerRequestOptions>, done: TypedCompleter<Option<spec::PairingCode>>) -> JsResult<()>;
     /// Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`).
@@ -99,9 +102,14 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_6.can_write(ctx)?.encode_val(ctx))
     });
     let svc_7 = Rc::clone(&svc);
+    method(ctx, obj, KEY_ABORT.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_7.abort(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_8 = Rc::clone(&svc);
     async_method(ctx, obj, KEY_PAIR_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_opt_record::<spec::ServerRequestOptions>(ctx, args, 0, "ServerRequestOptions")?;
-        svc_7.pair_async(ctx, p0, TypedCompleter::new(done))
+        svc_8.pair_async(ctx, p0, TypedCompleter::new(done))
     })?;
     async_method(ctx, obj, KEY_RPC_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_str(ctx, args, 0)?;

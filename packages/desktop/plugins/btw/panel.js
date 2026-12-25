@@ -200,7 +200,18 @@ const SCROLL = Object.freeze({
 });
 const CONTENT = Object.freeze({ key: "btw-content", w: "full", maxW: SESSION_W, px: 24, pt: 24, pb: 32 });
 const WORKING = Object.freeze({ key: "btw-working", role: "status", h: 36, pt: 12, align: "center" });
+const RETRYING = Object.freeze({ size: 12, weight: "regular", lineHeight: 18, color: "text-weak", wrap: true });
 const WORKING_TEXT = Object.freeze({ size: 13, weight: "medium", lineHeight: 16 });
+
+// The retry the provider's failure waits for, worded as the chat's (`retry_copy_secs`).
+function retrying(env, phase) {
+    const secs = Math.max(Math.round((phase.at - env.System.Now()) / 1000), 0);
+    const info =
+        secs > 0
+            ? env.I18n.T("retry.waiting", { attempt: phase.retry, count: secs })
+            : env.I18n.T("retry.now", { attempt: phase.retry });
+    return ui.text(`${info} \u00b7 ${phase.message}`, RETRYING);
+}
 
 function meta(words, truncate) {
     return ui.text(words, truncate ? META_CUT : META);
@@ -306,6 +317,8 @@ function failed(env, view, session, id, failure) {
     let detail = null;
     if (failure.reason === "empty") {
         detail = I18n.T("error.empty");
+    } else if (failure.reason === "interrupted") {
+        detail = I18n.T("error.interrupted");
     } else if (failure.reason === "error") {
         detail = failure.message;
     }
@@ -352,8 +365,11 @@ panel.render = function (env, view, props) {
                 return prompt(env, view, id, info, agent, model, stamp);
             })
         );
-        if (phase.kind === "running") {
+        if (phase.kind === "running" || phase.kind === "retrying") {
             body.push(ui.row(WORKING, [ui.shimmer(env.I18n.T("working"), WORKING_TEXT)]));
+            if (phase.kind === "retrying") {
+                body.push(retrying(env, phase));
+            }
         } else if (phase.kind === "failed") {
             body.push(failed(env, view, session, id, phase.failure));
         } else if (phase.kind === "answered") {

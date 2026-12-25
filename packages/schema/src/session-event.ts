@@ -179,6 +179,19 @@ export const UsageUpdated = Event.ephemeral({
 })
 export type UsageUpdated = typeof UsageUpdated.Type
 
+/** A one-shot request (`session.generate`) failed and waits to try again. Only the caller that named the request shows it. */
+export const GenerateRetryScheduled = Event.ephemeral({
+  type: "session.generate.retry.scheduled",
+  schema: {
+    ...Base,
+    requestID: Schema.String,
+    attempt: PositiveInt,
+    at: NonNegativeInt,
+    error: SessionError.Error,
+  },
+})
+export type GenerateRetryScheduled = typeof GenerateRetryScheduled.Type
+
 export const Deleted = Event.durable({
   type: "session.deleted",
   durable: {
@@ -690,6 +703,7 @@ export const Definitions = Event.inventory(
   Archived,
   Unarchived,
   UsageUpdated,
+  GenerateRetryScheduled,
   Deleted,
   Forked,
   InboxDelivered,
