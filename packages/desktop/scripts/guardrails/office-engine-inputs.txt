@@ -24,7 +24,7 @@ ef6a497dc359065d1c5bcfbc24e017b5bc4e127d crates/office-preview/src/cjk.rs
 0b42df69d8b22ab3b23fc768dc8c35d89f8b61ac crates/office-preview/src/docx/mod.rs
 e405b9701c207ed8c80fe441f1e45250a181bab4 crates/office-preview/src/docx/paint.rs
 9b1eaaca98dbbc6885233a656f3fc37a030ea8a7 crates/office-preview/src/docx/scene.rs
-e1d1112628ac276ab25c334386b0714cae42ee76 crates/office-preview/src/extract.rs
+bf94379ca1675e7db16913824efb5a6e80935380 crates/office-preview/src/extract.rs
 af59341e7389d7a332f603171035e7b1d1b94156 crates/office-preview/src/fonts.rs
 536546ed329c09d4a6a6474da52566420c673230 crates/office-preview/src/lib.rs
 71b3ac40b4c0ec0ec3b5b9918a6fb66ca8de078a crates/office-preview/src/media.rs

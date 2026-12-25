@@ -1010,6 +1010,16 @@ it.live("searching and listing say which selected files they could not reach", (
     )
     yield* Effect.promise(() => fs.rename(at("Offline"), at("Drive")))
 
+    // Selected files that are gone are all named.
+    const gone = Array.from({ length: 12 }, (_, index) => `gone-${index}.txt`)
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Drive", "Reach"], files: gone } })
+    const lost = yield* list()
+    const top = yield* call("read", { path: "." })
+    for (const file of gone) {
+      expect(lost).toContain(`Unreviewed ${file}: It changed or became unavailable.`)
+      expect(top).toContain(`Unreviewed ${file}: It changed or became unavailable.`)
+    }
+
     yield* Effect.acquireRelease(
       Effect.promise(() => fs.chmod(at("Reach/Closed"), 0)),
       () => Effect.promise(() => fs.chmod(at("Reach/Closed"), 0o700)),
