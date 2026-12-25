@@ -144,6 +144,34 @@ const scenarios: Record<string, Scenario> = {
     account: { DATABRICKS_HOST: "acme.cloud.databricks.com" },
     other: { DATABRICKS_HOST: "other.cloud.databricks.com" },
   },
+  gitlab: {
+    provider: "gitlab",
+    method: "key",
+    answer: { GITLAB_HOST: "https://gitlab.acme.example/" },
+    models: ["claude-opus-5-5", "gpt-5.6-sol"],
+    urls: [
+      "https://cloud.gitlab.com/ai/v1/proxy/anthropic/v1/messages",
+      "https://cloud.gitlab.com/ai/v1/proxy/openai/v1/responses",
+    ],
+    login: "short-lived",
+    account: { GITLAB_HOST: "gitlab.acme.example" },
+    other: { GITLAB_HOST: "gitlab.com" },
+    lookups: ["https://gitlab.acme.example/api/v4/ai/third_party_agents/direct_access"],
+  },
+  watsonx: {
+    provider: "watsonx",
+    method: "key",
+    answer: { WATSONX_REGION: "eu-de", WATSONX_PROJECT_ID: "deals" },
+    models: ["openai/gpt-oss-120b", "ibm/granite-4-h-small"],
+    urls: [
+      "https://eu-de.ml.cloud.ibm.com/ml/v1/text/chat_stream?version=2026-04-20",
+      "https://eu-de.ml.cloud.ibm.com/ml/v1/text/chat_stream?version=2026-04-20",
+    ],
+    login: "short-lived",
+    account: { WATSONX_REGION: "eu-de", WATSONX_PROJECT_ID: "deals" },
+    other: { WATSONX_REGION: "eu-de", WATSONX_PROJECT_ID: "other" },
+    lookups: ["https://iam.cloud.ibm.com/identity/token"],
+  },
   copilot: {
     provider: "github-copilot",
     method: "device",
@@ -226,7 +254,7 @@ function reply(url: string) {
       { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
       { type: "message_stop" },
     ])
-  if (url.includes("/chat/completions"))
+  if (url.includes("/chat/completions") || url.includes("/chat_stream"))
     return events([{ id: "1", choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] }])
   return events([
     { type: "response.output_item.added", item: { type: "message", id: "msg_1" } },
@@ -252,6 +280,9 @@ const copilotModel = (id: string, endpoint: string) => ({
 
 function answer(url: string) {
   if (scenario.urls.includes(url)) return reply(url)
+  if (url.endsWith("/direct_access"))
+    return Response.json({ token: "short-lived", headers: { "x-gitlab-realm": "saas", "x-api-key": "from-reply" } })
+  if (url.endsWith("/identity/token")) return Response.json({ access_token: "short-lived", expires_in: 3600 })
   if (url.includes("/openai/deployments"))
     return Response.json({ data: [{ id: "claude-opus-5-5", model: "claude-opus-5-5", status: "succeeded" }] })
   if (url.endsWith("/login/device/code"))
@@ -490,6 +521,28 @@ it.live(name, () =>
       expect(logins(request.headers).map((name) => request.headers.get(name)!.replace("Bearer ", ""))).toEqual([
         typeof scenario.login === "string" ? scenario.login : expect.stringMatching(scenario.login),
       ])
+
+    if (scenario.login === "short-lived") {
+      // The saved key goes only to the sign-in address, and the question never does.
+      for (const request of sent) {
+        const chat = scenario.urls.includes(request.url)
+        const body = yield* Effect.promise(() => request.clone().text())
+        const all = JSON.stringify([...request.headers]) + body
+        expect(all.includes("fixture-key")).toBe(!chat)
+        expect(all.includes("synthetic") || all.includes("Reply OK")).toBe(chat)
+      }
+      // One sign-in serves every chat until its token expires.
+      expect(sent.filter((request) => !scenario.urls.includes(request.url))).toHaveLength(1)
+    }
+    if (name === "gitlab") {
+      expect(chats()[0].headers.get("anthropic-beta")).toContain("context-1m-2025-08-07")
+      expect(chats()[0].headers.get("x-gitlab-realm")).toBe("saas")
+    }
+    if (name === "watsonx") {
+      const body = yield* Effect.promise(() => chats().at(-1)!.clone().json())
+      expect(body).toMatchObject({ model_id: second, project_id: "deals", tools: [{ function: { name: "read" } }] })
+      for (const field of ["model", "stream", "stream_options", "tool_choice"]) expect(body).not.toHaveProperty(field)
+    }
 
     // Another address, another login, a hosted tool: none of them leave.
     const count = sent.length

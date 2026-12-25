@@ -7,6 +7,7 @@ import { Money } from "@opencode/schema/money"
 import { FreeformFormat } from "@opencode/schema/tool"
 import { App } from "./app.js"
 import { Installation } from "./diligence/installation.js"
+import { DiligenceSignIn } from "./diligence/sign-in.js"
 import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -218,6 +219,8 @@ type Route = {
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
   readonly baseURL?: string
+  /** Set when the host's own name for the model differs from the catalog's. */
+  readonly modelID?: string
   readonly compatibility?: Model.Compatibility
 }
 
@@ -449,9 +452,12 @@ function route(
   if (!protocol || !api) return undefined
   const aisdk = api.sdk?.aisdk
   const hosted = !opencodeai && aisdk ? AISDKNative.hosted(aisdk, model.id) : undefined
+  // Only the installed app's send check can trade a key for the token these need.
+  const signIn = !opencodeai && aisdk && Installation.desktop ? DiligenceSignIn.hosted(providerID, model.id) : undefined
   const packageName =
     opencodeai ??
     hosted?.package ??
+    signIn?.package ??
     (aisdk &&
       (AISDKNative.native(aisdk, {
         providerID,
@@ -462,7 +468,7 @@ function route(
   if (!packageName) return undefined
   const maxTokensField =
     Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field)) ?? hosted?.maxTokensField
-  const baseURL = hosted?.baseURL ?? api.base_url
+  const baseURL = hosted?.baseURL ?? signIn?.baseURL ?? api.base_url
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const compatibility = {
     ...(api.compatibility?.reasoning_field && !hosted?.observedReasoning
@@ -478,6 +484,7 @@ function route(
   return {
     protocol,
     package: packageName,
+    ...(signIn?.modelID ? { modelID: signIn.modelID } : {}),
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
     ...(BUILDS_OWN_URL.has(packageName) || !baseURL ? {} : { baseURL }),
@@ -825,7 +832,7 @@ function modelInfo(
   }
   const info: Model.Info = {
     id,
-    modelID: Model.ID.make(model.id),
+    modelID: Model.ID.make(source.route.modelID ?? model.id),
     providerID,
     type: model.type,
     name: input.name ?? model.name,

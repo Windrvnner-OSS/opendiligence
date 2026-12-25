@@ -12,6 +12,7 @@ import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
 import { DiligenceSend } from "../../diligence/send.js"
+import { DiligenceSignIn } from "../../diligence/sign-in.js"
 import { ManualModels } from "../../diligence/manual-models.js"
 import { SavedModels } from "../../diligence/saved-models.js"
 import { DiligenceAccount } from "../../diligence/account.js"
@@ -146,7 +147,8 @@ export const AccountModelsPlugin = define({
               request.headers.delete("x-api-key")
               request.headers.set("authorization", authorization)
             }
-            return send(request, { redirect: "error" })
+            if (credential.type === "external") return send(request, { redirect: "error" })
+            return DiligenceSignIn.send(candidate, credential.key, request, send)
           },
           { preconnect: send.preconnect },
         )
@@ -184,7 +186,7 @@ export const AccountModelsPlugin = define({
             )
           if (reason?._tag === "Network" && candidate?.account)
             return new Error(
-              `Couldn't reach ${new URL(candidate.baseURL).host}. Check the account details you entered and your network.`,
+              `Couldn't reach ${[DiligenceSignIn.host(candidate), new URL(candidate.baseURL).host].filter(Boolean).join(" or ")}. Check the account details you entered and your network.`,
             )
           return new Error(`${model} did not return a complete reply. Check the model ID and try again.`)
         }),
@@ -217,7 +219,8 @@ export const AccountModelsPlugin = define({
             const bundled = catalog.get(provider)
             // A typed or published address already says where requests go.
             if (!bundled || value.metadata?.baseURL !== undefined || (saved && !saved.account)) return
-            if (Installation.defaultBase(provider, bundled.info.settings?.baseURL)) return
+            if (!DiligenceSignIn.has(provider) && Installation.defaultBase(provider, bundled.info.settings?.baseURL))
+              return
             const account = { ...saved?.account, ...(yield* names) }
             const item = DiligenceAccount.fill(bundled, { providerID: provider, baseURL: "", account })
             const found = yield* ModelResolver.accountModels(item, value)

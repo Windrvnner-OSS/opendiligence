@@ -8,6 +8,7 @@ import type { Model } from "../model.js"
 import type { Provider } from "../provider.js"
 import { Installation } from "./installation.js"
 import { toolNames } from "./scope.js"
+import { DiligenceSignIn } from "./sign-in.js"
 
 // Keep only local function definitions in every wire format, including
 // definitions recovered from history. Hosted search and remote MCP run at
@@ -278,7 +279,7 @@ export function guarded(
           throw new Error(Installation.restore)
         issued.add("Bearer " + token)
         const signal = AbortSignal.any([login, request.signal])
-        const response = await send(request, { redirect: "error", signal }).catch((error: unknown) => {
+        const response = await DiligenceSignIn.send(saved, token, request, send, { signal }).catch((error: unknown) => {
           login.throwIfAborted()
           throw error
         })

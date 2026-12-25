@@ -12,6 +12,7 @@ import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Renewal } from "./renewal.js"
 import { SavedModels } from "./saved-models.js"
+import { DiligenceSignIn } from "./sign-in.js"
 
 // Set once, before importing the service graph. The shared library also runs
 // in upstream SDKs and tests. No client, flag or environment selects policy.
@@ -143,6 +144,8 @@ export const defaultBase = (provider: string, endpoint?: unknown) =>
 
 // Start with the catalog's own API root. A user may supply an override only before the receipt is issued.
 export function keyMethod(provider: string, endpoint?: unknown): Integration.KeyMethod {
+  const asked = DiligenceSignIn.fields(provider)
+  if (asked) return { type: "key", form: asked }
   const variables = accountVariables(endpoint)
   if (Array.isReadonlyArrayNonEmpty(variables))
     return {

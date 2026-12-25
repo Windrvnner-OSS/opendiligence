@@ -5,6 +5,7 @@ import { vertexEndpoint } from "../plugin/provider/google-vertex.js"
 import type { Provider } from "../provider.js"
 import { accountVariables, type Connection } from "./installation.js"
 import { DiligenceSend } from "./send.js"
+import { DiligenceSignIn } from "./sign-in.js"
 
 export type CatalogItem = { readonly info: Provider.Info; readonly models: readonly Model.Info[] }
 type Saved = Pick<Connection, "providerID" | "baseURL" | "account">
@@ -26,12 +27,15 @@ export function fill(item: CatalogItem, saved: Saved): CatalogItem {
   const root = item.info.settings?.baseURL
   const address = (url: unknown) => {
     if (typeof url !== "string") return {}
+    if (!url.includes("${") && DiligenceSignIn.has(saved.providerID)) return { baseURL: url }
     if (!url.includes("${")) return { baseURL: DiligenceSend.modelBase(saved, root, url) }
     return { baseURL: url.replace(/\$\{(\w+)\}/g, (variable, name: string) => names[name] ?? variable) }
   }
   // A catalog variable only fills an address. The rest, such as `region`, are settings OpenCode's packages read.
   const variables = accountVariables(root)
-  const settings = Object.fromEntries(Object.entries(account).filter(([name]) => !variables.includes(name)))
+  const settings = Object.fromEntries(
+    Object.entries(account).filter(([name]) => !variables.includes(name) && !DiligenceSignIn.has(saved.providerID)),
+  )
   return {
     info: { ...item.info, settings: { ...item.info.settings, ...settings, ...address(root) } },
     models: item.models

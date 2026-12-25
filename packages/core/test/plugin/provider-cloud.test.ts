@@ -11,6 +11,8 @@ test.each([
   "vertex-key",
   "vertex-adc",
   "databricks",
+  "gitlab",
+  "watsonx",
   "copilot",
 ])(
   "%s connects and sends only to its own account",
@@ -57,6 +59,8 @@ test.each([
         GOOGLE_VERTEX_PROJECT: "ambient",
         GOOGLE_VERTEX_LOCATION: "us",
         COPILOT_GITHUB_TOKEN: "ambient",
+        GITLAB_TOKEN: "ambient",
+        WATSONX_REGION: "us-south",
       },
     })
   },

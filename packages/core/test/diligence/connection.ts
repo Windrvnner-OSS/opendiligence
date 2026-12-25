@@ -1545,7 +1545,7 @@ it.live("sidecar connection: " + scenario, () =>
             .filter((item) => item.name.endsWith("(can't chat yet)"))
             .map((item) => String(item.id))
             .sort(),
-        ).toEqual(["gitlab", "sap-ai-core", "watsonx"])
+        ).toEqual(["sap-ai-core"])
         for (const id of ["google", "groq", "deepseek", "openrouter", "opencode", "cohere-north"]) {
           expect(choices.find((item) => item.id === id)?.methods).toContainEqual(
             expect.objectContaining({ type: "key" }),
