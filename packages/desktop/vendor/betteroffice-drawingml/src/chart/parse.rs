@@ -1072,9 +1072,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
     }
     if let Some(solid) = child(properties, "solidFill") {
         return Some(
-            solid
-                .solid_fill_hex()
-                .map_or(ChartFill::Unsupported, |color| ChartFill::Solid { color }),
+            solid_color(solid).map_or(ChartFill::Unsupported, |color| ChartFill::Solid { color }),
         );
     }
     if let Some(gradient) = child(properties, "gradFill") {
@@ -1082,7 +1080,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
             .into_iter()
             .flat_map(|stops| children(stops, "gs"))
             .take(MAX_GRADIENT_STOPS)
-            .map(E::solid_fill_hex)
+            .map(solid_color)
             .collect();
         return Some(match colors {
             Some(colors) if !colors.is_empty() => ChartFill::Gradient { colors },
@@ -1091,8 +1089,8 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
     }
     if let Some(pattern) = child(properties, "pattFill") {
         return Some(ChartFill::Pattern {
-            foreground: child(pattern, "fgClr").and_then(E::solid_fill_hex),
-            background: child(pattern, "bgClr").and_then(E::solid_fill_hex),
+            foreground: child(pattern, "fgClr").and_then(solid_color),
+            background: child(pattern, "bgClr").and_then(solid_color),
         });
     }
     ["blipFill", "grpFill"]
@@ -1104,11 +1102,25 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
 /// Stops read from one `a:gsLst`; the schema allows at most ten.
 const MAX_GRADIENT_STOPS: usize = 10;
 
+/// The colour in `fill`, with the opacity that not every host reads.
+fn solid_color<E: ChartXml>(fill: &E) -> Option<String> {
+    let color = fill.solid_fill_hex()?;
+    let alpha = fill
+        .child_elements()
+        .find_map(|color| parse_number(val_attr(child(color, "alpha"))));
+    Some(match alpha {
+        Some(alpha) if alpha < 100_000.0 && color.len() == 7 => {
+            format!("{color}{:02X}", (alpha * 255.0 / 100_000.0).round() as u8)
+        }
+        _ => color,
+    })
+}
+
 fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
     let line = child(properties?, "ln")?;
     Some(ChartLine {
         none: child(line, "noFill").is_some(),
-        color: child(line, "solidFill").and_then(E::solid_fill_hex),
+        color: child(line, "solidFill").and_then(solid_color),
         width_emu: parse_number(line.attribute(None, "w")),
     })
 }

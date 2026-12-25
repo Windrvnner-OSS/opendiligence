@@ -2,7 +2,7 @@
 //! sheet is a frame, a display list of the cells in that viewport with the grid that places them,
 //! drawn as a scene.
 
-mod addresses;
+pub(crate) mod addresses;
 mod charts;
 pub mod copy;
 mod links;
@@ -17,6 +17,7 @@ use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, Xlsx
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
+use crate::colors;
 use crate::fonts::{FontPacks, cjk_text};
 use crate::shared::PageScene;
 
@@ -139,6 +140,7 @@ impl Xlsx {
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
         let bytes = addressed(bytes);
         let bytes = geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes));
+        let bytes = colors::resolve(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let (mut workbook, _) = open_workbook(&bytes, now_serial)?;
         if let Ok(Cow::Owned(bytes)) = charts::complete(&bytes, &workbook) {
             (workbook, _) = open_workbook(&bytes, now_serial)?;

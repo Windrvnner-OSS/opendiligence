@@ -23,6 +23,7 @@
 #   Columns had the colour of their outline, and no outline. A gradient or a pattern is the mean of its colours.
 # - A column of 0 isn't drawn, nor is a label under a later column.
 # - The plot area has its background, the chart its border, and markers their own colours.
+# - A colour keeps its opacity.
 # `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
@@ -2124,7 +2125,7 @@ index 9544184..b4d3ae1 100644
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub plot_layout: Option<ChartManualLayout>,
 diff --git a/src/chart/parse.rs b/src/chart/parse.rs
-index 4e92d80..f0df136 100644
+index 4e92d80..8baf687 100644
 --- a/src/chart/parse.rs
 +++ b/src/chart/parse.rs
 @@ -2,10 +2,13 @@
@@ -2589,6 +2590,64 @@ index 4e92d80..f0df136 100644
              }
          })
          .collect::<Vec<_>>();
+@@ -827,9 +1072,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+     }
+     if let Some(solid) = child(properties, "solidFill") {
+         return Some(
+-            solid
+-                .solid_fill_hex()
+-                .map_or(ChartFill::Unsupported, |color| ChartFill::Solid { color }),
++            solid_color(solid).map_or(ChartFill::Unsupported, |color| ChartFill::Solid { color }),
+         );
+     }
+     if let Some(gradient) = child(properties, "gradFill") {
+@@ -837,7 +1080,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+             .into_iter()
+             .flat_map(|stops| children(stops, "gs"))
+             .take(MAX_GRADIENT_STOPS)
+-            .map(E::solid_fill_hex)
++            .map(solid_color)
+             .collect();
+         return Some(match colors {
+             Some(colors) if !colors.is_empty() => ChartFill::Gradient { colors },
+@@ -846,8 +1089,8 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+     }
+     if let Some(pattern) = child(properties, "pattFill") {
+         return Some(ChartFill::Pattern {
+-            foreground: child(pattern, "fgClr").and_then(E::solid_fill_hex),
+-            background: child(pattern, "bgClr").and_then(E::solid_fill_hex),
++            foreground: child(pattern, "fgClr").and_then(solid_color),
++            background: child(pattern, "bgClr").and_then(solid_color),
+         });
+     }
+     ["blipFill", "grpFill"]
+@@ -859,11 +1102,25 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+ /// Stops read from one `a:gsLst`; the schema allows at most ten.
+ const MAX_GRADIENT_STOPS: usize = 10;
+ 
++/// The colour in `fill`, with the opacity that not every host reads.
++fn solid_color<E: ChartXml>(fill: &E) -> Option<String> {
++    let color = fill.solid_fill_hex()?;
++    let alpha = fill
++        .child_elements()
++        .find_map(|color| parse_number(val_attr(child(color, "alpha"))));
++    Some(match alpha {
++        Some(alpha) if alpha < 100_000.0 && color.len() == 7 => {
++            format!("{color}{:02X}", (alpha * 255.0 / 100_000.0).round() as u8)
++        }
++        _ => color,
++    })
++}
++
+ fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
+     let line = child(properties?, "ln")?;
+     Some(ChartLine {
+         none: child(line, "noFill").is_some(),
+-        color: child(line, "solidFill").and_then(E::solid_fill_hex),
++        color: child(line, "solidFill").and_then(solid_color),
+         width_emu: parse_number(line.attribute(None, "w")),
+     })
+ }
 diff --git a/src/fmath.rs b/src/fmath.rs
 index 97281f0..a683567 100644
 --- a/src/fmath.rs

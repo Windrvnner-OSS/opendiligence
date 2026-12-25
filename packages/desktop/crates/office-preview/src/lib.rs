@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cjk;
+mod colors;
 mod docx;
 pub mod extract;
 pub mod fonts;

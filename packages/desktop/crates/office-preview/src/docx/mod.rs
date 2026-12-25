@@ -17,6 +17,7 @@ use docx_parse::{S9PackageWire, S9ParseOptions, parse_docx_s9_wire};
 use quick_xml::{Reader, Writer, events::Event};
 use serde_json::{Value, json};
 
+use crate::colors;
 use crate::fonts::FontPacks;
 use crate::shared::PageScene;
 use crate::{PageInfo, cjk_requested};
@@ -31,7 +32,8 @@ pub struct Docx {
 
 impl Docx {
     pub fn open(bytes: &[u8], packs: &FontPacks) -> Result<Docx> {
-        let bytes = &undirected(bytes);
+        let bytes = undirected(bytes);
+        let bytes = &colors::resolve(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let package = parse_docx_s9_wire(bytes, S9ParseOptions::default())?.document.package;
         let engine = EngineSession::new(0x0056_454c_4c4f);
         seed_from_docx(engine.doc(), bytes).map_err(anyhow::Error::msg)?;
