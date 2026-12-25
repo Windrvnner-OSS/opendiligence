@@ -31,6 +31,7 @@ import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -2634,6 +2635,10 @@ it.live("sidecar connection: " + scenario, () =>
       yield* runner.resolve(child, models.available, { kind: "primary", agent: child.agent ?? Agent.defaultID }),
     )
     const resolved = yield* resolver.resolveModel(choices[0])
+    // A tool of an MCP server that the user added runs in the app, like the app's own.
+    Diligence.mcpTools.add("files_echo")
+    const body = JSON.stringify({ model: resolved.model.id, tools: [{ type: "function", name: "files_echo" }] })
+    expect(DiligenceSend.validBody(resolved.model, body)).toBe(true)
     const beforeTools = sent.length
     for (const tool of [{ type: "web_search" }, { type: "mcp" }, { type: "function", name: "browser" }]) {
       const result = yield* Effect.tryPromise(() =>

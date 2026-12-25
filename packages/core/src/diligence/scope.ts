@@ -270,6 +270,13 @@ export const toolNames = [
   "skill",
 ] as const
 
+/** Tools of the MCP servers the user added, and OpenCode's own for their resources and events. */
+export const mcpTools = new Set([
+  "opencode_list_mcp_resources",
+  "opencode_read_mcp_resource",
+  "opencode_list_mcp_events",
+])
+
 export function tools(scope: Scope, reviewer: boolean, workbook = false) {
   const selected = scope.files.length + scope.folders.length > 0
   return new Set<string>(

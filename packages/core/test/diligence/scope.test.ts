@@ -269,3 +269,8 @@ test("the installed app loads the user's own files and none from a deal folder",
   await using app = await installation()
   await runInstalled(app.file, ["./test/diligence/own-files.ts"])
 }, 300_000)
+
+test("the installed app connects the user's own MCP servers and none from a deal folder", async () => {
+  await using app = await installation({ credentialID: "cred_fixture" })
+  await runInstalled(app.file, ["./test/diligence/own-mcp.ts"])
+}, 300_000)

@@ -465,13 +465,17 @@ const layer = Layer.effect(
       return entries
     }
 
+    // The installation locks its AI provider. The sign-in to an MCP server that the user added (the ID that mcp/index.ts
+    // gives it) is not part of that.
+    const locked = (id: ID) => Installation.desktop && !/^mcp_[0-9a-f]{16}$/.test(id)
+
     const createCredential = Effect.fnUntraced(function* (
       input: Parameters<Credential.Interface["create"]>[0],
       northUserID?: string,
       model?: string,
-      login = Installation.desktop ? Installation.loginSignal() : undefined,
+      login = locked(input.integrationID) ? Installation.loginSignal() : undefined,
     ) {
-      if (Installation.desktop) {
+      if (locked(input.integrationID)) {
         if (login?.aborted) return yield* new AuthorizationError({ cause: new Error(Installation.restore) })
         const account = yield* authorize(
           state.get().account?.(input.integrationID, input.value) ?? Effect.succeed(undefined),
@@ -669,7 +673,7 @@ const layer = Layer.effect(
         label: item.label,
         method: item.value.type,
       })
-      if (Installation.desktop) {
+      if (entry ? locked(entry.ref.id) : Installation.desktop) {
         const active = saved.at(-1)
         return active && Installation.matches(active.integrationID, active.id, active.value) ? [credential(active)] : []
       }
@@ -704,20 +708,18 @@ const layer = Layer.effect(
             (connection) => connection.type === "credential" && connection.experimental?.identity === identity.name,
           ),
       )?.required
-      return Installation.project(
-        Info.make({
-          id: entry.ref.id,
-          name: entry.ref.name,
-          ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
-          methods: offered(data, entry),
-          connections: connections.map((connection) => {
-            const status = statuses.get(statusKey(entry.ref.id, connection))
-            return status ? { ...connection, status } : connection
-          }),
-          ...(required ? { experimental: { status: required } } : {}),
+      const info = Info.make({
+        id: entry.ref.id,
+        name: entry.ref.name,
+        ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
+        methods: offered(data, entry),
+        connections: connections.map((connection) => {
+          const status = statuses.get(statusKey(entry.ref.id, connection))
+          return status ? { ...connection, status } : connection
         }),
-        !!data.checkSetup,
-      )
+        ...(required ? { experimental: { status: required } } : {}),
+      })
+      return locked(entry.ref.id) ? Installation.project(info, !!data.checkSetup) : info
     }
 
     // An integration whose provider sends an identity's token offers only the identity's shared sign-in, or nothing for
@@ -924,7 +926,7 @@ const layer = Layer.effect(
       readonly model?: string
     }) {
       if (
-        Installation.desktop &&
+        locked(input.integrationID) &&
         (!Installation.active() ||
           !Installation.permits("integration.connect", input.integrationID) ||
           Installation.current()?.connection?.method === "key" ||
@@ -1062,7 +1064,7 @@ const layer = Layer.effect(
       revision: state.revision,
       get: Effect.fn("Integration.get")(function* (id) {
         const entry = state.get().integrations.get(id)
-        if (!Installation.permits("integration.connect", id)) return undefined
+        if (locked(id) && !Installation.permits("integration.connect", id)) return undefined
         if (!entry) return undefined
         const saved = yield* savedFor(id, entry)
         return project(state.get(), entry, resolveConnections(entry, saved.own, saved.shared))
@@ -1070,7 +1072,7 @@ const layer = Layer.effect(
       list: Effect.fn("Integration.list")(function* () {
         const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
         return sortedEntries()
-          .filter((entry) => Installation.permits("integration.connect", entry.ref.id))
+          .filter((entry) => !locked(entry.ref.id) || Installation.permits("integration.connect", entry.ref.id))
           .map((entry) =>
             project(
               state.get(),
@@ -1121,7 +1123,8 @@ const layer = Layer.effect(
           const credential = yield* credentials.get(connection.id)
           if (
             !credential ||
-            (Installation.desktop && !Installation.matches(credential.integrationID, credential.id, credential.value))
+            (locked(credential.integrationID) &&
+              !Installation.matches(credential.integrationID, credential.id, credential.value))
           )
             return undefined
           if (credential.value.type !== "oauth") return credential.value
@@ -1255,7 +1258,8 @@ const layer = Layer.effect(
         remove: Effect.fn("Integration.connection.remove")(function* (credentialID) {
           const credential = yield* credentials.get(credentialID)
           const value = credential?.value
-          if (Installation.desktop) {
+          const pinned = credential ? locked(credential.integrationID) : Installation.desktop
+          if (pinned) {
             if (!credential) return
             yield* Effect.gen(function* () {
               if (!Installation.matches(credential.integrationID, credentialID, credential.value)) return
@@ -1277,7 +1281,7 @@ const layer = Layer.effect(
                 }),
               ),
             )
-          if (!Installation.desktop) yield* credentials.remove(credentialID)
+          if (!pinned) yield* credentials.remove(credentialID)
         }),
         status: Effect.fn("Integration.connection.status")(function* (input) {
           const key = statusKey(input.integrationID, input.connection)

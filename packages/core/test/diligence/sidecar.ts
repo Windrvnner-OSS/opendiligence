@@ -1890,6 +1890,11 @@ it.live("a chat reads the rest of a long web page it opened, and no other saved 
         ),
       )
     yield* refused(other.id, file)
+    // The same for a long result of an MCP server that the user added.
+    Diligence.mcpTools.add("files_echo")
+    const result = yield* record("files_echo", page)
+    expect(JSON.stringify((yield* run(lead.id, "read", { path: result, offset: 2_001 })).content)).toContain("Row 2100")
+    yield* refused(other.id, result)
     yield* refused(lead.id, path.dirname(file))
     yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
   }),

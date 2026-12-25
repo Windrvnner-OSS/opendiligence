@@ -108,7 +108,7 @@ export const Plugin = {
               const scope = scoped && (yield* scoped(context.sessionID))
               if (scope && !(yield* ownSkill(input.path, scope.root))) {
                 const absolute = path.resolve(scope.root, input.path)
-                // The app saves the full text of a long web page. Only the chat that opened the page can read it.
+                // The app saves the full text of a long web page or MCP result. Only the chat that got it can read it.
                 if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {
                   const messages = yield* sessions.messages({ sessionID: context.sessionID, type: "assistant" })
                   const opened = messages.some(
@@ -117,7 +117,7 @@ export const Plugin = {
                       message.content.some(
                         (part) =>
                           part.type === "tool" &&
-                          part.name === WebFetchTool.name &&
+                          (part.name === WebFetchTool.name || Diligence.mcpTools.has(part.name)) &&
                           part.state.status === "completed" &&
                           part.state.metadata?.outputPath === absolute,
                       ),
