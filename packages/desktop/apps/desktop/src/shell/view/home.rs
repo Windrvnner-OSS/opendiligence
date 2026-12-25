@@ -307,8 +307,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             && !matches!(s.launch.phase(crate::projects::home::server(s).as_str()), Some(crate::launch::Phase::Connected)));
     if count == 0 && filtering {
         if !s.home_search_loading() {
-            let query = s.search.text.trim();
-            list = list.child(text(t!("home.sessions.search.noResults", query = query)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));
+            list = list.child(text(search::no_results(s)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));
         }
     } else if count == 0 && !waiting {
         // A scoped history read shouldn't unmount New session or flash a blank column
