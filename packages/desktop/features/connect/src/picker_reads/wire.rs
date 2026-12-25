@@ -219,7 +219,9 @@ pub(crate) fn fetch_staged(server: &Server, list: PickerList, dir: Option<&str>)
 /// Streams `/api/integration` directly into `Vec<Integration>` without building a root `Value` DOM.
 pub(crate) fn fetch_integrations(server: &Server, dir: Option<&str>) -> Option<Vec<Integration>> {
     let path = format!("/api/integration{}", location_query(dir));
-    server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()
+    let items = server.get_json_within_with(&path, INTEGRATIONS_SYNC_TIMEOUT, decode_integrations_only).ok()?;
+    // As in `execute`: empty means that the installed service hasn't loaded them yet, so what is known stays.
+    (cfg!(target_arch = "wasm32") || !server.is_local() || !items.is_empty()).then_some(items)
 }
 
 pub(crate) struct PickerReadReply {
