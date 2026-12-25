@@ -129,9 +129,9 @@ await Effect.runPromise(
         const pending = yield* db.transaction(() => WorkbookRestore.begin(kv, scope, call, staged, headings), behavior)
         if (name === "pending" && scenario === "before-replace") process.exit(42)
         const lock = yield* Effect.promise(async () => {
-          const original = await WorkbookFiles.verify(scope, pins)
-          await WorkbookFiles.backup(data, staged, original)
+          const original = await WorkbookFiles.verifyPin(scope, pins[0]!)
           await WorkbookFiles.archive(scope, pins[0]!, staged, original)
+          if (name === "pending" && scenario === "archived") process.exit(42)
           return WorkbookFiles.settle(scope, pins, staged)
         })
         const saved = yield* db.transaction(
@@ -209,11 +209,12 @@ await Effect.runPromise(
     const idle = messages.find((message) => message.type === "idle")
     yield* WorkbookRestore.recover
     assert.deepEqual(yield* store.messages({ sessionID: session }), messages)
-    if (scenario === "external-edit" || scenario === "before-replace") {
+    const untouched = scenario === "before-replace" || scenario === "archived"
+    if (scenario === "external-edit" || untouched) {
       assert.equal(part?.state.status, "error")
       assert.deepEqual(yield* saved, columns)
       assert(idle?.outcome === "failed")
-      if (scenario === "before-replace") {
+      if (untouched) {
         assert.match(idle.error?.message ?? "", /original workbook is unchanged/)
         assert.equal(yield* restore(session, previous), "restored")
       } else {
