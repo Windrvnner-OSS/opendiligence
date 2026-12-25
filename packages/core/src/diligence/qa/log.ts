@@ -934,7 +934,9 @@ function place(
   const between = w.next && (open ? next : last + 1)
   const start = between || (prepared.find((row) => ready || row >= free) ?? free)
   const end = start + count - 1
-  const wall = w.next && (below.find(({ row }) => row >= start)?.row ?? w.next)
+  // A totals row can't move down there either.
+  const total = table?.totals && table.rows[1] >= start ? table.rows[1] : Infinity
+  const wall = w.next && Math.min(below.find(({ row }) => row >= start)?.row ?? w.next, total)
   if (wall && end >= wall) {
     const lacking = end - wall + 1
     throw new Error(

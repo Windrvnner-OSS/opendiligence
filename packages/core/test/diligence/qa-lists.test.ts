@@ -150,6 +150,20 @@ test("the chosen headings are found in whichever list has them", () => {
   expect(log.spelled).toMatchObject({ status: "Status", category: " category ", question: "Question", party: null })
 })
 
+test("the totals row of a list above another one stays where it is", () => {
+  const list = (header: number, last: number) =>
+    read(header, cells, {
+      tables: [{ columns: ["A", "E"], rows: [4, last], totals: true, headings: true }],
+    })
+  // The total in row 8 leaves one free row.
+  expect(add(list(4, 8)).changes.map(({ cell }) => cell)).toContain("B7")
+  expect(() => add(list(4, 8), 2)).toThrow(
+    "too few free rows for the new questions. In Excel, insert a row above row 8,",
+  )
+  expect(() => add(list(4, 7))).toThrow("too few free rows for the new question. In Excel, insert a row above row 7,")
+  expect(add(list(11, 7)).changes.map(({ cell }) => cell)).toContain("C14")
+})
+
 test("numbers go on over the sheet, unless the lists have their own", () => {
   const number = (working: ReturnType<typeof read>) => add(working).changes.map(({ value }) => value)
   expect(number(read(4))).toContain(5)
