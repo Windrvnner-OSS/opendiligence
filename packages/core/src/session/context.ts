@@ -256,10 +256,14 @@ const layer = Layer.effect(
             : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
         const instructions = agent.info.instructions
         const skill = Skill.available(yield* skills.list(), policy).find((item) => item.id === "diligence")
-        const system = SessionSystemPrompt.make(
-          tools.definitions.map((tool) => tool.name),
-          skill?.content,
-        )
+        const system = [
+          SessionSystemPrompt.make(
+            tools.definitions.map((tool) => tool.name),
+            skill?.content,
+          ),
+          // Only the user's own agents have a prompt here. It adds to the deal prompt and doesn't replace it.
+          ...(agent.info.system ? [agent.info.system] : []),
+        ].join("\n\n")
         return {
           session,
           agent: { ...agent, info: { ...agent.info, system } },
@@ -281,6 +285,7 @@ const layer = Layer.effect(
                   }),
           },
           instructions: Instructions.combine([
+            yield* discovery.load(),
             // The other built-ins describe the server's folders and platform, which deal chats leave out.
             InstructionBuiltIns.date,
             AgentInstructions.make(

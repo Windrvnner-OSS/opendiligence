@@ -76,6 +76,8 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
     }
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
+const lost =
+  "The app no longer holds this draft, for example because it restarted. Tell the banker, then inspect the workbooks again."
 const archivedLog = "Files in an Archive folder are old. Use a current workbook as the Q&A log."
 const bound = "This project already has a Q&A log. The banker can change it in Project Settings."
 // Other files can be added to the deal or removed while a comparison or save goes on.
@@ -263,6 +265,7 @@ export const Plugin = {
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
+      // The banker wrote an automation's prompt too, so a scheduled run is a request of its own.
       const user = yield* db
         .select({
           id: SessionMessageTable.id,
@@ -273,12 +276,13 @@ export const Plugin = {
         .where(
           and(
             eq(SessionMessageTable.session_id, call.sessionID),
-            // The banker's /goal is a request too. Only the goal plugin writes these notices, one per round.
+            // An automation's message or the banker's /goal is a request too. Only the goal plugin writes goal
+            // notices, one per round.
             or(
               eq(SessionMessageTable.type, "user"),
               and(
                 eq(SessionMessageTable.type, "synthetic"),
-                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'goal'`,
+                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') IN ('automation', 'goal')`,
               ),
             ),
           ),
@@ -605,7 +609,8 @@ export const Plugin = {
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
-              if (state?.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
+              if (!state) return yield* failure(lost)
+              if (state.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
               current.delete(call.sessionID)
               const { scope, pins, sheet, staged } = state
               const target = pins[0]!
