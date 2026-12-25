@@ -30,6 +30,9 @@
 # - Lines are dashed or smoothed as in the file. Up/down bars, high-low lines, drop lines and the lines between stacked bars
 #   are drawn.
 # - A series without labels has none in a presentation either, if another series has them.
+# - Trend lines and error bars are drawn (`src/chart/parse/statistics.rs`). Every host passes on the series of a chart, so a
+#   trend line is one too, and error bars go with the colour of their series.
+# - All kinds of chart on one category axis have its categories in the same places.
 # `Cargo.toml` names what it takes from the workspace.
 #
 # To copy it again for a new BetterOffice commit, from `packages/desktop/vendor` with a checkout of BetterOffice in $BO:
@@ -86,10 +89,10 @@ index 044cb00..48c486a 100644
 -tiff = { version = "0.11" }
 +[workspace]
 diff --git a/src/chart/geometry.rs b/src/chart/geometry.rs
-index 0b01c66..17359ff 100644
+index 0b01c66..7421fbb 100644
 --- a/src/chart/geometry.rs
 +++ b/src/chart/geometry.rs
-@@ -1,12 +1,13 @@
+@@ -1,12 +1,15 @@
  //! Format-neutral chart geometry: a chart plus a rectangle in, an ordered
  //! [`PlotOp`] stream out. Hosts translate the ops into their own primitives.
  
@@ -100,21 +103,25 @@ index 0b01c66..17359ff 100644
  use crate::fmath;
  
 -use super::model::ChartSpace;
-+use super::model::{CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, LEVELS, Paint};
++use super::model::{
++    CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, ErrorBars, LEVELS, Paint,
++};
 +use xlsx_model::{CellValue, DateSystem};
  
  pub const CHART_AXIS_COLOR: &str = "#666666";
  pub const CHART_GRID_COLOR: &str = "#D9D9D9";
-@@ -96,6 +97,8 @@ const BAND_GAP: f64 = 12.0;
+@@ -96,6 +99,10 @@ const BAND_GAP: f64 = 12.0;
  /// in ems.
  const TITLE_LINE_EM: f64 = 1.22;
  const TITLE_ASCENT_EM: f64 = 0.95;
 +const MAX_TITLE_LINES: usize = 12;
 +const MAX_DASHES: usize = 20_000;
++/// How far the end of an error bar reaches to each side.
++const ERROR_CAP: f64 = 3.5;
  
  #[derive(Clone, Debug, PartialEq)]
  pub struct PlotFont {
-@@ -313,8 +316,8 @@ pub struct PlotChart<'a> {
+@@ -313,8 +320,8 @@ pub struct PlotChart<'a> {
      pub axes: Vec<PlotAxis<'a>>,
      /// `c:chartSpace/c:spPr`: the chart's own ground.
      pub fill: Option<PlotFill<'a>>,
@@ -125,7 +132,7 @@ index 0b01c66..17359ff 100644
  }
  
  /// The paint of a `c:spPr`.
-@@ -652,17 +655,12 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
+@@ -652,17 +659,12 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
                  ),
              },
              fill: space.fill.as_ref().map(plot_fill_from_model),
@@ -145,7 +152,7 @@ index 0b01c66..17359ff 100644
      match fill {
          super::model::ChartFill::None => PlotFill::None,
          super::model::ChartFill::Solid { color } => PlotFill::Solid(color),
-@@ -719,7 +717,7 @@ fn plot_axis_from_model(axis: &super::model::ChartAxis) -> PlotAxis<'_> {
+@@ -719,7 +721,7 @@ fn plot_axis_from_model(axis: &super::model::ChartAxis) -> PlotAxis<'_> {
      }
  }
  
@@ -154,7 +161,7 @@ index 0b01c66..17359ff 100644
      PlotLine {
          none: line.none,
          color: line.color.as_deref(),
-@@ -1001,21 +999,34 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1001,27 +1003,49 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
              .title
              .over(chart_text)
              .resolve(CHART_TITLE_SIZE_PX, 600);
@@ -203,7 +210,23 @@ index 0b01c66..17359ff 100644
      } else {
          CHART_PAD
      };
-@@ -1036,6 +1047,27 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+ 
+-    let views = plotted_views(chart, scan);
++    let (views, trends): (Vec<_>, Vec<_>) = plotted_views(chart, scan)
++        .into_iter()
++        .map(|views| {
++            let series = |view: &SeriesView<'_>| !is_trend(view.series);
++            views.into_iter().partition::<Vec<_>, _>(series)
++        })
++        .unzip();
+     let mut families = plot_families(chart, &views, label_style);
++    for (family, trends) in families.iter_mut().zip(&trends) {
++        family.trends = trends;
++    }
+     let primary_category_axis = families
+         .iter()
+         .filter(|family| !family.secondary)
+@@ -1036,6 +1060,40 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
                  primary_category_axis.is_some_and(|primary| std::ptr::eq(axis, primary))
              });
      }
@@ -223,6 +246,19 @@ index 0b01c66..17359ff 100644
 +            .filter(shares)
 +            .map(|family| data_range(*family))
 +            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
++        // Secondary values without a category axis of their own have the first one.
++        let axis = |family: &PlotFamily<'_>| {
++            let own = family.category_axis;
++            let axis = own.filter(|axis| !(family.secondary && axis.hidden));
++            axis.or(primary_category_axis)
++                .map(|axis| std::ptr::from_ref(axis).cast::<()>())
++        };
++        let count = families
++            .iter()
++            .filter(|other| !other.measured_across() && axis(other) == axis(&family))
++            .map(|family| family.count())
++            .max();
++        families[index].count = count.unwrap_or(0);
 +        families[index].range = range;
 +        families[index].axis_drawn = axis_drawn;
 +        families[index].name_room = width / 2.0 / (outer_levels(family).len() + 1) as f64;
@@ -231,7 +267,7 @@ index 0b01c66..17359ff 100644
      // Every family on the primary axes hangs its labels off the one plot, so
      // each side takes the widest band any of them needs.
      let bands = families
-@@ -1051,7 +1083,24 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1051,7 +1109,24 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
              overhang: a.overhang.max(b.overhang),
          })
          .unwrap_or_else(|| axis_bands(ops, None, width, None).unwrap());
@@ -256,7 +292,7 @@ index 0b01c66..17359ff 100644
          || secondary_value_axis(chart, true).is_some_and(legacy_secondary_labels)
      {
          AXIS_HEADER
-@@ -1151,7 +1200,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1151,7 +1226,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
          y + height - CHART_PAD
      };
      let region_h = (region_bottom - region_y).max(0.0);
@@ -265,7 +301,7 @@ index 0b01c66..17359ff 100644
          // The deck placed the inner plot itself; honouring it is what keeps
          // manually sized charts where PowerPoint draws them (#797).
          Some(manual) => PlotArea {
-@@ -1169,16 +1218,55 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+@@ -1169,26 +1244,79 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
                  0.0
              };
              let plot_y = plot_y.min(y + height);
@@ -323,7 +359,11 @@ index 0b01c66..17359ff 100644
      for family in families {
          if ops.exhausted() {
              break;
-@@ -1189,6 +1277,19 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
+         }
+         emit_family(ops, family, plot, region_x, region_y, region_w, region_h);
++        emit_trends(ops, family, plot, (width, height));
+     }
+ 
      if let Some(band) = legend {
          emit_legend(ops, chart, band, legend_style);
      }
@@ -343,27 +383,31 @@ index 0b01c66..17359ff 100644
  }
  
  /// Every family the chart plots, in draw order, each over its own views.
-@@ -1217,6 +1318,9 @@ fn plot_families<'a>(
+@@ -1217,6 +1345,11 @@ fn plot_families<'a>(
                      .find(|axis| axis.kind != PlotAxisKind::Value),
                  secondary: false,
                  suppress_category_labels: false,
 +                range: None,
 +                axis_drawn: false,
 +                name_room: f64::INFINITY,
++                trends: &[],
++                count: 0,
              })
              .into_iter()
              .collect();
-@@ -1253,6 +1357,9 @@ fn plot_families<'a>(
+@@ -1253,6 +1386,11 @@ fn plot_families<'a>(
                      _ => false,
                  },
                  suppress_category_labels: false,
 +                range: None,
 +                axis_drawn: false,
 +                name_room: f64::INFINITY,
++                trends: &[],
++                count: 0,
              }
          })
          .collect()
-@@ -1343,6 +1450,158 @@ fn category_baseline(
+@@ -1343,6 +1481,158 @@ fn category_baseline(
      }
  }
  
@@ -384,7 +428,7 @@ index 0b01c66..17359ff 100644
 +        family: PlotFamily<'_>,
 +        extent: f64,
 +    ) -> Self {
-+        let count = category_count(family.series).max(1);
++        let count = family.count().max(1);
 +        let slot = extent / count as f64;
 +        let mut fit = LabelFit {
 +            slot,
@@ -522,7 +566,14 @@ index 0b01c66..17359ff 100644
  /// The bands a family's drawn axis labels need.
  fn axis_bands<S: PlotSink + ?Sized>(
      ops: &mut Emitter<'_, S>,
-@@ -1397,7 +1656,10 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1391,13 +1681,16 @@ fn axis_bands<S: PlotSink + ?Sized>(
+             .collect()
+     };
+     let category_style = family.category_text();
+-    let count = category_count(family.series).min(MAX_PLOT_DATA_SCAN);
++    let count = family.count().min(MAX_PLOT_DATA_SCAN);
+     let category_axis = family.x_axis.or(family.category_axis);
+     let categories: Vec<String> = if !category_labels {
          Vec::new()
      } else {
          (0..count)
@@ -534,7 +585,7 @@ index 0b01c66..17359ff 100644
              .collect()
      };
      let widest = |ops: &mut Emitter<'_, S>| {
-@@ -1418,6 +1680,11 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1418,6 +1711,11 @@ fn axis_bands<S: PlotSink + ?Sized>(
              + style.font.size_px * (1.0 + LABEL_LINE_EM * lines.saturating_sub(1) as f64)
      };
      let widest_value = values.iter().copied().fold(0.0, f64::max);
@@ -546,7 +597,7 @@ index 0b01c66..17359ff 100644
      let titled = |title: Option<&str>| {
          if title.is_some_and(|title| !title.is_empty()) {
              AXIS_TITLE_EM * value_style.font.size_px
-@@ -1426,7 +1693,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1426,7 +1724,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
          }
      };
      let (value_title, category_title) = (
@@ -555,7 +606,7 @@ index 0b01c66..17359ff 100644
              0.0
          } else {
              titled(family.axis_titles.value)
-@@ -1444,7 +1711,13 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1444,7 +1742,13 @@ fn axis_bands<S: PlotSink + ?Sized>(
                  + if categories.is_empty() {
                      empty.left
                  } else {
@@ -570,7 +621,7 @@ index 0b01c66..17359ff 100644
                  },
              top: PLOT_INSET,
              right: PLOT_INSET + overhang,
-@@ -1498,7 +1771,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
+@@ -1498,7 +1802,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
                  } else if categories.is_empty() {
                      empty.bottom
                  } else {
@@ -579,7 +630,19 @@ index 0b01c66..17359ff 100644
                  },
              overhang: x_overhang,
          }
-@@ -1641,7 +1914,15 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
+@@ -1609,8 +1913,9 @@ pub fn chart_aria_label(chart: &PlotChart<'_>) -> String {
+         chart
+             .plot_groups
+             .iter()
+-            .map(|group| group.series.len())
+-            .sum()
++            .flat_map(|group| &group.series)
++            .filter(|series| !is_trend(series))
++            .count()
+     } else {
+         chart.series.len()
+     };
+@@ -1641,7 +1946,15 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
      }
  
      fn push_anchored(&mut self, op: PlotOp, anchor: TextAnchor) {
@@ -596,7 +659,7 @@ index 0b01c66..17359ff 100644
              return;
          }
          let accepted = if matches!(anchor, TextAnchor::End) && self.sink.anchors_text_end() {
-@@ -1682,6 +1963,12 @@ struct PlotFamily<'a> {
+@@ -1682,6 +1995,16 @@ struct PlotFamily<'a> {
      secondary: bool,
      /// The primary category axis governs labels for this secondary family.
      suppress_category_labels: bool,
@@ -606,10 +669,40 @@ index 0b01c66..17359ff 100644
 +    axis_drawn: bool,
 +    /// How wide the names beside a bar chart may be, for each of their levels. A longer one continues on the next line.
 +    name_room: f64,
++    /// The trend lines of its series.
++    trends: &'a [SeriesView<'a>],
++    /// How many categories its axis has, also for other families.
++    count: usize,
  }
  
  impl<'a> PlotFamily<'a> {
-@@ -1910,10 +2197,34 @@ impl<'a> SeriesView<'a> {
+@@ -1720,6 +2043,25 @@ impl<'a> PlotFamily<'a> {
+         }
+     }
+ 
++    fn count(&self) -> usize {
++        // A point may sit on the end of the axis, or half a category before it.
++        let beyond = match self.axis.and_then(|axis| axis.cross_between) {
++            Some("midCat") => 0.0,
++            _ => 0.5,
++        };
++        let trends = self.trends.iter().filter(|_| !self.measured_across());
++        trends
++            .flat_map(|trend| trend.series.x_values)
++            .map(|x| (x - beyond).ceil().min(MAX_PLOT_DATA_SCAN as f64) as usize)
++            .chain([self.count, category_count(self.series)])
++            .max()
++            .unwrap_or(0)
++    }
++
++    fn measured_across(&self) -> bool {
++        matches!(self.chart_type, "scatter" | "bubble")
++    }
++
+     /// Values run horizontally.
+     fn transposed(&self) -> bool {
+         self.chart_type == "bar"
+@@ -1910,10 +2252,34 @@ impl<'a> SeriesView<'a> {
          position.map(|position| &self.series.points[position])
      }
  
@@ -644,7 +737,7 @@ index 0b01c66..17359ff 100644
      fn data_value(&self, index: usize) -> Option<f64> {
          self.point(index)
              .and_then(|point| point.value)
-@@ -2042,7 +2353,7 @@ fn emit_family<S: PlotSink + ?Sized>(
+@@ -2042,7 +2408,7 @@ fn emit_family<S: PlotSink + ?Sized>(
  /// whose colours did not resolve. A pattern averages its two and a gradient its
  /// stops: no host carries either paint, and over a whole chart space the mean
  /// reads far closer than any one colour on its own.
@@ -653,7 +746,7 @@ index 0b01c66..17359ff 100644
      match fill {
          PlotFill::None => None,
          PlotFill::Solid(color) => Some(color.to_owned()),
-@@ -2167,7 +2478,17 @@ fn push_text_aligned<S: PlotSink + ?Sized>(
+@@ -2167,7 +2533,17 @@ fn push_text_aligned<S: PlotSink + ?Sized>(
      style: &ResolvedText,
      align: TextAnchor,
  ) {
@@ -672,7 +765,7 @@ index 0b01c66..17359ff 100644
  }
  
  #[allow(clippy::too_many_arguments)]
-@@ -2224,6 +2545,228 @@ fn push_line<S: PlotSink + ?Sized>(
+@@ -2224,6 +2600,346 @@ fn push_line<S: PlotSink + ?Sized>(
      });
  }
  
@@ -691,17 +784,13 @@ index 0b01c66..17359ff 100644
 +    };
 +    let color = series_color(Some(series), series_index);
 +    let line = Paint::read(series.color.unwrap_or_default()).line;
-+    let dashes = dash_lengths(line.and_then(|line| line.dash).as_deref());
++    let dash = line.and_then(|line| line.dash);
 +    for run in points.split(Option::is_none) {
 +        let mut run: Vec<_> = run.iter().flatten().map(|(_, point)| *point).collect();
 +        if series.smooth {
 +            run = smoothed(&run);
 +        }
-+        if dashes.is_empty() {
-+            push_polyline(ops, &run, &color, width);
-+        } else {
-+            push_dashes(ops, &run, &color, width, dashes);
-+        }
++        push_dashes(ops, &run, &color, width, dash.as_deref());
 +    }
 +}
 +
@@ -749,14 +838,18 @@ index 0b01c66..17359ff 100644
 +    }
 +}
 +
-+/// A dashed line through `points`, or a solid one if it has too many dashes to tell apart.
++/// A line through `points`, dashed unless there are too many dashes to tell apart.
 +fn push_dashes<S: PlotSink + ?Sized>(
 +    ops: &mut Emitter<'_, S>,
 +    points: &[(f64, f64)],
 +    color: &str,
 +    width: f64,
-+    dashes: &[f64],
++    dash: Option<&str>,
 +) {
++    let dashes = dash_lengths(dash);
++    if dashes.is_empty() {
++        return push_polyline(ops, points, color, width);
++    }
 +    let mut commands = Vec::new();
 +    let (mut dash, mut left) = (0, dashes[0] * width);
 +    for (index, &(x, y)) in points.iter().enumerate() {
@@ -808,6 +901,124 @@ index 0b01c66..17359ff 100644
 +    });
 +}
 +
++/// The error bars of a series. Its `points` are the ends of its columns, or those of its line.
++fn push_errors<S: PlotSink + ?Sized>(
++    ops: &mut Emitter<'_, S>,
++    family: PlotFamily<'_>,
++    plot: PlotArea,
++    series_index: usize,
++    points: &LinePoints,
++) {
++    let spans = &mut Vec::new();
++    let color = family.series[series_index].series.color;
++    for bars in ErrorBars::read(color.unwrap_or_default()) {
++        let Some(stroke) = outline(bars.line.clone()) else {
++            continue;
++        };
++        let scale = match bars.across {
++            true => scatter_x_scale(family, plot),
++            false => value_scale(family),
++        };
++        let flat = bars.across || family.transposed();
++        for &(index, (x, y)) in points.iter().flatten() {
++            let Some((low, high)) = error_ends(family, series_index, index, &bars, spans) else {
++                continue;
++            };
++            let place = |value: f64, aside: f64| match flat {
++                true => (scale.x(plot, value), y + aside),
++                false => (x + aside, scale.y(plot, value)),
++            };
++            let mut lines = vec![[place(low, 0.0), place(high, 0.0)]];
++            // One side only has a cap at its own end only.
++            let caps = [(low, &bars.minus), (high, &bars.plus)];
++            let caps = caps
++                .iter()
++                .filter(|(_, own)| bars.capped && !own.is_empty());
++            lines.extend(caps.map(|(end, _)| [place(*end, -ERROR_CAP), place(*end, ERROR_CAP)]));
++            for line in lines.iter().filter(|_| low != high) {
++                let dash = bars.line.dash.as_deref();
++                push_dashes(ops, line, &stroke.color, stroke.width, dash);
++            }
++        }
++    }
++}
++
++/// The trend lines of a family, over it.
++fn emit_trends<S: PlotSink + ?Sized>(
++    ops: &mut Emitter<'_, S>,
++    family: PlotFamily<'_>,
++    plot: PlotArea,
++    (width, height): (f64, f64),
++) {
++    if family.trends.is_empty() {
++        return;
++    }
++    let scale = value_scale(family);
++    let along = family
++        .measured_across()
++        .then(|| scatter_x_scale(family, plot));
++    let count = family.count().max(1) as f64;
++    let turned = family.category_axis.is_some_and(|axis| axis.reversed) != family.transposed();
++    // How far a point is along its axis, from 0 to 1.
++    let position = |x: f64| {
++        let at = match (&along, family.axis.and_then(|axis| axis.cross_between)) {
++            (Some(along), _) => return (along.fraction(x), along.reversed),
++            (None, Some("midCat")) if family.chart_type != "column" && !family.transposed() => {
++                (x - 1.0) / (count - 1.0).max(1.0)
++            }
++            _ => (x - 0.5) / count,
++        };
++        (at, turned)
++    };
++    for (index, series) in family.trends.iter().enumerate() {
++        let points: LinePoints = (0..series.length())
++            .map(|index| {
++                let (x, value) = series.xy_value(index)?;
++                let (at, turned) = position(x);
++                let inside = |at: f64| (-1e-9..=1.0 + 1e-9).contains(&at);
++                if !inside(at) || !inside(scale.fraction(value)) {
++                    return None;
++                }
++                let at = if turned { 1.0 - at } else { at };
++                let point = match family.transposed() {
++                    true => (scale.x(plot, value), plot.y + at * plot.h),
++                    false => (plot.x + at * plot.w, scale.y(plot, value)),
++                };
++                Some((index, point))
++            })
++            .collect();
++        push_runs(ops, &points, series.series, index);
++        let trend = Paint::read(series.series.color.unwrap_or_default()).trend;
++        let end = points.iter().flatten().last();
++        if let Some((trend, (_, (x, y)))) = trend.zip(end)
++            && let Some(label) = trend.label
++        {
++            let style = family.scoped(point_label_spec(series, 0).unwrap_or_default().text);
++            let lines = label.split('\n').count() as f64;
++            let room = plot.w / 2.0;
++            let half = style.font.size_px * LABEL_LINE_EM * lines / 2.0;
++            // Off the line, which comes from below or from above.
++            let before = points.iter().flatten().rev().nth(points.len() / 4);
++            let rises = before.is_none_or(|(_, (_, before))| before >= y);
++            let middle = if rises { y - half } else { y + half };
++            let last = (plot.y + plot.h - half).max(plot.y + half);
++            let middle = middle.clamp(plot.y + half, last);
++            push_point_label_text(
++                ops,
++                family,
++                series,
++                index,
++                0,
++                &label,
++                x - room + trend.x * width,
++                middle + style.font.size_px * 0.35 + trend.y * height,
++                room,
++                TextAnchor::End,
++            );
++        }
++    }
++}
++
 +/// The high-low lines and the drop lines between `lines` and below them.
 +fn emit_verticals<S: PlotSink + ?Sized>(
 +    ops: &mut Emitter<'_, S>,
@@ -854,7 +1065,7 @@ index 0b01c66..17359ff 100644
 +    };
 +    let (first, last) = (ends(lines.first()), ends(lines.last()));
 +    let gap = family.group.and_then(|group| group.gap_width);
-+    let slot = plot.w / category_count(family.series).max(1) as f64;
++    let slot = plot.w / family.count().max(1) as f64;
 +    let width = slot / (1.0 + gap.unwrap_or(150.0).clamp(0.0, 500.0) / 100.0);
 +    let reversed = value_scale(family).reversed;
 +    for (index, (x, from)) in first {
@@ -901,7 +1112,7 @@ index 0b01c66..17359ff 100644
  fn has_legend(chart: &PlotChart<'_>) -> bool {
      chart
          .legend
-@@ -2251,6 +2794,7 @@ struct LegendRow {
+@@ -2251,6 +2967,7 @@ struct LegendRow {
  struct LegendEntry {
      lines: Vec<String>,
      color: String,
@@ -909,7 +1120,7 @@ index 0b01c66..17359ff 100644
      width: f64,
  }
  
-@@ -2305,18 +2849,21 @@ fn legend_band<S: PlotSink + ?Sized>(
+@@ -2305,18 +3022,26 @@ fn legend_band<S: PlotSink + ?Sized>(
      })
  }
  
@@ -923,12 +1134,18 @@ index 0b01c66..17359ff 100644
 +fn reverse_stacked_rows<T>(chart: &PlotChart<'_>, rows: &mut [T]) {
      let mut start = 0;
      for group in &chart.plot_groups {
-         let end = (start + group.series.len()).min(rows.len());
+-        let end = (start + group.series.len()).min(rows.len());
 -        if matches!(
 -            group.chart_type.unwrap_or(chart.chart_type),
 -            "column" | "area"
 -        ) && matches!(group.grouping, Some("stacked" | "percentStacked"))
 -        {
++        let own = group
++            .series
++            .iter()
++            .filter(|series| !is_trend(series))
++            .count();
++        let end = (start + own).min(rows.len());
 +        let stacked = matches!(group.grouping, Some("stacked" | "percentStacked"));
 +        if match group.chart_type.unwrap_or(chart.chart_type) {
 +            "column" | "area" | "line" => stacked,
@@ -940,7 +1157,7 @@ index 0b01c66..17359ff 100644
              rows[start..end].reverse();
          }
          start = end;
-@@ -2338,7 +2885,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
+@@ -2338,7 +3063,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
      let lead = size * (LEGEND_KEY_EM + LEGEND_KEY_GAP_EM);
      let limit = (rect.w / 3.0).max(lead + size);
      let mut rows = Vec::new();
@@ -949,7 +1166,7 @@ index 0b01c66..17359ff 100644
          let lines = wrap_legend_label(&label, limit - lead, style, ops);
          let width = lead
              + lines
-@@ -2350,13 +2897,13 @@ fn side_legend_band<S: PlotSink + ?Sized>(
+@@ -2350,13 +3075,13 @@ fn side_legend_band<S: PlotSink + ?Sized>(
              entries: vec![LegendEntry {
                  lines,
                  color,
@@ -964,7 +1181,7 @@ index 0b01c66..17359ff 100644
      let top = if chart.title.is_some_and(|title| !title.is_empty()) {
          rect.y + title_h
      } else {
-@@ -2412,7 +2959,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
+@@ -2412,7 +3137,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
          return Vec::new();
      }
      let mut rows = vec![LegendRow::default()];
@@ -973,7 +1190,7 @@ index 0b01c66..17359ff 100644
          let lines = wrap_legend_label(&label, width - lead, style, ops);
          let entry_width = lead
              + lines
-@@ -2434,6 +2981,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
+@@ -2434,6 +3159,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
          row.entries.push(LegendEntry {
              lines,
              color,
@@ -981,7 +1198,7 @@ index 0b01c66..17359ff 100644
              width: entry_width,
          });
      }
-@@ -2561,6 +3109,7 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
+@@ -2561,6 +3287,7 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
  }
  
  fn hex(color: &str) -> String {
@@ -989,12 +1206,28 @@ index 0b01c66..17359ff 100644
      if color.starts_with('#') {
          color.to_owned()
      } else {
-@@ -2592,13 +3141,79 @@ fn category_count(series: &[SeriesView<'_>]) -> usize {
+@@ -2579,6 +3306,12 @@ fn series_color(series: Option<&PlotSeries<'_>>, index: usize) -> String {
+ /// How many points the series plots. `c:dPt` and `c:dLbl` overrides are
+ /// deliberately not counted: PowerPoint keeps an entry for a point the sheet
+ /// no longer has, and counting those drew empty categories past the data.
++fn is_trend(series: &PlotSeries<'_>) -> bool {
++    Paint::read(series.color.unwrap_or_default())
++        .trend
++        .is_some()
++}
++
+ fn series_length(series: &PlotSeries<'_>) -> usize {
+     series
+         .categories
+@@ -2592,13 +3325,82 @@ fn category_count(series: &[SeriesView<'_>]) -> usize {
      series.iter().map(SeriesView::length).max().unwrap_or(0)
  }
  
-+/// What stands next to the axis for a category. Its outer levels are apart.
++/// What stands next to the axis for a category. Its outer levels are apart. A trend line may go on past the last one.
  fn category_label(series: &[SeriesView<'_>], index: usize) -> String {
++    if index >= category_count(series) {
++        return String::new();
++    }
      series
          .iter()
 -        .find_map(|series| series.series.categories.get(index).cloned())
@@ -1070,7 +1303,7 @@ index 0b01c66..17359ff 100644
  /// Maps a value onto the plot area, honouring log bases and reversed axes.
  #[derive(Clone, Copy, Debug, PartialEq)]
  struct ValueScale {
-@@ -2659,6 +3274,13 @@ impl ValueScale {
+@@ -2659,6 +3461,13 @@ impl ValueScale {
      }
  
      fn format(&self, value: f64, code: Option<&str>) -> String {
@@ -1084,41 +1317,103 @@ index 0b01c66..17359ff 100644
          if let Some(formatted) = code.and_then(|code| format_with_code(value, code)) {
              return formatted;
          }
-@@ -2718,8 +3340,7 @@ fn percent_range(family: PlotFamily<'_>) -> (f64, f64) {
- }
- 
- fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
--    let mut min = 0.0;
--    let mut max = 0.0;
+@@ -2714,30 +3523,118 @@ fn percent_range(family: PlotFamily<'_>) -> (f64, f64) {
+             high = high.max(1.0 + negative / total);
+         }
+     }
+-    (low, if high > 0.0 { high } else { 1.0 })
++    (low, if high > 0.0 { high } else { 1.0 })
++}
++
++fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
 +    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
-     let mut remaining = MAX_PLOT_DATA_SCAN;
-     for series in family.series {
-         let samples = series
-@@ -2730,16 +3351,45 @@ fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
-             .min(remaining);
-         remaining -= samples;
-         for index in 0..samples {
--            let value = series.value(index);
--            if value.is_finite() {
--                min = f64::min(min, value);
--                max = f64::max(max, value);
++    let mut remaining = MAX_PLOT_DATA_SCAN;
++    for series in family.series {
++        let samples = series
++            .series
++            .values
++            .len()
++            .max(series.series.points.len())
++            .min(remaining);
++        remaining -= samples;
++        for index in 0..samples {
 +            // An area falls to 0 at an empty cell.
 +            let blank = (family.chart_type == "area").then_some(0.0);
 +            if let Some(value) = series.data_value(index).or(blank) {
 +                min = min.min(value);
 +                max = max.max(value);
-             }
-         }
-     }
-     (min, max)
- }
- 
++            }
++        }
++    }
++    (min, max)
++}
++
 +fn data_range(family: PlotFamily<'_>) -> (f64, f64) {
-+    match family.stacking() {
-+        Stacking::Percent => percent_range(family),
++    let (min, max) = match family.stacking() {
++        Stacking::Percent => return percent_range(family),
 +        Stacking::Stacked => stacked_totals(family),
 +        Stacking::None => plain_range(family),
++    };
++    let trends = family.trends.iter().flat_map(|trend| trend.series.values);
++    trends
++        .map(|value| (*value, *value))
++        .chain(error_range(family, false))
++        .fold((min, max), |(min, max), (low, high)| {
++            (min.min(low), max.max(high))
++        })
++}
++
++/// The ends of an error bar, if the point has a value.
++fn error_ends(
++    family: PlotFamily<'_>,
++    series_index: usize,
++    index: usize,
++    bars: &ErrorBars,
++    spans: &mut Vec<(f64, f64)>,
++) -> Option<(f64, f64)> {
++    let series = &family.series[series_index];
++    let own = match bars.across {
++        true => series.x_value(index)?,
++        false => series.data_value(index)?,
++    };
++    let (mut end, mut share) = (own, 1.0);
++    if !bars.across && family.stacking() != Stacking::None {
++        stacked_spans(family, index, spans);
++        end = spans.get(series_index)?.1;
++        if family.stacking() == Stacking::Percent {
++            share = 1.0 / category_total(family, index);
++        }
 +    }
++    if bars.relative {
++        share *= own.abs();
++    }
++    let amount = |amounts: &[f64]| match amounts {
++        [one] => one * share,
++        _ => amounts.get(index).map_or(0.0, |amount| amount * share),
++    };
++    let middle = bars.around.unwrap_or(end);
++    let ends = (middle - amount(&bars.minus), middle + amount(&bars.plus));
++    (ends.0.is_finite() && ends.1.is_finite()).then_some(ends)
++}
++
++/// The lowest and highest values that the error bars reach.
++fn error_range(family: PlotFamily<'_>, across: bool) -> Option<(f64, f64)> {
++    let spans = &mut Vec::new();
++    let mut range = None;
++    for (position, series) in family.series.iter().enumerate() {
++        for bars in ErrorBars::read(series.series.color.unwrap_or_default()) {
++            if bars.across != across {
++                continue;
++            }
++            for index in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
++                if let Some((low, high)) = error_ends(family, position, index, &bars, spans) {
++                    let (min, max) = range.unwrap_or((low, high));
++                    range = Some((min.min(low).min(high), max.max(low).max(high)));
++                }
++            }
++        }
++    }
++    range
 +}
 +
 +/// Where the value axis has to start and end.
@@ -1129,22 +1424,40 @@ index 0b01c66..17359ff 100644
 +        return (min.min(0.0), max.max(0.0));
 +    }
 +    from_zero(min, max)
-+}
-+
+ }
+ 
+-fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
+-    let mut min = 0.0;
+-    let mut max = 0.0;
+-    let mut remaining = MAX_PLOT_DATA_SCAN;
+-    for series in family.series {
+-        let samples = series
+-            .series
+-            .values
+-            .len()
+-            .max(series.series.points.len())
+-            .min(remaining);
+-        remaining -= samples;
+-        for index in 0..samples {
+-            let value = series.value(index);
+-            if value.is_finite() {
+-                min = f64::min(min, value);
+-                max = f64::max(max, value);
+-            }
+-        }
 +/// Excel begins an axis at 0, unless the smallest value is at least five sixths of the largest, and the same the other
 +/// way round for negative values.
 +fn from_zero(min: f64, max: f64) -> (f64, f64) {
 +    let (near, far) = if min > 0.0 { (min, max) } else { (max, min) };
 +    if min < max && near / far >= 5.0 / 6.0 {
 +        return (min, max);
-+    }
+     }
+-    (min, max)
 +    (min.min(0.0), max.max(0.0))
-+}
-+
+ }
+ 
  /// The smallest `{1, 2, 5} x 10^k` at or above `rough`.
- fn nice_unit(rough: f64) -> f64 {
-     if rough <= 0.0 || !rough.is_finite() {
-@@ -2930,11 +3580,7 @@ fn normalize_value_range(
+@@ -2930,11 +3827,7 @@ fn normalize_value_range(
  
  fn value_scale(family: PlotFamily<'_>) -> ValueScale {
      let stacking = family.stacking();
@@ -1157,7 +1470,7 @@ index 0b01c66..17359ff 100644
      let bounds = family
          .axis
          .map(|axis| axis.range)
-@@ -2983,11 +3629,11 @@ fn value_scale(family: PlotFamily<'_>) -> ValueScale {
+@@ -2983,11 +3876,11 @@ fn value_scale(family: PlotFamily<'_>) -> ValueScale {
      // before rounding it out, which is what lifts a chart whose tallest bar
      // lands exactly on a gridline clear of the plot's top edge.
      let padding = (max - min) * 0.05;
@@ -1172,7 +1485,7 @@ index 0b01c66..17359ff 100644
              min -= padding;
          }
      }
-@@ -3050,7 +3696,9 @@ fn axis_ticks(scale: ValueScale, unit: Option<f64>) -> Vec<f64> {
+@@ -3050,7 +3943,9 @@ fn axis_ticks(scale: ValueScale, unit: Option<f64>) -> Vec<f64> {
                  if !value.is_finite() || value > scale.max + unit * 1e-9 {
                      break;
                  }
@@ -1183,7 +1496,7 @@ index 0b01c66..17359ff 100644
                  index += 1;
              }
              if ticks.len() >= 2 {
-@@ -3160,10 +3808,19 @@ fn axis_line_width(width_emu: Option<f64>) -> f64 {
+@@ -3160,10 +4055,19 @@ fn axis_line_width(width_emu: Option<f64>) -> f64 {
      line_width(width_emu, 1.0)
  }
  
@@ -1204,7 +1517,7 @@ index 0b01c66..17359ff 100644
          Some(line) if line.none => None,
          line => Some(line_width(
              line.and_then(|line| line.width_emu),
-@@ -3177,6 +3834,9 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3177,6 +4081,9 @@ fn emit_axes<S: PlotSink + ?Sized>(
      family: PlotFamily<'_>,
      plot: PlotArea,
  ) {
@@ -1214,7 +1527,7 @@ index 0b01c66..17359ff 100644
      let transposed = family.transposed();
      let scale = value_scale(family);
      let axis = family.axis;
-@@ -3212,10 +3872,20 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3212,10 +4119,20 @@ fn emit_axes<S: PlotSink + ?Sized>(
          }
      }
      let mut widest: f64 = 0.0;
@@ -1239,7 +1552,7 @@ index 0b01c66..17359ff 100644
          if ops.exhausted() {
              return;
          }
-@@ -3226,7 +3896,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3226,7 +4143,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
          if hidden {
              continue;
          }
@@ -1248,7 +1561,7 @@ index 0b01c66..17359ff 100644
              let text = scale.format(value, number_format);
              let width = axis_text_width(&text, tick_style, ops);
              widest = widest.max(width);
-@@ -3321,23 +3991,30 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3321,23 +4238,30 @@ fn emit_axes<S: PlotSink + ?Sized>(
          (!axis_labels_hidden(category_axis) && !axis_labels_far(category_axis, axis, false))
              .then_some(&category_style)
      };
@@ -1283,7 +1596,7 @@ index 0b01c66..17359ff 100644
              // PowerPoint stands a value-axis title on its side, centred on the
              // axis it names; the baseline sits half an ascent below the centre
              // the box turns about.
-@@ -3362,17 +4039,139 @@ fn emit_axes<S: PlotSink + ?Sized>(
+@@ -3362,17 +4286,139 @@ fn emit_axes<S: PlotSink + ?Sized>(
          .category
          .filter(|title| !title.is_empty())
      {
@@ -1319,7 +1632,7 @@ index 0b01c66..17359ff 100644
 +    {
 +        return;
 +    }
-+    let count = category_count(family.series);
++    let count = family.count();
 +    let far = axis_labels_far(family.category_axis, family.axis, false);
 +    let beyond = if far { -1.0 } else { 1.0 };
 +    let transposed = family.transposed();
@@ -1424,7 +1737,7 @@ index 0b01c66..17359ff 100644
  fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
      (
          plot.x - plot.gutter + 4.0,
-@@ -3385,13 +4184,17 @@ fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
+@@ -3385,13 +4431,17 @@ fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
  fn below_plot(
      plot: PlotArea,
      labels: Option<&ResolvedText>,
@@ -1443,7 +1756,7 @@ index 0b01c66..17359ff 100644
              + title.font.size_px,
          plot.w,
      )
-@@ -3505,7 +4308,7 @@ fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
+@@ -3505,7 +4555,7 @@ fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
      series
          .iter()
          .find_map(|series| series.series.categories.get(index))
@@ -1452,12 +1765,22 @@ index 0b01c66..17359ff 100644
          .unwrap_or_else(|| (index + 1).to_string())
  }
  
-@@ -3969,18 +4772,25 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -3959,7 +5009,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
+     family: PlotFamily<'_>,
+     plot: PlotArea,
+ ) {
+-    let cat_count = category_count(family.series);
++    let cat_count = family.count();
+     if cat_count == 0 || family.series.is_empty() {
+         return;
+     }
+@@ -3969,18 +5019,26 @@ fn emit_bar<S: PlotSink + ?Sized>(
      let scale = value_scale(family);
      let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
      let category_style = &family.category_text();
 +    let fit = LabelFit::new(ops, family, if horizontal { plot.h } else { plot.w });
      let spans = &mut Vec::with_capacity(family.series.len());
++    let mut ends: Vec<LinePoints> = vec![Vec::new(); family.series.len()];
      for cat_idx in 0..cat_count {
          if ops.exhausted() {
              return;
@@ -1480,7 +1803,7 @@ index 0b01c66..17359ff 100644
              for (line, text) in label.split('\n').enumerate() {
                  if horizontal {
                      let text = text.trim();
-@@ -4007,10 +4817,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4007,10 +5065,10 @@ fn emit_bar<S: PlotSink + ?Sized>(
                      push_text_aligned(
                          ops,
                          text.trim(),
@@ -1493,7 +1816,7 @@ index 0b01c66..17359ff 100644
                          category_style,
                          TextAnchor::Center,
                      );
-@@ -4019,18 +4829,24 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4019,18 +5077,24 @@ fn emit_bar<S: PlotSink + ?Sized>(
          }
          stacked_spans(family, cat_idx, spans);
          let total = category_total(family, cat_idx);
@@ -1520,12 +1843,13 @@ index 0b01c66..17359ff 100644
              let spec = point_label_spec(series, cat_idx);
              let position = match spec.and_then(|labels| labels.position) {
                  Some(position @ ("ctr" | "inEnd" | "inBase" | "outEnd")) => position,
-@@ -4053,7 +4869,11 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4053,7 +5117,12 @@ fn emit_bar<S: PlotSink + ?Sized>(
              if horizontal {
                  let (x0, x1) = (scale.x(plot, start), scale.x(plot, end));
                  let y = plot.y + offset;
 -                push_rect(ops, x0.min(x1), y, (x1 - x0).abs(), bands.bar, &color);
 +                if !labelled {
++                    ends[ser_idx].push(Some((cat_idx, (x1, y + bands.bar / 2.0))));
 +                    let edges = [x0.min(x1), y, (x1 - x0).abs(), bands.bar];
 +                    push_box(ops, edges, &color, stroke);
 +                    continue;
@@ -1533,7 +1857,7 @@ index 0b01c66..17359ff 100644
                  let (base, end, fallback) = if stacked {
                      let positive_direction = if scale.x(plot, 1.0) < scale.x(plot, 0.0) {
                          -1.0
-@@ -4093,14 +4913,13 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4093,14 +5162,14 @@ fn emit_bar<S: PlotSink + ?Sized>(
              } else {
                  let (y0, y1) = (scale.y(plot, start), scale.y(plot, end));
                  let x = plot.x + offset;
@@ -1546,6 +1870,7 @@ index 0b01c66..17359ff 100644
 -                    &color,
 -                );
 +                if !labelled {
++                    ends[ser_idx].push(Some((cat_idx, (x + bands.bar / 2.0, y1))));
 +                    if start != end {
 +                        let edges = [x, y0.min(y1), bands.bar, (y0 - y1).abs().max(1.0)];
 +                        push_box(ops, edges, &color, stroke);
@@ -1555,10 +1880,13 @@ index 0b01c66..17359ff 100644
                  let Some(text) = point_label(family, series, cat_idx, total) else {
                      continue;
                  };
-@@ -4136,6 +4955,29 @@ fn emit_bar<S: PlotSink + ?Sized>(
+@@ -4136,6 +5205,32 @@ fn emit_bar<S: PlotSink + ?Sized>(
              }
          }
      }
++    for (ser_idx, points) in ends.iter().enumerate() {
++        push_errors(ops, family, plot, ser_idx, points);
++    }
 +    let line = Paint::read(family.series[0].series.color.unwrap_or_default()).joined;
 +    let Some(stroke) = line.filter(|_| stacked).and_then(outline) else {
 +        return;
@@ -1585,7 +1913,7 @@ index 0b01c66..17359ff 100644
  }
  
  /// Where the `index`th of `count` categories sits along a line or area axis.
-@@ -4163,14 +5005,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4163,14 +5258,14 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
      let style = &family.category_text();
      // A category name carries its own line breaks, and PowerPoint stacks the
      // lines under the tick, each centred on the band the category occupies.
@@ -1604,7 +1932,7 @@ index 0b01c66..17359ff 100644
          for (line, text) in label.split('\n').enumerate() {
              push_text_aligned(
                  ops,
-@@ -4178,7 +5020,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
+@@ -4178,7 +5273,7 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
                  x,
                  category_baseline(family, plot, style, label.split('\n').count())
                      + step * line as f64,
@@ -1613,7 +1941,16 @@ index 0b01c66..17359ff 100644
                  style,
                  TextAnchor::Center,
              );
-@@ -4200,25 +5042,47 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4191,7 +5286,7 @@ fn emit_line<S: PlotSink + ?Sized>(
+     family: PlotFamily<'_>,
+     plot: PlotArea,
+ ) {
+-    let cat_count = category_count(family.series);
++    let cat_count = family.count();
+     if cat_count == 0 || family.series.is_empty() {
+         return;
+     }
+@@ -4200,25 +5295,49 @@ fn emit_line<S: PlotSink + ?Sized>(
      let stacking = family.stacking();
      emit_category_labels(ops, family, plot, cat_count);
      let spans = &mut Vec::with_capacity(family.series.len());
@@ -1660,6 +1997,7 @@ index 0b01c66..17359ff 100644
 +    if bars {
 +        for (ser_idx, (series, points)) in family.series.iter().zip(&lines).enumerate() {
 +            push_runs(ops, points, series.series, ser_idx);
++            push_errors(ops, family, plot, ser_idx, points);
 +        }
 +        emit_up_down_bars(ops, family, plot, &lines, &paint);
 +    }
@@ -1667,6 +2005,7 @@ index 0b01c66..17359ff 100644
 +    for (ser_idx, (series, points)) in family.series.iter().zip(lines).enumerate() {
 +        if !bars {
 +            push_runs(ops, &points, series.series, ser_idx);
++            push_errors(ops, family, plot, ser_idx, &points);
 +        }
 +        for (i, (x, y)) in points.into_iter().flatten() {
 +            if ops.exhausted() {
@@ -1674,7 +2013,7 @@ index 0b01c66..17359ff 100644
              }
              if markers {
                  push_marker(
-@@ -4227,7 +5091,7 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4227,7 +5346,7 @@ fn emit_line<S: PlotSink + ?Sized>(
                      x,
                      y,
                      series.marker_size(i),
@@ -1683,7 +2022,7 @@ index 0b01c66..17359ff 100644
                  );
              }
              let visible = markers && series.marker_symbol(i, ser_idx).is_some();
-@@ -4241,7 +5105,6 @@ fn emit_line<S: PlotSink + ?Sized>(
+@@ -4241,7 +5360,6 @@ fn emit_line<S: PlotSink + ?Sized>(
                  if visible { series.marker_size(i) } else { 0.0 },
                  category_total(family, i),
              );
@@ -1691,7 +2030,16 @@ index 0b01c66..17359ff 100644
          }
      }
  }
-@@ -4261,6 +5124,7 @@ fn emit_area<S: PlotSink + ?Sized>(
+@@ -4251,7 +5369,7 @@ fn emit_area<S: PlotSink + ?Sized>(
+     family: PlotFamily<'_>,
+     plot: PlotArea,
+ ) {
+-    let cat_count = category_count(family.series);
++    let cat_count = family.count();
+     if cat_count == 0 || family.series.is_empty() {
+         return;
+     }
+@@ -4261,6 +5379,7 @@ fn emit_area<S: PlotSink + ?Sized>(
      emit_category_labels(ops, family, plot, cat_count);
      let vertices = cat_count.min(MAX_PLOT_POLYGON_POINTS);
      let spans = &mut Vec::with_capacity(family.series.len());
@@ -1699,7 +2047,7 @@ index 0b01c66..17359ff 100644
      for (ser_idx, series) in family.series.iter().enumerate() {
          if ops.exhausted() {
              return;
-@@ -4291,20 +5155,11 @@ fn emit_area<S: PlotSink + ?Sized>(
+@@ -4291,20 +5410,11 @@ fn emit_area<S: PlotSink + ?Sized>(
          }
          commands.push(GeometryPathCommand::Close);
          let color = series_color(Some(series.series), ser_idx);
@@ -1725,17 +2073,31 @@ index 0b01c66..17359ff 100644
          }
          for (i, (x, y)) in upper.iter().enumerate() {
              push_point_label(
-@@ -4320,7 +5175,9 @@ fn emit_area<S: PlotSink + ?Sized>(
+@@ -4320,7 +5430,12 @@ fn emit_area<S: PlotSink + ?Sized>(
                  TextAnchor::Start,
              );
          }
 +        tops.push(upper.into_iter().enumerate().map(Some).collect());
++    }
++    for (ser_idx, points) in tops.iter().enumerate() {
++        push_errors(ops, family, plot, ser_idx, points);
      }
 +    emit_verticals(ops, family, plot, &tops);
  }
  
  /// The x scale of a scatter or bubble family.
-@@ -4362,6 +5219,13 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
+@@ -4356,12 +5471,24 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
+             }
+         }
+     }
++    let trends = family.trends.iter().flat_map(|trend| trend.series.x_values);
++    let beyond = trends.map(|value| (*value, *value));
++    for (low, high) in beyond.chain(error_range(family, true)) {
++        (min, max) = (min.min(low), max.max(high));
++    }
+     let constant = seen && min == max;
+     if !seen {
+         min = 0.0;
          max = 1.0;
      }
      let axis = family.x_axis;
@@ -1749,7 +2111,7 @@ index 0b01c66..17359ff 100644
      if let Some(value) = axis
          .and_then(|axis| axis.range.min)
          .filter(|value| value.is_finite())
-@@ -4440,7 +5304,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
+@@ -4440,7 +5567,13 @@ fn emit_scatter_x_labels<S: PlotSink + ?Sized>(
          return;
      }
      let format = family.x_axis.and_then(|axis| axis.number_format);
@@ -1764,7 +2126,7 @@ index 0b01c66..17359ff 100644
          if ops.exhausted() {
              return;
          }
-@@ -4487,22 +5357,20 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4487,22 +5620,21 @@ fn emit_scatter<S: PlotSink + ?Sized>(
      emit_scatter_x_labels(ops, family, plot, x_scale);
      let (lines, markers) = scatter_parts(family.group.and_then(|group| group.scatter_style));
      for (ser_idx, series) in family.series.iter().enumerate() {
@@ -1782,6 +2144,7 @@ index 0b01c66..17359ff 100644
 +        if lines {
 +            push_runs(ops, &points, series.series, ser_idx);
 +        }
++        push_errors(ops, family, plot, ser_idx, &points);
 +        for (i, (x, y)) in points.into_iter().flatten() {
              if ops.exhausted() {
                  return;
@@ -1798,7 +2161,7 @@ index 0b01c66..17359ff 100644
              if markers {
                  push_marker(
                      ops,
-@@ -4510,7 +5378,7 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4510,7 +5642,7 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                      x,
                      y,
                      series.marker_size(i),
@@ -1807,7 +2170,7 @@ index 0b01c66..17359ff 100644
                  );
              }
              let visible = markers && series.marker_symbol(i, ser_idx).is_some();
-@@ -4524,7 +5392,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
+@@ -4524,7 +5656,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                  if visible { series.marker_size(i) } else { 0.0 },
                  category_total(family, i),
              );
@@ -1815,7 +2178,23 @@ index 0b01c66..17359ff 100644
          }
      }
  }
-@@ -4582,10 +5449,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
+@@ -4560,6 +5691,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
+         .fold(0.0_f64, f64::max);
+     let max_radius = plot.w.min(plot.h) * 0.125 * scale_percent;
+     for (ser_idx, series) in family.series.iter().enumerate() {
++        let mut points: LinePoints = Vec::new();
+         for i in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
+             if ops.exhausted() {
+                 return;
+@@ -4575,6 +5707,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
+             let radius = (max_radius * if by_area { ratio.sqrt() } else { ratio }).max(1.0);
+             let x = x_scale.x(plot, x_value);
+             let y = y_scale.y(plot, y_value);
++            points.push(Some((i, (x, y))));
+             ops.push(PlotOp::Path {
+                 x: x - radius,
+                 y: y - radius,
+@@ -4582,10 +5715,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
                  h: radius * 2.0,
                  commands: circle_path(x, y, radius),
                  fill: series.point_color(i, ser_idx),
@@ -1827,7 +2206,15 @@ index 0b01c66..17359ff 100644
              });
              push_point_label(
                  ops,
-@@ -4669,30 +5533,37 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4600,6 +5730,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
+                 TextAnchor::Start,
+             );
+         }
++        push_errors(ops, family, plot, ser_idx, &points);
+     }
+ }
+ 
+@@ -4669,30 +5800,37 @@ fn emit_radar<S: PlotSink + ?Sized>(
              return;
          }
          let color = series_color(Some(series.series), ser_idx);
@@ -1873,7 +2260,7 @@ index 0b01c66..17359ff 100644
              if ops.exhausted() {
                  return;
              }
-@@ -4700,10 +5571,10 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4700,10 +5838,10 @@ fn emit_radar<S: PlotSink + ?Sized>(
                  push_marker(
                      ops,
                      series.marker_symbol(index, ser_idx),
@@ -1887,7 +2274,7 @@ index 0b01c66..17359ff 100644
                  );
              }
              push_point_label(
-@@ -4712,8 +5583,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4712,8 +5850,8 @@ fn emit_radar<S: PlotSink + ?Sized>(
                  series,
                  ser_idx,
                  index,
@@ -1898,7 +2285,7 @@ index 0b01c66..17359ff 100644
                  48.0,
                  category_total(family, index),
                  TextAnchor::Start,
-@@ -4724,7 +5595,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
+@@ -4724,7 +5862,7 @@ fn emit_radar<S: PlotSink + ?Sized>(
  
  /// The edges of a closed radar ring, without the doubled edge two spokes
  /// would otherwise produce.
@@ -1907,7 +2294,7 @@ index 0b01c66..17359ff 100644
      let closes = ring.len() > 2;
      ring.iter()
          .enumerate()
-@@ -4776,6 +5647,14 @@ fn emit_stock<S: PlotSink + ?Sized>(
+@@ -4776,6 +5914,14 @@ fn emit_stock<S: PlotSink + ?Sized>(
                  family.label(),
              );
          }
@@ -1922,7 +2309,7 @@ index 0b01c66..17359ff 100644
          let value = |index: usize| family.series[index].value(cat_idx);
          let (high_y, low_y) = (scale.y(plot, value(high)), scale.y(plot, value(low)));
          if hi_lo {
-@@ -4956,6 +5835,41 @@ fn push_path<S: PlotSink + ?Sized>(
+@@ -4956,6 +6102,41 @@ fn push_path<S: PlotSink + ?Sized>(
      });
  }
  
@@ -1964,7 +2351,7 @@ index 0b01c66..17359ff 100644
  fn circle_path(cx: f64, cy: f64, r: f64) -> Vec<GeometryPathCommand> {
      polygon_path(cx, cy, r, 24, 0.0)
  }
-@@ -5075,13 +5989,14 @@ fn push_marker<S: PlotSink + ?Sized>(
+@@ -5075,13 +6256,14 @@ fn push_marker<S: PlotSink + ?Sized>(
      x: f64,
      y: f64,
      size: f64,
@@ -1981,7 +2368,7 @@ index 0b01c66..17359ff 100644
          return;
      }
      ops.push(PlotOp::Path {
-@@ -5090,8 +6005,8 @@ fn push_marker<S: PlotSink + ?Sized>(
+@@ -5090,8 +6272,8 @@ fn push_marker<S: PlotSink + ?Sized>(
          w: size,
          h: size,
          commands: marker_path(symbol, x, y, size),
@@ -1992,7 +2379,7 @@ index 0b01c66..17359ff 100644
      });
  }
  
-@@ -5176,10 +6091,9 @@ fn emit_pie<S: PlotSink + ?Sized>(
+@@ -5176,10 +6358,9 @@ fn emit_pie<S: PlotSink + ?Sized>(
              h: r * 2.0,
              commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
              fill: color,
@@ -2006,7 +2393,7 @@ index 0b01c66..17359ff 100644
          });
          if let Some(text) = point_label(family, series, index, total) {
              let spec = point_label_spec(series, index);
-@@ -5302,7 +6216,13 @@ fn emit_legend<S: PlotSink + ?Sized>(
+@@ -5302,7 +6483,13 @@ fn emit_legend<S: PlotSink + ?Sized>(
              continue;
          };
          let middle = top + size * LEGEND_PITCH_EM / 2.0;
@@ -2021,7 +2408,7 @@ index 0b01c66..17359ff 100644
          for (index, line) in entry.lines.iter().enumerate() {
              push_text(
                  ops,
-@@ -5317,17 +6237,33 @@ fn emit_legend<S: PlotSink + ?Sized>(
+@@ -5317,17 +6504,37 @@ fn emit_legend<S: PlotSink + ?Sized>(
      }
  }
  
@@ -2056,10 +2443,14 @@ index 0b01c66..17359ff 100644
 +            ..stroke
 +        })
 +    };
++    // Trend lines come after all series.
++    let (mut series, trends): (Vec<_>, Vec<_>) = series
++        .into_iter()
++        .partition(|(_, series)| !is_trend(series));
      let varied_bar = series.len() == 1
          && chart.plot_groups.iter().any(|group| {
              group.vary_colors
-@@ -5348,34 +6284,46 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
+@@ -5348,34 +6555,48 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
          series
              .as_slice()
              .first()
@@ -2089,9 +2480,11 @@ index 0b01c66..17359ff 100644
 -            .iter()
 -            .enumerate()
 -            .map(|(i, series)| {
++        let count = series.len();
++        series.extend(trends);
 +        let mut entries: Vec<_> = series.into_iter().enumerate().collect();
 +        if upright {
-+            reverse_stacked_rows(chart, &mut entries);
++            reverse_stacked_rows(chart, &mut entries[..count]);
 +        }
 +        entries
 +            .into_iter()
@@ -2112,7 +2505,7 @@ index 0b01c66..17359ff 100644
                  )
              })
              .collect()
-@@ -5397,7 +6345,13 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
+@@ -5397,7 +6618,13 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
          let mut x = band.x + ((band.w - row.width) / 2.0).max(0.0);
          let middle = y + row.height / 2.0;
          for entry in &row.entries {
@@ -2127,7 +2520,7 @@ index 0b01c66..17359ff 100644
              let first = middle - line * (entry.lines.len() - 1) as f64 / 2.0;
              for (index, text) in entry.lines.iter().enumerate() {
                  push_text(
-@@ -5417,11 +6371,7 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
+@@ -5417,11 +6644,7 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
  
  /// Axis-tick formatting, shared with hosts that inject value data labels.
  pub fn format_number(value: f64) -> String {
@@ -2140,7 +2533,7 @@ index 0b01c66..17359ff 100644
  }
  
  /// A fraction as a percentage, snapped so a tick that lands on a whole
-@@ -5433,7 +6383,11 @@ pub fn format_percent(value: f64) -> String {
+@@ -5433,7 +6656,11 @@ pub fn format_percent(value: f64) -> String {
      } else {
          scaled
      };
@@ -2153,7 +2546,7 @@ index 0b01c66..17359ff 100644
  }
  
  /// `value` as a chart shows it: through `code` when it formats the value, else
-@@ -5443,242 +6397,24 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
+@@ -5443,242 +6670,24 @@ pub fn format_value(value: f64, code: Option<&str>) -> String {
          .unwrap_or_else(|| format_number(value))
  }
  
@@ -2411,10 +2804,10 @@ index 0b01c66..17359ff 100644
 +        .to_owned()
  }
 diff --git a/src/chart/model.rs b/src/chart/model.rs
-index 9544184..dd06573 100644
+index 9544184..da2a087 100644
 --- a/src/chart/model.rs
 +++ b/src/chart/model.rs
-@@ -1,5 +1,122 @@
+@@ -1,5 +1,214 @@
  use serde::{Deserialize, Serialize};
  
 +/// Stands among the values of a series for one that is missing but that a line goes on past. Other missing ones are NaN.
@@ -2448,13 +2841,15 @@ index 9544184..dd06573 100644
 +    pub drop: Option<ChartLine>,
 +    /// From each stacked bar to the next.
 +    pub joined: Option<ChartLine>,
++    /// The series is a trend line.
++    pub trend: Option<Trend>,
 +    /// The legend leaves it out.
 +    pub unlisted: bool,
 +}
 +
 +impl Paint {
 +    pub fn read(color: &str) -> Self {
-+        let mut parts = color.split(';');
++        let mut parts = color.split(ERRORS).next().unwrap_or_default().split(';');
 +        let mut paint = Self {
 +            fill: parts.next().unwrap_or_default().to_owned(),
 +            ..Self::default()
@@ -2473,6 +2868,7 @@ index 9544184..dd06573 100644
 +                Some(("high low", line)) => paint.high_low = Some(ChartLine::read(line)),
 +                Some(("drop", line)) => paint.drop = Some(ChartLine::read(line)),
 +                Some(("joined", line)) => paint.joined = Some(ChartLine::read(line)),
++                Some(("trend", trend)) => paint.trend = Some(Trend::read(trend)),
 +                _ => paint.unlisted = true,
 +            }
 +        }
@@ -2486,13 +2882,15 @@ index 9544184..dd06573 100644
 +                .unwrap_or_default()
 +        };
 +        let marker = self.marker.as_ref().map(|fill| format!(";marker={fill}"));
++        let trend = self.trend.as_ref();
++        let trend = trend.map(|trend| format!(";trend={}", trend.write()));
 +        let bar = |name: &str, bar: &Option<(String, ChartLine)>| {
 +            bar.as_ref()
 +                .map(|(fill, line)| format!(";{name}={fill}|{}", line.write()))
 +                .unwrap_or_default()
 +        };
 +        format!(
-+            "{}{}{}{}{}{}{}{}{}{}",
++            "{}{}{}{}{}{}{}{}{}{}{}",
 +            self.fill,
 +            line("line", &self.line),
 +            marker.unwrap_or_default(),
@@ -2502,7 +2900,94 @@ index 9544184..dd06573 100644
 +            line("high low", &self.high_low),
 +            line("drop", &self.drop),
 +            line("joined", &self.joined),
++            trend.unwrap_or_default(),
 +            if self.unlisted { ";unlisted" } else { "" },
++        )
++    }
++}
++
++/// What stands next to a trend line, and how far from its own place, as shares of the chart.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Trend {
++    pub label: Option<String>,
++    pub x: f64,
++    pub y: f64,
++}
++
++impl Trend {
++    fn read(trend: &str) -> Self {
++        let mut parts = trend.splitn(3, ',');
++        let mut number = || parts.next()?.parse().ok();
++        Self {
++            x: number().unwrap_or(0.0),
++            y: number().unwrap_or(0.0),
++            label: parts.next().map(str::to_owned),
++        }
++    }
++
++    fn write(&self) -> String {
++        let label = self.label.as_ref();
++        let label = label.map(|label| format!(",{}", label.replace(';', ",")));
++        format!("{},{}{}", self.x, self.y, label.unwrap_or_default())
++    }
++}
++
++/// Error bars are the last thing after the colour of a series, as there may be a number for each of its points.
++const ERRORS: &str = ";errors=";
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct ErrorBars {
++    /// From left to right in a scatter chart.
++    pub across: bool,
++    pub capped: bool,
++    /// The amounts are shares of the values.
++    pub relative: bool,
++    pub line: ChartLine,
++    /// All bars are around this value, not each around its own.
++    pub around: Option<f64>,
++    /// For each point, or one for all.
++    pub plus: Vec<f64>,
++    pub minus: Vec<f64>,
++}
++
++impl ErrorBars {
++    pub fn read(color: &str) -> Vec<Self> {
++        let numbers = |list: &str| list.split(',').filter_map(|n| n.parse().ok()).collect();
++        color
++            .split(ERRORS)
++            .skip(1)
++            .filter_map(|bars| {
++                let mut parts = bars.split('|');
++                let mut next = || parts.next();
++                Some(Self {
++                    across: next()? == "true",
++                    capped: next()? == "true",
++                    relative: next()? == "true",
++                    line: ChartLine::read(next()?),
++                    around: next()?.parse().ok(),
++                    plus: numbers(next()?),
++                    minus: numbers(next()?),
++                })
++            })
++            .collect()
++    }
++
++    pub fn write(&self) -> String {
++        let numbers = |list: &[f64]| {
++            let list: Vec<_> = list.iter().map(f64::to_string).collect();
++            list.join(",")
++        };
++        format!(
++            "{ERRORS}{}|{}|{}|{}|{}|{}|{}",
++            self.across,
++            self.capped,
++            self.relative,
++            self.line.write(),
++            self.around
++                .map(|value| value.to_string())
++                .unwrap_or_default(),
++            numbers(&self.plus),
++            numbers(&self.minus),
 +        )
 +    }
 +}
@@ -2537,7 +3022,7 @@ index 9544184..dd06573 100644
  /// A parsed `c:chartSpace`, free of any host-package metadata.
  #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
  #[serde(rename_all = "camelCase")]
-@@ -24,6 +141,14 @@ pub struct ChartSpace {
+@@ -24,6 +233,14 @@ pub struct ChartSpace {
      /// `c:chartSpace/c:spPr`: the chart's own background paint.
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub fill: Option<ChartFill>,
@@ -2552,7 +3037,7 @@ index 9544184..dd06573 100644
      /// `c:plotArea/c:layout/c:manualLayout`, when it places the inner plot.
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub plot_layout: Option<ChartManualLayout>,
-@@ -78,6 +203,9 @@ pub struct ChartLine {
+@@ -78,6 +295,9 @@ pub struct ChartLine {
      /// `a:ln/@w`, in EMU.
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub width_emu: Option<f64>,
@@ -2562,12 +3047,450 @@ index 9544184..dd06573 100644
  }
  
  #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+diff --git b/src/chart/parse/statistics.rs b/src/chart/parse/statistics.rs
+new file mode 100644
+index 0000000..554911f
+--- /dev/null
++++ b/src/chart/parse/statistics.rs
+@@ -0,0 +1,429 @@
++//! Trend lines and error bars, from the values of the series that they belong to.
++
++use super::super::model::{ErrorBars, Trend};
++use super::*;
++use crate::fmath;
++
++/// Into how many pieces a trend line is cut, so that it looks round.
++const TREND_STEPS: usize = 64;
++/// The width of a line that names none, in EMU.
++const THIN: f64 = 9525.0;
++
++/// The trend lines and the error bars of the series in a chart, those of each series as they are kept with its colour.
++pub(super) fn statistics<E: ChartXml>(
++    chart: &E,
++    group: &ChartPlotGroup,
++    budget: &mut Budget,
++) -> (Vec<ChartSeries>, Vec<String>) {
++    let stacked = matches!(
++        group.grouping.as_deref(),
++        Some("stacked" | "percentStacked")
++    );
++    let trends = match group.chart_type.as_deref() {
++        Some("scatter" | "bubble") => true,
++        Some("column" | "bar" | "line" | "area") => !stacked,
++        _ => false,
++    };
++    let (mut lines, mut bars) = (Vec::new(), Vec::new());
++    for (position, (element, series)) in children(chart, "ser").zip(&group.series).enumerate() {
++        if trends {
++            lines.extend(trend_lines(element, series, position, budget));
++        }
++        let own = error_bars(element, series, budget);
++        bars.push(own.iter().map(ErrorBars::write).collect());
++    }
++    (lines, bars)
++}
++
++/// The trend lines of `series`, each a series of points along it.
++fn trend_lines<E: ChartXml>(
++    element: &E,
++    series: &ChartSeries,
++    position: usize,
++    budget: &mut Budget,
++) -> Vec<ChartSeries> {
++    let across = child(element, "yVal").is_some();
++    let points: Vec<(f64, f64)> = series
++        .values
++        .iter()
++        .enumerate()
++        .map(|(index, value)| {
++            let x = match series.x_values.as_ref().filter(|_| across) {
++                Some(x) => x.get(index).copied().unwrap_or(f64::NAN),
++                None => index as f64 + 1.0,
++            };
++            (x, *value)
++        })
++        .filter(|(x, y)| x.is_finite() && y.is_finite())
++        .collect();
++    let cap = budget.series_cap();
++    let lines: Vec<_> = children(element, "trendline")
++        .take(cap)
++        .filter_map(|line| trend_line(line, series, position, &points, budget))
++        .collect();
++    budget.spend_series(lines.len());
++    lines
++}
++
++fn trend_line<E: ChartXml>(
++    line: &E,
++    series: &ChartSeries,
++    position: usize,
++    points: &[(f64, f64)],
++    budget: &mut Budget,
++) -> Option<ChartSeries> {
++    let number = |name: &str| parse_number(val_attr(child(line, name)));
++    let kind = val_attr(child(line, "trendlineType")).unwrap_or("linear");
++    let period = number("period").unwrap_or(2.0).max(2.0) as usize;
++    let fit = Fit::new(
++        kind,
++        points,
++        number("order").unwrap_or(2.0).clamp(2.0, 6.0) as usize,
++        number("intercept"),
++    );
++    let mut along: Vec<(f64, f64)> = if kind == "movingAvg" {
++        points
++            .windows(period)
++            .map(|window| {
++                let sum: f64 = window.iter().map(|(_, y)| y).sum();
++                (window[period - 1].0, sum / period as f64)
++            })
++            .collect()
++    } else {
++        let fit = fit.as_ref()?;
++        let ends = |pick: fn(f64, f64) -> f64| points.iter().map(|(x, _)| *x).reduce(pick);
++        let from = ends(f64::min)? - number("backward").unwrap_or(0.0).max(0.0);
++        let to = ends(f64::max)? + number("forward").unwrap_or(0.0).max(0.0);
++        (0..=TREND_STEPS)
++            .map(|step| from + (to - from) * step as f64 / TREND_STEPS as f64)
++            .map(|x| (x, fit.at(x)))
++            .collect()
++    };
++    along.retain(|(x, y)| x.is_finite() && y.is_finite());
++    along.truncate(budget.point_cap(along.len()));
++    budget.spend_points(along.len());
++    if along.is_empty() {
++        return None;
++    }
++    let of = series
++        .name
++        .clone()
++        .unwrap_or_else(|| format!("Series {}", position + 1));
++    let name = child(line, "name").map(E::descendant_text);
++    let label = child(line, "trendlineLbl");
++    let offset = |axis: &str| {
++        let layout = first_deep(label?, "manualLayout", 0)?;
++        parse_number(val_attr(child(layout, axis)))
++    };
++    let written = label.and_then(|label| text_from_rich_text(child(label, "tx")));
++    let code = label
++        .and_then(|label| child(label, "numFmt"))
++        .and_then(|format| format.attribute(None, "formatCode"))
++        .map(decode_xstring);
++    let shown = |name: &str| {
++        child(line, name).is_some_and(|set| !matches!(val_attr(Some(set)), Some("0" | "false")))
++    };
++    let told = fit.map(|fit| {
++        let mut lines = Vec::new();
++        if shown("dispEq") {
++            lines.push(fit.equation(code.as_deref()));
++        }
++        if shown("dispRSqr") {
++            lines.push(format!("R² = {}", rounded(fit.fits, code.as_deref())));
++        }
++        lines.join("\n")
++    });
++    let own = line_or_black(line);
++    let own = ChartLine {
++        width_emu: own.width_emu.or(Some(THIN)),
++        ..own
++    };
++    Some(ChartSeries {
++        name: name.filter(|name| !name.is_empty()).or_else(|| {
++            Some(match kind {
++                "exp" => format!("Expon. ({of})"),
++                "log" => format!("Log. ({of})"),
++                "poly" => format!("Poly. ({of})"),
++                "power" => format!("Power ({of})"),
++                "movingAvg" => format!("{period} per. Mov. Avg. ({of})"),
++                _ => format!("Linear ({of})"),
++            })
++        }),
++        x_values: Some(along.iter().map(|(x, _)| *x).collect()),
++        values: along.iter().map(|(_, y)| *y).collect(),
++        color: Paint {
++            fill: own.color.clone().unwrap_or_default(),
++            line: Some(own),
++            trend: Some(Trend {
++                label: told
++                    .filter(|told| !told.is_empty())
++                    .map(|told| written.unwrap_or(told)),
++                x: offset("x").unwrap_or(0.0),
++                y: offset("y").unwrap_or(0.0),
++            }),
++            ..Paint::default()
++        }
++        .write(),
++        data_labels: label.map(label_switches),
++        ..ChartSeries::default()
++    })
++}
++
++/// The curve with the least squares to some points. Each kind is a polynomial, some of them of logarithms.
++struct Fit {
++    /// The factors of the polynomial, that of the highest power last.
++    factors: Vec<f64>,
++    /// The same for x between -1 and 1: its middle, and the half of its range.
++    scaled: Vec<f64>,
++    middle: f64,
++    half: f64,
++    log_x: bool,
++    log_y: bool,
++    /// R².
++    fits: f64,
++}
++
++impl Fit {
++    fn new(
++        kind: &str,
++        points: &[(f64, f64)],
++        order: usize,
++        intercept: Option<f64>,
++    ) -> Option<Self> {
++        let log_x = matches!(kind, "log" | "power");
++        let log_y = matches!(kind, "exp" | "power");
++        let order = if kind == "poly" { order } else { 1 };
++        let start = intercept
++            .filter(|_| !log_x)
++            .map(|start| if log_y { natural_log(start) } else { start });
++        let points: Vec<(f64, f64)> = points
++            .iter()
++            .map(|(x, y)| {
++                (
++                    if log_x { natural_log(*x) } else { *x },
++                    if log_y { natural_log(*y) } else { *y },
++                )
++            })
++            .collect();
++        if points.iter().any(|(x, y)| !x.is_finite() || !y.is_finite())
++            || start.is_some_and(|start| !start.is_finite())
++        {
++            return None;
++        }
++        // Between -1 and 1, where high powers can be told apart.
++        let low = points.iter().map(|(x, _)| *x).reduce(f64::min)?;
++        let high = points.iter().map(|(x, _)| *x).reduce(f64::max)?;
++        let (middle, half) = match start {
++            Some(_) => (0.0, low.abs().max(high.abs())),
++            None => ((low + high) / 2.0, (high - low) / 2.0),
++        };
++        if half <= 0.0 {
++            return None;
++        }
++        // The factors that are free, and the equations for them.
++        let first = usize::from(start.is_some());
++        let size = order + 1 - first;
++        let mut sums = vec![vec![0.0; size + 1]; size];
++        for (x, y) in &points {
++            let x = (x - middle) / half;
++            let powers: Vec<f64> = (first..=order).map(|power| x.powi(power as i32)).collect();
++            for (row, by) in sums.iter_mut().zip(&powers) {
++                for (sum, power) in row.iter_mut().zip(&powers) {
++                    *sum += by * power;
++                }
++                row[size] += by * (y - start.unwrap_or(0.0));
++            }
++        }
++        let mut scaled = solve(sums)?;
++        if let Some(start) = start {
++            scaled.insert(0, start);
++        }
++        let mut factors = vec![0.0; order + 1];
++        for factor in scaled.iter().rev() {
++            for power in (0..=order).rev() {
++                let lower = if power > 0 { factors[power - 1] } else { 0.0 };
++                factors[power] = (lower - factors[power] * middle) / half;
++            }
++            factors[0] += factor;
++        }
++        let mut fit = Self {
++            factors,
++            scaled,
++            middle,
++            half,
++            log_x,
++            log_y,
++            fits: 0.0,
++        };
++        let mean = points.iter().map(|(_, y)| y).sum::<f64>() / points.len() as f64;
++        let around = start.unwrap_or(mean);
++        let square = |value: f64| value * value;
++        let missed: f64 = points.iter().map(|(x, y)| square(y - fit.near(*x))).sum();
++        let spread: f64 = points.iter().map(|(_, y)| square(y - around)).sum();
++        fit.fits = 1.0 - missed / spread;
++        Some(fit)
++    }
++
++    fn near(&self, x: f64) -> f64 {
++        let x = (x - self.middle) / self.half;
++        self.scaled.iter().rev().fold(0.0, |sum, by| sum * x + by)
++    }
++
++    fn at(&self, x: f64) -> f64 {
++        let y = self.near(if self.log_x { natural_log(x) } else { x });
++        if self.log_y {
++            fmath::pow(std::f64::consts::E, y)
++        } else {
++            y
++        }
++    }
++
++    fn equation(&self, code: Option<&str>) -> String {
++        let number = |value: f64| rounded(value, code);
++        let (start, by) = (self.factors[0], self.factors[1]);
++        if self.log_y {
++            let start = number(fmath::pow(std::f64::consts::E, start));
++            return match self.log_x {
++                true => format!("y = {start}x^{}", number(by)),
++                false => format!("y = {start}e^{}x", number(by)),
++            };
++        }
++        let mut equation = String::new();
++        for (power, factor) in self.factors.iter().enumerate().rev() {
++            let size = number(factor.abs());
++            if size == "0" {
++                continue;
++            }
++            equation += match (equation.is_empty(), *factor < 0.0) {
++                (true, false) => "",
++                (true, true) => "-",
++                (false, false) => " + ",
++                (false, true) => " - ",
++            };
++            if power == 0 || size != "1" {
++                equation += &size;
++            }
++            equation += match power {
++                0 => "",
++                1 if self.log_x => "ln(x)",
++                1 => "x",
++                2 => "x²",
++                3 => "x³",
++                4 => "x⁴",
++                5 => "x⁵",
++                _ => "x⁶",
++            };
++        }
++        if equation.is_empty() {
++            equation += "0";
++        }
++        format!("y = {equation}")
++    }
++}
++
++/// As Excel has the numbers of an equation: five digits, and no more than four decimals.
++fn rounded(value: f64, code: Option<&str>) -> String {
++    if !value.is_finite() {
++        return "#N/A".to_owned();
++    }
++    if let Some(code) = code.filter(|code| !code.eq_ignore_ascii_case("general")) {
++        return format_as_cell(value, code, DateSystem::V1900);
++    }
++    let size = value.abs();
++    let code = match size {
++        _ if size != 0.0 && !(1e-4..1e6).contains(&size) => "0E+00",
++        ..10.0 => "0.####",
++        ..100.0 => "0.###",
++        ..1000.0 => "0.##",
++        ..10000.0 => "0.#",
++        _ => "0",
++    };
++    let text = format_as_cell(value, code, DateSystem::V1900);
++    text.trim_end_matches('.').to_owned()
++}
++
++fn natural_log(value: f64) -> f64 {
++    fmath::log(value, std::f64::consts::E)
++}
++
++/// The unknowns of as many equations, each with its result last.
++fn solve(mut rows: Vec<Vec<f64>>) -> Option<Vec<f64>> {
++    let size = rows.len();
++    for column in 0..size {
++        let largest = (column..size)
++            .max_by(|a, b| rows[*a][column].abs().total_cmp(&rows[*b][column].abs()))?;
++        rows.swap(column, largest);
++        // Fewer points than a curve of this order takes.
++        if rows[column][column].abs() < 1e-9 {
++            return None;
++        }
++        let pivot = rows[column].clone();
++        for (index, row) in rows.iter_mut().enumerate() {
++            if index != column {
++                let by = row[column] / pivot[column];
++                for (value, taken) in row.iter_mut().zip(&pivot) {
++                    *value -= by * taken;
++                }
++            }
++        }
++    }
++    Some(
++        (0..size)
++            .map(|row| rows[row][size] / rows[row][row])
++            .collect(),
++    )
++}
++
++/// The error bars of a series, upright and across.
++fn error_bars<E: ChartXml>(
++    element: &E,
++    series: &ChartSeries,
++    budget: &mut Budget,
++) -> Vec<ErrorBars> {
++    children(element, "errBars")
++        .take(2)
++        .filter_map(|bars| {
++            let across = val_attr(child(bars, "errDir")) == Some("x");
++            let values: Vec<f64> = match across {
++                true => series.x_values.as_ref()?,
++                false => &series.values,
++            }
++            .iter()
++            .copied()
++            .filter(|value| value.is_finite())
++            .collect();
++            let count = values.len() as f64;
++            let mean = values.iter().sum::<f64>() / count;
++            let squares: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
++            let deviation = (squares / (count - 1.0)).sqrt();
++            let amount = parse_number(val_attr(child(bars, "val")));
++            let kind = val_attr(child(bars, "errValType")).unwrap_or("fixedVal");
++            let mut amounts = |own: &str| match kind {
++                "cust" => parse_num_cache(child(bars, own), budget),
++                "stdErr" => vec![deviation / count.sqrt()],
++                "stdDev" => vec![deviation * amount.unwrap_or(1.0)],
++                "percentage" => vec![amount.unwrap_or(0.0) / 100.0],
++                _ => vec![amount.unwrap_or(0.0)],
++            };
++            let sides = val_attr(child(bars, "errBarType"));
++            Some(ErrorBars {
++                across,
++                line: line_or_black(bars),
++                capped: child(bars, "noEndCap")
++                    .is_none_or(|set| matches!(val_attr(Some(set)), Some("0" | "false"))),
++                around: (kind == "stdDev").then_some(mean),
++                relative: kind == "percentage",
++                plus: if sides == Some("minus") {
++                    Vec::new()
++                } else {
++                    amounts("plus")
++                },
++                minus: if sides == Some("plus") {
++                    Vec::new()
++                } else {
++                    amounts("minus")
++                },
++            })
++        })
++        .collect()
++}
 diff --git a/src/chart/parse.rs b/src/chart/parse.rs
-index 4e92d80..78656b7 100644
+index 4e92d80..a148f0d 100644
 --- a/src/chart/parse.rs
 +++ b/src/chart/parse.rs
-@@ -2,10 +2,13 @@
+@@ -1,11 +1,16 @@
+ //! `c:chartSpace` parsing, generic over the host's XML element type.
  
++mod statistics;
++
  use std::collections::HashSet;
  
 +use xlsx_model::DateSystem;
@@ -2583,15 +3506,20 @@ index 4e92d80..78656b7 100644
  };
  
  pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
-@@ -98,6 +101,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -98,6 +103,12 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
          .iter()
          .map(|chart| parse_plot_group(*chart, budget))
          .collect::<Vec<_>>();
++    let statistics = chart_elements
++        .iter()
++        .zip(&plot_groups)
++        .map(|(chart, group)| statistics::statistics(*chart, group, budget))
++        .collect::<Vec<_>>();
 +    fill_blanks(chart_space, &mut plot_groups);
      // Colours come last, from what the data left of the budget, so varying
      // them can never cost a later group its values.
      for (chart, group) in chart_elements.iter().zip(&mut plot_groups) {
-@@ -105,11 +109,31 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -105,11 +116,30 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
              continue;
          }
          for (element, series) in children(*chart, "ser").zip(&mut group.series) {
@@ -2601,7 +3529,6 @@ index 4e92d80..78656b7 100644
              }
          }
      }
-+    unlist(chart_space, &chart_elements, &mut plot_groups);
 +    let dates = match child(chart_space, "date1904") {
 +        Some(node) if !matches!(val_attr(Some(node)), Some("0" | "false")) => DateSystem::V1904,
 +        _ => DateSystem::V1900,
@@ -2624,7 +3551,7 @@ index 4e92d80..78656b7 100644
      let first_type = plot_groups[0].chart_type.as_deref();
      let chart_type = match first_type {
          Some("bar" | "column" | "line" | "pie" | "doughnut") => first_type.unwrap().to_owned(),
-@@ -146,13 +170,34 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -146,13 +176,45 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
          .child_elements()
          .filter(|child| matches!(child.local_name(), "catAx" | "dateAx" | "valAx" | "serAx"))
          .take(MAX_AXES)
@@ -2644,6 +3571,17 @@ index 4e92d80..78656b7 100644
          .collect::<Vec<_>>();
      let axes = parse_axes(plot_area, series.first());
 -    let title = first_deep(chart_space, "title", 0);
++    let mut errors = Vec::new();
++    for (group, (trends, bars)) in plot_groups.iter_mut().zip(statistics) {
++        group.series.extend(trends);
++        errors.push(bars);
++    }
++    unlist(chart_space, &chart_elements, &mut plot_groups);
++    for (group, bars) in plot_groups.iter_mut().zip(&errors) {
++        for (series, bars) in group.series.iter_mut().zip(bars) {
++            series.color += bars;
++        }
++    }
 +    let chart = child(chart_space, "chart");
 +    let title = chart.and_then(|chart| child(chart, "title"));
 +    // A chart with one series has its name as title, unless that was taken away.
@@ -2662,7 +3600,7 @@ index 4e92d80..78656b7 100644
          legend: parse_legend(chart_space),
          series,
          axes,
-@@ -161,10 +206,104 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+@@ -161,10 +223,104 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
          text: parse_text_properties(child(chart_space, "txPr")),
          title_text: title.and_then(parse_title_text),
          fill: parse_fill(child(chart_space, "spPr")),
@@ -2767,7 +3705,7 @@ index 4e92d80..78656b7 100644
  /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
  /// plot from the frame edges — the mode PowerPoint writes and the one this
  /// layout can honour without re-deriving the axis gutters.
-@@ -392,20 +531,47 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
+@@ -392,20 +548,47 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
      else {
          return Vec::new();
      };
@@ -2827,7 +3765,7 @@ index 4e92d80..78656b7 100644
  fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<f64> {
      let Some(parent) = parent else {
          return Vec::new();
-@@ -417,7 +583,10 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
+@@ -417,7 +600,10 @@ fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<
      let mut next = 0;
      let entries = take_points(children(cache, "pt"), budget, |point| {
          let text = decode_xstring(&child(point, "v")?.descendant_text());
@@ -2839,7 +3777,7 @@ index 4e92d80..78656b7 100644
          let index = point_index_attr(point, next);
          next = index.saturating_add(1);
          Some((index, value))
-@@ -462,10 +631,77 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
+@@ -462,10 +648,82 @@ fn parse_series_name<E: ChartXml>(series: &E) -> Option<String> {
      text_from_rich_text(child(series, "tx"))
  }
  
@@ -2911,8 +3849,13 @@ index 4e92d80..78656b7 100644
 +        }
 +        return;
 +    }
-+    let series = groups.iter_mut().flat_map(|group| &mut group.series);
++    let mut series: Vec<_> = groups
++        .iter_mut()
++        .flat_map(|group| &mut group.series)
++        .collect();
++    series.sort_by_key(|series| Paint::read(&series.color).trend.is_some());
 +    for (_, series) in series
++        .into_iter()
 +        .enumerate()
 +        .filter(|(index, _)| left_out.contains(index))
 +    {
@@ -2921,7 +3864,7 @@ index 4e92d80..78656b7 100644
  }
  
  /// A series or point the deck gives no `c:spPr` is drawn in the theme's
-@@ -524,7 +760,12 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
+@@ -524,7 +782,12 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
              .map(|index| ChartPoint {
                  index: Some(index as f64),
                  explosion: None,
@@ -2935,7 +3878,7 @@ index 4e92d80..78656b7 100644
              }),
      );
      budget.spend_points(points.len() - before);
-@@ -541,6 +782,7 @@ fn parse_series<E: ChartXml>(
+@@ -541,6 +804,7 @@ fn parse_series<E: ChartXml>(
  ) -> Vec<ChartSeries> {
      let cap = budget.series_cap();
      let varies = paints_points(chart);
@@ -2943,7 +3886,7 @@ index 4e92d80..78656b7 100644
      let series = children(chart, "ser")
          .enumerate()
          .take(cap)
-@@ -552,23 +794,29 @@ fn parse_series<E: ChartXml>(
+@@ -552,23 +816,29 @@ fn parse_series<E: ChartXml>(
              let marker_symbol =
                  val_attr(marker.and_then(|value| child(value, "symbol"))).map(str::to_owned);
              let marker_size = parse_number(val_attr(marker.and_then(|value| child(value, "size"))));
@@ -2982,7 +3925,7 @@ index 4e92d80..78656b7 100644
                          .or_else(|| series_fill.clone())
                          .unwrap_or_else(|| match point_index {
                              Some(point_index) if varied => {
-@@ -576,6 +824,19 @@ fn parse_series<E: ChartXml>(
+@@ -576,6 +846,19 @@ fn parse_series<E: ChartXml>(
                              }
                              _ => accent_color(point, index),
                          }),
@@ -3002,7 +3945,7 @@ index 4e92d80..78656b7 100644
                  })
              });
              let uses_x_as_category = category.is_none() && x_value.is_some();
-@@ -592,21 +853,19 @@ fn parse_series<E: ChartXml>(
+@@ -592,21 +875,19 @@ fn parse_series<E: ChartXml>(
                  name: parse_series_name(series),
                  categories,
                  values,
@@ -3033,7 +3976,7 @@ index 4e92d80..78656b7 100644
                  axis_ids: (!axis_ids.is_empty()).then(|| axis_ids.to_vec()),
                  points: (!points.is_empty()).then_some(points),
                  grouping: grouping.map(str::to_owned),
-@@ -618,13 +877,15 @@ fn parse_series<E: ChartXml>(
+@@ -618,13 +899,15 @@ fn parse_series<E: ChartXml>(
                      size: marker_size,
                      color: marker_color,
                  }),
@@ -3051,7 +3994,7 @@ index 4e92d80..78656b7 100644
              }
          })
          .collect::<Vec<_>>();
-@@ -765,9 +1026,18 @@ fn parse_legend<E: ChartXml>(chart_space: &E) -> Option<ChartLegend> {
+@@ -765,9 +1048,18 @@ fn parse_legend<E: ChartXml>(chart_space: &E) -> Option<ChartLegend> {
  fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
      let scaling = child(axis, "scaling");
      let crosses = val_attr(child(axis, "crosses"));
@@ -3071,7 +4014,7 @@ index 4e92d80..78656b7 100644
          min: parse_number(val_attr(scaling.and_then(|value| child(value, "min")))),
          max: parse_number(val_attr(scaling.and_then(|value| child(value, "max")))),
          labels: None,
-@@ -818,6 +1088,28 @@ fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
+@@ -818,6 +1110,28 @@ fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
      }
  }
  
@@ -3100,7 +4043,7 @@ index 4e92d80..78656b7 100644
  /// The fill declared directly on a `c:spPr`, ignoring the one its `a:ln` carries.
  /// A fill whose colours do not all resolve is `Unsupported`, never absent.
  fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
-@@ -827,9 +1119,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -827,9 +1141,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
      }
      if let Some(solid) = child(properties, "solidFill") {
          return Some(
@@ -3111,7 +4054,7 @@ index 4e92d80..78656b7 100644
          );
      }
      if let Some(gradient) = child(properties, "gradFill") {
-@@ -837,7 +1127,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -837,7 +1149,7 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
              .into_iter()
              .flat_map(|stops| children(stops, "gs"))
              .take(MAX_GRADIENT_STOPS)
@@ -3120,7 +4063,7 @@ index 4e92d80..78656b7 100644
              .collect();
          return Some(match colors {
              Some(colors) if !colors.is_empty() => ChartFill::Gradient { colors },
-@@ -846,8 +1136,8 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -846,8 +1158,8 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
      }
      if let Some(pattern) = child(properties, "pattFill") {
          return Some(ChartFill::Pattern {
@@ -3131,7 +4074,7 @@ index 4e92d80..78656b7 100644
          });
      }
      ["blipFill", "grpFill"]
-@@ -859,12 +1149,29 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
+@@ -859,12 +1171,29 @@ fn parse_fill<E: ChartXml>(properties: Option<&E>) -> Option<ChartFill> {
  /// Stops read from one `a:gsLst`; the schema allows at most ten.
  const MAX_GRADIENT_STOPS: usize = 10;
  
@@ -3162,7 +4105,7 @@ index 4e92d80..78656b7 100644
      })
  }
  
-@@ -926,12 +1233,35 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
+@@ -926,12 +1255,35 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
          })
          .take(MAX_AXIS_IDS)
          .collect::<Vec<_>>();
@@ -3200,7 +4143,7 @@ index 4e92d80..78656b7 100644
          series,
          axis_ids,
          vary_colors: varies_by_point(chart),
-@@ -961,6 +1291,15 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
+@@ -961,6 +1313,15 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
      }
  }
  

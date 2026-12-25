@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::{CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, LEVELS, Paint};
+use super::model::{
+    CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, ErrorBars, LEVELS, Paint,
+};
 use xlsx_model::{CellValue, DateSystem};
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -99,6 +101,8 @@ const TITLE_LINE_EM: f64 = 1.22;
 const TITLE_ASCENT_EM: f64 = 0.95;
 const MAX_TITLE_LINES: usize = 12;
 const MAX_DASHES: usize = 20_000;
+/// How far the end of an error bar reaches to each side.
+const ERROR_CAP: f64 = 3.5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlotFont {
@@ -1031,8 +1035,17 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         CHART_PAD
     };
 
-    let views = plotted_views(chart, scan);
+    let (views, trends): (Vec<_>, Vec<_>) = plotted_views(chart, scan)
+        .into_iter()
+        .map(|views| {
+            let series = |view: &SeriesView<'_>| !is_trend(view.series);
+            views.into_iter().partition::<Vec<_>, _>(series)
+        })
+        .unzip();
     let mut families = plot_families(chart, &views, label_style);
+    for (family, trends) in families.iter_mut().zip(&trends) {
+        family.trends = trends;
+    }
     let primary_category_axis = families
         .iter()
         .filter(|family| !family.secondary)
@@ -1063,6 +1076,19 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             .filter(shares)
             .map(|family| data_range(*family))
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        // Secondary values without a category axis of their own have the first one.
+        let axis = |family: &PlotFamily<'_>| {
+            let own = family.category_axis;
+            let axis = own.filter(|axis| !(family.secondary && axis.hidden));
+            axis.or(primary_category_axis)
+                .map(|axis| std::ptr::from_ref(axis).cast::<()>())
+        };
+        let count = families
+            .iter()
+            .filter(|other| !other.measured_across() && axis(other) == axis(&family))
+            .map(|family| family.count())
+            .max();
+        families[index].count = count.unwrap_or(0);
         families[index].range = range;
         families[index].axis_drawn = axis_drawn;
         families[index].name_room = width / 2.0 / (outer_levels(family).len() + 1) as f64;
@@ -1272,6 +1298,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             break;
         }
         emit_family(ops, family, plot, region_x, region_y, region_w, region_h);
+        emit_trends(ops, family, plot, (width, height));
     }
 
     if let Some(band) = legend {
@@ -1321,6 +1348,8 @@ fn plot_families<'a>(
                 range: None,
                 axis_drawn: false,
                 name_room: f64::INFINITY,
+                trends: &[],
+                count: 0,
             })
             .into_iter()
             .collect();
@@ -1360,6 +1389,8 @@ fn plot_families<'a>(
                 range: None,
                 axis_drawn: false,
                 name_room: f64::INFINITY,
+                trends: &[],
+                count: 0,
             }
         })
         .collect()
@@ -1467,7 +1498,7 @@ impl LabelFit {
         family: PlotFamily<'_>,
         extent: f64,
     ) -> Self {
-        let count = category_count(family.series).max(1);
+        let count = family.count().max(1);
         let slot = extent / count as f64;
         let mut fit = LabelFit {
             slot,
@@ -1650,7 +1681,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
             .collect()
     };
     let category_style = family.category_text();
-    let count = category_count(family.series).min(MAX_PLOT_DATA_SCAN);
+    let count = family.count().min(MAX_PLOT_DATA_SCAN);
     let category_axis = family.x_axis.or(family.category_axis);
     let categories: Vec<String> = if !category_labels {
         Vec::new()
@@ -1882,8 +1913,9 @@ pub fn chart_aria_label(chart: &PlotChart<'_>) -> String {
         chart
             .plot_groups
             .iter()
-            .map(|group| group.series.len())
-            .sum()
+            .flat_map(|group| &group.series)
+            .filter(|series| !is_trend(series))
+            .count()
     } else {
         chart.series.len()
     };
@@ -1969,6 +2001,10 @@ struct PlotFamily<'a> {
     axis_drawn: bool,
     /// How wide the names beside a bar chart may be, for each of their levels. A longer one continues on the next line.
     name_room: f64,
+    /// The trend lines of its series.
+    trends: &'a [SeriesView<'a>],
+    /// How many categories its axis has, also for other families.
+    count: usize,
 }
 
 impl<'a> PlotFamily<'a> {
@@ -2005,6 +2041,25 @@ impl<'a> PlotFamily<'a> {
             "percentStacked" => Stacking::Percent,
             _ => Stacking::None,
         }
+    }
+
+    fn count(&self) -> usize {
+        // A point may sit on the end of the axis, or half a category before it.
+        let beyond = match self.axis.and_then(|axis| axis.cross_between) {
+            Some("midCat") => 0.0,
+            _ => 0.5,
+        };
+        let trends = self.trends.iter().filter(|_| !self.measured_across());
+        trends
+            .flat_map(|trend| trend.series.x_values)
+            .map(|x| (x - beyond).ceil().min(MAX_PLOT_DATA_SCAN as f64) as usize)
+            .chain([self.count, category_count(self.series)])
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn measured_across(&self) -> bool {
+        matches!(self.chart_type, "scatter" | "bubble")
     }
 
     /// Values run horizontally.
@@ -2560,17 +2615,13 @@ fn push_runs<S: PlotSink + ?Sized>(
     };
     let color = series_color(Some(series), series_index);
     let line = Paint::read(series.color.unwrap_or_default()).line;
-    let dashes = dash_lengths(line.and_then(|line| line.dash).as_deref());
+    let dash = line.and_then(|line| line.dash);
     for run in points.split(Option::is_none) {
         let mut run: Vec<_> = run.iter().flatten().map(|(_, point)| *point).collect();
         if series.smooth {
             run = smoothed(&run);
         }
-        if dashes.is_empty() {
-            push_polyline(ops, &run, &color, width);
-        } else {
-            push_dashes(ops, &run, &color, width, dashes);
-        }
+        push_dashes(ops, &run, &color, width, dash.as_deref());
     }
 }
 
@@ -2618,14 +2669,18 @@ fn dash_lengths(name: Option<&str>) -> &'static [f64] {
     }
 }
 
-/// A dashed line through `points`, or a solid one if it has too many dashes to tell apart.
+/// A line through `points`, dashed unless there are too many dashes to tell apart.
 fn push_dashes<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
     points: &[(f64, f64)],
     color: &str,
     width: f64,
-    dashes: &[f64],
+    dash: Option<&str>,
 ) {
+    let dashes = dash_lengths(dash);
+    if dashes.is_empty() {
+        return push_polyline(ops, points, color, width);
+    }
     let mut commands = Vec::new();
     let (mut dash, mut left) = (0, dashes[0] * width);
     for (index, &(x, y)) in points.iter().enumerate() {
@@ -2677,6 +2732,124 @@ fn push_dashes<S: PlotSink + ?Sized>(
     });
 }
 
+/// The error bars of a series. Its `points` are the ends of its columns, or those of its line.
+fn push_errors<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    series_index: usize,
+    points: &LinePoints,
+) {
+    let spans = &mut Vec::new();
+    let color = family.series[series_index].series.color;
+    for bars in ErrorBars::read(color.unwrap_or_default()) {
+        let Some(stroke) = outline(bars.line.clone()) else {
+            continue;
+        };
+        let scale = match bars.across {
+            true => scatter_x_scale(family, plot),
+            false => value_scale(family),
+        };
+        let flat = bars.across || family.transposed();
+        for &(index, (x, y)) in points.iter().flatten() {
+            let Some((low, high)) = error_ends(family, series_index, index, &bars, spans) else {
+                continue;
+            };
+            let place = |value: f64, aside: f64| match flat {
+                true => (scale.x(plot, value), y + aside),
+                false => (x + aside, scale.y(plot, value)),
+            };
+            let mut lines = vec![[place(low, 0.0), place(high, 0.0)]];
+            // One side only has a cap at its own end only.
+            let caps = [(low, &bars.minus), (high, &bars.plus)];
+            let caps = caps
+                .iter()
+                .filter(|(_, own)| bars.capped && !own.is_empty());
+            lines.extend(caps.map(|(end, _)| [place(*end, -ERROR_CAP), place(*end, ERROR_CAP)]));
+            for line in lines.iter().filter(|_| low != high) {
+                let dash = bars.line.dash.as_deref();
+                push_dashes(ops, line, &stroke.color, stroke.width, dash);
+            }
+        }
+    }
+}
+
+/// The trend lines of a family, over it.
+fn emit_trends<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    (width, height): (f64, f64),
+) {
+    if family.trends.is_empty() {
+        return;
+    }
+    let scale = value_scale(family);
+    let along = family
+        .measured_across()
+        .then(|| scatter_x_scale(family, plot));
+    let count = family.count().max(1) as f64;
+    let turned = family.category_axis.is_some_and(|axis| axis.reversed) != family.transposed();
+    // How far a point is along its axis, from 0 to 1.
+    let position = |x: f64| {
+        let at = match (&along, family.axis.and_then(|axis| axis.cross_between)) {
+            (Some(along), _) => return (along.fraction(x), along.reversed),
+            (None, Some("midCat")) if family.chart_type != "column" && !family.transposed() => {
+                (x - 1.0) / (count - 1.0).max(1.0)
+            }
+            _ => (x - 0.5) / count,
+        };
+        (at, turned)
+    };
+    for (index, series) in family.trends.iter().enumerate() {
+        let points: LinePoints = (0..series.length())
+            .map(|index| {
+                let (x, value) = series.xy_value(index)?;
+                let (at, turned) = position(x);
+                let inside = |at: f64| (-1e-9..=1.0 + 1e-9).contains(&at);
+                if !inside(at) || !inside(scale.fraction(value)) {
+                    return None;
+                }
+                let at = if turned { 1.0 - at } else { at };
+                let point = match family.transposed() {
+                    true => (scale.x(plot, value), plot.y + at * plot.h),
+                    false => (plot.x + at * plot.w, scale.y(plot, value)),
+                };
+                Some((index, point))
+            })
+            .collect();
+        push_runs(ops, &points, series.series, index);
+        let trend = Paint::read(series.series.color.unwrap_or_default()).trend;
+        let end = points.iter().flatten().last();
+        if let Some((trend, (_, (x, y)))) = trend.zip(end)
+            && let Some(label) = trend.label
+        {
+            let style = family.scoped(point_label_spec(series, 0).unwrap_or_default().text);
+            let lines = label.split('\n').count() as f64;
+            let room = plot.w / 2.0;
+            let half = style.font.size_px * LABEL_LINE_EM * lines / 2.0;
+            // Off the line, which comes from below or from above.
+            let before = points.iter().flatten().rev().nth(points.len() / 4);
+            let rises = before.is_none_or(|(_, (_, before))| before >= y);
+            let middle = if rises { y - half } else { y + half };
+            let last = (plot.y + plot.h - half).max(plot.y + half);
+            let middle = middle.clamp(plot.y + half, last);
+            push_point_label_text(
+                ops,
+                family,
+                series,
+                index,
+                0,
+                &label,
+                x - room + trend.x * width,
+                middle + style.font.size_px * 0.35 + trend.y * height,
+                room,
+                TextAnchor::End,
+            );
+        }
+    }
+}
+
 /// The high-low lines and the drop lines between `lines` and below them.
 fn emit_verticals<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
@@ -2723,7 +2896,7 @@ fn emit_up_down_bars<S: PlotSink + ?Sized>(
     };
     let (first, last) = (ends(lines.first()), ends(lines.last()));
     let gap = family.group.and_then(|group| group.gap_width);
-    let slot = plot.w / category_count(family.series).max(1) as f64;
+    let slot = plot.w / family.count().max(1) as f64;
     let width = slot / (1.0 + gap.unwrap_or(150.0).clamp(0.0, 500.0) / 100.0);
     let reversed = value_scale(family).reversed;
     for (index, (x, from)) in first {
@@ -2855,7 +3028,12 @@ fn legend_band<S: PlotSink + ?Sized>(
 fn reverse_stacked_rows<T>(chart: &PlotChart<'_>, rows: &mut [T]) {
     let mut start = 0;
     for group in &chart.plot_groups {
-        let end = (start + group.series.len()).min(rows.len());
+        let own = group
+            .series
+            .iter()
+            .filter(|series| !is_trend(series))
+            .count();
+        let end = (start + own).min(rows.len());
         let stacked = matches!(group.grouping, Some("stacked" | "percentStacked"));
         if match group.chart_type.unwrap_or(chart.chart_type) {
             "column" | "area" | "line" => stacked,
@@ -3128,6 +3306,12 @@ fn series_color(series: Option<&PlotSeries<'_>>, index: usize) -> String {
 /// How many points the series plots. `c:dPt` and `c:dLbl` overrides are
 /// deliberately not counted: PowerPoint keeps an entry for a point the sheet
 /// no longer has, and counting those drew empty categories past the data.
+fn is_trend(series: &PlotSeries<'_>) -> bool {
+    Paint::read(series.color.unwrap_or_default())
+        .trend
+        .is_some()
+}
+
 fn series_length(series: &PlotSeries<'_>) -> usize {
     series
         .categories
@@ -3141,8 +3325,11 @@ fn category_count(series: &[SeriesView<'_>]) -> usize {
     series.iter().map(SeriesView::length).max().unwrap_or(0)
 }
 
-/// What stands next to the axis for a category. Its outer levels are apart.
+/// What stands next to the axis for a category. Its outer levels are apart. A trend line may go on past the last one.
 fn category_label(series: &[SeriesView<'_>], index: usize) -> String {
+    if index >= category_count(series) {
+        return String::new();
+    }
     series
         .iter()
         .find_map(|series| series.series.categories.get(index))
@@ -3363,11 +3550,71 @@ fn plain_range(family: PlotFamily<'_>) -> (f64, f64) {
 }
 
 fn data_range(family: PlotFamily<'_>) -> (f64, f64) {
-    match family.stacking() {
-        Stacking::Percent => percent_range(family),
+    let (min, max) = match family.stacking() {
+        Stacking::Percent => return percent_range(family),
         Stacking::Stacked => stacked_totals(family),
         Stacking::None => plain_range(family),
+    };
+    let trends = family.trends.iter().flat_map(|trend| trend.series.values);
+    trends
+        .map(|value| (*value, *value))
+        .chain(error_range(family, false))
+        .fold((min, max), |(min, max), (low, high)| {
+            (min.min(low), max.max(high))
+        })
+}
+
+/// The ends of an error bar, if the point has a value.
+fn error_ends(
+    family: PlotFamily<'_>,
+    series_index: usize,
+    index: usize,
+    bars: &ErrorBars,
+    spans: &mut Vec<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    let series = &family.series[series_index];
+    let own = match bars.across {
+        true => series.x_value(index)?,
+        false => series.data_value(index)?,
+    };
+    let (mut end, mut share) = (own, 1.0);
+    if !bars.across && family.stacking() != Stacking::None {
+        stacked_spans(family, index, spans);
+        end = spans.get(series_index)?.1;
+        if family.stacking() == Stacking::Percent {
+            share = 1.0 / category_total(family, index);
+        }
     }
+    if bars.relative {
+        share *= own.abs();
+    }
+    let amount = |amounts: &[f64]| match amounts {
+        [one] => one * share,
+        _ => amounts.get(index).map_or(0.0, |amount| amount * share),
+    };
+    let middle = bars.around.unwrap_or(end);
+    let ends = (middle - amount(&bars.minus), middle + amount(&bars.plus));
+    (ends.0.is_finite() && ends.1.is_finite()).then_some(ends)
+}
+
+/// The lowest and highest values that the error bars reach.
+fn error_range(family: PlotFamily<'_>, across: bool) -> Option<(f64, f64)> {
+    let spans = &mut Vec::new();
+    let mut range = None;
+    for (position, series) in family.series.iter().enumerate() {
+        for bars in ErrorBars::read(series.series.color.unwrap_or_default()) {
+            if bars.across != across {
+                continue;
+            }
+            for index in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
+                if let Some((low, high)) = error_ends(family, position, index, &bars, spans) {
+                    let (min, max) = range.unwrap_or((low, high));
+                    range = Some((min.min(low).min(high), max.max(low).max(high)));
+                }
+            }
+        }
+    }
+    range
 }
 
 /// Where the value axis has to start and end.
@@ -4070,7 +4317,7 @@ fn emit_outer_levels<S: PlotSink + ?Sized>(
     {
         return;
     }
-    let count = category_count(family.series);
+    let count = family.count();
     let far = axis_labels_far(family.category_axis, family.axis, false);
     let beyond = if far { -1.0 } else { 1.0 };
     let transposed = family.transposed();
@@ -4762,7 +5009,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
     family: PlotFamily<'_>,
     plot: PlotArea,
 ) {
-    let cat_count = category_count(family.series);
+    let cat_count = family.count();
     if cat_count == 0 || family.series.is_empty() {
         return;
     }
@@ -4774,6 +5021,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
     let category_style = &family.category_text();
     let fit = LabelFit::new(ops, family, if horizontal { plot.h } else { plot.w });
     let spans = &mut Vec::with_capacity(family.series.len());
+    let mut ends: Vec<LinePoints> = vec![Vec::new(); family.series.len()];
     for cat_idx in 0..cat_count {
         if ops.exhausted() {
             return;
@@ -4870,6 +5118,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
                 let (x0, x1) = (scale.x(plot, start), scale.x(plot, end));
                 let y = plot.y + offset;
                 if !labelled {
+                    ends[ser_idx].push(Some((cat_idx, (x1, y + bands.bar / 2.0))));
                     let edges = [x0.min(x1), y, (x1 - x0).abs(), bands.bar];
                     push_box(ops, edges, &color, stroke);
                     continue;
@@ -4914,6 +5163,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
                 let (y0, y1) = (scale.y(plot, start), scale.y(plot, end));
                 let x = plot.x + offset;
                 if !labelled {
+                    ends[ser_idx].push(Some((cat_idx, (x + bands.bar / 2.0, y1))));
                     if start != end {
                         let edges = [x, y0.min(y1), bands.bar, (y0 - y1).abs().max(1.0)];
                         push_box(ops, edges, &color, stroke);
@@ -4954,6 +5204,9 @@ fn emit_bar<S: PlotSink + ?Sized>(
                 );
             }
         }
+    }
+    for (ser_idx, points) in ends.iter().enumerate() {
+        push_errors(ops, family, plot, ser_idx, points);
     }
     let line = Paint::read(family.series[0].series.color.unwrap_or_default()).joined;
     let Some(stroke) = line.filter(|_| stacked).and_then(outline) else {
@@ -5033,7 +5286,7 @@ fn emit_line<S: PlotSink + ?Sized>(
     family: PlotFamily<'_>,
     plot: PlotArea,
 ) {
-    let cat_count = category_count(family.series);
+    let cat_count = family.count();
     if cat_count == 0 || family.series.is_empty() {
         return;
     }
@@ -5072,6 +5325,7 @@ fn emit_line<S: PlotSink + ?Sized>(
     if bars {
         for (ser_idx, (series, points)) in family.series.iter().zip(&lines).enumerate() {
             push_runs(ops, points, series.series, ser_idx);
+            push_errors(ops, family, plot, ser_idx, points);
         }
         emit_up_down_bars(ops, family, plot, &lines, &paint);
     }
@@ -5079,6 +5333,7 @@ fn emit_line<S: PlotSink + ?Sized>(
     for (ser_idx, (series, points)) in family.series.iter().zip(lines).enumerate() {
         if !bars {
             push_runs(ops, &points, series.series, ser_idx);
+            push_errors(ops, family, plot, ser_idx, &points);
         }
         for (i, (x, y)) in points.into_iter().flatten() {
             if ops.exhausted() {
@@ -5114,7 +5369,7 @@ fn emit_area<S: PlotSink + ?Sized>(
     family: PlotFamily<'_>,
     plot: PlotArea,
 ) {
-    let cat_count = category_count(family.series);
+    let cat_count = family.count();
     if cat_count == 0 || family.series.is_empty() {
         return;
     }
@@ -5177,6 +5432,9 @@ fn emit_area<S: PlotSink + ?Sized>(
         }
         tops.push(upper.into_iter().enumerate().map(Some).collect());
     }
+    for (ser_idx, points) in tops.iter().enumerate() {
+        push_errors(ops, family, plot, ser_idx, points);
+    }
     emit_verticals(ops, family, plot, &tops);
 }
 
@@ -5212,6 +5470,11 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
                 }
             }
         }
+    }
+    let trends = family.trends.iter().flat_map(|trend| trend.series.x_values);
+    let beyond = trends.map(|value| (*value, *value));
+    for (low, high) in beyond.chain(error_range(family, true)) {
+        (min, max) = (min.min(low), max.max(high));
     }
     let constant = seen && min == max;
     if !seen {
@@ -5367,6 +5630,7 @@ fn emit_scatter<S: PlotSink + ?Sized>(
         if lines {
             push_runs(ops, &points, series.series, ser_idx);
         }
+        push_errors(ops, family, plot, ser_idx, &points);
         for (i, (x, y)) in points.into_iter().flatten() {
             if ops.exhausted() {
                 return;
@@ -5427,6 +5691,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
         .fold(0.0_f64, f64::max);
     let max_radius = plot.w.min(plot.h) * 0.125 * scale_percent;
     for (ser_idx, series) in family.series.iter().enumerate() {
+        let mut points: LinePoints = Vec::new();
         for i in 0..series.length().min(MAX_PLOT_DATA_SCAN) {
             if ops.exhausted() {
                 return;
@@ -5442,6 +5707,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
             let radius = (max_radius * if by_area { ratio.sqrt() } else { ratio }).max(1.0);
             let x = x_scale.x(plot, x_value);
             let y = y_scale.y(plot, y_value);
+            points.push(Some((i, (x, y))));
             ops.push(PlotOp::Path {
                 x: x - radius,
                 y: y - radius,
@@ -5464,6 +5730,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
                 TextAnchor::Start,
             );
         }
+        push_errors(ops, family, plot, ser_idx, &points);
     }
 }
 
@@ -6264,6 +6531,10 @@ fn legend_entries(
             ..stroke
         })
     };
+    // Trend lines come after all series.
+    let (mut series, trends): (Vec<_>, Vec<_>) = series
+        .into_iter()
+        .partition(|(_, series)| !is_trend(series));
     let varied_bar = series.len() == 1
         && chart.plot_groups.iter().any(|group| {
             group.vary_colors
@@ -6304,9 +6575,11 @@ fn legend_entries(
             })
             .unwrap_or_default()
     } else {
+        let count = series.len();
+        series.extend(trends);
         let mut entries: Vec<_> = series.into_iter().enumerate().collect();
         if upright {
-            reverse_stacked_rows(chart, &mut entries);
+            reverse_stacked_rows(chart, &mut entries[..count]);
         }
         entries
             .into_iter()

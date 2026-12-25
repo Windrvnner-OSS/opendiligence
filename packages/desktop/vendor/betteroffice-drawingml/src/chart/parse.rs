@@ -1,5 +1,7 @@
 //! `c:chartSpace` parsing, generic over the host's XML element type.
 
+mod statistics;
+
 use std::collections::HashSet;
 
 use xlsx_model::DateSystem;
@@ -101,6 +103,11 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         .iter()
         .map(|chart| parse_plot_group(*chart, budget))
         .collect::<Vec<_>>();
+    let statistics = chart_elements
+        .iter()
+        .zip(&plot_groups)
+        .map(|(chart, group)| statistics::statistics(*chart, group, budget))
+        .collect::<Vec<_>>();
     fill_blanks(chart_space, &mut plot_groups);
     // Colours come last, from what the data left of the budget, so varying
     // them can never cost a later group its values.
@@ -114,7 +121,6 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             }
         }
     }
-    unlist(chart_space, &chart_elements, &mut plot_groups);
     let dates = match child(chart_space, "date1904") {
         Some(node) if !matches!(val_attr(Some(node)), Some("0" | "false")) => DateSystem::V1904,
         _ => DateSystem::V1900,
@@ -184,6 +190,17 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         })
         .collect::<Vec<_>>();
     let axes = parse_axes(plot_area, series.first());
+    let mut errors = Vec::new();
+    for (group, (trends, bars)) in plot_groups.iter_mut().zip(statistics) {
+        group.series.extend(trends);
+        errors.push(bars);
+    }
+    unlist(chart_space, &chart_elements, &mut plot_groups);
+    for (group, bars) in plot_groups.iter_mut().zip(&errors) {
+        for (series, bars) in group.series.iter_mut().zip(bars) {
+            series.color += bars;
+        }
+    }
     let chart = child(chart_space, "chart");
     let title = chart.and_then(|chart| child(chart, "title"));
     // A chart with one series has its name as title, unless that was taken away.
@@ -695,8 +712,13 @@ fn unlist<E: ChartXml>(chart_space: &E, charts: &[&E], groups: &mut [ChartPlotGr
         }
         return;
     }
-    let series = groups.iter_mut().flat_map(|group| &mut group.series);
+    let mut series: Vec<_> = groups
+        .iter_mut()
+        .flat_map(|group| &mut group.series)
+        .collect();
+    series.sort_by_key(|series| Paint::read(&series.color).trend.is_some());
     for (_, series) in series
+        .into_iter()
         .enumerate()
         .filter(|(index, _)| left_out.contains(index))
     {

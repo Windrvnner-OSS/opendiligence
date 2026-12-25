@@ -31,13 +31,15 @@ pub(super) struct Paint {
     pub drop: Option<ChartLine>,
     /// From each stacked bar to the next.
     pub joined: Option<ChartLine>,
+    /// The series is a trend line.
+    pub trend: Option<Trend>,
     /// The legend leaves it out.
     pub unlisted: bool,
 }
 
 impl Paint {
     pub fn read(color: &str) -> Self {
-        let mut parts = color.split(';');
+        let mut parts = color.split(ERRORS).next().unwrap_or_default().split(';');
         let mut paint = Self {
             fill: parts.next().unwrap_or_default().to_owned(),
             ..Self::default()
@@ -56,6 +58,7 @@ impl Paint {
                 Some(("high low", line)) => paint.high_low = Some(ChartLine::read(line)),
                 Some(("drop", line)) => paint.drop = Some(ChartLine::read(line)),
                 Some(("joined", line)) => paint.joined = Some(ChartLine::read(line)),
+                Some(("trend", trend)) => paint.trend = Some(Trend::read(trend)),
                 _ => paint.unlisted = true,
             }
         }
@@ -69,13 +72,15 @@ impl Paint {
                 .unwrap_or_default()
         };
         let marker = self.marker.as_ref().map(|fill| format!(";marker={fill}"));
+        let trend = self.trend.as_ref();
+        let trend = trend.map(|trend| format!(";trend={}", trend.write()));
         let bar = |name: &str, bar: &Option<(String, ChartLine)>| {
             bar.as_ref()
                 .map(|(fill, line)| format!(";{name}={fill}|{}", line.write()))
                 .unwrap_or_default()
         };
         format!(
-            "{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}",
             self.fill,
             line("line", &self.line),
             marker.unwrap_or_default(),
@@ -85,7 +90,94 @@ impl Paint {
             line("high low", &self.high_low),
             line("drop", &self.drop),
             line("joined", &self.joined),
+            trend.unwrap_or_default(),
             if self.unlisted { ";unlisted" } else { "" },
+        )
+    }
+}
+
+/// What stands next to a trend line, and how far from its own place, as shares of the chart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trend {
+    pub label: Option<String>,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Trend {
+    fn read(trend: &str) -> Self {
+        let mut parts = trend.splitn(3, ',');
+        let mut number = || parts.next()?.parse().ok();
+        Self {
+            x: number().unwrap_or(0.0),
+            y: number().unwrap_or(0.0),
+            label: parts.next().map(str::to_owned),
+        }
+    }
+
+    fn write(&self) -> String {
+        let label = self.label.as_ref();
+        let label = label.map(|label| format!(",{}", label.replace(';', ",")));
+        format!("{},{}{}", self.x, self.y, label.unwrap_or_default())
+    }
+}
+
+/// Error bars are the last thing after the colour of a series, as there may be a number for each of its points.
+const ERRORS: &str = ";errors=";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorBars {
+    /// From left to right in a scatter chart.
+    pub across: bool,
+    pub capped: bool,
+    /// The amounts are shares of the values.
+    pub relative: bool,
+    pub line: ChartLine,
+    /// All bars are around this value, not each around its own.
+    pub around: Option<f64>,
+    /// For each point, or one for all.
+    pub plus: Vec<f64>,
+    pub minus: Vec<f64>,
+}
+
+impl ErrorBars {
+    pub fn read(color: &str) -> Vec<Self> {
+        let numbers = |list: &str| list.split(',').filter_map(|n| n.parse().ok()).collect();
+        color
+            .split(ERRORS)
+            .skip(1)
+            .filter_map(|bars| {
+                let mut parts = bars.split('|');
+                let mut next = || parts.next();
+                Some(Self {
+                    across: next()? == "true",
+                    capped: next()? == "true",
+                    relative: next()? == "true",
+                    line: ChartLine::read(next()?),
+                    around: next()?.parse().ok(),
+                    plus: numbers(next()?),
+                    minus: numbers(next()?),
+                })
+            })
+            .collect()
+    }
+
+    pub fn write(&self) -> String {
+        let numbers = |list: &[f64]| {
+            let list: Vec<_> = list.iter().map(f64::to_string).collect();
+            list.join(",")
+        };
+        format!(
+            "{ERRORS}{}|{}|{}|{}|{}|{}|{}",
+            self.across,
+            self.capped,
+            self.relative,
+            self.line.write(),
+            self.around
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            numbers(&self.plus),
+            numbers(&self.minus),
         )
     }
 }
