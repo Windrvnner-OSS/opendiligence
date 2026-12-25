@@ -3,15 +3,20 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 
 use anyhow::Result;
-use betteroffice_pptx::{ExportRunKind, ExportShape, ExportStory, PptxExportOptions, export_pptx_structured};
-use betteroffice_xlsx::{CellRange, CellRef, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
+use betteroffice_xlsx::{CellRange, CellRef, CellValue, DateSystem, MAX_EXPORT_BYTES, MAX_EXPORT_CELLS, Workbook, XlsxAnchor, XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportOptions, XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxSheetVisibility, XlsxStructuredContent};
 use docx_edit::structured::{Block, BlockKind, CachedResult, DiagnosticCode, ExportOptions, Inline, InlineKind, ListInfo, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, RevisionView, StoryKind, StorySelection, TableData, VerticalMerge, export_docx_structured};
 use docx_parse::{S9ParseOptions, parse_docx_s9_wire};
 use office_protocol::Results;
 use quick_xml::{Reader, Writer, events::{BytesEnd, Event}};
 use serde_json::Value;
+use xlsx_model::numfmt::format_value;
 
 use crate::{Kind, docx, xlsx};
+use comments::Comments;
+
+mod chart;
+mod comments;
+mod presentation;
 
 /// Rows and coverage notes for Core, up to what Core reads.
 #[derive(Default)]
@@ -27,6 +32,8 @@ pub struct Text {
     unread: BTreeMap<String, Vec<String>>,
     /// The drawings of the Word story being read that no paragraph has shown yet. None if they are not known.
     drawings: Option<VecDeque<Drawing>>,
+    /// The comments of the workbook's sheets, by part, that no cell has shown yet. None if they could not be read.
+    comments: Option<BTreeMap<String, Comments>>,
     bytes: usize,
     stopped: Option<String>,
     /// The formulas to show in place of the ones the engine calculated.
@@ -43,6 +50,9 @@ const UNRESOLVED: &str = "[result unresolved]";
 const MAX_ROW_BYTES: usize = 1000;
 // Word's own limit for a table.
 const MAX_COLUMNS: u32 = 63;
+const MERGED_ABOVE: &str = "[merged with the cell above]";
+const MERGED_LEFT: &str = "[merged with the cell to the left]";
+const HIDDEN_MERGED: &str = "Text that is hidden in merged table cells is left out";
 const MISPLACED: &str = "Text boxes may be shown at the wrong paragraph";
 const CACHED: &str = "Cached formula results are unverified";
 
@@ -215,7 +225,8 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 Results::Calculated => text.note("Formulas show the app's own calculation, not Excel's saved results: the file has none for some of them, or asks to be calculated when it opens".into()),
                 Results::Unsettled => text.note("The app could not calculate this workbook, so formulas show what the file holds, which can be missing or out of date. Calculate and save it in Excel".into()),
             }
-            let complete = each_export(&workbook, |content| text.workbook(content, numbers))?;
+            text.comments = comments::read(bytes).ok();
+            let complete = each_export(&workbook, |content, more| text.workbook(content, more, numbers))?;
             // Saved results are the same on every day.
             let dated = std::mem::take(&mut text.dated);
             if results == Results::Calculated {
@@ -246,7 +257,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 // The text itself shows where an object or a block is missing.
                 let shown = diagnostic.message.starts_with("An inline ") || diagnostic.message.ends_with(" block is not represented in the export.");
                 match diagnostic.code {
-                    DiagnosticCode::MergeContinuationContentOmitted => text.note("Text that Word hides in merged table cells is left out".into()),
+                    DiagnosticCode::MergeContinuationContentOmitted => text.note(HIDDEN_MERGED.into()),
                     DiagnosticCode::ParseWarning => text.note("Some content could not be read".into()),
                     DiagnosticCode::UnsupportedContent if !shown => text.note("Some content could not be read".into()),
                     _ => {}
@@ -268,21 +279,7 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
                 text.push("Text box".into(), other);
             }
         }
-        Kind::Presentation => {
-            let options = PptxExportOptions { include_notes: Some(true), include_comments: Some(true), ..Default::default() };
-            let content = export_pptx_structured(bytes, &options)?;
-            text.diagnostics(content.truncated, content.diagnostics.iter().map(|d| format!("{:?}", d.code)));
-            for slide in content.slides {
-                let label = format!("Slide {}", slide.index + 1);
-                text.shapes(&slide.shapes, &label);
-                if let Some(notes) = slide.notes {
-                    text.push(format!("{label} notes"), notes.text);
-                }
-                for comment in slide.comments {
-                    text.push(format!("{label} comment"), comment.text);
-                }
-            }
-        }
+        Kind::Presentation => text.presentation(bytes)?,
     }
     text.finish(out)
 }
@@ -290,8 +287,9 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
 // BetterOffice stops one export at 1,000,000 cells or 16 MiB of its JSON, which a large model passes. Export one sheet
 // at a time and, where an export stops inside a sheet, drop the row it stopped in and continue from that row, so the
 // text keeps sheet and row order. An export that cannot take one whole row, or passes another limit, stays marked
-// truncated and the walk goes on with the next sheet. `chunk` returning false ends it. True if nothing was left out.
-fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent) -> bool) -> Result<bool> {
+// truncated and the walk goes on with the next sheet. `chunk` is told if more of the sheet follows, and
+// returning false ends it. True if nothing was left out.
+fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent, bool) -> bool) -> Result<bool> {
     // Every export first lists the workbook's defined names, which this text does not use. Leave them out once they alone
     // pass a limit.
     let mut names = true;
@@ -321,7 +319,7 @@ fn each_export(workbook: &Workbook, mut chunk: impl FnMut(XlsxStructuredContent)
             } else {
                 complete &= !content.truncated;
             }
-            if !chunk(content) {
+            if !chunk(content, range.is_some()) {
                 return Ok(false);
             }
             if range.is_none() {
@@ -366,9 +364,32 @@ fn uses_date(formula: &str) -> bool {
     calls(b"TODAY(") || calls(b"NOW(")
 }
 
+/// A formatted number, with the stored one beside it if the text has other digits or no sign: the format rounds, scales
+/// or hides it, or only shows it in red.
+fn unrounded(value: f64, display_text: String, format: &str) -> String {
+    // Excel keeps 15 digits.
+    let same = |number: f64| format!("{:.14e}", number.abs()) == format!("{:.14e}", value.abs());
+    let exact = display_text.parse().is_ok_and(same) || display_text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').any(|digits| {
+        digits.replace(',', "").parse().is_ok_and(|number: f64| same(number) || display_text.contains('%') && same(number / 100.0))
+    });
+    let text = |format, dates| format_value(&CellValue::Number { value }, format, dates).text;
+    // Only a date depends on the year that a workbook counts from.
+    let date = || text(format, DateSystem::V1900) != text(format, DateSystem::V1904);
+    if value == 0.0 || exact && (value > 0.0 || display_text.contains(['-', '('])) || date() {
+        return display_text;
+    }
+    // General keeps about 10 digits, which says enough by itself, but only 6 where it writes an exponent.
+    if display_text == text("General", DateSystem::V1900) && !display_text.contains('E') {
+        return display_text;
+    }
+    let stored: f64 = format!("{value:.14e}").parse().unwrap_or(value);
+    format!("{display_text} [stored: {stored}]").trim_start().to_owned()
+}
+
 // A cell's text: the formatted value, or with full precision the raw number beside it.
-fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String) -> String {
+fn shown(numbers: Numbers, value: XlsxExportValue, display_text: String, format: &str) -> String {
     match (numbers, value) {
+        (Numbers::Display, XlsxExportValue::Number { value }) => unrounded(value, display_text, format),
         (Numbers::FullPrecision, XlsxExportValue::Number { value }) => {
             // A date is also a number. Keep the formatted date, units or scale alongside it.
             let mut raw = value.to_string();
@@ -428,7 +449,8 @@ impl Text {
     }
 
     // One export's cells, labelled Sheet!A1 with visibility markers and formula notes. False once the output is full.
-    fn workbook(&mut self, content: XlsxStructuredContent, numbers: Numbers) -> bool {
+    // `more` of the sheet follows in the next export.
+    fn workbook(&mut self, content: XlsxStructuredContent, more: bool, numbers: Numbers) -> bool {
         self.dated |= content.defined_names.iter().any(|name| uses_date(&name.formula));
         for diagnostic in content.diagnostics {
             use XlsxExportDiagnosticCode::*;
@@ -452,6 +474,7 @@ impl Text {
                         None => self.note(diagnostic.message),
                     }
                 }
+                CommentsOmitted if self.comments.is_some() => {}
                 code => {
                     let message = match code {
                         CalculationFailure | FormulaResultMissing => "Some formula results could not be read",
@@ -478,17 +501,32 @@ impl Text {
                 XlsxSheetVisibility::VeryHidden => "[Very hidden sheet] ",
                 XlsxSheetVisibility::Unknown => "[Sheet visibility unknown] ",
             };
-            let hidden_rows: Vec<_> = sheet.hidden_rows.iter().filter_map(|span| {
-                let (first, last) = span.split_once(':')?;
-                Some(first.parse::<u32>().ok()?..=last.parse::<u32>().ok()?)
-            }).collect();
-            let hidden_columns: Vec<_> = sheet.hidden_columns.iter().filter_map(|span| span.split_once(':')).collect();
+            let hidden_rows = xlsx::spans(&sheet.hidden_rows, false);
+            let hidden_columns = xlsx::spans(&sheet.hidden_columns, true);
+            let (index, name) = match sheet.anchor {
+                XlsxAnchor::Sheet { sheet } => (sheet.index, sheet.name),
+                _ => continue,
+            };
+            let label = |at: (u32, u32)| {
+                let within = |spans: &[[u32; 2]], at| spans.iter().any(|&[first, last]| (first..=last).contains(&at));
+                let hidden_row = if within(&hidden_rows, at.0) { "[Hidden row] " } else { "" };
+                let hidden_column = if within(&hidden_columns, at.1) { "[Hidden column] " } else { "" };
+                format!("{visibility}{hidden_row}{hidden_column}{name}!{}", CellRef::new(at.0, at.1).to_a1())
+            };
+            let part = sheet.source.map(|source| source.part).unwrap_or_default();
+            let mut comments = self.comments.as_mut().and_then(|all| all.remove(&part)).unwrap_or_default();
             for cell in sheet.cells {
-                let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
+                let XlsxAnchor::Cell { a1, .. } = cell.anchor else { continue };
+                let Ok(at) = CellRef::parse_a1(&a1).map(|at| (at.row, at.col)) else { continue };
+                // A comment on an empty cell has a line of its own.
+                while let Some(comment) = comments.first_entry().filter(|comment| *comment.key() < at) {
+                    let (at, comment) = comment.remove_entry();
+                    self.push(label(at), format!("[comment: {comment}]"));
+                }
                 let missing = cell.formula_result == Some(XlsxFormulaResult::Missing) || matches!(cell.value, XlsxExportValue::Empty);
-                let mut value = shown(numbers, cell.value, cell.display_text);
+                let mut value = shown(numbers, cell.value, cell.display_text, &cell.number_format);
                 if let Some(formula) = cell.formula {
-                    let formula = self.originals.remove(&(sheet.index, a1.clone())).unwrap_or(formula);
+                    let formula = self.originals.remove(&(index, a1)).unwrap_or(formula);
                     self.dated |= uses_date(&formula);
                     if missing {
                         self.note("Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them".into());
@@ -498,26 +536,23 @@ impl Text {
                     }
                     value.push_str(&format!(" [formula ={formula}; verify result]"));
                 }
-                let (column, row) = a1.split_at(a1.find(|c: char| c.is_ascii_digit()).unwrap_or(a1.len()));
-                let row = row.parse::<u32>().unwrap_or_default();
-                let hidden_row = if hidden_rows.iter().any(|span| span.contains(&row)) { "[Hidden row] " } else { "" };
-                let column_key = (column.len(), column);
-                let hidden_column = if hidden_columns.iter().any(|&(first, last)| {
-                    (first.len(), first) <= column_key && column_key <= (last.len(), last)
-                }) { "[Hidden column] " } else { "" };
-                if !self.push(format!("{visibility}{hidden_row}{hidden_column}{}!{a1}", sheet.name), value) {
+                if let Some(comment) = comments.remove(&at) {
+                    value.push_str(&format!(" [comment: {comment}]"));
+                }
+                if !self.push(label(at), value) {
                     return false;
                 }
             }
+            if more {
+                self.comments.iter_mut().for_each(|all| {
+                    all.insert(part.clone(), std::mem::take(&mut comments));
+                });
+            }
+            for (at, comment) in comments {
+                self.push(label(at), format!("[comment: {comment}]"));
+            }
         }
         true
-    }
-
-    fn diagnostics(&mut self, truncated: bool, codes: impl Iterator<Item = String>) {
-        if truncated {
-            self.warnings.insert("Truncated".into());
-        }
-        self.warnings.extend(codes);
     }
 
     fn story_blocks(&mut self, blocks: &[Block], prefix: &str) {
@@ -596,10 +631,10 @@ impl Text {
             let mut columns = vec![String::new(); row.grid_before.min(MAX_COLUMNS) as usize];
             for (cell, content) in row.cells.iter().zip(cells) {
                 columns.push(match cell.vertical_merge {
-                    VerticalMerge::Continue => "[merged with the cell above]".into(),
+                    VerticalMerge::Continue => MERGED_ABOVE.into(),
                     _ => content.iter().map(|line| line.text.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" / "),
                 });
-                columns.extend((1..cell.grid_span.min(MAX_COLUMNS)).map(|_| "[merged with the cell to the left]".into()));
+                columns.extend((1..cell.grid_span.min(MAX_COLUMNS)).map(|_| MERGED_LEFT.into()));
             }
             columns.extend(vec![String::new(); row.grid_after.min(MAX_COLUMNS) as usize]);
             lines.push(Line { number: first, table: place, text: columns.join(" | ") });
@@ -711,42 +746,13 @@ impl Text {
             }
         }
     }
-
-    fn shapes(&mut self, shapes: &[ExportShape], label: &str) {
-        for shape in shapes {
-            for story in &shape.stories {
-                self.story(story, label);
-            }
-            if let Some(table) = &shape.table {
-                for story in table.rows.iter().flat_map(|row| &row.cells).filter_map(|cell| cell.story.as_ref()) {
-                    self.story(story, label);
-                }
-            }
-            self.shapes(&shape.children, label);
-        }
-    }
-
-    fn story(&mut self, story: &ExportStory, label: &str) {
-        for paragraph in &story.paragraphs {
-            let mut value = String::new();
-            for run in &paragraph.runs {
-                match &run.content {
-                    ExportRunKind::Text { text } => value.push_str(text),
-                    ExportRunKind::LineBreak => value.push(' '),
-                    ExportRunKind::Field { text, .. } => value.push_str(&format!("[cached field: {text}]")),
-                    ExportRunKind::Unsupported { .. } => value.push_str(" [omitted] "),
-                }
-            }
-            self.push(label.into(), value);
-        }
-    }
 }
 
-/// Lists places with neighbouring paragraphs together, such as "Paragraph 4–9, 12, Header 1 Paragraph 2".
+/// Lists places with neighbouring paragraphs or slides together, such as "Paragraph 4–9, 12, Header 1 Paragraph 2".
 fn ranges(places: &[String]) -> String {
     let numbered: Vec<(&str, Option<usize>)> = places
         .iter()
-        .map(|place| match place.rfind("Paragraph ").map(|at| place.split_at(at + "Paragraph ".len())) {
+        .map(|place| match ["Paragraph ", "Slide "].iter().find_map(|kind| Some(place.split_at(place.rfind(kind)? + kind.len()))) {
             Some((name, number)) if number.parse::<usize>().is_ok() => (name, number.parse().ok()),
             _ => (place.as_str(), None),
         })
