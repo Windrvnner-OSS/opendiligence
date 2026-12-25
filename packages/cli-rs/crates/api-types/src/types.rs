@@ -3142,6 +3142,7 @@ literal_enum! {
 ExperimentalSessionCitationOutputStatus {
     Available => "available",
     Stale => "stale",
+    Unreadable => "unreadable",
     Unavailable => "unavailable",
 }
 }

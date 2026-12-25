@@ -644,7 +644,10 @@ if (Diligence.desktop) {
       ] as const) {
         yield* save(qa, both)
         const real = fs[step]
-        const spy = spyOn(fs, step).mockImplementation((from: PathLike, to: PathLike) => real(from, to).then(dropped))
+        const spy = spyOn(fs, step).mockImplementation((from: PathLike, to: PathLike) =>
+          // The Archive copy of the log is complete by then.
+          real(from, to).then(path.basename(path.dirname(String(to))) === "Archive" ? undefined : dropped),
+        )
         const result = yield* act(yield* open).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
         expect(result).toMatchObject({ file: saved.file, recovery: expect.not.stringContaining("restarts") })
         expect((yield* selection)?.experimental?.qa).toEqual([{ ...saved, revision: expect.any(String) }])
