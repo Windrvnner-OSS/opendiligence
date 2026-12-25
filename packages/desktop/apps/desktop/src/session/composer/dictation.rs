@@ -219,7 +219,8 @@ impl DictationHost for App {
     }
 
     fn dictate_bind_key(&self, ev: &KeyEvent, tx: &Tx) -> Option<HoldKey> {
-        if !crate::keymap::Bind::Dictate.matches_tx(ev, tx) {
+        // `DictationFeature` leaves out what would finish one, so it would hold back Send until Escape.
+        if crate::dirs::installed() || !crate::keymap::Bind::Dictate.matches_tx(ev, tx) {
             return None;
         }
         let active = self.dictation().active();

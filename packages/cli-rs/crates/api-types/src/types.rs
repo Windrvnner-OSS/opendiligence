@@ -3177,6 +3177,10 @@ ExperimentalSessionRestoreWorkbookOutputStatus {
     Changed => "changed",
     Locked => "locked",
     Stale => "stale",
+    Readonly => "readonly",
+    Full => "full",
+    Missing => "missing",
+    Backup => "backup",
     Unavailable => "unavailable",
     Uncertain => "uncertain",
 }
@@ -8500,8 +8504,33 @@ pub struct ProjectUpdateInput {
     pub commands: Option<ProjectCommands>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateResultExperimental {
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProjectUpdateResult {
+    pub id: ProjectID,
+    pub canonical: AbsolutePath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcs: Option<ProjectVcs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<ProjectCommands>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ProjectSavedSelection>,
+    pub time: ProjectTime,
+    pub sandboxes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ProjectUpdateResultExperimental>,
+}
+
 /// Output of `Client::project_update`.
-pub type ProjectUpdateOutput = Project;
+pub type ProjectUpdateOutput = ProjectUpdateResult;
 
 /// Input of `Client::experimental_project_workbook_sheets`.
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -81,7 +81,9 @@ const bound = "This project already has a Q&A log. The banker can change it in P
 const failure = (message: string) => new ToolFailure({ message })
 const message = (e: unknown) => {
   if (Environment.isUnavailable(e)) return failure(Environment.unavailableMessage)
-  return failure(e instanceof Error && !("code" in e) ? e.message : stale)
+  const reason = WorkbookFiles.explain(e)
+  if (reason) return failure(`Nothing was saved. ${reason}`)
+  return failure(e instanceof Error ? e.message : stale)
 }
 const validate = <T>(fn: () => T) => Effect.try({ try: fn, catch: message })
 const attempt = <T>(fn: () => Promise<T>) => Effect.tryPromise({ try: fn, catch: message })
@@ -92,13 +94,16 @@ const descriptions = [
   "Before drafting questions of your own, pass evidence with the bound log to run grep over the selection. It says how many matches there are and which files have more or couldn't be read. Look further with grep where needed, and tell the banker about files that couldn't be read. Read the sources and check all pages. Cite answers privately. Draft only unresolved points. Add a question that the banker dictates without a search.",
   "Use question to clarify versions, deal, target, file roles, sheets and ambiguous columns. If the banker asks for a Q&A log and none is set, search for one and propose it with qa_select. If there is none, offer to create one. If a log is already set, leave it. The banker can change it in Project Settings.",
   "For a returned copy, inspect it with the log, and with the last sent version when available. The app then matches every reply with its row and asks the banker about the unclear ones.",
-  "Report the counts privately, and every reply that wasn't copied with its reason. Flag internal or hidden content. Never copy it into a request.",
+  "Report the counts privately, and every reply that wasn't copied with its reason. Flag internal or hidden content. Never copy it into a request. If an answer or a log entry uses hidden content, say where it comes from, such as hidden row 3 or hidden column F.",
   "Keep partial replies open. Ask only for missing evidence. Use the returned copy's number only when unambiguous in a follow-up for the other side.",
 ].join(" ")
 
 export function page(log: Log, file: string, start: number | undefined) {
   if (start === undefined) return undefined
-  const rowNumbers = log.questions.filter((n) => n >= start)
+  const left = Workbook.listed(log).filter(({ row }) => row >= start)
+  const hidden = Object.keys(log.sheet.hidden)
+    .filter((cell) => cell.replace(/^\D+/, "") === `${log.header}`)
+    .map((cell) => [cell.replace(/\d+$/, ""), Workbook.marked(log.sheet, cell)])
   return {
     file,
     old: inArchive(file) || undefined,
@@ -106,20 +111,11 @@ export function page(log: Log, file: string, start: number | undefined) {
     deal: log.cover,
     internal: log.sheet.internal,
     header: log.header,
-    headings: Object.fromEntries(log.headings.map((cell) => [cell.col, cell.value])),
-    columns: log.columns,
-    rows: rowNumbers
-      .slice(0, 35)
-      .map((n) => [
-        n,
-        log.get("number", n),
-        log.get("question", n),
-        log.get("reference", n),
-        log.get("answer", n),
-        log.get("date", n),
-        log.get("status", n),
-      ]),
-    next: rowNumbers[35],
+    headings: Object.fromEntries([...log.headings.map((cell) => [cell.col, cell.value]), ...hidden]),
+    columns: log.all.columns,
+    repeated: Workbook.capital(Workbook.repeated(log)) || undefined,
+    rows: left.slice(0, 35).map(({ row, values, note }) => [row, ...values, ...(note ? [note] : [])]),
+    next: left[35]?.row,
   }
 }
 
@@ -163,6 +159,14 @@ export const Plugin = {
     const committed = yield* WorkbookRestore.afterCommit
     // Only live, location-local choices survive between adjacent chat requests. No durable approval tokens.
     const current = new Map<string, State>()
+    // The sheets that each chat has read, so that a proposal can say which hidden cells its text comes from.
+    const seen = new Map<string, readonly Workbook.Source[]>()
+    const remember = (sessionID: string, sources: readonly Workbook.Source[]) => {
+      const others = (seen.get(sessionID) ?? []).filter(({ file }) => !sources.some((source) => source.file === file))
+      seen.delete(sessionID)
+      if (seen.size >= 32) seen.delete(seen.keys().next().value!)
+      seen.set(sessionID, [...others, ...sources])
+    }
     const started = Date.now() - process.uptime() * 1000
     const onlyLead = () => failure("Only an active lead responding to a fresh banker request can change the log.")
     // What a save needs until the workbook is replaced: this selection, installation and running lead.
@@ -299,7 +303,8 @@ export const Plugin = {
       const resource = create ? path.dirname(absolute) : absolute
       yield* Effect.tryPromise({
         try: () => Diligence.resolveRead(scope, resource, create ? undefined : "file"),
-        catch: (e) => (Environment.isUnavailable(e) ? message(e) : failure(reason)),
+        catch: (e) =>
+          Environment.isUnavailable(e) || (reason === stale && WorkbookFiles.explain(e)) ? message(e) : failure(reason),
       })
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
@@ -384,7 +389,7 @@ export const Plugin = {
           input: Inspect,
           description:
             descriptions +
-            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date and status. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
+            " Read only. Use candidate for discovery, or omit to inspect the bound log. A hidden sheet shows no cells and must be unhidden in Excel first. Optionally supply relative returned and sent workbook paths. Rows show sheet row, number, request, reference, answer, date, status and, if the row is unusual, a note. Text from a hidden row or column has a mark in front, such as [hidden row 3]. repeated names the question numbers that are used more than once. Tell the banker, and name such a question by its row and text too. Tell the banker about hidden rows and columns, cells that can't be read and rows without a text question, and count them separately. To continue, send the latest inspection as continuation and repeat the same workbook roles, evidence pattern and filter. Each workbook advances to its own next row. A completed workbook is omitted. If the comparison is interrupted, start again from the first page.",
           execute: (input, call) =>
             Effect.gen(function* () {
               const { scope, banker } = yield* active(call)
@@ -412,12 +417,17 @@ export const Plugin = {
               )
                 return yield* failure(stale)
               if (input.candidate) {
-                const { sheets } = yield* inspect(scope, call, input.candidate)
+                const { pin, sheets } = yield* inspect(scope, call, input.candidate)
                 yield* active(call, scope)
+                remember(
+                  call.sessionID,
+                  sheets.map((sheet) => ({ file: pin.file, sheet })),
+                )
                 return response({
                   old: inArchive(input.candidate) || undefined,
                   sheets: sheets.map((s) => {
-                    const entries = Object.entries(s.cells).sort(
+                    const hidden = Object.keys(s.hidden).map((cell) => [cell, Workbook.marked(s, cell)] as const)
+                    const entries = [...Object.entries(s.cells), ...hidden].sort(
                       ([a], [b]) => parseInt(a.replace(/^\D+/, "")) - parseInt(b.replace(/^\D+/, "")),
                     )
                     return {
@@ -451,6 +461,12 @@ export const Plugin = {
               const returned = logs.returned && page(logs.returned, input.returned!, cursors.returned)
               const sent = logs.sent && page(logs.sent, input.sent!, cursors.sent)
               const next = { working: working?.next, returned: returned?.next, sent: sent?.next }
+              remember(
+                call.sessionID,
+                [logs.working, logs.returned, logs.sent].flatMap((log, i) =>
+                  log ? [{ file: pins[i]!.file, sheet: log.sheet }] : [],
+                ),
+              )
               const inspection = crypto.randomUUID()
               if (current.size >= 32) current.delete(current.keys().next().value!)
               current.set(call.sessionID, {
@@ -542,7 +558,7 @@ export const Plugin = {
               const bytes = yield* attempt(() => WorkbookFiles.verifyInputs(scope, pins))
               const today = DateTime.formatIsoDate(DateTime.setZone(yield* DateTime.now, DateTime.zoneMakeLocal()))
               const batch = yield* validate(() => ({
-                ...(replies ?? Workbook.prepare(logs, input, today)),
+                ...(replies ?? Workbook.prepare(logs, input, today, seen.get(call.sessionID))),
                 sheet: logs.working.sheet.name,
               }))
               if (!batch.changes.length) {

@@ -295,6 +295,20 @@ export const recover = Effect.gen(function* () {
     const result = yield* db.transaction(() => settle(id, observed), { behavior: "immediate" }).pipe(Effect.orDie)
     yield* committed(result)
   }
+  yield* sweep(kv, global.data).pipe(
+    Effect.ignoreCause({ log: "Warn", message: "Could not remove unused workbook backups" }),
+  )
+})
+
+// A copy that could not be removed when its save was replaced, undone or withdrawn has no record left.
+// List the copies first: a save is recorded before its copy is written, so a new one is never taken for unused.
+const sweep = Effect.fnUntraced(function* (kv: KV.Interface, data: string) {
+  const copies = yield* Effect.promise(() => WorkbookFiles.backups(data))
+  if (!copies.length) return
+  // Search the whole records, so a copy stays even if this version can't read the record that names it.
+  const records = JSON.stringify(yield* KV.scanAll(kv, '["qa.lastSave",'))
+  const unused = copies.filter((name) => !records.includes(name))
+  yield* Effect.promise(() => Promise.all(unused.map((name) => WorkbookFiles.removeBackup(data, name))))
 })
 
 // Native user action only. Never accept a path or a workbook from the client,

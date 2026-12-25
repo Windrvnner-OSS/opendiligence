@@ -334,7 +334,7 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
 fn lists_the_ranges_that_formulas_and_names_read() {
     let mut model = Workbook::open(LOG).unwrap().model().clone();
     let summary = "COUNTA('Q&A'!$K$6:$K$7)+COUNTA('Q&A'!K:K)+COUNTA(Questions)";
-    let same = (9..=30).map(|row| (0, format!("A{row}"), summary));
+    let same = ((9..=30).chain([40])).map(|row| (0, format!("A{row}"), summary));
     let own = [
         ("T1", "COUNTIF(E6:K7,\"Open\")+K7+SUM(E6:F6)"),
         // Filled down.
@@ -358,11 +358,11 @@ fn lists_the_ranges_that_formulas_and_names_read() {
     }
     let first = model.sheets[0].name.clone();
     let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
-    // The app only needs a few of the cells.
-    let places = (9..19).map(|row| format!("{first}!A{row}"));
+    // Every cell is named, neighbours in a column together.
+    let places = ["A9:A30", "A40"].map(|cells| format!("{first}!{cells}"));
     let reads = json!([
         ["E6", "K7", ["Q&A!T1"]],
-        ["K6", "K7", places.collect::<Vec<_>>()],
+        ["K6", "K7", places],
         ["L6", "L7", ["the name Questions"]]
     ]);
     assert_eq!(sheets[1]["reads"], reads);
@@ -390,6 +390,25 @@ fn reads_formula_values_and_merged_headings() {
         cells(&Workbook::open(&package(model)).unwrap(), 0),
         json!({"A1": 1.0, "B1": null})
     );
+    // Without a value, only an area over several rows is not blank.
+    let mut model = log.model().clone();
+    for (first, last) in [("Q6", "R6"), ("Q7", "R8")] {
+        let [start, end] = [first, last].map(|a1| CellRef::parse_a1(a1).unwrap());
+        model.sheets[1].merges.push(CellRange::new(start, end));
+        for at in [start, end] {
+            let style = model.sheets[1].effective_style(CellRef::parse_a1("F6").unwrap());
+            model.sheets[1].set_cell(
+                at,
+                Cell {
+                    style,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    let blank = cells(&Workbook::open(&package(model)).unwrap(), 1);
+    let read = ["Q6", "R6", "Q7", "R8"].map(|a1| blank.get(a1));
+    assert_eq!(read, [None, None, Some(&Value::Null), Some(&Value::Null)]);
     // A date formula over a blank cell saves 0. Neither that nor a day past 9999 is a date.
     for value in [0., 2_026_122_101.] {
         let mut model = Workbook::open(LOG).unwrap().model().clone();
@@ -470,7 +489,7 @@ fn names_the_cell_it_cannot_write() {
         inside the table or filter, then check the columns in Project Settings";
     // O5 is merged into N5 and has no entry in the file.
     for (filter, cell, append, reason) in [
-        ("E5:E7", "O5", 0, "O5 is hidden, merged or linked"),
+        ("E5:E7", "O5", 0, "O5 is hidden or merged"),
         (
             "E5:E7",
             "E7",
@@ -483,7 +502,7 @@ fn names_the_cell_it_cannot_write() {
         // The filter starts above the headings.
         ("E4:N7", "P5", 0, heading),
         // A merged area below the new heading.
-        ("E5:R7", "Q5", 0, "Q7:R7 is hidden, merged or linked"),
+        ("E5:R7", "Q5", 0, "Q7:R7 is merged"),
     ] {
         let error = write(filter, cell, append).unwrap_err();
         assert_eq!(error.to_string(), format!("Refused: Q&A!{reason}"));
@@ -496,6 +515,20 @@ fn names_the_cell_it_cannot_write() {
     }
     // This filter is beside the log.
     write("S5:T7", "P5", 0).unwrap();
+}
+
+#[test]
+fn writes_into_a_hidden_row_which_stays_hidden() {
+    let mut model = source().model().clone();
+    model.sheets[0].row_heights.insert(1, 0.0);
+    model.sheets[0].set_calculated_value(CellRef::new(1, 0), literal(&json!(5)).unwrap());
+    let mut batch = batch();
+    (batch.changes[0].cell, batch.changes[0].before) = ("A2".into(), json!(5));
+    let saved = Workbook::open(&edit(&package(model), &mut batch, false).unwrap()).unwrap();
+    let log = &saved.model().sheets[0];
+    assert!(log.row_hidden(1));
+    let value = &log.cell(CellRef::new(1, 0)).unwrap().value;
+    assert_eq!(*value, literal(&json!(2)).unwrap());
 }
 
 // Adds a question in each of the rows.
@@ -742,6 +775,74 @@ fn new_questions_get_the_dropdowns_and_colour_rules_of_the_ones_above() {
         let saved = package::lengthen_areas(areas, (Some(2), 4), new, &[other]);
         assert_eq!(saved, next, "{areas}");
     }
+}
+
+#[test]
+fn new_headings_go_into_the_table_or_filter_beside_them() {
+    let part = |file: &[u8], name: &str| {
+        let parts = unzip_parts(file).unwrap();
+        let (_, xml) = parts.into_iter().find(|(part, _)| part == name).unwrap();
+        String::from_utf8(xml).unwrap()
+    };
+    let add = |file: &[u8], sheet: &str, header, append, own: &str, cells: &[(&str, &str)]| {
+        let change = |&(cell, value): &(&str, &str)| Change {
+            cell: cell.into(),
+            before: json!(""),
+            value: json!(value),
+        };
+        let mut batch = Batch {
+            sheet: sheet.into(),
+            header,
+            append,
+            asked: Vec::new(),
+            own: vec![own.into()],
+            changes: cells.iter().map(change).collect(),
+        };
+        edit(file, &mut batch, false)
+    };
+    // Two, together with a question that moves the totals row down.
+    let cells = [
+        ("K3", "Priority"),
+        ("L3", "Q&A"),
+        ("C7", "New?"),
+        ("L7", "High"),
+    ];
+    let file = add(TABLES, "Q&A", 3, 1, "A3", &cells).unwrap();
+    let table = part(TABLES, "xl/tables/table1.xml")
+        .replace("A3:J7", "A3:L8")
+        .replace("A3:J6", "A3:L7")
+        .replace("count=\"10\"", "count=\"12\"")
+        .replace(
+            "</tableColumns>",
+            r#"<tableColumn id="11" name="Priority"/><tableColumn id="12" name="Q&amp;A"/></tableColumns>"#,
+        );
+    assert_eq!(part(&file, "xl/tables/table1.xml"), table);
+    // Some apps write each tag with a prefix.
+    let prefixed = |xml: &str| {
+        (xml.replace("</", "\n").replace('<', "<x:"))
+            .replace('\n', "</x:")
+            .replace("<x:?", "<?")
+            .replacen("xmlns=", "xmlns:x=", 1)
+    };
+    let mut parts = unzip_parts(TABLES).unwrap();
+    for (_, xml) in (parts.iter_mut()).filter(|(part, _)| part == "xl/tables/table1.xml") {
+        *xml = prefixed(std::str::from_utf8(xml).unwrap()).into_bytes();
+    }
+    let file = add(&rezip_parts(&parts).unwrap(), "Q&A", 3, 1, "A3", &cells).unwrap();
+    assert_eq!(part(&file, "xl/tables/table1.xml"), prefixed(&table));
+    let file = add(
+        TABLES,
+        "Sorted & filtered",
+        1,
+        0,
+        "A1",
+        &[("H1", "Priority")],
+    )
+    .unwrap();
+    let sheet = part(&file, "xl/worksheets/sheet2.xml");
+    assert!(sheet.contains(r#"<autoFilter ref="A1:H4"><sortState ref="A1:G4">"#));
+    let names = part(TABLES, "xl/workbook.xml").replace("$G$4", "$H$4");
+    assert_eq!(part(&file, "xl/workbook.xml"), names);
 }
 
 // The numbers are a table's formula column. Status and the dates are beside the table and formatted cell by cell.
@@ -1031,6 +1132,11 @@ fn writes_real_dates_only_where_the_cell_shows_dates() {
             assert_eq!(cell(at).value, literal(&json!(serial)).unwrap());
             assert_eq!(cells[at], json!({"days":20808}));
         }
+        // Also in a hidden row, which the chat can show.
+        let mut model = book.model().clone();
+        model.sheets[1].row_heights.insert(7, 0.0);
+        let sheets = catalog(&Workbook::open(&package(model)).unwrap()).unwrap();
+        assert_eq!(sheets[1]["hidden"]["F8"], json!({"days":20808}));
         assert_eq!(cells["G8"], "2026-12-21");
         let styles = &book.model().styles;
         let style = cell("K8").style.unwrap();

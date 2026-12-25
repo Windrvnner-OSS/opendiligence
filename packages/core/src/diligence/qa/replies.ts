@@ -22,11 +22,7 @@ type Pair = readonly [Asked, Entry]
 
 // "TBC" or "n/a" says nothing.
 const known = (text: string) => Workbook.normalize(text).replace(/^(n\/?a|tb[acd]|none|[^\p{L}\p{N}]+)$/u, "")
-// Punctuation doesn't make another question.
-const words = (text: string) =>
-  Workbook.normalize(text)
-    .match(/[\p{L}\p{M}\p{N}]+/gu)
-    ?.join(" ") ?? ""
+const words = Workbook.words
 const squeeze = (name: string) => words(known(name)).replaceAll(" ", "")
 // Only spaces look blank in Excel.
 const content = ({ sheet }: Log, cell = "") => `${sheet.cells[cell] ?? sheet.hidden[cell] ?? ""}`.replace(/^\s+$/, "")
@@ -290,9 +286,7 @@ const literal = (text: string) =>
     .trim()
     .replace(/\s+/g, " ")
     .replace(/[\\`*_[\]<>#~|$&]/g, "\\$&")
-const concealed = "(hidden)"
-const visible = (log: Log, cell = "") =>
-  cell in log.sheet.hidden ? concealed : `${log.sheet.cells[cell] ?? ""}`.trim()
+const shown = (log: Log, cell = "") => (content(log, cell) ? Workbook.marked(log.sheet, cell) : "")
 
 function deals(working: Log, copies: Record<string, Log | undefined>) {
   return Object.entries(copies).flatMap(([name, copy]) => {
@@ -334,7 +328,6 @@ export function prepare(
   const differ = checked.filter(({ differ }) => differ).map(({ note }) => literal(note))
   const below = (lines: string[], questions: Question[]) =>
     questions.map((question, i) => (i ? question : { ...question, text: [...lines, question.text].join("\n\n") }))
-  // The key of a question can't show a hidden name.
   const about = (name: string) => `firm ${Hash.sha256(name).slice(0, 16)}`
   const firm = (name: string): string => {
     const other = picked[about(name)] ?? none
@@ -357,7 +350,7 @@ export function prepare(
 
   const parties = Map.groupBy(entries, (entry) => entry.values.party ?? "")
   parties.delete("")
-  const label = (names: string[]) => names.find((name) => name && name !== concealed)
+  const label = (names: string[]) => names.find(Boolean)
   // A firm that the log doesn't have can be one of its firms with another spelling, and so can two names in it of which
   // one has the other. Only the banker knows, and no two names are asked twice. "Bidder 1" isn't "Bidder 2" or "Bidder 10".
   const unknown = Map.groupBy(answered, ({ sides }) => sides.find((side) => side.values.party)?.values.party ?? "")
@@ -374,18 +367,17 @@ export function prepare(
       const alike = rows.filter((entry) =>
         lost.some((item) => similar([item, entry], (key) => seen([item, entry], key) > 0)),
       ).length
-      const shown = label(rows.map((entry) => visible(working, entry.at.party)))
-      return alike && shown ? [{ alike, value: other, label: shown }] : []
+      return alike ? [{ alike, value: other, label: label(rows.map((entry) => shown(working, entry.at.party)))! }] : []
     })
     if (!options.length) return []
     offered.add(name)
-    const shown = label(
-      items.flatMap(({ sides }) => sides.map((side, i) => visible(i ? sent! : returned, side.at.party))),
+    const theirs = label(
+      items.flatMap(({ sides }) => sides.map((side, i) => shown(i ? sent! : returned, side.at.party))),
     )
     return [
       {
         key: about(name),
-        text: `The returned copy has questions from ${shown ? `“${literal(shown)}”` : "a firm in a hidden cell"} that the log doesn't have from it. Others asked the same or similar ones.\n\nIs it one of these firms, spelled differently?`,
+        text: `The returned copy has questions from “${literal(theirs!)}” that the log doesn't have from it. Others asked the same or similar ones.\n\nIs it one of these firms, spelled differently?`,
         options: [
           ...options.toSorted((a, b) => b.alike - a.alike).map(({ value, label }) => ({ value, label })),
           { value: none, label: "No, it is another firm" },
@@ -407,7 +399,11 @@ export function prepare(
   const picks = Object.entries(picked).flatMap(([key, value]) => (key.startsWith("row ") ? [value] : []))
   const formulas = new Set(sheet.formulas.flat())
   const writable = (cell: string) =>
-    cell && sheet.cells[cell] !== null && !formulas.has(cell) && !Workbook.isMerged(sheet, cell)
+    cell &&
+    sheet.cells[cell] !== null &&
+    sheet.hidden[cell] !== null &&
+    !formulas.has(cell) &&
+    !Workbook.isMerged(sheet, cell)
   const headed = (key: string) => {
     const column = entries[0]?.at[key]?.replace(/\d+$/, "")
     const field = Workbook.fields.find((field) => field === key)
@@ -417,36 +413,42 @@ export function prepare(
   }
 
   // One of several rows with a merged answer can be hidden.
-  const unseen = (row: number, cell: string) => Workbook.isHidden(returned.sheet, row) || cell in returned.sheet.hidden
+  const place = (row: number, cell: string) => {
+    const hidden =
+      Workbook.hiddenAt(returned.sheet, cell) || (Workbook.isHidden(returned.sheet, row) && `hidden row ${row}`)
+    return `${returned.sheet.name}!${cell}${hidden ? ` (${hidden})` : ""}`
+  }
   // The cells to write, or a short reason to leave the reply out.
   const write = ({ row: from, reply, sides }: Asked, entry: Entry): Change[] | string => {
     const [side, original] = sides
     const to = entry.row
     const recorded = content(working, entry.at.answer)
     const [answer, dated] = [working.at("answer", to), working.at("date", to)]
-    const date = `${returned.sheet.cells[side!.at.date ?? ""] ?? ""}`.trim()
+    const date = content(returned, side!.at.date).trim()
     const usable = Workbook.isExact(date) && writable(dated)
-    const recordedDate = working.get("date", to)
-    const secret = unseen(from, side!.at.answer!) || Workbook.isHidden(sheet, to)
-    if (recorded === reply && (secret || !usable || recordedDate === date)) return []
-    if (secret) return `row ${to} is hidden in the log`
+    const recordedDate = content(working, dated)
+    if (recorded === reply && (!usable || recordedDate === date)) return []
     if (recorded && recorded !== reply) return `row ${to} has another answer`
     const changed = (["answer", "date"] as const).some((key) => {
-      const text = original && sent!.get(key, original.row)
-      return text && text !== working.get(key, to)
+      const text = original && sent!.all.get(key, original.row)
+      return text && text !== working.all.get(key, to)
     })
-    if (changed && !owed(sent!.get("answer", original!.row)))
+    if (changed && !owed(sent!.all.get("answer", original!.row)))
       return `the reply in row ${to} changed since the sent copy`
     if (!recorded && !writable(answer)) return `${answer} is merged or a formula`
     if (usable && recordedDate && recordedDate !== date) return `row ${to} has another date`
-    const [ours, their] = [visible.bind(null, working), visible.bind(null, returned)]
-    const numbers = [their(side!.at.number), ours(entry.at.number)].filter((number) => number && number !== concealed)
+    const [ours, their] = [shown.bind(null, working), shown.bind(null, returned)]
+    const [asked, listed] = [content(returned, side!.at.number), content(working, entry.at.number)]
+    const numbers = [asked !== listed && their(side!.at.number), ours(entry.at.number) || their(side!.at.number)]
+      .filter(Boolean)
+      .filter((number, i, all) => all.indexOf(number) === i)
     // Where the copy says something else than the log.
     const differs = (key: string, name: string, own = "", theirs = `their ${name}`) => {
       const [text, other] = [ours(entry.at[key]), side!.at[key] ? their(side!.at[key]) : undefined]
-      if (text === concealed) return []
       const cleared = key === "reference" && other === "" && text
-      const same = !other || other === concealed || Workbook.normalize(other) === Workbook.normalize(text)
+      const same =
+        !other ||
+        Workbook.normalize(content(returned, side!.at[key])) === Workbook.normalize(content(working, entry.at[key]))
       return same && !cleared ? [own + text] : [own + text, `${theirs}: ${cleared ? "none" : JSON.stringify(other)}`]
     }
     const others = Object.keys(entry.values).filter(
@@ -455,8 +457,9 @@ export function prepare(
     )
     const source = (key: "answer" | "date", note?: string | false) =>
       [
-        `${returned.sheet.name}!${side!.at[key]}`,
-        numbers.length && `No. ${[...new Set(numbers)].join(" → ")}`,
+        place(from, side!.at[key]!),
+        Workbook.isHidden(sheet, to) && `hidden row ${to} of the log`,
+        numbers.length && `No. ${numbers.join(" → ")}`,
         ...differs("party", "firm"),
         ...differs("question", "wording"),
         ...differs("reference", "reference"),
@@ -465,10 +468,9 @@ export function prepare(
       ]
         .filter(Boolean)
         .join(" · ")
-    const shown = date ? `"${date}"` : content(returned, side!.at.date) && "in a hidden column"
-    const omitted = shown && !usable && `date ${shown} left out`
+    const omitted = date && !usable && `date "${date}" left out`
     // A cell that looks blank can have spaces, and the Excel helper checks what was there.
-    const before = (cell: string) => sheet.cells[cell] ?? ""
+    const before = (cell: string) => sheet.cells[cell] ?? sheet.hidden[cell] ?? ""
     return [
       ...(recorded ? [] : [{ cell: answer, value: reply, before: before(answer), source: source("answer", omitted) }]),
       ...(usable && !recordedDate
@@ -478,25 +480,21 @@ export function prepare(
   }
 
   const named = (log: Log, { at }: Entry) => {
-    const [number, party] = [visible(log, at.number), visible(log, at.party)]
-    return [number && number !== concealed && `No. ${number}`, party === concealed ? "firm hidden" : party]
+    const number = shown(log, at.number)
+    return [number && `No. ${number}`, shown(log, at.party)]
   }
   const leave = (
     [row, cell]: readonly [number, string],
     kind: "not copied" | "with no row in the log",
     about: (string | false)[],
-  ): Outcome => {
-    if (unseen(row, cell))
-      return { kind: "not copied", note: `Not copied: returned row ${row} · the reply is hidden in the copy` }
-    return { kind, note: `Not copied: ${[`${returned.sheet.name}!${cell}`, ...about].filter(Boolean).join(" · ")}` }
-  }
+  ): Outcome => ({ kind, note: `Not copied: ${[place(row, cell), ...about].filter(Boolean).join(" · ")}` })
   const outcome = (item: Asked): Outcome => {
     const { row, reply, sides } = item
     const [side] = sides
     const listed = (kind: "not copied" | "with no row in the log", reason: string) =>
       leave([row, side!.at.answer!], kind, [
         ...named(returned, side!),
-        visible(returned, side!.at.question),
+        shown(returned, side!.at.question),
         JSON.stringify(reply),
         reason,
       ])
@@ -526,14 +524,14 @@ export function prepare(
     const twins = entries.filter((entry) => sides.some((side) => side.words === entry.words))
     const taken = twins.find((entry) => possible([item, entry]))
     if (taken) return listed("with no row in the log", `row ${taken.row} fits another question of the copy better`)
-    const others = [...new Set(twins.map((entry) => visible(working, entry.at.party)))]
+    const others = [...new Set(twins.map((entry) => shown(working, entry.at.party)))]
     if (!others.length) return listed("with no row in the log", "the log has no question with these words")
-    const list = new Intl.ListFormat("en-GB").format(others.map((name) => (name === concealed ? "another firm" : name)))
+    const list = new Intl.ListFormat("en-GB").format(others)
     return listed("with no row in the log", `in the log, only ${list} asked this`)
   }
 
   const ask = (item: Asked, likely: Entry[]): Question => {
-    const { row, reply, sides } = item
+    const { row, sides } = item
     const side = sides[0]!
     const said = (key: string) => sides.map(({ values }) => values[key]).find(Boolean) ?? ""
     // Only what tells the rows and the reply apart.
@@ -545,11 +543,11 @@ export function prepare(
     const worded = likely.every((entry) => entry.words === side.words) ? [] : ["question"]
     const rest = (log: Log, entry: Entry, keys: string[], place = "") =>
       keys.flatMap((key) => {
-        const text = visible(log, entry.at[key])
+        const text = shown(log, entry.at[key])
         return text ? [`${headed(key)}${place}: ${text}`] : []
       })
     const text = [
-      `${[`Row ${row} of the returned copy`, ...named(returned, side)].filter(Boolean).join(" · ")}: ${visible(returned, side.at.question)}`,
+      `${[`Row ${row} of the returned copy`, ...named(returned, side)].filter(Boolean).join(" · ")}: ${shown(returned, side.at.question)}`,
       ...rest(returned, side, apart),
       ...sides.slice(1).flatMap((original) =>
         rest(
@@ -559,7 +557,7 @@ export function prepare(
           " in the sent copy",
         ),
       ),
-      `Reply: ${reply}`,
+      `Reply: ${shown(returned, side.at.answer)}`,
     ]
     const guess = likely.length > 1 && likelier(item)(likely[0]!, likely[1]!) < 0
     return {
@@ -568,9 +566,13 @@ export function prepare(
       options: [
         ...likely.map((entry) => ({
           value: `${entry.row}`,
-          label: Workbook.isHidden(sheet, entry.row)
-            ? `Row ${entry.row} · hidden in the log`
-            : [`Row ${entry.row}`, ...named(working, entry)].filter(Boolean).join(" · "),
+          label: [
+            `Row ${entry.row}`,
+            Workbook.isHidden(sheet, entry.row) && "hidden in the log",
+            ...named(working, entry),
+          ]
+            .filter(Boolean)
+            .join(" · "),
           description: [
             ...rest(working, entry, [...worded, ...apart]),
             content(working, entry.at.answer) && "Already answered",
@@ -589,7 +591,7 @@ export function prepare(
     ...answered.map(outcome),
     ...asked.flatMap(({ row, sides: [side] }) => {
       const cell = side!.at.answer!
-      const about = [...named(returned, side!), visible(returned, side!.at.question)]
+      const about = [...named(returned, side!), shown(returned, side!.at.question)]
       const text = content(returned, cell)
       if (owed(text))
         return [leave([row, cell], "not copied", [...about, JSON.stringify(text), "a placeholder, not an answer"])]
@@ -623,6 +625,13 @@ export function prepare(
     if (!secret.length) return []
     return [`Hidden cells in the ${name} were compared too: ${Workbook.whereHidden(sheet, secret.map(Workbook.split))}`]
   })
+  const twice = [
+    { name: "log", log: working },
+    { name: "returned copy", log: returned },
+  ].flatMap(({ name, log }) => {
+    const numbers = Workbook.repeated(log)
+    return numbers ? [`In the ${name}, ${numbers}`] : []
+  })
   const others = rewritten.map((key) => `“${headed(key)}” is different in the copy for several replies`)
   return {
     ...own,
@@ -632,6 +641,7 @@ export function prepare(
       total,
       ...checked.map(({ note }) => note),
       ...firmless,
+      ...twice,
       ...others,
       ...compared,
       ...outcomes.flatMap(({ note }) => note ?? []),

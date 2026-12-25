@@ -6,6 +6,7 @@ import path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { comparablePathKey } from "@opencode/util/path"
+import { isUnavailable, unavailableMessage } from "../../environment/files.js"
 import { isArchiveFolder } from "../archive.js"
 import type { Diligence } from "../scope.js"
 
@@ -25,6 +26,32 @@ const metadata = (stamp: string) =>
     .filter((_, index) => index !== 5)
     .join("/")
 const changed = "The workbook or selection changed. Compare the current files again."
+
+/** What the disk or a permission stopped, or undefined for any other fault. */
+function refusal(error: unknown): "readonly" | "full" | "missing" | undefined {
+  // Staging reports a copy that it could not remove next to what went wrong first.
+  if (error instanceof AggregateError) return refusal(error.errors[0])
+  if (!(error instanceof Error) || !("code" in error)) return
+  if (error.code === "EACCES" || error.code === "EPERM" || error.code === "EROFS") return "readonly"
+  if (error.code === "ENOSPC" || error.code === "EDQUOT") return "full"
+  if (error.code === "ENOENT" || error.code === "ENOTDIR") return "missing"
+}
+const refusals = {
+  readonly: "The workbook or its folder is read-only, or you don't have permission for it.",
+  full: "The disk is full.",
+  missing: "The workbook or its folder can't be found. It may have been moved or deleted.",
+}
+
+/** What to tell the banker about an error from the file system, or undefined for any other error. */
+export function explain(error: unknown) {
+  const kind = refusal(error)
+  if (kind) return refusals[kind]
+  if (isUnavailable(error)) return unavailableMessage
+  if (error instanceof Error && "code" in error) return `The workbook could not be read or written (${error.code}).`
+}
+const because = (message: string, cause: unknown) =>
+  new Error([message, explain(cause)].filter(Boolean).join(" "), { cause })
+
 const lstat = (file: string) =>
   fs.promises.lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
@@ -250,7 +277,10 @@ async function preserveAccess(original: string, file: string) {
     [...(process.platform === "darwin" ? ["-p"] : ["--attributes-only", "--preserve=mode,ownership"]), original, file],
     {},
   )
-  if (status !== 0) throw new Error("Could not preserve workbook permissions.")
+  if (status === 0) return
+  // Says so when the original is gone.
+  await fs.promises.lstat(original)
+  throw new Error("Could not preserve workbook permissions.")
 }
 
 // The Windows calls wait for the drive, so they run in a worker: a slow share must not block the server.
@@ -309,7 +339,14 @@ export type Copy = { file: string; stamp: string }
 
 // The private copy that Restore uses. The caller has just checked that access still stands.
 export async function backup(data: string, saved: Prepared, original: Buffer) {
-  await exclusive(await backupFile(data, saved.backup, true), original)
+  try {
+    await exclusive(await backupFile(data, saved.backup, true), original)
+  } catch (cause) {
+    const full = refusal(cause) === "full" ? " The disk is full." : ""
+    throw new Error(`Could not keep the copy that Restore needs on this computer. The Q&A log is unchanged.${full}`, {
+      cause,
+    })
+  }
 }
 
 const noArchive = "Could not create and verify the Archive copy. The Q&A log is unchanged."
@@ -333,7 +370,7 @@ export async function archiveFolder(target: Pin) {
     if (!(await fs.promises.lstat(dir)).isDirectory() || !(await canonical(dir))) throw new Error(changed)
     return { dir, created: !folder }
   } catch (cause) {
-    throw new Error(noArchive, { cause })
+    throw because(noArchive, cause)
   }
 }
 
@@ -356,7 +393,7 @@ export async function archive(
     const file = path.join(dir, stem.slice(0, read) + suffix)
     return { file, stamp: await exclusive(file, original, target.absolute) }
   } catch (cause) {
-    throw new Error(noArchive, { cause })
+    throw because(noArchive, cause)
   }
 }
 
@@ -406,6 +443,19 @@ export async function forget(data: string, saved: Prepared, archived?: Copy) {
       return discarded
     })
     .catch((error: NodeJS.ErrnoException) => discarded && error.code === "ENOENT")
+}
+
+/** Every private copy, by name. */
+export async function backups(data: string) {
+  const names = await fs.promises.readdir(path.join(data, "qa-backups")).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return []
+    throw error
+  })
+  return names.filter((name) => backupName.test(name))
+}
+
+export async function removeBackup(data: string, name: string) {
+  await fs.promises.unlink(await backupFile(data, name))
 }
 
 type Saved = { backup: string; hash: string; parent: string; stamp: string }
@@ -560,6 +610,8 @@ function sameSavedFile(current: string, saved: string) {
 
 const failure = (error: unknown) => {
   if (error instanceof Locked) return "locked" as const
+  const kind = refusal(error)
+  if (kind) return kind
   return error instanceof Error && error.message === changed ? ("changed" as const) : ("unavailable" as const)
 }
 
@@ -569,7 +621,8 @@ export async function stageRestore(scope: Diligence.Scope, saved: Saved, data: s
   const log = scope.qa
   if (!log || log.create) return { status: "unavailable" as const }
   try {
-    const original = await readBackup(data, saved)
+    const original = await readBackup(data, saved).catch(() => undefined)
+    if (!original) return { status: "backup" as const }
     const current = (await read(scope, log.file)).pin
     // A network share that was reconnected, or opened at another address, can have another device number. The numbers of
     // the folder and the file, its size and its content still tell whether this is the saved workbook.

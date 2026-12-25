@@ -144,6 +144,48 @@ it.live("an interrupted create says that no log was created", () =>
   }),
 )
 
+it.live("the start removes only the private copies that no save record names", () =>
+  Effect.gen(function* () {
+    const kv = yield* KV.Service
+    const global = yield* Global.Service
+    const { scope, pending } = yield* begin({ file, sheet: "Requests", create: false })
+    const name = () => crypto.randomUUID() + ".xlsx"
+    const dir = path.join(global.data, "qa-backups")
+    fs.mkdirSync(dir, { mode: 0o700 })
+    const [kept, earlier, unreadable] = [name(), name(), name()]
+    const { before: _, ...finished } = pending
+    // A pending save still needs its own copy and the one of the save before it.
+    const previous = { ...finished, backup: earlier }
+    yield* kv.set(WorkbookFiles.backupKey(scope), { ...pending, backup: kept, before: "changed", previous })
+    yield* kv.set(WorkbookFiles.backupKey({ projectId: "other", root: "/other" }), { copies: [unreadable] })
+    for (const file of [kept, earlier, unreadable, name(), name(), "Notes.xlsx"])
+      fs.writeFileSync(path.join(dir, file), "private", { mode: 0o600 })
+    yield* WorkbookRestore.recover
+    expect(fs.readdirSync(dir).sort()).toEqual([kept, earlier, unreadable, "Notes.xlsx"].sort())
+  }),
+)
+
+it.live("removing the log says when its private copy can't be deleted, and the next start deletes it", () =>
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const projects = yield* Project.Service
+    const { project, pending } = yield* begin({ file, sheet: "Requests", create: true })
+    const dir = path.join(global.data, "qa-backups")
+    fs.mkdirSync(dir, { mode: 0o700 })
+    fs.writeFileSync(path.join(dir, pending.backup), "", { mode: 0o600 })
+    const remove = (folders: string[]) =>
+      projects.update({ projectID: project.id, selection: { files: [], folders, experimental: { qa: null } } })
+    const spy = spyOn(fs.promises, "unlink").mockRejectedValue(Object.assign(new Error("busy"), { code: "EBUSY" }))
+    const updated = yield* remove(["room"]).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
+    expect(updated.selection?.experimental).toBeUndefined()
+    expect(updated.experimental?.notice).toContain("a private copy of the Q&A log could not be deleted")
+    expect(fs.readdirSync(dir)).toEqual([pending.backup])
+    yield* WorkbookRestore.recover
+    expect(fs.readdirSync(dir)).toEqual([])
+    expect((yield* remove([])).experimental).toBeUndefined()
+  }),
+)
+
 it.effect("a share that doesn't answer can't hold up the start after a save that added headings", () =>
   Effect.gen(function* () {
     const kv = yield* KV.Service
