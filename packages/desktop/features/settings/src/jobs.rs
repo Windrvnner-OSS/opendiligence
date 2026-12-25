@@ -335,9 +335,6 @@ fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
 
 /// Why the workbook request failed, in the server's words when it gave a reason.
 fn workbook_error(error: &WireError, fallback: &str) -> String {
-    if matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError") {
-        return "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.".to_owned();
-    }
     error.message().unwrap_or(fallback).to_owned()
 }
 
