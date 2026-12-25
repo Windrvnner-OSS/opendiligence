@@ -68,6 +68,7 @@ export const Plugin = {
     const sessions = scoped && Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
     const generate = scoped && Option.getOrThrow(yield* Effect.serviceOption(Generate.Service))
     const access = yield* FileAccess.Service
+    const fs = yield* FSUtil.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
     const sessionInstructions = yield* SessionInstructions.Service
@@ -75,6 +76,18 @@ export const Plugin = {
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
+
+    // A deal chat may also read the files that belong to one of the user's skills. A link there may lead anywhere but
+    // into the open deal folder, where only the selection counts.
+    const ownSkill = Effect.fnUntraced(function* (file: string, root: string) {
+      if (Skill.isUri(file)) return true
+      if (!isAbsolute(file)) return false
+      const listed = (yield* skills.list()).some((skill) => {
+        const location = Skill.locate(skill)
+        return location._tag === "disk" && FSUtil.contains(location.directory, path.resolve(file))
+      })
+      return listed && !FSUtil.contains(yield* fs.resolve(root), yield* fs.resolve(file))
+    })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -92,8 +105,8 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
-              if (scoped) {
-                const scope = yield* scoped(context.sessionID)
+              const scope = scoped && (yield* scoped(context.sessionID))
+              if (scope && !(yield* ownSkill(input.path, scope.root))) {
                 const absolute = path.resolve(scope.root, input.path)
                 // The app saves the full text of a long web page. Only the chat that opened the page can read it.
                 if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {

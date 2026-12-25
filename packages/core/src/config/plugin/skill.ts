@@ -8,6 +8,7 @@ import path from "path"
 import { isDeepStrictEqual } from "node:util"
 import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
+import { Installation } from "../../diligence/installation.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
 import { AbsolutePath } from "../../schema.js"
@@ -120,12 +121,20 @@ export const Plugin = define({
         result.push(source)
       }
       const directories = entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))
-      const items = entries.flatMap((entry) => (entry.type === "document" ? (entry.info.skills ?? []) : []))
+      const items = entries.flatMap((entry) =>
+        entry.type === "document"
+          ? (entry.info.skills ?? []).map((item) => ({
+              item,
+              // The open folder is a deal folder in the installed app, so a path starts at the settings file instead.
+              base: Installation.desktop && entry.path ? path.dirname(entry.path) : location.directory,
+            }))
+          : [],
+      )
       for (const directory of directories) {
         add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skill")) }))
         add(Skill.DirectorySource.make({ type: "directory", path: AbsolutePath.make(path.join(directory, "skills")) }))
       }
-      for (const item of items) {
+      for (const { item, base } of items) {
         if (URL.canParse(item) && /^(https?:)$/.test(new URL(item).protocol)) {
           add(Skill.UrlSource.make({ type: "url", url: item }))
           continue
@@ -134,7 +143,7 @@ export const Plugin = define({
         add(
           Skill.DirectorySource.make({
             type: "directory",
-            path: AbsolutePath.make(path.isAbsolute(expanded) ? expanded : path.join(location.directory, expanded)),
+            path: AbsolutePath.make(path.isAbsolute(expanded) ? expanded : path.join(base, expanded)),
           }),
         )
       }

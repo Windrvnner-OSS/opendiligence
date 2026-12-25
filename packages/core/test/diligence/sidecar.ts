@@ -70,6 +70,8 @@ const withoutFiles = [
   "automation_resume",
   "automation_update",
   "question",
+  "read",
+  "skill",
 ]
 
 // Hold a real read after bytes have arrived, before they reach the tool result.
@@ -220,7 +222,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         .pipe(Effect.result)
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    expect(yield* names(lead.id)).toContain("read")
+    expect(yield* names(lead.id)).toContain("glob")
     // Rune file_source stores the viewer path in source.subject, not the display label.
     const quote = (sessionID: Session.ID, subject: string, icon = "file") =>
       sessions
@@ -257,6 +259,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "grep",
         "read",
         "recalculate_workbook",
+        "skill",
       ])
       const invoke = (name: string, input: unknown) =>
         snapshot.tools.execute({
@@ -295,7 +298,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     for (const choice of ["build", "plan"]) {
       yield* sessions.switchAgent({ sessionID: lead.id, agent: Agent.ID.make(choice) })
       expect(yield* names(lead.id)).toEqual([
-        ...withoutFiles.slice(0, -1),
+        ...withoutFiles.filter((name) => name.startsWith("automation_")),
         "deal_changes",
         "financial_model",
         "glob",
@@ -303,6 +306,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
         "question",
         "read",
         "recalculate_workbook",
+        "skill",
         "subagent",
       ])
     }
@@ -445,7 +449,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.flip)).message).toBe(Diligence.removed)
-    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("read")
+    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("glob")
     const missing = yield* sessions.create({ location })
     const kv = yield* KV.Service
     const binding = "selection.session." + missing.id
@@ -473,8 +477,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       "Atlas unique phrase",
     )
     yield* projects.update({ projectID: project.id, selection: { folders: ["VDR"], files: [] } })
-    expect(yield* names(current.id)).toContain("read")
-    expect(yield* names(lead.id)).toContain("read")
+    expect(yield* names(current.id)).toContain("glob")
+    expect(yield* names(lead.id)).toContain("glob")
     // "Always" settles matching requests in the deal's other chats too.
     const matching = yield* permissions.ask({ sessionID: current.id, ...claim })
     const grant = yield* permissions.ask({ sessionID: current.id, ...claim, save: claim.resources })
