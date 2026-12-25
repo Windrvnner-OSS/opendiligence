@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::{CalculationOptions, CellRef, CellState, CellValue, Op, SheetId, Viewport, Workbook};
 use betteroffice_xlsx::{RangeAddress, RangeTarget, ReadRequest, XlsxAnchor, XlsxExportOptions, XlsxExportScope};
+use office_protocol::Results;
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, events::Event};
 
@@ -30,6 +31,8 @@ pub struct Xlsx {
     pub sheets: Vec<String>,
     /// The workbook holds Chinese, Japanese or Korean text.
     pub wants_cjk: bool,
+    /// Where the results of its formulas come from.
+    pub results: Results,
 }
 
 /// A range of cells, zero-based and inclusive: top, left, bottom, right (`CellRange`).
@@ -73,17 +76,6 @@ pub(crate) fn addressed(bytes: &[u8]) -> Cow<'_, [u8]> {
     addresses::add(bytes).unwrap_or(Cow::Borrowed(bytes))
 }
 
-/// Where the formula results that a workbook shows come from.
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Results {
-    /// Excel saved them.
-    Saved,
-    /// The file has none for some formula, or asks to be calculated when it opens, so the engine gave them.
-    Calculated,
-    /// The file needs that too, but the calculation did not settle, so they are what it holds.
-    Unsettled,
-}
-
 /// The formula in the file, as Excel shows it, of each cell that holds another one for the engine.
 pub(crate) type Originals = HashMap<(u32, String), String>;
 
@@ -92,9 +84,10 @@ pub(crate) type Originals = HashMap<(u32, String), String>;
 /// and `TODAY()`.
 pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Workbook, Results, Originals)> {
     let mut workbook = Workbook::open_for_read(bytes)?;
-    let mut sheets = (0..workbook.sheet_count()).filter_map(|i| workbook.sheet(SheetId(i as u32)).ok());
-    let has_results = sheets.all(|sheet| sheet.iter_cells().all(|(_, cell)| cell.formula.is_none() || cell.value != CellValue::Empty));
-    if has_results && !asks_for_calculation(bytes)? {
+    let sheets = || (0..workbook.sheet_count()).filter_map(|i| workbook.sheet(SheetId(i as u32)).ok());
+    let formulas = || sheets().flat_map(|sheet| sheet.iter_cells().filter(|(_, cell)| cell.formula.is_some()));
+    let (no_formulas, has_results) = (formulas().next().is_none(), formulas().all(|(_, cell)| cell.value != CellValue::Empty));
+    if no_formulas || has_results && !asks_for_calculation(bytes)? {
         return Ok((workbook, Results::Saved, Originals::new()));
     }
     let (mut originals, mut ops) = (Originals::new(), Vec::new());
@@ -137,11 +130,11 @@ fn asks_for_calculation(bytes: &[u8]) -> Result<bool> {
 impl Xlsx {
     /// Opens `bytes` with the results that the extracted text shows too.
     pub fn open(bytes: &[u8], packs: &FontPacks, now_serial: Option<f64>) -> Result<Xlsx> {
-        let (workbook, ..) = open_workbook(&addressed(bytes), now_serial)?;
+        let (workbook, results, _) = open_workbook(&addressed(bytes), now_serial)?;
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let wants_cjk = has_cjk_content(&workbook);
         let fonts = text::SheetFonts::new(packs.clone());
-        Ok(Xlsx { workbook, fonts, sheets, wants_cjk })
+        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, results })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {

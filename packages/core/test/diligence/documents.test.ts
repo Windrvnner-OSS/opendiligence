@@ -1518,6 +1518,10 @@ office("calculates a workbook that asks for it when it opens, and says so", () =
     const written = yield* read("written.xlsx", `<row r="1"><c r="A1"><v>10</v></c>${cell("B1", "A1*2", 0)}</row>`)
     expect(shown(written, "Model!B1")).toBe("20 [formula =A1*2; verify result]")
     expect(written.notice).toStartWith(`Partial review of written.xlsx: ${calculated}`)
+    expect(written.notice).not.toContain("Cached formula results")
+
+    const plain = yield* read("plain.xlsx", '<row r="1"><c r="A1"><v>10</v></c></row>')
+    expect(plain.notice).toBeUndefined()
 
     const loop = yield* read(
       "loop.xlsx",
