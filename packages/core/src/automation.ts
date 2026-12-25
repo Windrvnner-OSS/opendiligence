@@ -14,6 +14,7 @@ import {
   DateTime,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   FiberHandle,
   FiberMap,
@@ -161,6 +162,8 @@ const MIN_CODE_INTERVAL = 15_000
 const MAX_SLEEP = 30_000
 const LEADER_KEY = "automation:leader"
 const LEADER_TTL = 2 * MAX_SLEEP
+/** How long a folder may take to answer before it counts as unavailable, as in SameDeal. */
+const FOLDER_TIMEOUT = "2 seconds"
 /** How long a due automation waits before reading config again while automations are disabled there. */
 const DISABLED_RETRY = HOUR
 /** How long an automation whose prompt failed waits before trying again. */
@@ -275,7 +278,7 @@ const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
 /** A folder that is missing or refused, such as a network drive that isn't connected. */
-const folderUnavailable = (error: unknown) =>
+const folderUnavailable = (error: unknown): error is FileSystem.OpenError =>
   error instanceof FileSystem.DirectoryNotFoundError || error instanceof FileSystem.DirectoryAccessDeniedError
 
 const failureReason = (error: unknown) => {
@@ -343,12 +346,41 @@ const layer = Layer.effect(
       )
     const info = (record: Record) => toInfo(record, inflight.has(record.id))
 
+    // A share that never answers holds one thread, however often its folder is looked for.
+    const looks = new Map<string, Promise<Exit.Exit<unknown, FileSystem.OpenError>>>()
+
+    /**
+     * Fails unless the folder can be opened now. Its Location may still be loaded from before it went away, and a
+     * share that dropped can fail with any error or never answer. Only the installed app looks.
+     */
+    const openFolder = (folder: string) =>
+      Effect.suspend(() => {
+        if (!Installation.desktop) return Effect.void
+        const directory = AbsolutePath.make(folder)
+        const look =
+          looks.get(directory) ??
+          Effect.runPromiseExit(FileSystem.openDirectory(fs, directory)).finally(() => looks.delete(directory))
+        looks.set(directory, look)
+        return Effect.promise(() => look).pipe(
+          Effect.flatten,
+          Effect.timeout(FOLDER_TIMEOUT),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+            const error = Cause.squash(cause)
+            return Effect.fail(
+              folderUnavailable(error) ? error : new FileSystem.DirectoryAccessDeniedError({ directory, cause: error }),
+            )
+          }),
+          Effect.asVoid,
+        )
+      })
+
     /** What keeps an automation from running now, before its next run finds out. */
     const problem = Effect.fnUntraced(function* (record: Record) {
       if (record.schedule.lifecycle._tag === "Done") return undefined
       const chat = (record.action.type === "prompt" ? record.action.to.session : undefined) ?? record.sessionID
       if (chat !== undefined && !(yield* existing(chat))) return "chat-deleted" as const
-      const open = yield* Effect.isSuccess(FileSystem.openDirectory(fs, AbsolutePath.make(record.directory)))
+      const open = yield* Effect.isSuccess(openFolder(record.directory))
       return open ? undefined : ("folder-unavailable" as const)
     })
 
@@ -450,7 +482,16 @@ const layer = Layer.effect(
     const inDirectory =
       (directory: string) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        Effect.provide(effect, locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })))
+        openFolder(directory).pipe(
+          // A defect, as when the Location is loaded.
+          Effect.catchTag("FileSystem.DirectoryAccessDeniedError", (error) => Effect.die(error)),
+          Effect.andThen(
+            Effect.provide(
+              effect,
+              locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })),
+            ),
+          ),
+        )
 
     // Config is per location, so an automation follows the config of the directory it runs in.
     const settings = (directory: string) =>
@@ -746,8 +787,7 @@ const layer = Layer.effect(
       function* (record: Record, run: Run, now: number, event?: AutomationEvent.Message) {
         const action = record.action
         if (action.type === "shell") return yield* runShell(record, run, action, now)
-        // The Location may still be cached from before its folder went away.
-        if (Installation.desktop) yield* FileSystem.openDirectory(fs, AbsolutePath.make(record.directory))
+        yield* openFolder(record.directory)
         const number = run.runCount + 1
         const dueAt = run.due ?? now
         const late = now - dueAt >= AutomationLifecycle.LATE_AFTER
@@ -1721,9 +1761,13 @@ const layer = Layer.effect(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
         )
         const shown = new Set(
-          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
+          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item), {
+            concurrency: "unbounded",
+          }),
         )
-        return yield* Effect.forEach(yield* readable(matching.filter((row) => shown.has(row.directory))), withReply)
+        return yield* Effect.forEach(yield* readable(matching.filter((row) => shown.has(row.directory))), withReply, {
+          concurrency: "unbounded",
+        })
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
         return yield* withReply(yield* findVisible(id, options?.projectID))
