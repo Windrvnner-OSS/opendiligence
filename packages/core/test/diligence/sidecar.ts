@@ -14,7 +14,6 @@ import { KV } from "@opencode/core/kv"
 import { Global } from "@opencode/util/global"
 import { Documents } from "@opencode/core/diligence/documents"
 import { Installation } from "@opencode/core/diligence/installation"
-import { WorkbookEngine } from "@opencode/core/diligence/qa/engine"
 import { Diligence } from "@opencode/core/diligence/scope"
 import { Workbook } from "@opencode/core/diligence/qa/log"
 import { SavedText } from "@opencode/core/diligence/saved-text"
@@ -39,8 +38,6 @@ import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
-import { SessionEvent } from "@opencode/core/session/event"
-import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { Message, TextPart, ToolResultPart } from "@opencode/ai/effect"
@@ -168,8 +165,8 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       ["general", "General"],
       ["explore", "Research"],
     ])
-    // A model that never stops calling tools must not run until someone presses Stop.
-    expect(new Set(catalog.map((a) => a.steps))).toEqual(new Set([200]))
+    // A long review runs until it is done, as in OpenCode. Only a user's own setting limits an agent's steps.
+    expect(catalog.filter((a) => a.steps !== undefined)).toEqual([])
     const root = location.directory
     const write = (file: string, text: string) => Effect.promise(() => Bun.write(path.join(root, file), text))
     yield* write("VDR/claim.txt", "Atlas unique phrase")
@@ -579,76 +576,11 @@ it.live(
       const conflicting = yield* review()
       expect(conflicting.evidence).toContain("Alpha volume 22 tonnes")
       expect(conflicting.evidence).toContain("Alpha volume 30 tonnes")
-      expect(conflicting.appendBlocked).toBeUndefined()
       yield* write("Orders/pricing.xlsm", "Alpha price USD 42 per tonne")
       const incomplete = yield* review()
       expect(incomplete.evidence).toContain("Unreviewed Orders/pricing.xlsm")
       expect(incomplete.evidence).not.toContain("USD 42")
-      expect(incomplete.appendBlocked).toBeUndefined()
     }),
-)
-
-// The other tests have no workbook component. qa-guard.test.ts runs this one with it.
-const withWorkbooks = WorkbookEngine.enabled ? it.live : it.live.skip
-withWorkbooks("capped question evidence cannot authorize a workbook append", () =>
-  Effect.gen(function* () {
-    const projects = yield* Project.Service
-    const sessions = yield* Session.Service
-    const context = yield* SessionContext.Service
-    const location = yield* Location.Service
-    const kv = yield* KV.Service
-    const bus = yield* Bus.Service
-    yield* Plugin.awaitActivation
-    const project = yield* projects.resolve(location.directory)
-    // Seed an accepted Save As binding so inspection can read a blank log without the installed editor.
-    const key = JSON.stringify(["selection", project.id, project.canonical])
-    const qa = { file: "Orders/Working.xlsx", sheet: "Requests", create: true, revision: "bound" }
-    yield* kv.set(key, { folders: ["Orders"], files: [], qa, revision: "selected" })
-    yield* Effect.promise(() =>
-      Bun.write(path.join(location.directory, "Orders/notes.txt"), "The secret word is under review.\n".repeat(13)),
-    )
-    yield* Effect.promise(() =>
-      fs.copyFile(
-        path.join(import.meta.dir, "../fixtures/pdf/plain.pdf"),
-        path.join(location.directory, "Orders/answer.pdf"),
-      ),
-    )
-    const { id: sessionID } = yield* sessions.create({ location })
-    const selected = yield* context.select(sessionID)
-    const inboxID = SessionMessage.ID.create()
-    yield* sessions.prompt({ id: inboxID, sessionID, text: "Check evidence before drafting.", resume: false })
-    yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
-    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
-    yield* bus.publish(SessionEvent.Step.Started, {
-      sessionID,
-      assistantMessageID: toolIdentity.messageID,
-      agent: Agent.defaultID,
-      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
-      started: 0,
-    })
-    const call = (name: string, input: unknown) =>
-      selected.tools.execute({ ...toolIdentity, sessionID, call: { type: "tool-call", name, id: name, input } })
-    const inspect = Effect.fnUntraced(function* (evidenceInclude?: string) {
-      const { content } = yield* call("qa_inspect", { evidence: "secret word", evidenceInclude })
-      const text = content?.[0]
-      if (text?.type !== "text") throw new Error("Expected an inspection")
-      return JSON.parse(text.text)
-    })
-    const review = yield* inspect()
-    expect(review.evidence).toContain("Results are truncated")
-    // The notes have more matches than fit, but don't push out the only match of the PDF.
-    expect(review.evidence).toContain("PINEAPPLE")
-    expect(review.appendBlocked).toContain("Restart qa_inspect")
-    const blocked = yield* call("qa_propose", {
-      inspection: review.inspection,
-      append: [{ question: "What is the secret word?" }],
-    }).pipe(Effect.flip)
-    expect(blocked.message).toContain(review.appendBlocked)
-    const narrowed = yield* inspect("*.pdf")
-    expect(narrowed.evidence).toContain("Page 1: The secret word is PINEAPPLE")
-    expect(narrowed.appendBlocked).toBeUndefined()
-    expect(yield* Effect.promise(() => Bun.file(path.join(location.directory, qa.file)).exists())).toBe(false)
-  }),
 )
 
 const running = testEffect(
@@ -1021,6 +953,16 @@ it.live("searching and listing say which selected files they could not reach", (
       "Unreviewed Drive: It changed or became unavailable.",
     )
     yield* Effect.promise(() => fs.rename(at("Offline"), at("Drive")))
+
+    // Selected files that are gone are all named.
+    const gone = Array.from({ length: 12 }, (_, index) => `gone-${index}.txt`)
+    yield* projects.update({ projectID: project.id, selection: { folders: ["Drive", "Reach"], files: gone } })
+    const lost = yield* list()
+    const top = yield* call("read", { path: "." })
+    for (const file of gone) {
+      expect(lost).toContain(`Unreviewed ${file}: It changed or became unavailable.`)
+      expect(top).toContain(`Unreviewed ${file}: It changed or became unavailable.`)
+    }
 
     yield* Effect.acquireRelease(
       Effect.promise(() => fs.chmod(at("Reach/Closed"), 0)),
@@ -1471,7 +1413,10 @@ it.live("financial models receive only selected data and no host tools or bindin
     yield* write("Inputs/denied.txt", "Private")
     yield* write("Inputs/revenue.csv", "10,20,30")
     yield* write("Inputs/malformed.json", "{")
-    yield* write("Inputs/partial.json", "[1]" + " ".repeat(60_000))
+    // Past both limits of a read page: 2,000 lines and 50 KB. The JSON is a single line.
+    yield* write("Inputs/ledger.csv", "account,amount\r\n" + "Trade receivables,1.5\r\n".repeat(20_000))
+    yield* write("Inputs/ledger.json", JSON.stringify(Array(20_000).fill({ amount: 1.5 })))
+    yield* write("Inputs/huge.csv", "1\n".repeat(8 * 1024 * 1024 + 1))
     yield* write("Private.json", '{"debt":50}')
     const other = yield* tmpdirScoped()
     yield* Effect.promise(() => Bun.write(path.join(other.path, "terms.json"), '{"debt":500}'))
@@ -1510,6 +1455,15 @@ it.live("financial models receive only selected data and no host tools or bindin
       "Inputs/revenue.csv",
     )
     expect(total.content).toEqual([{ type: "text", text: "60" }])
+    // A text file larger than one read page reaches the program whole, like a workbook.
+    const ledger = yield* run(
+      "const rows = input.trim().split('\\r\\n').slice(1); return [rows.length, rows.reduce((sum, row) => sum + Number(row.split(',')[1]), 0)]",
+      "Inputs/ledger.csv",
+    )
+    expect(ledger.content).toEqual([{ type: "text", text: "[20000,30000]" }])
+    const parsed = yield* run("return input.reduce((sum, row) => sum + row.amount, 0)", "Inputs/ledger.json")
+    expect(parsed.content).toEqual([{ type: "text", text: "30000" }])
+    expect((yield* run("return input.length", "Inputs/huge.csv").pipe(Effect.flip)).message).toContain("16 MiB")
     const globals = yield* run(
       "return [typeof debt, typeof process, typeof Bun, typeof fetch, typeof WebSocket, typeof globalThis, typeof agent, typeof llm, Object.keys(tools)]",
     )
@@ -1528,7 +1482,6 @@ it.live("financial models receive only selected data and no host tools or bindin
     for (const file of [
       "Private.json",
       "Inputs/denied.txt",
-      "Inputs/partial.json",
       "Inputs/malformed.json",
       "Inputs/other/terms.json",
       path.join(other.path, "terms.json"),

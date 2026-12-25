@@ -147,7 +147,8 @@ test("a missing Status heading is added first and used by the same batch", () =>
   // A hidden column is passed over.
   const columns = (...hiddenColumns: Sheet["hiddenColumns"]) => added({ D2: "" }, status, { hiddenColumns })
   expect(columns(["G", "H"], ["K", "XFD"])[0]).toEqual(["I2", "Status"])
-  const none = "There is no visible free column to the right of the log. Unhide one in Excel to add a heading."
+  const none =
+    "There is no free column to the right of the log. In Excel, unhide one or unmerge the cells that go across it."
   expect(() => columns(["G", "XFD"])).toThrow(none)
   expect(() => added({ D2: "", XFD4: "Notes", XFC2: "Notes" }, status)).toThrow(none)
   // The log doesn't need either column.
@@ -166,7 +167,7 @@ test("the banker is told which formulas miss a new question", () => {
   ).toEqual([missed])
   const many = Array.from({ length: 10 }, (_, i) => `A!A${i + 1}`)
   expect(notes([["B3", "B4", many]])).toEqual([
-    "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9 and others",
+    "Formulas that will miss new questions: A!A1, A!A2, A!A3, A!A4, A!A5, A!A6, A!A7, A!A8, A!A9, A!A10",
   ])
   // One reads the new row already, one ends above the last question, and one reads a column beside the log.
   expect(
@@ -210,6 +211,12 @@ test("new rows, headings and numbers go around hidden content, and the banker is
     ["B8", question],
   ])
   expect(batch.notes).toEqual(["Hidden in this sheet: rows 5 and 7, columns H–I"])
+  // An answer can be merged across the next columns. The title above it doesn't count.
+  const merged = [
+    ["A1", "K1"],
+    ["G3", "I3"],
+  ] as const
+  expect(add({ D2: "" }, status, { merged }).changes[0]).toMatchObject({ cell: "J2" })
   // Row 5 is hidden and free.
   expect(add({}, {}, { hiddenRows: [[5, 6]] }).notes).toEqual(["New question in hidden row 5"])
   expect(() => add({ D2: "" }, status, { hidden: { H2: "status" } })).toThrow(
@@ -222,12 +229,13 @@ test("new rows, headings and numbers go around hidden content, and the banker is
     ["A5", 3],
     ["A8", 4],
   ])
+  expect(added({ A3: "", A4: "" }, {}, { merged: [["A3", "A4"]] })[0]).toEqual(["A5", 3])
   const many = Array.from({ length: 20 }, (_, i) => i * 2 + 5)
   const rows = {
     hidden: Object.fromEntries(many.map((n) => [`B${n}`, "Hidden."])),
     hiddenRows: many.map((n) => [n, n] as const),
   }
-  expect(add({}, {}, rows).notes).toEqual(["Hidden in this sheet: rows 5, 7, 9, 11, 13, 15, 17, 19 and 12 more"])
+  expect(add({}, {}, rows).notes).toEqual([`Hidden in this sheet: rows ${many.slice(0, -1).join(", ")} and 43`])
   const edits = [{ cell: "D3", value: "Closed" }]
   expect(prepare({ working: Workbook.log([{ ...sheet, hidden }]) }, { edits }).notes).toEqual([])
 })
@@ -316,6 +324,10 @@ test("an answer beside a merged Response Date needs the banker to leave the date
   const working = Workbook.log([{ ...sheet, cells: { ...sheet.cells, F3: null } }])
   expect(() => prepare({ working }, { edits: [answer] })).toThrow("Requests!F3 can't be written. It may be merged")
   expect(prepare({ working }, { edits: [answer], undated: true }).changes).toMatchObject([answer])
+  // The file can leave out the cell.
+  const across = Workbook.log([{ ...sheet, merged: [["E3", "F3"]] }])
+  expect(() => prepare({ working: across }, { edits: [answer] })).toThrow("Requests!F3 can't be written.")
+  expect(prepare({ working: across }, { edits: [answer], undated: true }).changes).toMatchObject([answer])
 })
 
 test.each([
