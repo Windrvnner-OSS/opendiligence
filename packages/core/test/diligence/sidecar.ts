@@ -51,6 +51,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Agent } from "@opencode/core/agent"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
@@ -76,13 +77,16 @@ const savedFiles = (data: string) => {
 // Every document read, and a file that disappears once it was read whole.
 const documentReads: string[] = []
 // The web as these tests see it.
+const longPage = Array.from({ length: 2_100 }, (_, index) => `Row ${index + 1}`).join("\n")
 const requests: string[] = []
 const web = HttpClient.make((request) =>
   Effect.sync(() => {
     requests.push(request.url)
     return HttpClientResponse.fromWeb(
       request,
-      new Response("Page marker", { headers: { "content-type": "text/plain" } }),
+      new Response(request.url.endsWith("/long") ? longPage : "Page marker", {
+        headers: { "content-type": "text/plain" },
+      }),
     )
   }),
 )
@@ -106,6 +110,7 @@ const it = testEffect(
       Plugin.node,
       Location.node,
       SavedText.node,
+      ToolOutput.node,
     ]),
     [
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make(room.path) })),
@@ -1601,7 +1606,81 @@ it.live("page reading follows the project's web access setting", () =>
       expect(JSON.stringify(page.content)).toContain("Page marker")
       expect(requests).toEqual(["https://example.com/filing"])
     }
+    // A reply that started with web access can't open a page after it is turned off.
+    const started = yield* context.select(lead.id)
+    requests.length = 0
     yield* set(false)
+    const late = yield* started.tools
+      .execute({
+        ...toolIdentity,
+        sessionID: lead.id,
+        agent: started.agent.id,
+        call: { type: "tool-call", name: "webfetch", id: "late", input: { url: "https://example.com/late" } },
+      })
+      .pipe(Effect.flip)
+    expect(late.message).toBe("Web access is turned off for this project.")
+    expect(requests).toEqual([])
     for (const session of [lead, child]) expect(yield* offered(session.id)).toEqual([])
+  }),
+)
+
+it.live("a chat reads the rest of a long web page it opened, and no other saved output", () =>
+  Effect.gen(function* () {
+    const projects = yield* Project.Service
+    const sessions = yield* Session.Service
+    const context = yield* SessionContext.Service
+    const location = yield* Location.Service
+    const output = yield* ToolOutput.Service
+    const bus = yield* Bus.Service
+    yield* Plugin.awaitActivation
+    const project = yield* projects.resolve(location.directory)
+    yield* projects.update({
+      projectID: project.id,
+      selection: { folders: ["VDR"], files: [], experimental: { web: true } },
+    })
+    const lead = yield* sessions.create({ location })
+    const other = yield* sessions.create({ location })
+    const run = Effect.fnUntraced(function* (sessionID: Session.ID, name: string, input: Record<string, unknown>) {
+      const selected = yield* context.select(sessionID)
+      return yield* selected.tools.execute({
+        ...toolIdentity,
+        sessionID,
+        agent: selected.agent.id,
+        call: { type: "tool-call", name, id: name, input },
+      })
+    })
+    // What the runner does with a finished call.
+    const record = Effect.fnUntraced(function* (name: string, result: Tool.NormalizedResult) {
+      const saved = yield* output.truncate(result)
+      const step = { sessionID: lead.id, assistantMessageID: SessionMessage.ID.create() }
+      yield* bus.publish(SessionEvent.Step.Started, {
+        ...step,
+        agent: Agent.defaultID,
+        model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+        started: 0,
+      })
+      const call = { ...step, id: name }
+      yield* bus.publish(SessionEvent.Tool.Input.Started, { ...call, name })
+      yield* bus.publish(SessionEvent.Tool.Called, { ...call, input: {}, executed: false })
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        ...call,
+        content: [{ type: "text", text: "Preview" }],
+        metadata: saved.metadata,
+        executed: false,
+      })
+      return String(saved.metadata?.outputPath)
+    })
+    const page = yield* run(lead.id, "webfetch", { url: "https://example.com/long", format: "text" })
+    const file = yield* record("webfetch", page)
+    expect(JSON.stringify((yield* run(lead.id, "read", { path: file, offset: 2_001 })).content)).toContain("Row 2100")
+
+    const refused = (sessionID: Session.ID, path: string) =>
+      run(sessionID, "read", { path }).pipe(
+        Effect.flip,
+        Effect.map((error) => expect(String(error.message)).toContain("Choose a file or folder enabled")),
+      )
+    yield* refused(other.id, file)
+    yield* refused(lead.id, path.dirname(file))
+    yield* refused(lead.id, yield* record("grep", { content: [{ type: "text", text: longPage }] }))
   }),
 )

@@ -30,6 +30,7 @@ import { MachineInstructions } from "../machine/instructions.js"
 import { Environments } from "../environments.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
+import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { EnvSecretInstructions } from "../env-secret/instructions.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { Skill } from "../skill.js"
@@ -269,7 +270,17 @@ const layer = Layer.effect(
               input.sessionID !== session.id
                 ? Effect.interrupt
                 : current.pipe(
-                    Effect.andThen(tools.execute(input)),
+                    // Turning web access off keeps this step running, so its page calls check again.
+                    Effect.andThen(
+                      input.call.name === WebFetchTool.name
+                        ? Diligence.current(db, scope.projectId, scope.root)
+                        : Effect.succeed(undefined),
+                    ),
+                    Effect.andThen((latest) =>
+                      latest && !latest.web
+                        ? Effect.fail(new Tool.Error({ message: "Web access is turned off for this project." }))
+                        : tools.execute(input),
+                    ),
                     Effect.tap(() => current),
                   ),
           },
