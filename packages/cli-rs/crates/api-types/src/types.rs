@@ -3180,6 +3180,8 @@ ExperimentalSessionRestoreWorkbookOutputStatus {
     Readonly => "readonly",
     Full => "full",
     Missing => "missing",
+    ArchiveMissing => "archive-missing",
+    ArchiveChanged => "archive-changed",
     Backup => "backup",
     Unchanged => "unchanged",
     Unavailable => "unavailable",
