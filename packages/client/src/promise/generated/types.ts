@@ -4744,6 +4744,8 @@ export type ExperimentalSessionRestoreWorkbookOutput = {
     | "readonly"
     | "full"
     | "missing"
+    | "archive-missing"
+    | "archive-changed"
     | "backup"
     | "unchanged"
     | "unavailable"

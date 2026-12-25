@@ -482,7 +482,7 @@ const keep = Effect.fnUntraced(function* (
 export interface Saved {
   readonly store: SavedText.Interface
   readonly deal: string
-  /** `store.removals` from when a background read was planned. Without it, from when the file is read. */
+  /** `store.removals` from before the file was checked to be selected. Without it, from when the file is read. */
   readonly removals?: number
 }
 
@@ -540,7 +540,7 @@ const copies = Semaphore.makeUnsafe(copyLimit)
 /** A text file's content, saved so that a slow drive sends each version once. None if ripgrep has to read the file. */
 export const copy = Effect.fn("Documents.copy")(
   function* (files: Environment.Files, absolute: AbsolutePath, saved: Saved) {
-    const removals = saved.store.removals(saved.deal)
+    const removals = saved.removals ?? saved.store.removals(saved.deal)
     const info = yield* files.stat(absolute)
     if (info.size > copyLimit) return
     return yield* Effect.gen(function* () {
@@ -747,7 +747,7 @@ const look = Effect.fnUntraced(function* (
   ...input: [AppProcess.Interface, Environment.Files, AbsolutePath, string]
 ) {
   const [, files, file] = input
-  const removals = saved.store.removals(saved.deal)
+  const removals = saved.removals ?? saved.store.removals(saved.deal)
   const stamp = stamps(yield* files.stat(file), 0).always
   const original = yield* originalPdf(files, file)
   const seen = yield* Effect.tryPromise({

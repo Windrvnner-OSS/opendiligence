@@ -160,12 +160,18 @@ export const allowedRoots = (scope: Scope) => scope.folders.map((name) => path.j
 /** A file or folder that is a link, or in a linked folder. Links are not followed: they can lead out of the selection. */
 export class LinkError extends Error {}
 
+/** Whether a path is in the selection. Doesn't look at the disk. */
+export function includes(scope: Pick<Scope, "root" | "folders" | "files">, absolute: string) {
+  const relative = path.relative(scope.root, absolute)
+  return scope.folders.includes(relative.split(path.sep)[0]!) || scope.files.includes(relative)
+}
+
 export async function resolveRead(scope: Scope, input: string, kind?: "file") {
   const absolute = path.resolve(scope.root, input)
   const relative = path.relative(scope.root, absolute)
   const [first] = relative.split(path.sep)
   const folder = scope.folders.includes(first!)
-  if (!folder && !scope.files.includes(relative)) throw new Error("Outside selection")
+  if (!includes(scope, absolute)) throw new Error("Outside selection")
   if (!relative || first === ".." || path.isAbsolute(relative)) throw new Error("Outside selection")
   const stat = await fs.lstat(absolute)
   // Windows keeps a project root's typed casing (FSUtil resolve), while realpath returns the disk's.
