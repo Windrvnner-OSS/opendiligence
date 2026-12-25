@@ -21,6 +21,16 @@ pub(super) struct Paint {
     /// The fill of its markers, if they have their own.
     pub marker: Option<String>,
     pub marker_line: Option<ChartLine>,
+    /// The bars from the first line of a line chart to the last, if that is higher, and if it is lower. The first series
+    /// has these, and the lines below.
+    pub up: Option<(String, ChartLine)>,
+    pub down: Option<(String, ChartLine)>,
+    /// From the highest line to the lowest.
+    pub high_low: Option<ChartLine>,
+    /// From the highest line to the axis.
+    pub drop: Option<ChartLine>,
+    /// From each stacked bar to the next.
+    pub joined: Option<ChartLine>,
     /// The legend leaves it out.
     pub unlisted: bool,
 }
@@ -32,11 +42,20 @@ impl Paint {
             fill: parts.next().unwrap_or_default().to_owned(),
             ..Self::default()
         };
+        let bar = |bar: &str| {
+            let (fill, line) = bar.split_once('|')?;
+            Some((fill.to_owned(), ChartLine::read(line)))
+        };
         for part in parts {
             match part.split_once('=') {
                 Some(("line", line)) => paint.line = Some(ChartLine::read(line)),
                 Some(("marker", fill)) => paint.marker = Some(fill.to_owned()),
                 Some(("marker line", line)) => paint.marker_line = Some(ChartLine::read(line)),
+                Some(("up", up)) => paint.up = bar(up),
+                Some(("down", down)) => paint.down = bar(down),
+                Some(("high low", line)) => paint.high_low = Some(ChartLine::read(line)),
+                Some(("drop", line)) => paint.drop = Some(ChartLine::read(line)),
+                Some(("joined", line)) => paint.joined = Some(ChartLine::read(line)),
                 _ => paint.unlisted = true,
             }
         }
@@ -50,12 +69,22 @@ impl Paint {
                 .unwrap_or_default()
         };
         let marker = self.marker.as_ref().map(|fill| format!(";marker={fill}"));
+        let bar = |name: &str, bar: &Option<(String, ChartLine)>| {
+            bar.as_ref()
+                .map(|(fill, line)| format!(";{name}={fill}|{}", line.write()))
+                .unwrap_or_default()
+        };
         format!(
-            "{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}",
             self.fill,
             line("line", &self.line),
             marker.unwrap_or_default(),
             line("marker line", &self.marker_line),
+            bar("up", &self.up),
+            bar("down", &self.down),
+            line("high low", &self.high_low),
+            line("drop", &self.drop),
+            line("joined", &self.joined),
             if self.unlisted { ";unlisted" } else { "" },
         )
     }
@@ -69,6 +98,7 @@ impl ChartLine {
             none: color == "none",
             color: color.starts_with('#').then(|| color.to_owned()),
             width_emu: parts.next().and_then(|width| width.parse().ok()),
+            dash: parts.next().map(str::to_owned),
         }
     }
 
@@ -77,10 +107,12 @@ impl ChartLine {
             return "none".to_owned();
         }
         let width = self.width_emu.map(|width| width.to_string());
+        let dash = self.dash.as_ref().map(|dash| format!(",{dash}"));
         format!(
-            "{},{}",
+            "{},{}{}",
             self.color.as_deref().unwrap_or_default(),
             width.unwrap_or_default(),
+            dash.unwrap_or_default(),
         )
     }
 }
@@ -171,6 +203,9 @@ pub struct ChartLine {
     /// `a:ln/@w`, in EMU.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width_emu: Option<f64>,
+    /// `a:ln/a:prstDash`, unless the line is solid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

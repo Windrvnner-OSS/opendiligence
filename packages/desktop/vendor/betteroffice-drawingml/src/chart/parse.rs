@@ -831,7 +831,7 @@ fn parse_series<E: ChartXml>(
                     marker_line: marker
                         .and_then(|marker| parse_line(child(marker, "spPr")))
                         .or_else(|| marker_line.clone()),
-                    unlisted: false,
+                    ..Paint::default()
                 };
                 Some(ChartPoint {
                     index: point_index,
@@ -858,7 +858,7 @@ fn parse_series<E: ChartXml>(
                     line: line.clone(),
                     marker: marker_color.clone(),
                     marker_line,
-                    unlisted: false,
+                    ..Paint::default()
                 }
                 .write(),
                 index: parse_index(val_attr(child(series, "idx"))),
@@ -877,7 +877,9 @@ fn parse_series<E: ChartXml>(
                     size: marker_size,
                     color: marker_color,
                 }),
-                smooth: (val_attr(child(series, "smooth")) == Some("1")).then_some(true),
+                smooth: child(series, "smooth")
+                    .is_some_and(|set| !matches!(val_attr(Some(set)), Some("0" | "false")))
+                    .then_some(true),
                 x_values: (!x_values.is_empty()).then_some(x_values),
                 bubble_sizes: child(series, "bubbleSize")
                     .map(|element| parse_num_cache(Some(element), budget))
@@ -1167,6 +1169,9 @@ fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
         none: child(line, "noFill").is_some(),
         color: child(line, "solidFill").and_then(solid_color),
         width_emu: parse_number(line.attribute(None, "w")),
+        dash: val_attr(child(line, "prstDash"))
+            .filter(|dash| *dash != "solid")
+            .map(str::to_owned),
     })
 }
 
@@ -1228,12 +1233,35 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
         })
         .take(MAX_AXIS_IDS)
         .collect::<Vec<_>>();
-    let series = parse_series(chart, grouping.as_deref(), &axis_ids, budget);
+    let mut series = parse_series(chart, grouping.as_deref(), &axis_ids, budget);
+    // The viewer for presentations adds values to a series that says nothing about labels, if another one has them.
+    if child(chart, "dLbls").is_none() && shows_data_labels(chart) {
+        for series in &mut series {
+            series.data_labels.get_or_insert_default();
+        }
+    }
+    let bars = child(chart, "upDownBars");
+    if let Some(first) = series.first_mut() {
+        let bar = |name: &str, fill: &str| {
+            let bar = child(bars?, name)?;
+            let fill = explicit_fill(bar, false).unwrap_or_else(|| fill.to_owned());
+            Some((fill, line_or_black(bar)))
+        };
+        let paint = Paint {
+            up: bar("upBars", "#FFFFFF"),
+            down: bar("downBars", "#3F3F3F"),
+            high_low: child(chart, "hiLowLines").map(line_or_black),
+            drop: child(chart, "dropLines").map(line_or_black),
+            joined: child(chart, "serLines").map(line_or_black),
+            ..Paint::read(&first.color)
+        };
+        first.color = paint.write();
+    }
     ChartPlotGroup {
         chart_type: plot_type_for(chart),
         grouping: grouping.clone(),
         overlap: parse_number(val_attr(child(chart, "overlap"))),
-        gap_width: parse_number(val_attr(child(chart, "gapWidth"))),
+        gap_width: parse_number(val_attr(child(bars.unwrap_or(chart), "gapWidth"))),
         series,
         axis_ids,
         vary_colors: varies_by_point(chart),
@@ -1260,6 +1288,15 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
         up_down_bars: child(chart, "upDownBars").is_some(),
         marker: flag(chart, "marker"),
         data_labels: parse_data_labels(child(chart, "dLbls"), budget),
+    }
+}
+
+/// The line that `element` asks for, or the thin black one that Excel draws.
+fn line_or_black<E: ChartXml>(element: &E) -> ChartLine {
+    let own = parse_line(child(element, "spPr")).unwrap_or_default();
+    ChartLine {
+        color: own.color.or_else(|| Some("#000000".to_owned())),
+        ..own
     }
 }
 

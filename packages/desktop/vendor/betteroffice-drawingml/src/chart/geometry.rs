@@ -1,7 +1,7 @@
 //! Format-neutral chart geometry: a chart plus a rectangle in, an ordered
 //! [`PlotOp`] stream out. Hosts translate the ops into their own primitives.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::GeometryPathCommand;
 use crate::fmath;
@@ -98,6 +98,7 @@ const BAND_GAP: f64 = 12.0;
 const TITLE_LINE_EM: f64 = 1.22;
 const TITLE_ASCENT_EM: f64 = 0.95;
 const MAX_TITLE_LINES: usize = 12;
+const MAX_DASHES: usize = 20_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlotFont {
@@ -2544,16 +2545,201 @@ fn push_line<S: PlotSink + ?Sized>(
     });
 }
 
-/// A line through `points`, with a gap at each that is missing.
+/// The points of a line, each with its place in the series. One that is missing leaves a gap.
+type LinePoints = Vec<Option<(usize, (f64, f64))>>;
+
+/// The line of a series through `points`.
 fn push_runs<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
-    points: &[Option<(usize, (f64, f64))>],
+    points: &LinePoints,
+    series: &PlotSeries<'_>,
+    series_index: usize,
+) {
+    let Some(width) = series_line_width(series) else {
+        return;
+    };
+    let color = series_color(Some(series), series_index);
+    let line = Paint::read(series.color.unwrap_or_default()).line;
+    let dashes = dash_lengths(line.and_then(|line| line.dash).as_deref());
+    for run in points.split(Option::is_none) {
+        let mut run: Vec<_> = run.iter().flatten().map(|(_, point)| *point).collect();
+        if series.smooth {
+            run = smoothed(&run);
+        }
+        if dashes.is_empty() {
+            push_polyline(ops, &run, &color, width);
+        } else {
+            push_dashes(ops, &run, &color, width, dashes);
+        }
+    }
+}
+
+/// Points along the curve through `points`. At each point it runs parallel to the line between its neighbours.
+fn smoothed(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut curve: Vec<_> = points.first().copied().into_iter().collect();
+    for index in 1..points.len() {
+        let (from, to) = (points[index - 1], points[index]);
+        let before = points[index.saturating_sub(2)];
+        let after = points[(index + 1).min(points.len() - 1)];
+        let steps = ((to.0 - from.0).abs().max((to.1 - from.1).abs()) / 4.0).ceil();
+        for step in 1..=steps.clamp(1.0, 32.0) as usize {
+            let at = step as f64 / steps.clamp(1.0, 32.0);
+            let along = |before: f64, from: f64, to: f64, after: f64| {
+                let (near, far) = (from + (to - before) / 6.0, to - (after - from) / 6.0);
+                let back = 1.0 - at;
+                from * back * back * back
+                    + 3.0 * near * back * back * at
+                    + 3.0 * far * back * at * at
+                    + to * at * at * at
+            };
+            curve.push((
+                along(before.0, from.0, to.0, after.0),
+                along(before.1, from.1, to.1, after.1),
+            ));
+        }
+    }
+    curve
+}
+
+/// The lengths of the dashes of `a:prstDash` and of the gaps after them, in line widths.
+fn dash_lengths(name: Option<&str>) -> &'static [f64] {
+    match name {
+        Some("dot") => &[1.0, 3.0],
+        Some("dash") => &[4.0, 3.0],
+        Some("lgDash") => &[8.0, 3.0],
+        Some("dashDot") => &[4.0, 3.0, 1.0, 3.0],
+        Some("lgDashDot") => &[8.0, 3.0, 1.0, 3.0],
+        Some("lgDashDotDot") => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+        Some("sysDash") => &[3.0, 1.0],
+        Some("sysDot") => &[1.0, 1.0],
+        Some("sysDashDot") => &[3.0, 1.0, 1.0, 1.0],
+        Some("sysDashDotDot") => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        _ => &[],
+    }
+}
+
+/// A dashed line through `points`, or a solid one if it has too many dashes to tell apart.
+fn push_dashes<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    points: &[(f64, f64)],
     color: &str,
     width: f64,
+    dashes: &[f64],
 ) {
-    for run in points.split(Option::is_none) {
-        let run: Vec<_> = run.iter().flatten().map(|(_, point)| *point).collect();
-        push_polyline(ops, &run, color, width);
+    let mut commands = Vec::new();
+    let (mut dash, mut left) = (0, dashes[0] * width);
+    for (index, &(x, y)) in points.iter().enumerate() {
+        let from = points[index.saturating_sub(1)];
+        let length = (x - from.0).hypot(y - from.1);
+        let mut done = 0.0;
+        if index == 0 {
+            commands.push(GeometryPathCommand::Move { x, y });
+        }
+        while length - done > left {
+            done += left;
+            let at = done / length;
+            let (x, y) = (from.0 + (x - from.0) * at, from.1 + (y - from.1) * at);
+            commands.push(match dash % 2 {
+                0 => GeometryPathCommand::Line { x, y },
+                _ => GeometryPathCommand::Move { x, y },
+            });
+            dash = (dash + 1) % dashes.len();
+            left = dashes[dash] * width;
+            if commands.len() > MAX_DASHES {
+                return push_polyline(ops, points, color, width);
+            }
+        }
+        left -= length - done;
+        if dash % 2 == 0 && index > 0 {
+            commands.push(GeometryPathCommand::Line { x, y });
+        }
+    }
+    let ends = |at: fn(&(f64, f64)) -> f64| {
+        let values = || points.iter().map(at);
+        let low = values().fold(f64::INFINITY, f64::min);
+        (low, values().fold(f64::NEG_INFINITY, f64::max) - low)
+    };
+    if points.len() < 2 {
+        return;
+    }
+    let ((x, w), (y, h)) = (ends(|point| point.0), ends(|point| point.1));
+    ops.push(PlotOp::Path {
+        x,
+        y,
+        w,
+        h,
+        commands,
+        fill: CLEAR.to_owned(),
+        stroke: Some(PlotStroke {
+            color: color.to_owned(),
+            width,
+        }),
+    });
+}
+
+/// The high-low lines and the drop lines between `lines` and below them.
+fn emit_verticals<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    lines: &[LinePoints],
+) {
+    let paint = Paint::read(family.series[0].series.color.unwrap_or_default());
+    if paint.high_low.is_none() && paint.drop.is_none() {
+        return;
+    }
+    let mut ends: BTreeMap<usize, (f64, f64, f64)> = BTreeMap::new();
+    for (index, (x, y)) in lines.iter().flatten().flatten() {
+        let (_, high, low) = ends.entry(*index).or_insert((*x, *y, *y));
+        (*high, *low) = (high.min(*y), low.max(*y));
+    }
+    let scale = value_scale(family);
+    let axis = scale.y(plot, scale.baseline());
+    for (x, high, low) in ends.into_values() {
+        if let Some(stroke) = paint.high_low.clone().and_then(outline) {
+            push_line(ops, x, high, x, low, &stroke.color, stroke.width);
+        }
+        if let Some(stroke) = paint.drop.clone().and_then(outline) {
+            let from = if (high - axis).abs() > (low - axis).abs() {
+                high
+            } else {
+                low
+            };
+            push_line(ops, x, from, x, axis, &stroke.color, stroke.width);
+        }
+    }
+}
+
+/// The bars from the first line to the last.
+fn emit_up_down_bars<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    lines: &[LinePoints],
+    paint: &Paint,
+) {
+    let ends = |line: Option<&LinePoints>| -> BTreeMap<usize, (f64, f64)> {
+        line.into_iter().flatten().flatten().copied().collect()
+    };
+    let (first, last) = (ends(lines.first()), ends(lines.last()));
+    let gap = family.group.and_then(|group| group.gap_width);
+    let slot = plot.w / category_count(family.series).max(1) as f64;
+    let width = slot / (1.0 + gap.unwrap_or(150.0).clamp(0.0, 500.0) / 100.0);
+    let reversed = value_scale(family).reversed;
+    for (index, (x, from)) in first {
+        let Some((_, to)) = last.get(&index) else {
+            continue;
+        };
+        let rises = (*to < from) != reversed;
+        if let Some((fill, line)) = if rises { &paint.up } else { &paint.down } {
+            let edges = [
+                x - width / 2.0,
+                from.min(*to),
+                width,
+                (from - to).abs().max(1.0),
+            ];
+            push_box(ops, edges, fill, outline(line.clone()));
+        }
     }
 }
 
@@ -4769,6 +4955,29 @@ fn emit_bar<S: PlotSink + ?Sized>(
             }
         }
     }
+    let line = Paint::read(family.series[0].series.color.unwrap_or_default()).joined;
+    let Some(stroke) = line.filter(|_| stacked).and_then(outline) else {
+        return;
+    };
+    let mut ends = |index| {
+        stacked_spans(family, index, spans);
+        spans.iter().map(|(_, end)| *end).collect::<Vec<_>>()
+    };
+    for index in 1..cat_count {
+        let (from, to) = (ends(index - 1), ends(index));
+        let [a, b] = [index - 1, index].map(|index| category_position(family, index, cat_count));
+        let facing = |own: usize, other: usize| {
+            bands.slot * own as f64 + bands.lead + if other > own { bands.bar } else { 0.0 }
+        };
+        for (from, to) in from.into_iter().zip(to) {
+            let [(x1, y1), (x2, y2)] =
+                [(facing(a, b), from), (facing(b, a), to)].map(|(along, value)| match horizontal {
+                    true => (scale.x(plot, value), plot.y + along),
+                    false => (plot.x + along, scale.y(plot, value)),
+                });
+            push_line(ops, x1, y1, x2, y2, &stroke.color, stroke.width);
+        }
+    }
 }
 
 /// Where the `index`th of `count` categories sits along a line or area axis.
@@ -4833,10 +5042,8 @@ fn emit_line<S: PlotSink + ?Sized>(
     let stacking = family.stacking();
     emit_category_labels(ops, family, plot, cat_count);
     let spans = &mut Vec::with_capacity(family.series.len());
+    let mut lines: Vec<LinePoints> = Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
-        let color = series_color(Some(series.series), ser_idx);
-        let width = series_line_width(series.series);
-        let markers = family.group.and_then(|group| group.markers) != Some(false);
         let mut points = Vec::with_capacity(cat_count);
         for i in 0..cat_count {
             let value = if stacking == Stacking::None {
@@ -4856,8 +5063,22 @@ fn emit_line<S: PlotSink + ?Sized>(
                 )
             }));
         }
-        if let Some(width) = width {
-            push_runs(ops, &points, &color, width);
+        lines.push(points);
+    }
+    emit_verticals(ops, family, plot, &lines);
+    let paint = Paint::read(family.series[0].series.color.unwrap_or_default());
+    // The bars are over all lines, and under all markers and labels.
+    let bars = paint.up.is_some() || paint.down.is_some();
+    if bars {
+        for (ser_idx, (series, points)) in family.series.iter().zip(&lines).enumerate() {
+            push_runs(ops, points, series.series, ser_idx);
+        }
+        emit_up_down_bars(ops, family, plot, &lines, &paint);
+    }
+    let markers = family.group.and_then(|group| group.markers) != Some(false);
+    for (ser_idx, (series, points)) in family.series.iter().zip(lines).enumerate() {
+        if !bars {
+            push_runs(ops, &points, series.series, ser_idx);
         }
         for (i, (x, y)) in points.into_iter().flatten() {
             if ops.exhausted() {
@@ -4903,6 +5124,7 @@ fn emit_area<S: PlotSink + ?Sized>(
     emit_category_labels(ops, family, plot, cat_count);
     let vertices = cat_count.min(MAX_PLOT_POLYGON_POINTS);
     let spans = &mut Vec::with_capacity(family.series.len());
+    let mut tops: Vec<LinePoints> = Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         if ops.exhausted() {
             return;
@@ -4953,7 +5175,9 @@ fn emit_area<S: PlotSink + ?Sized>(
                 TextAnchor::Start,
             );
         }
+        tops.push(upper.into_iter().enumerate().map(Some).collect());
     }
+    emit_verticals(ops, family, plot, &tops);
 }
 
 /// The x scale of a scatter or bubble family.
@@ -5133,8 +5357,6 @@ fn emit_scatter<S: PlotSink + ?Sized>(
     emit_scatter_x_labels(ops, family, plot, x_scale);
     let (lines, markers) = scatter_parts(family.group.and_then(|group| group.scatter_style));
     for (ser_idx, series) in family.series.iter().enumerate() {
-        let color = series_color(Some(series.series), ser_idx);
-        let width = series_line_width(series.series);
         let points: Vec<_> = (0..series.length().min(MAX_PLOT_DATA_SCAN))
             .filter(|i| !series.connects(*i))
             .map(|i| {
@@ -5142,8 +5364,8 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                 Some((i, (x_scale.x(plot, x), y_scale.y(plot, y))))
             })
             .collect();
-        if lines && let Some(width) = width {
-            push_runs(ops, &points, &color, width);
+        if lines {
+            push_runs(ops, &points, series.series, ser_idx);
         }
         for (i, (x, y)) in points.into_iter().flatten() {
             if ops.exhausted() {
