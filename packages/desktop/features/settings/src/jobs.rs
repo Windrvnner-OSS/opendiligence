@@ -233,6 +233,7 @@ pub enum SettingsReply {
         id: String,
         field: ProjectField,
         result: Result<Option<Project>, WireError>,
+        notice: Option<String>,
     },
     ProjectRenamed {
         result: Result<Option<Project>, WireError>,
@@ -348,12 +349,15 @@ fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandid
     Ok(sheets)
 }
 
-fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>, WireError> {
+/// The saved project, and what the user must know about the change, in the server's words.
+type Patched = (Option<Project>, Option<String>);
+
+fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Patched, WireError> {
     let path = format!("/api/project/{}", percent_encode(id));
     srv.write("PATCH", &path, Some(body)).map(|v| {
-        opencode_kit::project::with_project_scope(srv.project_scope(), || {
-            parse_project(v.get("data").unwrap_or(&v))
-        })
+        let v = v.get("data").unwrap_or(&v);
+        let notice = v["experimental"]["notice"].as_str().map(str::to_owned);
+        (opencode_kit::project::with_project_scope(srv.project_scope(), || parse_project(v)), notice)
     })
 }
 
@@ -435,10 +439,14 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            SettingsReply::ProjectPatched { field, result: patch_project(srv, &id, body), id }
+            let (result, notice) = match patch_project(srv, &id, body) {
+                Ok((project, notice)) => (Ok(project), notice),
+                Err(error) => (Err(error), None),
+            };
+            SettingsReply::ProjectPatched { field, result, notice, id }
         }
         SettingsRequest::RenameProject { id, name } => {
-            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
+            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })).map(|(project, _)| project) }
         }
         SettingsRequest::DisconnectProvider { server, id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
@@ -640,7 +648,10 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         SettingsReply::WorkbookSheetsLoaded { id, attempt, result } => {
             qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
         }
-        SettingsReply::ProjectPatched { field, result, id } => {
+        SettingsReply::ProjectPatched { field, result, notice, id } => {
+            if let Some(notice) = notice {
+                host.toast_fail("Private copy not deleted".to_owned(), notice);
+            }
             if matches!(field, ProjectField::Access | ProjectField::Workbook(_)) {
                 let st = &host.settings_pages().project;
                 if st.server.as_ref() == Some(&host.active_server_key()) && host.project_at(&st.dir).is_some_and(|p| p.id == id) {

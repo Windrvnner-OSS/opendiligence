@@ -594,7 +594,7 @@ test("restore returns the exact original bytes once, without creating an undo of
   expect(await restore()).toBe("restored")
   expect(fs.readFileSync(dest)).toEqual(original)
   expect(await WorkbookFiles.discard(temp.path, saved)).toBe(true)
-  expect(await restore()).toBe("unavailable")
+  expect(await restore()).toBe("backup")
   expect(fs.readdirSync(path.join(temp.path, "qa-backups"))).toHaveLength(0)
 })
 
@@ -625,7 +625,7 @@ test("restore checks file identity, the original backup and current access", asy
   expect(await restoreWorkbook(scope, saved, temp.path)).toBe("changed")
   const last = await save("last")
   fs.writeFileSync(path.join(temp.path, "qa-backups", last.backup), "tampered")
-  expect(await restoreWorkbook(scope, last, temp.path)).toBe("unavailable")
+  expect(await restoreWorkbook(scope, last, temp.path)).toBe("backup")
   expect(fs.readFileSync(dest, "utf8")).toBe("last")
 })
 
@@ -653,7 +653,7 @@ test("a linked workbook, a locked workbook or a missing private copy cannot be r
   fs.linkSync(dest, dest + ".other")
   expect(await restore()).not.toBe("restored")
   fs.unlinkSync(path.join(temp.path, "qa-backups", saved.backup))
-  expect(await restore()).toBe("unavailable")
+  expect(await restore()).toBe("backup")
   expect(fs.readFileSync(dest, "utf8")).toBe("approved")
   expect(fs.readFileSync(dest + ".other", "utf8")).toBe("approved")
 })
@@ -681,7 +681,7 @@ test("restore can be retried after a lock clears and refuses an invalid backup n
   const saved = await save("approved")
   // A matching private copy outside the backup directory must still be refused.
   fs.writeFileSync(path.join(temp.path, saved.backup), original)
-  expect(await restoreWorkbook(scope, { ...saved, backup: "../" + saved.backup }, temp.path)).toBe("unavailable")
+  expect(await restoreWorkbook(scope, { ...saved, backup: "../" + saved.backup }, temp.path)).toBe("backup")
 
   const excel = await openInExcel(dest)
   expect(await restoreWorkbook(scope, saved, temp.path)).toBe("locked")
@@ -791,7 +791,7 @@ test.skipIf(process.platform === "win32")(
     const redirected = path.join(temp.path, "unowned")
     fs.renameSync(backup, redirected)
     fs.symlinkSync(redirected, backup, "dir")
-    expect(await restoreWorkbook(scope, saved, temp.path)).toBe("unavailable")
+    expect(await restoreWorkbook(scope, saved, temp.path)).toBe("backup")
     expect(await WorkbookFiles.discard(temp.path, saved)).toBe(false)
     expect(fs.readFileSync(dest, "utf8")).toBe("approved")
     expect(fs.readFileSync(path.join(redirected, saved.backup))).toEqual(original)
