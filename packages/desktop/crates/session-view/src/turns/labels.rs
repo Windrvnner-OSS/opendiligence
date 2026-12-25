@@ -72,6 +72,7 @@ fn render_clause(
     animate_tail: bool,
     animate: bool,
 ) -> El {
+    let color = if c.id == "warning" { p.warning } else { p.text };
     let (count_el, noun_text) = if let Some(count) = c.count {
         let num_end = c.text.find(char::is_whitespace).unwrap_or(c.text.len());
         let num_str = &c.text[..num_end];
@@ -85,11 +86,11 @@ fn render_clause(
                 text(num_str.to_owned())
                     .key(num_key)
                     .font(UI.features("\"tnum\""))
-                    .color(p.text)
+                    .color(color)
                     .transition(Transition::none())
                     .child_exit(Transition::none())
             } else {
-                crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, p.text)
+                crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, color)
             };
             (Some(num), &c.text[num_end..])
         } else {
@@ -116,11 +117,11 @@ fn render_clause(
             text(noun_text.to_owned())
                 .key(noun_key)
                 .font(UI)
-                .color(p.text)
+                .color(color)
                 .transition(Transition::none())
                 .child_exit(Transition::none())
         } else {
-            InlineSwap::new(noun_key, noun_text, UI, p.text)
+            InlineSwap::new(noun_key, noun_text, UI, color)
                 .extend(true)
                 .build()
         };

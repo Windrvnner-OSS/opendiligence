@@ -22,6 +22,8 @@ import { AbsolutePath } from "../../schema.js"
 import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 import { ToolSearch } from "../search.js"
+import { ToolOutput } from "../../tool-output.js"
+import { WebFetchTool } from "./webfetch.js"
 import { Environment } from "../../environment/index.js"
 
 export const name = "read"
@@ -93,6 +95,28 @@ export const Plugin = {
               if (scoped) {
                 const scope = yield* scoped(context.sessionID)
                 const absolute = path.resolve(scope.root, input.path)
+                // The app saves the full text of a long web page. Only the chat that opened the page can read it.
+                if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {
+                  const messages = yield* sessions.messages({ sessionID: context.sessionID, type: "assistant" })
+                  const opened = messages.some(
+                    (message) =>
+                      message.type === "assistant" &&
+                      message.content.some(
+                        (part) =>
+                          part.type === "tool" &&
+                          part.name === WebFetchTool.name &&
+                          part.state.status === "completed" &&
+                          part.state.metadata?.outputPath === absolute,
+                      ),
+                  )
+                  if (opened) {
+                    const file = AbsolutePath.make(absolute)
+                    return {
+                      output: yield* ReadToolFileSystem.read(environment.files, file, input.path, input),
+                      path: input.path,
+                    }
+                  }
+                }
                 const root = absolute === scope.root
                 const resource = relative(scope.root, absolute).split(path.sep).join("/") || "."
                 // Looked up each time, because the file can be removed from the deal meanwhile.
@@ -146,6 +170,9 @@ export const Plugin = {
                         input,
                       ),
                       notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
+                      warning: missing.length
+                        ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
+                        : undefined,
                     }
                   : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
                 yield* validate
@@ -264,6 +291,7 @@ export const Plugin = {
                 const content = toModelContent(result.path, input.offset, result.output)
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
+                const warning = "warning" in result ? result.warning : undefined
                 const attachment = "attachment" in result && result.attachment
                 const old = scoped && inArchive(result.path + (result.output.type === "directory" ? "/" : ""))
                 const body = (text: string, attached?: string) =>
@@ -284,6 +312,7 @@ export const Plugin = {
                         : body(content),
                   metadata: {
                     ...(notice && { extractionNotice: notice }),
+                    ...(warning && { warning }),
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
                   },
