@@ -140,7 +140,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         Tab::Extensions => super::project_extensions::load(s, dir),
         Tab::General => {
             if cfg!(not(target_arch = "wasm32")) && !dir.is_empty() {
-                allowed::request(s, dir, None);
+                allowed::load(s);
             }
         }
     }
