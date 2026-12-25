@@ -1,5 +1,5 @@
 //! Python's openpyxl and XlsxWriter leave out parts of a chart that Excel takes from the cells or fills in itself: the
-//! values, their number format, and that the bars of a series have one colour. BetterOffice shows what the file says.
+//! values and names, their number format, and that the bars of a series have one colour. BetterOffice shows what the file says.
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use betteroffice_xlsx::{CellRange, CellValue, Workbook};
 use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use quick_xml::{Reader, escape::{escape, unescape}, events::{BytesStart, Event}};
-use xlsx_model::{Cell, numfmt::builtin_format_code, styles::FormatCode};
+use xlsx_model::{Cell, numfmt::{builtin_format_code, format_value}, styles::FormatCode};
 
 use super::addresses::replaced;
 use crate::recalculate;
@@ -75,7 +75,21 @@ fn completed(data: &[u8], workbook: &Workbook) -> Result<Option<Vec<u8>>> {
                             continue;
                         }
                         let address = unescape(std::str::from_utf8(&data[reference.formula])?)?;
-                        let (count, cells) = filled(workbook, &address).unwrap_or_default();
+                        let (count, mut levels) = filled(workbook, &address).unwrap_or_default();
+                        let points = |cells: &[(u32, &Cell)], text: &dyn Fn(&Cell) -> String| -> String {
+                            cells.iter().map(|(index, cell)| format!("<{prefix}pt idx=\"{index}\"><{prefix}v>{}</{prefix}v></{prefix}pt>", escape(text(cell)))).collect()
+                        };
+                        if levels.len() > 1 {
+                            // Only categories have levels, such as years and their quarters.
+                            if categories {
+                                let shown = |cell: &Cell| format_value(&cell.value, format_code(workbook, cell), workbook.model().date_system).text;
+                                let levels: String = levels.iter().map(|cells| format!("<{prefix}lvl>{}</{prefix}lvl>", points(cells, &shown))).collect();
+                                edits.push((reference.tag, format!("{prefix}multiLvlStrRef")));
+                                edits.push((start..end, format!("<{prefix}multiLvlStrCache><{prefix}ptCount val=\"{count}\"/>{levels}</{prefix}multiLvlStrCache></{prefix}multiLvlStrRef>")));
+                            }
+                            continue;
+                        }
+                        let cells = levels.pop().unwrap_or_default();
                         let is_number = matches!(cells.first(), Some((_, Cell { value: CellValue::Number { .. }, .. })));
                         let format = escape(cells.first().map_or("General", |(_, cell)| format_code(workbook, cell)));
                         if general {
@@ -94,7 +108,7 @@ fn completed(data: &[u8], workbook: &Workbook) -> Result<Option<Vec<u8>>> {
                             true => ("num", format!("<{prefix}formatCode>{format}</{prefix}formatCode>")),
                             false => ("str", String::new()),
                         };
-                        let points: String = cells.iter().map(|(index, cell)| format!("<{prefix}pt idx=\"{index}\"><{prefix}v>{}</{prefix}v></{prefix}pt>", escape(kept(&cell.value, numbers)))).collect();
+                        let points = points(&cells, &|cell| kept(&cell.value, numbers));
                         edits.push((reference.tag, format!("{prefix}{kind}Ref")));
                         edits.push((start..end, format!("<{prefix}{kind}Cache>{format}<{prefix}ptCount val=\"{count}\"/>{points}</{prefix}{kind}Cache></{prefix}{kind}Ref>")));
                     }
@@ -124,17 +138,29 @@ fn number(node: &BytesStart, attribute: &str) -> Result<u32> {
     Ok(std::str::from_utf8(&value.value)?.parse()?)
 }
 
-/// How many cells there are at `Sheet!A1:A3`, one row or one column, and those that are filled, each with its place.
-fn filled<'a>(workbook: &'a Workbook, address: &str) -> Option<(u32, Vec<(u32, &'a Cell)>)> {
+/// How many cells there are at `Sheet!A1:A3`, one row or one column, and those that are filled, each with its place. More
+/// of them beside each other are the levels of categories, the last one next to the axis. That is the first one here.
+fn filled<'a>(workbook: &'a Workbook, address: &str) -> Option<(u32, Vec<Vec<(u32, &'a Cell)>>)> {
     let model = workbook.model();
     let CellRange { start, end } = CellRange::parse_a1(address.rsplit_once('!')?.1).ok()?;
-    if start.row != end.row && start.col != end.col {
+    let (rows, columns) = (end.row - start.row + 1, end.col - start.col + 1);
+    let (count, depth) = (rows.max(columns), rows.min(columns));
+    if depth > MAX_LEVELS {
         return None;
     }
-    let cells = recalculate::cells(model, address).ok()?.into_iter();
-    let cells = cells.filter_map(|(sheet, at)| Some((at.row - start.row + at.col - start.col, model.sheet(sheet)?.cell(at)?)));
-    Some((end.row - start.row + end.col - start.col + 1, cells.filter(|(_, cell)| cell.value != CellValue::Empty).collect()))
+    let mut levels = vec![Vec::new(); depth as usize];
+    for (sheet, at) in recalculate::cells(model, address).ok()? {
+        let (row, column) = (at.row - start.row, at.col - start.col);
+        let (index, level) = if rows >= columns { (row, column) } else { (column, row) };
+        if let Some(cell) = model.sheet(sheet)?.cell(at).filter(|cell| cell.value != CellValue::Empty) {
+            levels[(depth - 1 - level) as usize].push((index, cell));
+        }
+    }
+    Some((count, levels))
 }
+
+/// As many as BetterOffice draws.
+const MAX_LEVELS: u32 = 8;
 
 /// What Excel keeps with a chart for a cell. Among numbers, a text counts as 0.
 fn kept(value: &CellValue, numbers: bool) -> String {

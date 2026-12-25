@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::{CONNECTED, ChartSpace};
+use super::model::{CONNECTED, ChartSpace, LEVELS};
 use xlsx_model::{CellValue, DateSystem};
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -1055,6 +1055,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         families[index].range = range;
         families[index].axis_drawn = axis_drawn;
+        families[index].name_room = width / 2.0 / (outer_levels(family).len() + 1) as f64;
         families[index].suppress_category_labels |= axis_drawn;
     }
     // Every family on the primary axes hangs its labels off the one plot, so
@@ -1072,7 +1073,24 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             overhang: a.overhang.max(b.overhang),
         })
         .unwrap_or_else(|| axis_bands(ops, None, width, None).unwrap());
+    // The titles of upright value axes that are not turned lie side by side above the plot.
+    let turned = ops.sink.turns_text();
+    let flat_titles = families
+        .iter()
+        .copied()
+        .filter(|family| {
+            has_axes(family.chart_type)
+                && !family.transposed()
+                && !family.axis_drawn
+                && (family.secondary || !turned)
+                && family
+                    .axis_titles
+                    .value
+                    .is_some_and(|title| !title.is_empty())
+        })
+        .collect::<Vec<_>>();
     let axis_header = if has_transposed_category_title(chart)
+        || !flat_titles.is_empty()
         || secondary_value_axis(chart, true).is_some_and(legacy_secondary_labels)
     {
         AXIS_HEADER
@@ -1205,6 +1223,29 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         }
     };
 
+    for family in &flat_titles {
+        let style = family.scoped(family.axis.map(|axis| axis.text).unwrap_or_default());
+        let left = plot.x - plot.gutter + 4.0;
+        let room = (plot.x + plot.w + secondary_w - left).max(0.0);
+        let width = room / flat_titles.len() as f64;
+        push_text_aligned(
+            ops,
+            family.axis_titles.value.unwrap_or_default(),
+            if family.secondary {
+                left + room - width
+            } else {
+                left
+            },
+            plot.y - 0.5 * style.font.size_px - 5.0,
+            width,
+            &style,
+            if family.secondary {
+                TextAnchor::End
+            } else {
+                TextAnchor::Start
+            },
+        );
+    }
     for family in families {
         if ops.exhausted() {
             break;
@@ -1245,6 +1286,7 @@ fn plot_families<'a>(
                 suppress_category_labels: false,
                 range: None,
                 axis_drawn: false,
+                name_room: f64::INFINITY,
             })
             .into_iter()
             .collect();
@@ -1283,6 +1325,7 @@ fn plot_families<'a>(
                 suppress_category_labels: false,
                 range: None,
                 axis_drawn: false,
+                name_room: f64::INFINITY,
             }
         })
         .collect()
@@ -1379,6 +1422,7 @@ fn category_baseline(
 struct LabelFit {
     slot: f64,
     every: usize,
+    lines: usize,
     /// What the lines that this adds take below the plot.
     broken_height: f64,
 }
@@ -1387,29 +1431,40 @@ impl LabelFit {
     fn new<S: PlotSink + ?Sized>(
         ops: &mut Emitter<'_, S>,
         family: PlotFamily<'_>,
-        plot_w: f64,
+        extent: f64,
     ) -> Self {
         let count = category_count(family.series).max(1);
-        let slot = plot_w / count as f64;
+        let slot = extent / count as f64;
         let mut fit = LabelFit {
             slot,
             every: 1,
+            lines: 1,
             broken_height: 0.0,
         };
         if family.suppress_category_labels
-            || family.transposed()
             || matches!(family.chart_type, "scatter" | "bubble")
             || axis_labels_hidden(family.category_axis)
         {
             return fit;
         }
         let style = &family.category_text();
+        if family.transposed() {
+            // The names are one above the other.
+            fit.lines = (0..count.min(MAX_PLOT_DATA_SCAN))
+                .map(|index| bar_name(ops, family, index, style).split('\n').count())
+                .max()
+                .unwrap_or(1);
+            let height = LABEL_LINE_EM * style.font.size_px * fit.lines as f64;
+            fit.every = (height * 0.8 / slot).ceil().max(1.0) as usize;
+            return fit;
+        }
         let (mut widths, mut added) = (Vec::new(), 0);
         // A sample is enough for a chart with thousands of points.
         let sampled = count / 500 + 1;
         for index in (0..count).step_by(sampled) {
             let own = category_label(family.series, index);
             let label = fit.broken(ops, &own, style);
+            fit.lines = fit.lines.max(label.split('\n').count());
             added = added.max(label.split('\n').count() - own.split('\n').count());
             let lines = label.split('\n');
             widths.push(
@@ -1429,20 +1484,7 @@ impl LabelFit {
         label: &str,
         style: &ResolvedText,
     ) -> String {
-        let mut lines: Vec<String> = Vec::new();
-        for own in label.split('\n') {
-            let mut line = String::new();
-            for word in own.split_whitespace() {
-                let longer = format!("{line} {word}").trim().to_owned();
-                if line.is_empty() || drawn_width(&longer, style, ops) + LABELS_GAP <= self.slot {
-                    line = longer;
-                } else {
-                    lines.push(std::mem::replace(&mut line, word.to_owned()));
-                }
-            }
-            lines.push(line);
-        }
-        lines.join("\n")
+        broken(ops, label, self.slot - LABELS_GAP, style)
     }
 
     /// The room for a label, centred on its category.
@@ -1452,6 +1494,44 @@ impl LabelFit {
 }
 
 const LABELS_GAP: f64 = 4.0;
+
+/// A name on as many lines as it takes to be no wider than this, unless one of its words is.
+fn broken<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    label: &str,
+    width: f64,
+    style: &ResolvedText,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for own in label.split('\n') {
+        let mut line = String::new();
+        for word in own.split_whitespace() {
+            let longer = format!("{line} {word}").trim().to_owned();
+            if line.is_empty() || drawn_width(&longer, style, ops) <= width {
+                line = longer;
+            } else {
+                lines.push(std::mem::replace(&mut line, word.to_owned()));
+            }
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
+/// The name beside a category of a bar chart.
+fn bar_name<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    index: usize,
+    style: &ResolvedText,
+) -> String {
+    broken(
+        ops,
+        &category_label(family.series, index),
+        family.name_room,
+        style,
+    )
+}
 
 /// How many places of this width to go from one label to the next, so that none touches it.
 fn labels_apart(widths: &[f64], slot: f64, sampled: usize) -> usize {
@@ -1542,7 +1622,10 @@ fn axis_bands<S: PlotSink + ?Sized>(
         Vec::new()
     } else {
         (0..count)
-            .map(|index| category_label(family.series, index))
+            .map(|index| match family.transposed() {
+                true => bar_name(ops, family, index, &category_style),
+                false => category_label(family.series, index),
+            })
             .collect()
     };
     let widest = |ops: &mut Emitter<'_, S>| {
@@ -1563,6 +1646,11 @@ fn axis_bands<S: PlotSink + ?Sized>(
             + style.font.size_px * (1.0 + LABEL_LINE_EM * lines.saturating_sub(1) as f64)
     };
     let widest_value = values.iter().copied().fold(0.0, f64::max);
+    let outer = if category_labels {
+        outer_levels(family)
+    } else {
+        Vec::new()
+    };
     let titled = |title: Option<&str>| {
         if title.is_some_and(|title| !title.is_empty()) {
             AXIS_TITLE_EM * value_style.font.size_px
@@ -1571,7 +1659,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
         }
     };
     let (value_title, category_title) = (
-        if family.secondary {
+        if family.secondary || !family.transposed() && !ops.sink.turns_text() {
             0.0
         } else {
             titled(family.axis_titles.value)
@@ -1589,7 +1677,13 @@ fn axis_bands<S: PlotSink + ?Sized>(
                 + if categories.is_empty() {
                     empty.left
                 } else {
-                    CHART_PAD + widest(ops) + label_gap(&category_style)
+                    CHART_PAD
+                        + widest(ops)
+                        + label_gap(&category_style)
+                        + outer
+                            .iter()
+                            .map(|level| level_width(ops, family, level, &category_style))
+                            .sum::<f64>()
                 },
             top: PLOT_INSET,
             right: PLOT_INSET + overhang,
@@ -1643,7 +1737,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
                 } else if categories.is_empty() {
                     empty.bottom
                 } else {
-                    hung(&category_style, lines)
+                    hung(&category_style, lines + outer.len())
                 },
             overhang: x_overhang,
         }
@@ -1831,6 +1925,8 @@ struct PlotFamily<'a> {
     range: Option<(f64, f64)>,
     /// Another family draws the value axis.
     axis_drawn: bool,
+    /// How wide the names beside a bar chart may be, for each of their levels. A longer one continues on the next line.
+    name_room: f64,
 }
 
 impl<'a> PlotFamily<'a> {
@@ -2496,18 +2592,21 @@ fn legend_band<S: PlotSink + ?Sized>(
     })
 }
 
-/// PowerPoint lists a vertical stack top down, so a stacked column or area
-/// group's entries read in the order its series pile up; other groups keep
-/// theirs.
+/// PowerPoint lists a vertical stack top down, so the entries of a stacked
+/// group read in the order its series pile up, and those of bars side by side
+/// in the order of the bars; other groups keep theirs.
 fn reverse_stacked_rows(chart: &PlotChart<'_>, rows: &mut [LegendRow]) {
     let mut start = 0;
     for group in &chart.plot_groups {
         let end = (start + group.series.len()).min(rows.len());
-        if matches!(
-            group.chart_type.unwrap_or(chart.chart_type),
-            "column" | "area"
-        ) && matches!(group.grouping, Some("stacked" | "percentStacked"))
-        {
+        let stacked = matches!(group.grouping, Some("stacked" | "percentStacked"));
+        if match group.chart_type.unwrap_or(chart.chart_type) {
+            "column" | "area" | "line" => stacked,
+            "bar" => {
+                !stacked && !group_category_axis(chart, group).is_some_and(|axis| axis.reversed)
+            }
+            _ => false,
+        } {
             rows[start..end].reverse();
         }
         start = end;
@@ -2783,11 +2882,77 @@ fn category_count(series: &[SeriesView<'_>]) -> usize {
     series.iter().map(SeriesView::length).max().unwrap_or(0)
 }
 
+/// What stands next to the axis for a category. Its outer levels are apart.
 fn category_label(series: &[SeriesView<'_>], index: usize) -> String {
     series
         .iter()
-        .find_map(|series| series.series.categories.get(index).cloned())
+        .find_map(|series| series.series.categories.get(index))
+        .and_then(|name| name.split(LEVELS).next())
+        .map(str::to_owned)
         .unwrap_or_else(|| (index + 1).to_string())
+}
+
+/// The whole name of a category, such as `2024 Q1`.
+fn category_name(levels: &str) -> String {
+    levels.rsplit(LEVELS).collect::<Vec<_>>().join(" ")
+}
+
+/// The outer levels of the categories, such as the years over their quarters: the names from the axis outwards, each with
+/// the categories that share it.
+fn outer_levels(family: PlotFamily<'_>) -> Vec<Vec<(std::ops::Range<usize>, String)>> {
+    let names = family
+        .series
+        .iter()
+        .map(|series| series.series.categories)
+        .find(|names| !names.is_empty())
+        .unwrap_or_default();
+    let depth = names
+        .iter()
+        .map(|name| name.matches(LEVELS).count())
+        .max()
+        .unwrap_or(0);
+    (1..=depth)
+        .map(|level| {
+            let mut groups: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+            for (index, name) in names.iter().enumerate() {
+                // With what lies further out, as each year has its own first half.
+                let own = name
+                    .splitn(level + 1, LEVELS)
+                    .nth(level)
+                    .unwrap_or_default();
+                match groups.last_mut() {
+                    Some((range, same)) if *same == own => range.end = index + 1,
+                    _ => groups.push((index..index + 1, own)),
+                }
+            }
+            groups
+                .into_iter()
+                .map(|(range, own)| {
+                    let name = own.split(LEVELS).next().unwrap_or_default();
+                    (range, name.to_owned())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// What an outer level takes beside the bars of a bar chart.
+fn level_width<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    level: &[(std::ops::Range<usize>, String)],
+    style: &ResolvedText,
+) -> f64 {
+    level
+        .iter()
+        .map(|(_, name)| {
+            broken(ops, name, family.name_room, style)
+                .split('\n')
+                .map(|line| drawn_width(line, style, ops))
+                .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max)
+        + 3.0 * LABELS_GAP
 }
 
 /// Maps a value onto the plot area, honouring log bases and reversed axes.
@@ -3430,10 +3595,20 @@ fn emit_axes<S: PlotSink + ?Sized>(
         }
     }
     let mut widest: f64 = 0.0;
-    for value in axis_ticks(scale, axis.and_then(|axis| axis.major_unit))
-        .into_iter()
-        .rev()
-    {
+    let ticks = axis_ticks(scale, axis.and_then(|axis| axis.major_unit));
+    // Beside each other, only every so manieth number may have room.
+    let every = match ticks.as_slice() {
+        [first, second, ..] if transposed && !labels_hidden => {
+            let widths = ticks
+                .iter()
+                .map(|value| drawn_width(&scale.format(*value, number_format), tick_style, ops))
+                .collect::<Vec<_>>();
+            let slot = (scale.x(plot, *first) - scale.x(plot, *second)).abs();
+            labels_apart(&widths, slot, 1)
+        }
+        _ => 1,
+    };
+    for (index, value) in ticks.into_iter().enumerate().rev() {
         if ops.exhausted() {
             return;
         }
@@ -3444,7 +3619,7 @@ fn emit_axes<S: PlotSink + ?Sized>(
         if hidden {
             continue;
         }
-        if !labels_hidden {
+        if !labels_hidden && index % every == 0 {
             let text = scale.format(value, number_format);
             let width = axis_text_width(&text, tick_style, ops);
             widest = widest.max(width);
@@ -3539,23 +3714,30 @@ fn emit_axes<S: PlotSink + ?Sized>(
         (!axis_labels_hidden(category_axis) && !axis_labels_far(category_axis, axis, false))
             .then_some(&category_style)
     };
-    let below = below_plot(plot, below_labels, tick_style);
+    let lines = if transposed {
+        1
+    } else {
+        LabelFit::new(ops, family, plot.w).lines + outer_levels(family).len()
+    };
+    let below = below_plot(plot, below_labels, lines, tick_style);
+    emit_outer_levels(ops, family, plot, &category_style);
     let (value_title, category_title) = if transposed {
         (below, left_of_plot(plot))
     } else {
         (left_of_plot(plot), below)
     };
     if let Some(title) = family.axis_titles.value.filter(|title| !title.is_empty()) {
-        if transposed || !ops.sink.turns_text() {
-            push_text(
+        if transposed {
+            push_text_aligned(
                 ops,
                 title,
                 value_title.0,
                 value_title.1,
                 value_title.2,
                 tick_style,
+                TextAnchor::Center,
             );
-        } else {
+        } else if ops.sink.turns_text() {
             // PowerPoint stands a value-axis title on its side, centred on the
             // axis it names; the baseline sits half an ascent below the centre
             // the box turns about.
@@ -3580,14 +3762,136 @@ fn emit_axes<S: PlotSink + ?Sized>(
         .category
         .filter(|title| !title.is_empty())
     {
-        push_text(
+        push_text_aligned(
             ops,
             title,
             category_title.0,
             category_title.1,
             category_title.2,
             tick_style,
+            if transposed {
+                TextAnchor::Start
+            } else {
+                TextAnchor::Center
+            },
         );
+    }
+}
+
+/// The outer levels of the categories beyond the labels next to the axis, each name in the middle of its categories, with
+/// a line between one and the next.
+fn emit_outer_levels<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    family: PlotFamily<'_>,
+    plot: PlotArea,
+    style: &ResolvedText,
+) {
+    let levels = outer_levels(family);
+    if levels.is_empty()
+        || family.suppress_category_labels
+        || axis_labels_hidden(family.category_axis)
+    {
+        return;
+    }
+    let count = category_count(family.series);
+    let far = axis_labels_far(family.category_axis, family.axis, false);
+    let beyond = if far { -1.0 } else { 1.0 };
+    let transposed = family.transposed();
+    let fit = LabelFit::new(ops, family, if transposed { plot.h } else { plot.w });
+    let line = LABEL_LINE_EM * style.font.size_px;
+    // How far the labels next to the axis reach.
+    let mut from = label_gap(style)
+        + if transposed {
+            (0..count.min(MAX_PLOT_DATA_SCAN))
+                .map(|index| {
+                    bar_name(ops, family, index, style)
+                        .split('\n')
+                        .map(|line| axis_text_width(line, style, ops))
+                        .fold(0.0, f64::max)
+                })
+                .fold(0.0, f64::max)
+        } else {
+            line * fit.lines as f64
+        };
+    // Where not every category has its label, one may reach over a line between two groups.
+    let lines_from = if fit.every == 1 { TICK_LEN } else { from };
+    for level in &levels {
+        let deep = if transposed {
+            level_width(ops, family, level, style)
+        } else {
+            line
+        };
+        let to = from + deep;
+        let mut drawn_to = f64::NEG_INFINITY;
+        let mut groups = level.iter().collect::<Vec<_>>();
+        groups.sort_by_key(|(range, _)| category_position(family, range.start, count));
+        for (range, name) in groups {
+            if ops.exhausted() {
+                return;
+            }
+            let place = |index| {
+                let position = category_position(family, index, count) as f64 + 0.5;
+                position / count as f64
+            };
+            let (a, b) = (place(range.start), place(range.end - 1));
+            let half = 0.5 / count as f64;
+            let (start, middle) = (a.min(b) - half, (a + b) / 2.0);
+            if transposed {
+                let edge = if far { plot.x + plot.w } else { plot.x };
+                let name = broken(ops, name, family.name_room, style);
+                let height = line * name.split('\n').count() as f64;
+                let top = plot.y + plot.h * middle - height / 2.0;
+                if top < drawn_to {
+                    continue;
+                }
+                drawn_to = top + height;
+                for (index, text) in name.split('\n').enumerate() {
+                    push_text_aligned(
+                        ops,
+                        text,
+                        if far {
+                            edge + from + LABELS_GAP
+                        } else {
+                            edge - to
+                        },
+                        baseline_centred(top + line * (index as f64 + 0.5), style),
+                        deep - LABELS_GAP,
+                        style,
+                        TextAnchor::Center,
+                    );
+                }
+                if start > half {
+                    let at = plot.y + plot.h * start;
+                    let (from, to) = (edge - beyond * lines_from, edge - beyond * to);
+                    push_line(ops, from, at, to, at, CHART_GRID_COLOR, 1.0);
+                }
+                continue;
+            }
+            let edge = if far { plot.y } else { plot.y + plot.h };
+            let (x, width) = (
+                plot.x + plot.w * middle,
+                drawn_width(name, style, ops) + 2.0,
+            );
+            if x - width / 2.0 < drawn_to + LABELS_GAP {
+                continue;
+            }
+            drawn_to = x + width / 2.0;
+            push_text_aligned(
+                ops,
+                name,
+                x - width / 2.0,
+                edge + beyond * (from + if far { 0.25 } else { 0.75 } * style.font.size_px),
+                width,
+                style,
+                TextAnchor::Center,
+            );
+            if start > half {
+                let at = plot.x + plot.w * start;
+                let (from, to) = (edge + beyond * lines_from, edge + beyond * to);
+                push_line(ops, at, from, at, to, CHART_GRID_COLOR, 1.0);
+            }
+        }
+        from = to;
     }
 }
 
@@ -3603,13 +3907,17 @@ fn left_of_plot(plot: PlotArea) -> (f64, f64, f64) {
 fn below_plot(
     plot: PlotArea,
     labels: Option<&ResolvedText>,
+    lines: usize,
     title: &ResolvedText,
 ) -> (f64, f64, f64) {
     (
         plot.x,
         plot.y
             + plot.h
-            + labels.map_or(0.0, |labels| label_gap(labels) + labels.font.size_px)
+            + labels.map_or(0.0, |labels| {
+                let more = LABEL_LINE_EM * lines.saturating_sub(1) as f64;
+                label_gap(labels) + labels.font.size_px * (1.0 + more)
+            })
             + title.font.size_px,
         plot.w,
     )
@@ -3723,7 +4031,7 @@ fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
     series
         .iter()
         .find_map(|series| series.series.categories.get(index))
-        .map(|text| label_part(text))
+        .map(|text| label_part(&category_name(text)))
         .unwrap_or_else(|| (index + 1).to_string())
 }
 
@@ -4187,17 +4495,17 @@ fn emit_bar<S: PlotSink + ?Sized>(
     let scale = value_scale(family);
     let bands = bar_bands(family, cat_count, if horizontal { plot.h } else { plot.w });
     let category_style = &family.category_text();
-    let fit = LabelFit::new(ops, family, plot.w);
+    let fit = LabelFit::new(ops, family, if horizontal { plot.h } else { plot.w });
     let spans = &mut Vec::with_capacity(family.series.len());
     for cat_idx in 0..cat_count {
         if ops.exhausted() {
             return;
         }
         let slot = bands.slot * category_position(family, cat_idx, cat_count) as f64;
-        let mut label = category_label(family.series, cat_idx);
-        if !horizontal {
-            label = fit.broken(ops, &label, category_style);
-        }
+        let label = match horizontal {
+            true => bar_name(ops, family, cat_idx, category_style),
+            false => fit.broken(ops, &category_label(family.series, cat_idx), category_style),
+        };
         // A category name carries its own line breaks, and PowerPoint stacks
         // the lines under the band rather than running them together.
         let step = category_style.font.size_px * LABEL_LINE_EM;
@@ -4250,7 +4558,7 @@ fn emit_bar<S: PlotSink + ?Sized>(
             }
             let (start, end) = spans.get(ser_idx).copied().unwrap_or((0.0, 0.0));
             let lane = if family.stacking() == Stacking::None {
-                ser_idx as f64
+                category_position(family, ser_idx, family.series.len()) as f64
             } else {
                 0.0
             };
@@ -5604,7 +5912,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                                 .series
                                 .categories
                                 .get(i)
-                                .cloned()
+                                .map(|name| category_name(name))
                                 .unwrap_or_else(|| (i + 1).to_string()),
                             series.point_color(i, i),
                         )

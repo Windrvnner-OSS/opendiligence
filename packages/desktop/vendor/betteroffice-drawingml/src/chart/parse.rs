@@ -8,7 +8,7 @@ use super::geometry::format_as_cell;
 use super::model::{
     CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
     ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
-    ChartSeries, ChartSpace, ChartTextProperties,
+    ChartSeries, ChartSpace, ChartTextProperties, LEVELS,
 };
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
@@ -180,10 +180,20 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         })
         .collect::<Vec<_>>();
     let axes = parse_axes(plot_area, series.first());
-    let title = first_deep(chart_space, "title", 0);
+    let chart = child(chart_space, "chart");
+    let title = chart.and_then(|chart| child(chart, "title"));
+    // A chart with one series has its name as title, unless that was taken away.
+    let automatic = || {
+        let deleted = chart.and_then(|chart| child(chart, "autoTitleDeleted"));
+        let shown = deleted.is_none_or(|set| matches!(val_attr(Some(set)), Some("0" | "false")));
+        match series.as_slice() {
+            [only] if shown => only.name.clone(),
+            _ => None,
+        }
+    };
     Some(ChartSpace {
         chart_type,
-        title: text_from_rich_text(title),
+        title: text_from_rich_text(title).or_else(automatic),
         legend: parse_legend(chart_space),
         series,
         axes,
@@ -503,19 +513,46 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
     else {
         return Vec::new();
     };
-    let mut next = 0;
-    let entries = take_points(children(cache, "pt"), budget, |point| {
-        let text = child(point, "v")
-            .map(|value| decode_xstring(&value.descendant_text()))
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let index = point_index_attr(point, next);
-        next = index.saturating_add(1);
-        Some((index, text))
-    });
-    place_points(cache, entries, &String::new(), budget)
+    let read = |points: &E, budget: &mut Budget| {
+        let mut next = 0;
+        let entries = take_points(children(points, "pt"), budget, |point| {
+            let text = child(point, "v")
+                .map(|value| decode_xstring(&value.descendant_text()))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let index = point_index_attr(point, next);
+            next = index.saturating_add(1);
+            Some((index, text))
+        });
+        place_points(cache, entries, &String::new(), budget)
+    };
+    if cache.local_name() != "multiLvlStrCache" {
+        return read(cache, budget);
+    }
+    let mut levels = children(cache, "lvl").take(MAX_CATEGORY_LEVELS);
+    let mut names = levels
+        .next()
+        .map(|level| read(level, budget))
+        .unwrap_or_default();
+    for level in levels {
+        // An outer level only has a name where it changes.
+        let outer = read(level, budget);
+        let mut last = "";
+        for (index, name) in names.iter_mut().enumerate() {
+            last = outer
+                .get(index)
+                .map(String::as_str)
+                .filter(|next| !next.is_empty())
+                .unwrap_or(last);
+            name.push(LEVELS);
+            name.push_str(last);
+        }
+    }
+    names
 }
+
+const MAX_CATEGORY_LEVELS: usize = 8;
 
 fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<f64> {
     let Some(parent) = parent else {

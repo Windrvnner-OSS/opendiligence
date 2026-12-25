@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 /// Stands among the values of a series for one that is missing but that a line goes on past. Other missing ones are NaN.
 pub(super) const CONNECTED: f64 = f64::INFINITY;
 
+/// Between the levels of a category's name, from the one next to the axis outwards. No XML can hold this character.
+pub(super) const LEVELS: char = '\u{1f}';
+
 /// A parsed `c:chartSpace`, free of any host-package metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
