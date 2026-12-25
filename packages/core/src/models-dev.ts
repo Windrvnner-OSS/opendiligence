@@ -448,8 +448,10 @@ function route(
   const [protocol, api, opencodeai] = preferred ?? apis.find(eligible) ?? []
   if (!protocol || !api) return undefined
   const aisdk = api.sdk?.aisdk
+  const hosted = !opencodeai && aisdk ? AISDKNative.hosted(aisdk, model.id) : undefined
   const packageName =
     opencodeai ??
+    hosted?.package ??
     (aisdk &&
       (AISDKNative.native(aisdk, {
         providerID,
@@ -458,10 +460,14 @@ function route(
       }) ??
         Provider.aisdk(aisdk)))
   if (!packageName) return undefined
-  const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
+  const maxTokensField =
+    Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field)) ?? hosted?.maxTokensField
+  const baseURL = hosted?.baseURL ?? api.base_url
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const compatibility = {
-    ...(api.compatibility?.reasoning_field ? { reasoningField: api.compatibility.reasoning_field } : {}),
+    ...(api.compatibility?.reasoning_field && !hosted?.observedReasoning
+      ? { reasoningField: api.compatibility.reasoning_field }
+      : {}),
     ...(maxTokensField ? { maxTokensField } : {}),
     ...(mediaInput ? { mediaInput } : {}),
     // Only a tested yes on this API turns one on. Unset or false keeps the protocol's own model-ID detection, and a
@@ -474,7 +480,7 @@ function route(
     package: packageName,
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
-    ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(BUILDS_OWN_URL.has(packageName) || !baseURL ? {} : { baseURL }),
     ...(Object.keys(compatibility).length > 0 ? { compatibility } : {}),
   }
 }

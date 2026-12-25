@@ -95,6 +95,14 @@ test("ZenMux keeps its separate Messages and Chat routes", async () => {
   await launchCore(app.file, "zenmux")
 })
 
+test.each(["aihubmix", "merge-gateway", "salad-cloud", "qvac"])(
+  "%s connects and sends each model to its own API",
+  async (scenario) => {
+    await using app = await installation()
+    await launchCore(app.file, scenario)
+  },
+)
+
 test("OpenCode Go sends each model to its own API", async () => {
   await using app = await installation()
   await launchCore(app.file, "go-routes")

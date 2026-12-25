@@ -267,6 +267,7 @@ const deepinfraChat: Protocol = (model, support) => {
 
 const openaiCompatible: Protocol = (model, support) => {
   if (model.providerID === "nvidia") return nvidiaChat(model, support)
+  if (model.providerID === "salad-cloud" && support.type === "toggle") return templateToggle("enable_thinking")
   return openaiChat(model, support)
 }
 

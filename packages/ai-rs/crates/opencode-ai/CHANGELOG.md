@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Merge Gateway thinking:** Chat Completions reads the `thinking` text and `thinking_signature` Merge Gateway streams and sends both back with the assistant message.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
 - **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
 - **Azure without a key:** `AzureBuilder::without_api_key()` sends no Azure key and keeps the caller's `authorization` header, such as a Microsoft Entra ID token, like `apiKey: false` in `@opencode/ai`. A per-request `api_key` still replaces it.

@@ -512,6 +512,73 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("reaches hosts the catalog lists only by AI SDK package through OpenCode's own APIs", () =>
+    Effect.gen(function* () {
+      const host = (id: string, aisdk: string, base_url: string, ids: string[]) => ({
+        ...fixture.acme,
+        id,
+        models: Object.fromEntries(
+          ids.map((model) => [
+            model,
+            sourceModel(model, {
+              capabilities: { tools: { supported: true }, reasoning: { supported: true, toggle: true } },
+              api: {
+                "chat-completions": {
+                  base_url,
+                  sdk: { aisdk },
+                  compatibility: { reasoning_field: "reasoning_content" },
+                },
+              },
+            }),
+          ]),
+        ),
+      })
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          "merge-gateway": host("merge-gateway", "merge-gateway-ai-sdk-provider", "https://merge.test/v1/ai-sdk", [
+            "m",
+          ]),
+          "salad-cloud": host("salad-cloud", "@saladtechnologies-oss/ai-sdk-provider", "https://salad.test/v1", ["s"]),
+          aihubmix: host("aihubmix", "@aihubmix/ai-sdk-provider", "https://aihubmix.com", [
+            "claude-a",
+            "gemini-a",
+            "gemini-a-nothink",
+            "gemini-a-search",
+            "gpt-a",
+          ]),
+        }),
+      )
+      const rows = snapshots.flatMap((item) =>
+        item.models.map((model) => [
+          String(model.id),
+          model.package ?? item.info.package,
+          model.settings?.baseURL ?? item.info.settings?.baseURL,
+        ]),
+      )
+      const compatible = "@opencode/ai/providers/openai-compatible"
+      expect(rows).toEqual([
+        // Merge's AI SDK address takes no effort level.
+        ["m", compatible, "https://api-gateway.merge.dev/v1"],
+        ["s", compatible, "https://salad.test/v1"],
+        ["claude-a", "@opencode/ai/providers/anthropic-compatible", "https://aihubmix.com/v1"],
+        ["gemini-a", "@opencode/ai/providers/google", "https://aihubmix.com/gemini/v1beta"],
+        ["gemini-a-nothink", compatible, "https://aihubmix.com/v1"],
+        ["gemini-a-search", compatible, "https://aihubmix.com/v1"],
+        ["gpt-a", compatible, "https://aihubmix.com/v1"],
+      ])
+      // Merge names its own thinking field in the reply, whatever the catalog says.
+      expect(snapshots[0]?.models[0]?.compatibility).toBeUndefined()
+      expect(snapshots[1]?.models[0]?.compatibility).toEqual({
+        reasoningField: "reasoning_content",
+        maxTokensField: "max_tokens",
+      })
+      expect(snapshots[1]?.models[0]?.variants?.map((variant) => variant.body)).toEqual([
+        { chat_template_kwargs: { enable_thinking: false } },
+        { chat_template_kwargs: { enable_thinking: true } },
+      ])
+    }),
+  )
+
   it.effect("skips APIs whose opencode entrypoint this build doesn't have", () =>
     Effect.gen(function* () {
       const unknown = (path: string) => ({

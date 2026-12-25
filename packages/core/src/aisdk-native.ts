@@ -189,6 +189,29 @@ export function native(npm: string, context: Context & { readonly settings?: Pro
   return Object.hasOwn(PACKAGES, npm) ? PACKAGES[npm] : undefined
 }
 
+const compatible = "@opencode/ai/providers/openai-compatible"
+
+/**
+ * Catalog entries that name only an AI SDK package for a host whose wire format OpenCode speaks itself: the entrypoint
+ * and address for a model there. Only for the catalog's own entries, since a config may set any address for a package.
+ */
+export function hosted(npm: string, modelID: string) {
+  // Merge's AI SDK address takes no effort level and leaves the thinking signature out of streams.
+  // https://docs.merge.dev/merge-gateway/capabilities/reasoning
+  if (npm === "merge-gateway-ai-sdk-provider")
+    return { package: compatible, baseURL: "https://api-gateway.merge.dev/v1", observedReasoning: true }
+  if (npm === "@saladtechnologies-oss/ai-sdk-provider")
+    return { package: compatible, maxTokensField: "max_tokens" as const }
+  // `qvac sdk serve` listens here since CLI 0.19; the catalog still names the port of older versions.
+  if (npm === "@qvac/ai-sdk-provider") return { package: compatible, baseURL: "http://127.0.0.1:11435/v1" }
+  if (npm !== "@aihubmix/ai-sdk-provider") return
+  if (modelID.startsWith("claude-"))
+    return { package: "@opencode/ai/providers/anthropic-compatible", baseURL: "https://aihubmix.com/v1" }
+  if (modelID.startsWith("gemini") && !/-(?:nothink|search)$/.test(modelID))
+    return { package: "@opencode/ai/providers/google", baseURL: "https://aihubmix.com/gemini/v1beta" }
+  return { package: compatible, baseURL: "https://aihubmix.com/v1" }
+}
+
 const azureChat = (context: Context & { readonly settings?: Provider.Settings }) =>
   context.shape === "completions" || context.settings?.useCompletionUrls === true
 

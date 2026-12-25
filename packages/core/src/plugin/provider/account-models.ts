@@ -60,6 +60,8 @@ function leftOut(
     lines.push("To use the models that need a Google sign-in, reinstall OpenDiligence and choose that sign-in.")
   return lines.join(" ")
 }
+// These hosts list their models for any key, so only an answer shows that the key works.
+const openLists = new Set(["aihubmix", "salad-cloud"])
 const customName = "Custom provider (OpenAI-compatible)"
 
 function selected() {
@@ -83,6 +85,7 @@ export const AccountModelsPlugin = define({
       credential: Credential.Key | Credential.External,
       model: string,
       candidate?: Installation.Connection,
+      keyOnly = false,
     ) => {
       let sent = false
       return Effect.gen(function* () {
@@ -147,9 +150,15 @@ export const AccountModelsPlugin = define({
           },
           { preconnect: send.preconnect },
         )
-        const reply = yield* ai
-          .text({ model: language, prompt: "Reply OK", maxTokens: 1024, http: { fetch, encoding: "none" } })
-          .pipe(Effect.provide(AI.layer))
+        const question = {
+          model: language,
+          prompt: "Reply OK",
+          maxTokens: 1024,
+          http: { fetch, encoding: "none" as const },
+        }
+        // A thinking model can use the whole allowance before it writes a word. The key still worked.
+        if (keyOnly) return yield* ai.generate(question).pipe(Effect.provide(AI.layer), Effect.asVoid)
+        const reply = yield* ai.text(question).pipe(Effect.provide(AI.layer))
         if (!reply.trim() || reply.trim() === "Reply OK") return yield* Effect.fail(new Error())
       }).pipe(
         Effect.provideService(HttpClient.HttpClient, http),
@@ -167,7 +176,8 @@ export const AccountModelsPlugin = define({
           }
           if (credential.type === "external" && (reason?._tag === "Authentication" || status === 401))
             return new Error(Installation.credentialRecovery({ method: "external" }))
-          if (status === 401) return new Error("Authentication failed. Check your API key and reconnect.")
+          if (status === 401)
+            return Object.assign(new Error("Authentication failed. Check your API key and reconnect."), { status })
           if (status === 403 && candidate?.account)
             return new Error(
               `This account can't use ${model}. Turn it on in your cloud account, or enter another model.`,
@@ -250,7 +260,20 @@ export const AccountModelsPlugin = define({
             // North and ChatGPT validate their own native model lists.
             if (!ids) return
             if (provider === custom && Array.from(ids).some((id) => ManualModels.normalize(id) === id)) return
-            if (usable(provider, (model) => ids.has(model.modelID ?? model.id), free)) return
+            if (usable(provider, (model) => ids.has(model.modelID ?? model.id), free)) {
+              if (value.type !== "key" || !openLists.has(provider)) return
+              const price = (model: Model.Info) => (model.status === "active" && model.cost[0]?.output) || Infinity
+              const cheapest = catalog
+                .get(provider)
+                ?.models.filter((model) => model.enabled && Model.isChat(model) && ids.has(model.modelID ?? model.id))
+                .reduce((best, model) => (price(model) < price(best) ? model : best))
+              if (!cheapest) return
+              return yield* test(provider, value, cheapest.modelID ?? cheapest.id, candidate, true).pipe(
+                Effect.mapError((error) =>
+                  ManualModels.unauthenticated(error) ? error : ManualModels.offer(error, "test"),
+                ),
+              )
+            }
             const hint =
               provider === "opencode" && !free
                 ? "Check model access or select “Allow OpenCode free models”."

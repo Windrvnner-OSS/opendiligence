@@ -100,6 +100,10 @@ const provider: Record<string, string[]> = Object.fromEntries(
       "google",
     ],
     "https://zenmux.ai": ["zenmux"],
+    "https://aihubmix.com": ["aihubmix"],
+    "https://api-gateway.merge.dev": ["merge-gateway"],
+    "https://ai.salad.cloud": ["salad-cloud"],
+    "http://127.0.0.1:11435": ["qvac"],
     "https://opencode.ai": ["free-only", "unknown-price", "off", "opt-in", "go", "go-free-only", "go-routes"],
   }).flatMap(([origin, scenarios]) => scenarios.map((name) => [name, [origin]])),
 )
@@ -118,6 +122,7 @@ let blankReply = false
 // Tokens North accepts in the renewal scenarios. Everything else has expired.
 const accepted = scenario.startsWith("north-renewal") ? new Set<string>() : undefined
 let echo = false
+let accept = false
 let truncated = false
 // A key's model list in the entered ID scenarios: names only an ID the catalog lacks, is out, or refuses.
 let keyList: "empty" | "expired" | "mixed" | "unbundled" | "outage" | "refused" | undefined = [
@@ -158,6 +163,32 @@ const goRoutes = {
 }
 const mini = "minimax/minimax-m3.1-flash"
 const glm = "z-ai/glm-5.1"
+const gateways: Record<string, { base: string; models: string[]; sent: string[] }> = {
+  aihubmix: {
+    base: "https://aihubmix.com/v1",
+    models: ["claude-haiku-5-5", "gemini-3.8-flash", "gpt-6-luna"],
+    sent: [
+      "https://aihubmix.com/v1/messages",
+      "https://aihubmix.com/gemini/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+      "https://aihubmix.com/v1/chat/completions",
+    ],
+  },
+  "merge-gateway": {
+    base: "https://api-gateway.merge.dev/v1",
+    models: ["openai/gpt-6-luna"],
+    sent: ["https://api-gateway.merge.dev/v1/chat/completions"],
+  },
+  "salad-cloud": {
+    base: "https://ai.salad.cloud/v1",
+    models: ["qwen3.6-35b-a3b"],
+    sent: ["https://ai.salad.cloud/v1/chat/completions"],
+  },
+  qvac: {
+    base: "http://127.0.0.1:11435/v1",
+    models: ["gpt-oss-20b"],
+    sent: ["http://127.0.0.1:11435/v1/chat/completions"],
+  },
+}
 const google = "https://company.example/tenant/v1beta"
 const gemini = "gemini-2.5-flash-lite"
 const list = "https://api.openai.com/v1/models"
@@ -289,6 +320,18 @@ const it = testEffect(
             return Response.json({ id: "file-1", status: "processed" })
           }
           if (req.method === "POST") await onReply?.()
+          const hosted = gateways[scenario]
+          // Salad and AIHubMix list their models for any key.
+          if (hosted && req.url === hosted.base + "/models")
+            return Response.json({ data: hosted.models.map((id) => ({ id })) })
+          if (hosted && req.url === hosted.base + "/models?limit=500")
+            return Response.json({
+              data: [{ model: "openai/gpt-5.5", access_required: true }],
+              has_more: true,
+              next_cursor: "more+1",
+            })
+          if (hosted && req.url === hosted.base + "/models?limit=500&cursor=more%2B1")
+            return Response.json({ data: hosted.models.map((model) => ({ model, aliases: [] })), has_more: false })
           if (req.headers.get("authorization") === "Bearer invalid" || req.headers.get("x-api-key") === "invalid")
             return new Response(null, { status: 401 })
           if (req.url === gateway + "/models")
@@ -307,6 +350,17 @@ const it = testEffect(
               { type: "content-end", index: 0 },
               { type: "message-end", delta: { finish_reason: "COMPLETE" } },
             ])
+          if (accept) {
+            accept = false
+            return req.url.endsWith("/messages")
+              ? anthropicReply("")
+              : new Response(
+                  [{ delta: { reasoning_content: "Hm" } }, { delta: {}, finish_reason: "length" }]
+                    .map((choice) => "data: " + JSON.stringify({ choices: [choice] }) + "\n\n")
+                    .join("") + "data: [DONE]\n\n",
+                  { headers: { "content-type": "text/event-stream" } },
+                )
+          }
           if (req.url === google + "/models") return Response.json({ models: [{ name: "models/" + gemini }] })
           if (req.url.startsWith(google + "/models/")) {
             const part = (text: string, end: object = {}) =>
@@ -1485,6 +1539,13 @@ it.live("sidecar connection: " + scenario, () =>
           "openai chatgpt-token-sharing",
         ])
         expect((yield* Installation.authorize("openai", "oauth", gateway).pipe(Effect.result))._tag).toBe("Failure")
+        // Every provider in the list can chat or says that it can't.
+        expect(
+          choices
+            .filter((item) => item.name.endsWith("(can't chat yet)"))
+            .map((item) => String(item.id))
+            .sort(),
+        ).toEqual(["gitlab", "sap-ai-core", "watsonx"])
         for (const id of ["google", "groq", "deepseek", "openrouter", "opencode", "cohere-north"]) {
           expect(choices.find((item) => item.id === id)?.methods).toContainEqual(
             expect.objectContaining({ type: "key" }),
@@ -1681,6 +1742,32 @@ it.live("sidecar connection: " + scenario, () =>
         "https://zenmux.ai/api/anthropic/v1/messages",
         zenmux + "/chat/completions",
       ])
+      return
+    }
+    const hosted = gateways[scenario]
+    if (hosted) {
+      const posts = () => sent.filter((request) => request.method === "POST").map((request) => request.url)
+      const tested = ["aihubmix", "salad-cloud"].includes(scenario)
+      if (tested) {
+        const failed = yield* connect(scenario, "invalid").pipe(Effect.flip)
+        expect(String(failed.cause)).toContain("Authentication failed. Check your API key")
+        expect(ManualModels.entry(failed.cause)).toBeUndefined()
+        expect(Installation.current()?.state).toBe("setup")
+        expect(posts()).toHaveLength(1)
+        // The key works, though the model stopped before it wrote an answer.
+        onReply = () => {
+          onReply = undefined
+          accept = true
+        }
+      }
+      yield* connect(scenario)
+      expect(Installation.current()?.connection?.baseURL).toBe(hosted.base)
+      const setup = posts().length
+      expect(setup).toBe(tested ? 2 : 0)
+      const offered = yield* eventually(models.available(), (rows) => rows.length >= hosted.models.length)
+      expect(offered.map((model) => String(model.modelID ?? model.id)).sort()).toEqual([...hosted.models].sort())
+      yield* Effect.forEach(hosted.models, (id) => record(offered.find((model) => model.id === id)!))
+      expect(posts().slice(setup)).toEqual(hosted.sent)
       return
     }
     if (scenario === "go-routes") {

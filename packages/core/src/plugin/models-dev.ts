@@ -2,6 +2,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Integration } from "@opencode/schema/integration"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Stream } from "effect"
+import { AISDKNative } from "../aisdk-native.js"
 import { Bus } from "../bus.js"
 import { Installation } from "../diligence/installation.js"
 import { Flag } from "../flag.js"
@@ -72,7 +73,12 @@ export const ModelsDevPlugin = define({
       for (const provider of loaded.data) {
         if (provider.environment.length === 0) continue
         const integrationID = provider.info.id
-        integrations.update(integrationID, (integration) => (integration.name = provider.info.name))
+        // The desktop app never loads an AI SDK package, so a provider that needs one can't answer there.
+        const silent = Installation.desktop && AISDKNative.isAISDK(provider.info.package)
+        integrations.update(
+          integrationID,
+          (integration) => (integration.name = provider.info.name + (silent ? " (can't chat yet)" : "")),
+        )
         integrations.method.update({
           integrationID,
           method: Installation.desktop

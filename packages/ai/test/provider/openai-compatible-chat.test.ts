@@ -817,6 +817,39 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("replays Merge Gateway thinking with the signature from the last chunk", () =>
+    Effect.gen(function* () {
+      const merge = languageModel({
+        id: "anthropic/claude-sonnet-5",
+        provider: "merge-gateway",
+        api: OpenAIChat.api.with({ baseURL: "https://api-gateway.merge.test/v1", metadataKey: "merge-gateway" }),
+      })
+      const response = yield* generateResponse(ai.request({ model: merge, prompt: "Read the project." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({ thinking: "Read the " }),
+              deltaChunk({ thinking: "readme." }),
+              deltaChunk({ content: "Reading." }),
+              deltaChunk({ tool_calls: [{ index: 0, id: "call_1", function: { name: "read", arguments: "{}" } }] }),
+              deltaChunk({ thinking_signature: "signed" }, "tool_calls"),
+            ),
+          ),
+        ),
+      )
+
+      expect(response.reasoning).toBe("Read the readme.")
+      expect(response.text).toBe("Reading.")
+      const replay = yield* compileRequest(ai.request({ model: merge, messages: [response.message] }))
+      expect(replay.body.messages[0]).toMatchObject({
+        role: "assistant",
+        content: "Reading.",
+        thinking: "Read the readme.",
+        thinking_signature: "signed",
+      })
+    }),
+  )
+
   it.effect("keeps a reasoning_opaque that arrives without reasoning text", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(copilotRequest).pipe(

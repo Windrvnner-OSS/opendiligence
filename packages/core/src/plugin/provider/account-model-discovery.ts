@@ -33,6 +33,18 @@ const CoherePage = Schema.Struct({
   next_page_token: Schema.optional(Schema.NullOr(Schema.String)),
 })
 
+// https://docs.merge.dev/merge-gateway/api-overview/models/list
+const MergePage = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      model: Schema.NonEmptyString,
+      aliases: Schema.optional(Schema.Array(Schema.Struct({ model: Schema.String }))),
+      access_required: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  next_cursor: Schema.optional(Schema.NullOr(Schema.String)),
+})
+
 const Page = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
   has_more: Schema.optional(Schema.Boolean),
@@ -50,7 +62,8 @@ export const accountModels = Effect.fn("AccountModels.list")(
           ? keyBases[providerID as keyof typeof keyBases]
           : undefined
     if (!base || !key.trim()) return yield* Effect.fail(new Error("Select a supported provider and enter an API key."))
-    if (!Object.hasOwn(keyBases, providerID) && providerID !== "google" && providerID !== "cohere") {
+    const merge = providerID === "merge-gateway"
+    if (!Object.hasOwn(keyBases, providerID) && !merge && providerID !== "google" && providerID !== "cohere") {
       // Use the same pagination and catalog decoders as a configured OpenCode gateway.
       // Load after service activation to avoid a cycle through Integration.
       const { fetchModels, Rejected } = yield* Effect.promise(() => import("./discovery.js"))
@@ -86,11 +99,12 @@ export const accountModels = Effect.fn("AccountModels.list")(
           ? HttpClientRequest.get(base + "/models").pipe(
               HttpClientRequest.setHeaders({ "x-api-key": key, "anthropic-version": "2023-06-01" }),
             )
-          : HttpClientRequest.get(base + (providerID === "opencode" ? "/v1/models" : "/models")).pipe(
-              HttpClientRequest.bearerToken(key),
-            )
+          : HttpClientRequest.get(
+              base + (providerID === "opencode" ? "/v1/models" : merge ? "/models?limit=500" : "/models"),
+            ).pipe(HttpClientRequest.bearerToken(key))
     const ids = new Set<string>()
-    const parameter = providerID === "google" ? "pageToken" : providerID === "cohere" ? "page_token" : "after_id"
+    const parameter =
+      providerID === "google" ? "pageToken" : providerID === "cohere" ? "page_token" : merge ? "cursor" : "after_id"
     const pages = new Set<string>()
     let cursor: string | undefined
     do {
@@ -112,6 +126,17 @@ export const accountModels = Effect.fn("AccountModels.list")(
           if (!model.is_deprecated && (!model.endpoints || model.endpoints.includes("chat"))) ids.add(model.name)
         // A page of embedding models can precede the first chat model.
         cursor = page.next_page_token ?? undefined
+        if (cursor && pages.has(cursor)) return yield* Effect.fail(new Error("Incomplete model list."))
+        if (cursor) pages.add(cursor)
+        continue
+      }
+      if (merge) {
+        const page = yield* HttpClientResponse.schemaBodyJson(MergePage)(response).pipe(
+          Effect.mapError(() => new Error("Invalid model list.")),
+        )
+        for (const item of page.data)
+          if (!item.access_required) [item, ...(item.aliases ?? [])].forEach((entry) => ids.add(entry.model))
+        cursor = page.next_cursor ?? undefined
         if (cursor && pages.has(cursor)) return yield* Effect.fail(new Error("Incomplete model list."))
         if (cursor) pages.add(cursor)
         continue

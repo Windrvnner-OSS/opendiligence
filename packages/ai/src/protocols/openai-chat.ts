@@ -152,6 +152,8 @@ export type OpenAIChatMessage =
       readonly reasoning_text?: string
       readonly reasoning_details?: unknown
       readonly reasoning_opaque?: string
+      readonly thinking?: string
+      readonly thinking_signature?: string
       readonly [key: string]: unknown
     }
   | {
@@ -258,6 +260,9 @@ export const OpenAIChatDelta = Schema.StructWithRest(
     reasoning_details: optionalNull(Schema.Unknown),
     // GitHub Copilot's opaque reasoning state, which must be replayed for multi-turn reasoning.
     reasoning_opaque: optionalNull(Schema.String),
+    // Merge Gateway's reasoning text and, on the last chunk, the signature Claude needs to accept it back.
+    thinking: optionalNull(Schema.String),
+    thinking_signature: optionalNull(Schema.String),
     tool_calls: optionalNull(Schema.Array(OpenAIChatToolCallDelta)),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
@@ -319,6 +324,7 @@ export interface ParserState {
   readonly reasoningDetailsObserved: boolean
   /** Latest `reasoning_opaque`; interleaved reasoning sends a new one before each tool call. */
   readonly reasoningOpaque?: string
+  readonly thinkingSignature?: string
   readonly reasoningEmitted: boolean
   readonly latestToolIndex?: number
   readonly nextToolIndex: number
@@ -471,6 +477,9 @@ const lowerReasoningDetail = (detail: ReasoningDetail) => {
 const reasoningOpaque = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) =>
   parts.map((part) => part.native?.[metadataKey]?.reasoningOpaque).findLast((value) => typeof value === "string")
 
+const thinkingSignature = (parts: ReadonlyArray<ReasoningPart>, metadataKey: string) =>
+  parts.map((part) => part.native?.[metadataKey]?.thinkingSignature).findLast((value) => typeof value === "string")
+
 const isKimiDetail = (detail: { readonly type: string }) => detail.type === "summary" || detail.type === "encrypted"
 
 const lowerUserMessage = Effect.fnUntraced(function* (message: UserMessage, options: LoweringOptions) {
@@ -534,6 +543,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     if (details?.some(isKimiDetail)) return "reasoning_content"
   })()
   const opaque = reasoningOpaque(reasoning, options.metadataKey)
+  const signature = field === "thinking" ? thinkingSignature(reasoning, options.metadataKey) : undefined
   const reasoningText =
     reasoning.length === 0 || (opaque !== undefined && text === "") ? (requireReasoning ? "" : undefined) : text
   // A model switch can keep the same metadata key. Only replay details alongside a configured scalar field
@@ -551,6 +561,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
       ? { reasoning_details: details }
       : {}),
     ...(opaque !== undefined && replaysStructured ? { reasoning_opaque: opaque } : {}),
+    ...(signature !== undefined ? { thinking_signature: signature } : {}),
   }
   // `reasoning_details` is the structured list itself, so scalar text must not be written over it.
   if (field === undefined || reasoningText === undefined || field === "reasoning_details") return result
@@ -1001,6 +1012,8 @@ const reasoningDelta = (
     return { field: "reasoning", text: delta.reasoning }
   if (typeof delta.reasoning_text === "string" && delta.reasoning_text.length > 0)
     return { field: "reasoning_text", text: delta.reasoning_text }
+  if (typeof delta.thinking === "string" && delta.thinking.length > 0)
+    return { field: "thinking", text: delta.thinking }
   return undefined
 }
 
@@ -1085,11 +1098,13 @@ const reasoningMetadata = (
   field: ParserState["reasoningField"],
   details?: ReadonlyArray<ReasoningDetail>,
   opaque?: string,
+  signature?: string,
 ) => ({
   [metadataKey]: {
     ...(field ? { reasoningField: field } : {}),
     ...(details ? { reasoningDetails: details } : {}),
     ...(opaque ? { reasoningOpaque: opaque } : {}),
+    ...(signature ? { thinkingSignature: signature } : {}),
   },
 })
 
@@ -1272,6 +1287,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         reasoningDetails: state.reasoningDetails,
         reasoningDetailsObserved,
         reasoningOpaque,
+        thinkingSignature: delta?.thinking_signature || state.thinkingSignature,
         reasoningEmitted,
         latestToolIndex,
         nextToolIndex,
@@ -1316,6 +1332,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
     state.reasoningField,
     state.reasoningDetailsObserved ? [...state.reasoningDetails] : undefined,
     state.reasoningOpaque,
+    state.thinkingSignature,
   )
   const started =
     (state.reasoningDetailsObserved || state.reasoningOpaque !== undefined) && !state.reasoningEmitted

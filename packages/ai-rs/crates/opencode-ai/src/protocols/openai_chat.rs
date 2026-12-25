@@ -846,6 +846,15 @@ fn lower_messages(
                         .map(str::to_owned)
                 });
 
+                let signature = reasoning_parts.iter().rev().find_map(|r| {
+                    r.native
+                        .as_ref()
+                        .and_then(|m| m.get(metadata_key))
+                        .and_then(|m| m.get("thinkingSignature"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+
                 let field = if reasoning_field.is_some()
                     && (require_reasoning || !reasoning_parts.is_empty())
                 {
@@ -903,6 +912,11 @@ fn lower_messages(
                 }
                 if replays_structured && let Some(op) = opaque {
                     obj.insert("reasoning_opaque".into(), Value::String(op));
+                }
+                if field == Some("thinking")
+                    && let Some(sig) = signature
+                {
+                    obj.insert("thinking_signature".into(), Value::String(sig));
                 }
                 if let (Some(f), Some(txt)) = (field, scalar_reasoning)
                     && f != "reasoning_details"
@@ -1721,6 +1735,10 @@ struct WireDelta<'a> {
     reasoning_text: Option<Cow<'a, str>>,
     reasoning_details: Option<Vec<Value>>,
     reasoning_opaque: Option<Cow<'a, str>>,
+    /// Merge Gateway's reasoning text and, on the last chunk, the signature Claude needs to
+    /// accept it back.
+    thinking: Option<Cow<'a, str>>,
+    thinking_signature: Option<Cow<'a, str>>,
     tool_calls: Option<Vec<Option<WireToolCallDelta<'a>>>>,
 }
 
@@ -1762,6 +1780,10 @@ impl<'de, 'c> DeserializeSeed<'de> for WireDeltaSeed<'c> {
                         }
                         "reasoning_opaque" => {
                             out.reasoning_opaque = map.next_value::<LossyStr<'de>>()?.0;
+                        }
+                        "thinking" => out.thinking = map.next_value::<LossyStr<'de>>()?.0,
+                        "thinking_signature" => {
+                            out.thinking_signature = map.next_value::<LossyStr<'de>>()?.0;
                         }
                         "tool_calls" => out.tool_calls = map.next_value::<LossyToolCalls<'de>>()?.0,
                         other if self.configured == Some(other) => {
@@ -2010,6 +2032,7 @@ pub struct ParserState {
     reasoning_text: ReasoningTextState,
     reasoning_details: Option<Vec<Value>>,
     reasoning_opaque: Option<String>,
+    thinking_signature: Option<String>,
     require_finish_reason: bool,
     custom_tools: BTreeMap<String, CustomToolSpec>,
     custom_calls: BTreeSet<usize>,
@@ -2033,6 +2056,7 @@ impl ParserState {
             reasoning_text: ReasoningTextState::Unseen,
             reasoning_details: None,
             reasoning_opaque: None,
+            thinking_signature: None,
             require_finish_reason: request
                 .model
                 .compatibility()
@@ -2229,6 +2253,9 @@ impl ParserState {
             }
             if let Some(op) = delta.reasoning_opaque.filter(|s| !s.is_empty()) {
                 self.reasoning_opaque = Some(op.into_owned());
+            }
+            if let Some(sig) = delta.thinking_signature.take().filter(|s| !s.is_empty()) {
+                self.thinking_signature = Some(sig.into_owned());
             }
 
             let reasoning_text = detail_delta
@@ -2522,6 +2549,9 @@ impl ParserState {
         if let Some(op) = &self.reasoning_opaque {
             inner.insert("reasoningOpaque".into(), Value::String(op.clone()));
         }
+        if let Some(sig) = &self.thinking_signature {
+            inner.insert("thinkingSignature".into(), Value::String(sig.clone()));
+        }
         if inner.is_empty() {
             return None;
         }
@@ -2669,6 +2699,7 @@ fn extract_reasoning_delta<'a, 'c>(
             "reasoning_content" => &mut delta.reasoning_content,
             "reasoning" => &mut delta.reasoning,
             "reasoning_text" => &mut delta.reasoning_text,
+            "thinking" => &mut delta.thinking,
             _ => &mut delta.configured_reasoning,
         };
         if candidate.as_deref().is_some_and(|s| !s.is_empty())
@@ -2681,6 +2712,7 @@ fn extract_reasoning_delta<'a, 'c>(
         ("reasoning_content", &mut delta.reasoning_content),
         ("reasoning", &mut delta.reasoning),
         ("reasoning_text", &mut delta.reasoning_text),
+        ("thinking", &mut delta.thinking),
     ] {
         if slot.as_deref().is_some_and(|s| !s.is_empty())
             && let Some(text) = slot.take()

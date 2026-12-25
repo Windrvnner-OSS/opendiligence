@@ -994,6 +994,42 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
 }
 
 #[tokio::test]
+async fn merge_gateway_thinking_replays_with_the_signature_from_the_last_chunk() {
+    let model = openai_compatible::OpenAiCompatible::with_id(
+        "merge-gateway",
+        "https://api-gateway.merge.test/v1",
+    )
+    .api_key("test-key")
+    .model("anthropic/claude-sonnet-5");
+    let (mock, _) = MockTransport::fixed_sse(
+        vec![
+            chat_frame(json!({ "thinking": "Read the " }), None),
+            chat_frame(json!({ "thinking": "readme." }), None),
+            chat_frame(json!({ "content": "Reading." }), None),
+            chat_frame(json!({ "thinking_signature": "signed" }), Some("stop")),
+        ],
+        true,
+    );
+    let res = mock
+        .generate(Request::prompt(model.clone(), "Read the project."))
+        .await
+        .unwrap();
+    assert_eq!(res.message.reasoning(), "Read the readme.");
+    let replay = compiler()
+        .compile_request(&Request::messages(model, [Message::assistant(res.message)]))
+        .unwrap();
+    assert_eq!(
+        replay.body["messages"][0],
+        json!({
+            "role": "assistant",
+            "content": "Reading.",
+            "thinking": "Read the readme.",
+            "thinking_signature": "signed"
+        })
+    );
+}
+
+#[tokio::test]
 async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() {
     let model = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
         .model("xai/grok-4.6");
