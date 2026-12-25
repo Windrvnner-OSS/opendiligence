@@ -36,8 +36,8 @@ fn product_locales(out: &Path) -> io::Result<PathBuf> {
                 } else if key == "settings.general.row.showCustomAgents.description" {
                     catalog.push_str(&line.replace("Build", "Analyze"));
                 } else if ["desktop.backgroundNotice.detail", "settings.general.row.keepServiceRunning.description"].contains(&key) {
-                    // The installed app has no terminals or command line.
-                    catalog.push_str(&line.replace("sessions, terminals and", "sessions and")
+                    // The installed app has no terminals or command line, and calls its General page Preferences.
+                    catalog.push_str(&line.replace("sessions, terminals and", "sessions and").replace("Settings > General", "Settings > Preferences")
                         .replace("OpenCode, including for the CLI, when", "OpenDiligence when").replace("OpenCode", "OpenDiligence"));
                 } else if ["command.provider.connect", "command.provider.connect.description"].contains(&key) {
                     // Another provider means a reinstall.

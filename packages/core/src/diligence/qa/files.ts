@@ -49,8 +49,9 @@ export function explain(error: unknown) {
   if (isUnavailable(error)) return unavailableMessage
   if (error instanceof Error && "code" in error) return `The workbook could not be read or written (${error.code}).`
 }
+// The cause comes first, since the chat line shows only the first sentence.
 const because = (message: string, cause: unknown) =>
-  new Error([message, explain(cause)].filter(Boolean).join(" "), { cause })
+  new Error([explain(cause), message].filter(Boolean).join(" "), { cause })
 
 const lstat = (file: string) =>
   fs.promises.lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {

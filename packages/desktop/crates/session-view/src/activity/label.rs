@@ -287,9 +287,9 @@ impl<'s> Counts<'s> {
 }
 
 /// How the last save of the Q&A log in a group failed.
-#[derive(Clone, Copy)]
 enum Unsaved {
-    Refused,
+    /// The first sentence of the error, if it has one.
+    Refused(Option<String>),
     /// The app could not tell whether the file was written (`qa.ts`).
     Unconfirmed,
 }
@@ -309,25 +309,40 @@ impl LogFailures {
             return;
         }
         self.steps += usize::from(self.save.is_some());
-        let unconfirmed = summary.error().is_some_and(|message| message.contains("Could not confirm"));
-        self.save = failed.then_some(if unconfirmed { Unsaved::Unconfirmed } else { Unsaved::Refused });
+        let error = summary.error().unwrap_or_default();
+        let unconfirmed = error.contains("Could not confirm");
+        self.save = failed.then(|| if unconfirmed { Unsaved::Unconfirmed } else { Unsaved::Refused(short_reason(error)) });
     }
 
     fn clauses(&self) -> Vec<Clause> {
-        let save = self.save.map(|save| match save {
-            Unsaved::Refused => "Q&A log not saved",
-            Unsaved::Unconfirmed => "Q&A log save not confirmed",
+        let save = self.save.as_ref().map(|save| match save {
+            Unsaved::Refused(Some(reason)) => format!("Q&A log not saved: {reason}"),
+            Unsaved::Refused(None) => "Q&A log not saved".to_owned(),
+            Unsaved::Unconfirmed => "Q&A log save not confirmed".to_owned(),
         });
         let steps = match self.steps {
             0 => None,
             1 => Some("1 failed Q&A log step".to_owned()),
             n => Some(format!("{n} failed Q&A log steps")),
         };
-        save.map(|text| clause("log-unsaved", None, text.to_owned()))
+        save.map(|text| clause("log-unsaved", None, text))
             .into_iter()
             .chain(steps.map(|text| clause("log-failed", Some(self.steps), text)))
             .collect()
     }
+}
+
+/// The first sentence of a failed save's error, to follow a colon: "the disk is full".
+fn short_reason(error: &str) -> Option<String> {
+    let error = error.trim();
+    let line = error.strip_prefix("Nothing was saved.").unwrap_or(error).trim_start().lines().next()?;
+    let sentence = line.split(". ").next()?.trim_end_matches('.');
+    let first = sentence.split(' ').next()?;
+    // A file or cell name keeps its case.
+    if first.chars().skip(1).all(|c| c.is_ascii_lowercase()) {
+        return Some(first.to_ascii_lowercase() + &sentence[first.len()..]);
+    }
+    Some(sentence.to_owned())
 }
 
 /// Adds `by` to count `n`, saturating at `u32::MAX`.

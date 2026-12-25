@@ -838,7 +838,7 @@ for (const { fault, matches, code, reasons } of [
     fault: "no room for the Archive copy",
     matches: steps["writing the Archive copy"],
     code: "ENOSPC",
-    reasons: ["Archive copy", "The disk is full."],
+    reasons: ["The disk is full. Could not create and verify the Archive copy."],
   },
 ])
   it.live(`a save stopped by ${fault} says why and changes nothing`, () =>
