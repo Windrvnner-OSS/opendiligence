@@ -19,7 +19,8 @@ mod state;
 use super::AUTOMATIONS;
 use entries::return_tab_dir;
 pub use entries::{
-    draft_target, entries, filtered_entries, multi_project, selected_entry, session_title,
+    draft_target, entries, filtered_entries, in_removed_project, multi_project, selected_entry,
+    session_title,
 };
 pub use mutate::{MutatePhase, Operation, is_running, mutate, pause_project, seed_fixture};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
@@ -87,6 +88,8 @@ pub struct Entry {
     /// The prompted session's title, when the app knows it.
     pub recipient: Option<String>,
     pub trigger: String,
+    /// The user removed its project from the app, so it must not send anything until the folder is added again.
+    pub removed: bool,
     pub row: AutomationInfo,
 }
 

@@ -492,8 +492,8 @@ impl App {
                 // Otherwise they keep sending files of a deal that the user no longer sees.
                 let automations = match crate::automations::source::pause_project(server, &removed, &proj_dir).as_deref() {
                     Ok([]) => String::new(),
-                    Ok([name]) => format!(" Its automation \"{name}\" is paused. You can resume it on the Automations page."),
-                    Ok(names) => format!(" Its {} automations are paused. You can resume them on the Automations page.", names.len()),
+                    Ok([name]) => format!(" Its automation \"{name}\" is paused. To resume it, add the folder again and open the Automations page."),
+                    Ok(names) => format!(" Its {} automations are paused. To resume them, add the folder again and open the Automations page.", names.len()),
                     Err(_) => " Its automations could not be paused and may still run. Check the Automations page.".to_owned(),
                 };
                 let deleted = server.remove_project_text(&removed);

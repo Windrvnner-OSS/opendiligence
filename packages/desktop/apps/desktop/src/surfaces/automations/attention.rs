@@ -195,7 +195,12 @@ pub fn failed(row: &AutomationInfo) -> bool {
 
 /// Why the Automations button is marked, if some automation needs the user.
 fn needs_you(s: &App) -> Option<&'static str> {
-    let rows = || s.kernel.slots.get(&AUTOMATIONS).servers.iter().flat_map(|(key, srv)| srv.rows.iter().map(move |row| (key, row)));
+    let rows = || {
+        let servers = s.kernel.slots.get(&AUTOMATIONS).servers.iter();
+        servers
+            .flat_map(|(key, srv)| srv.rows.iter().map(move |row| (key, row)))
+            .filter(|(key, row)| row.status == AutomationStatus::Active || !super::source::in_removed_project(s, key, row))
+    };
     if rows().any(|(server, row)| waiting(s, server, row).is_some()) {
         return Some("An automation is waiting for you");
     }

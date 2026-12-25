@@ -41,7 +41,15 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
     }
 
     let waiting = attention::waiting(s, &entry.server, info);
-    let output = if let Some(heading) = waiting {
+    let output = if entry.removed {
+        let next = match info.status {
+            AutomationStatus::Active => "The automation still runs. Pause it if it shouldn't send anything.",
+            AutomationStatus::Paused => "Add this folder again to resume the automation.",
+            AutomationStatus::Done => "The automation has ended.",
+        };
+        let words = format!("{}\n{next}", info.directory);
+        Some(notice_card(p, entry, "This project was removed", words, p.text, false))
+    } else if let Some(heading) = waiting {
         let words = "The automation goes on once you have answered in its chat.".to_owned();
         Some(notice_card(p, entry, heading, words, p.text, true))
     } else if let Some(problem) = info.problem {
@@ -104,6 +112,8 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, waiting: Op
             .center_y()
             .child(rune_kit::Loader::new().size(12.0).build(&kit(p)))
             .child(text(t!("automations.status.running")).font(BODY).color(p.text))
+    } else if entry.removed && info.status == AutomationStatus::Paused {
+        text(t!("automations.status.paused")).font(BODY).color(p.muted)
     } else if let Some(waiting) = waiting {
         status_pill(p.warning, true, text(waiting).font(BODY).color(p.text))
     } else if let Some(problem) = info.problem {
@@ -175,7 +185,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, waiting: Op
     let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
     // Event watches run only when their event arrives (`packages/app/src/automations/view.tsx`).
     let chat_deleted = info.problem == Some(AutomationProblem::ChatDeleted);
-    if info.status == AutomationStatus::Active && !chat_deleted && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
+    if info.status == AutomationStatus::Active && !chat_deleted && !entry.removed && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
         if running {
             actions = actions.child(
                 button(t!("automations.action.running"), ButtonVariant::Loading)
@@ -196,8 +206,8 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, waiting: Op
             );
         }
     }
-    if info.status != AutomationStatus::Done && !chat_deleted {
-        let paused = info.status == AutomationStatus::Paused;
+    let paused = info.status == AutomationStatus::Paused;
+    if info.status != AutomationStatus::Done && !chat_deleted && !(paused && entry.removed) {
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
         let op = if paused { Operation::Resume } else { Operation::Pause };
         let target = entry.clone();

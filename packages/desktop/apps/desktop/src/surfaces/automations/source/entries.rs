@@ -1,6 +1,6 @@
 //! Title resolution, sorting, filtering, and draft targeting for the Automations screen.
 
-use opencode_kit::{model::AutomationAction, servers::ServerKey};
+use opencode_kit::{model::{AutomationAction, AutomationInfo}, servers::ServerKey};
 use std::collections::HashSet;
 
 use super::super::format::{compare_automations, trigger_label};
@@ -66,12 +66,21 @@ pub fn entries(s: &App) -> Vec<Entry> {
                 creator,
                 recipient,
                 trigger: trigger_label(row),
+                removed: in_removed_project(s, srv_key, row),
                 row: row.clone(),
             });
         }
     }
     out.sort_by(|a, b| compare_automations(&a.row, &b.row));
     out
+}
+
+/// Whether the user removed the automation's project from the app.
+pub fn in_removed_project(s: &App, server: &ServerKey, row: &AutomationInfo) -> bool {
+    server == crate::servers::runtime::active(s)
+        && s.has_removed_projects()
+        && ((row.project_id != "global" && s.is_project_closed(&row.project_id))
+            || s.project_at(&row.directory).is_some_and(|project| s.is_project_closed(&project.id)))
 }
 
 pub fn filtered_entries<'a>(s: &App, all: &'a [Entry]) -> Vec<&'a Entry> {
