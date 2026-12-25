@@ -18,7 +18,15 @@ export function withWaits(setup: TestRendererSetup) {
     new Promise<void>((resolve) => {
       const state = renderer.getSchedulerState()
       if (!state.isRunning && !state.isRendering && !state.hasScheduledRender) return setImmediate(resolve)
+      const probe = (globalThis as any).probeBeat?.waits as Map<object, any> | undefined
+      const token = {}
+      probe?.set(
+        token,
+        () =>
+          `next(from ${JSON.stringify(state)} now ${JSON.stringify(renderer.getSchedulerState())} destroyed=${renderer.isDestroyed})`,
+      )
       const done = () => {
+        probe?.delete(token)
         renderer.off("frame", done)
         renderer.off("destroy", done)
         resolve()

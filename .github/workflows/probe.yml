@@ -1,0 +1,65 @@
+name: probe
+on:
+  push:
+    branches: [windows-folder-rename]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [unit1, unit2, unit3, unit4, unit5, unit6]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-bun
+      - run: |
+          git config --global user.email "bot@opencode.ai"
+          git config --global user.name "opencode"
+          bun -e '
+            import { appendFile } from "node:fs/promises"
+            import { dirname } from "node:path"
+            import { resolveRipgrep } from "./packages/cli/script/ripgrep"
+            const helper = await resolveRipgrep({ os: process.platform, arch: process.arch })
+            await appendFile(process.env.GITHUB_PATH, dirname(helper.path) + "\n")
+          '
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - shell: pwsh
+        run: |
+          Set-Service StorSvc -StartupType Disabled
+          Stop-Service StorSvc -Force
+          powershell -NoProfile -NonInteractive -Command 'exit 0'
+      - timeout-minutes: 18
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          export PROBE_DIR="$(cygpath -m "$RUNNER_TEMP/probe")"
+          powershell -NoProfile -NonInteractive -File script/probe/sample.ps1 > "$PROBE_DIR/sample.log" 2>&1 &
+          sampler=$!
+          bun script/probe/pulse.ts 1500 > "$PROBE_DIR/pulse.log" 2>&1 &
+          pulse=$!
+          GITHUB_ACTIONS=false bun turbo test --force --env-mode=loose --concurrency=3 > "$PROBE_DIR/unit.log" 2>&1 || true
+          kill $sampler $pulse || true
+      - if: always()
+        run: |
+          cd "$RUNNER_TEMP/probe"
+          echo "RESULT files $(ls | wc -l)"
+          grep -aE "^\(fail|timed out|dangling|Still waiting|^ *Time:|^Ran |^Bun v|panic" unit.log | head -60 || true
+          cat vcs.txt || true
+          cat beat-*.txt | grep -v START | sort | head -300 || true
+          cat pulse.log
+          echo "SAMPLES $(wc -l < sample.log)"
+          cat sample.log
+          echo "UNITLOG"
+          grep -anE -B12 -A25 "timed out after|^\(fail" unit.log | head -400 || true

@@ -1,3 +1,4 @@
+import "./probe-heartbeat.js"
 import { mock } from "bun:test"
 
 // Until 1.5.0, Bun blocks the thread in `expect(promise).rejects` and `.resolves` until the promise settles. If that
