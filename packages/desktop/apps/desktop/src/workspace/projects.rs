@@ -487,7 +487,7 @@ impl App {
                 };
                 let deleted = server.remove_project_text(&removed);
                 Box::new(move |s: &mut App, _: &mut Tx| {
-                    crate::status_toast::say(s, "Project removed", &format!("Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.{automations}"));
+                    crate::status_toast::say(s, "Project removed", format!("Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.{automations}"));
                     if deleted.is_err() {
                         crate::status_toast::fail(s, "Saved text not deleted", "Text saved from this project’s documents may still be on this computer. To delete it, add the project and remove it again.");
                     }
