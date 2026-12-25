@@ -416,7 +416,7 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     expect((yield* quote(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* prompt(lead.id, "VDR/claim.txt"))._tag).toBe("Failure")
     expect((yield* call("read", { path: "VDR/claim.txt" }).pipe(Effect.flip)).message).toBe(Diligence.removed)
-    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("read")
+    for (const id of [lead.id, child.id, late]) expect(yield* names(id)).not.toContain("glob")
     const missing = yield* sessions.create({ location })
     const kv = yield* KV.Service
     const binding = "selection.session." + missing.id

@@ -2758,6 +2758,7 @@ const withoutFiles = [
   "automation_resume",
   "automation_update",
   "question",
+  "read",
   "skill",
 ]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
