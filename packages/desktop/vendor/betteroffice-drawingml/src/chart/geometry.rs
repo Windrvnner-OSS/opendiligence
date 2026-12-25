@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::{CLEAR, CONNECTED, ChartLine, ChartSpace, LEVELS, Paint};
+use super::model::{CLEAR, CONNECTED, ChartLine, ChartSpace, DISPLAY_UNIT, LEVELS, Paint};
 use xlsx_model::{CellValue, DateSystem};
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
@@ -3064,6 +3064,13 @@ impl ValueScale {
     }
 
     fn format(&self, value: f64, code: Option<&str>) -> String {
+        let unit = code
+            .and_then(|code| code.strip_prefix(DISPLAY_UNIT))
+            .and_then(|code| code.split_once(';'));
+        let (value, code) = match unit {
+            Some((unit, code)) => (value / unit.parse().unwrap_or(1.0), Some(code)),
+            None => (value, code),
+        };
         if let Some(formatted) = code.and_then(|code| format_with_code(value, code)) {
             return formatted;
         }

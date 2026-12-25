@@ -6,6 +6,9 @@ pub(super) const CONNECTED: f64 = f64::INFINITY;
 /// Between the levels of a category's name, from the one next to the axis outwards. No XML can hold this character.
 pub(super) const LEVELS: char = '\u{1f}';
 
+/// Before the unit that an axis shows its numbers in, at the start of its number format. No format starts like this.
+pub(super) const DISPLAY_UNIT: &str = "unit=";
+
 /// A fill that is switched off, as the colour of a series or point.
 pub(super) const CLEAR: &str = "#00000000";
 

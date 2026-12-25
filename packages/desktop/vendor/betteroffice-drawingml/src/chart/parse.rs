@@ -8,7 +8,7 @@ use super::geometry::{format_as_cell, plot_fill_color, plot_fill_from_model};
 use super::model::{
     CLEAR, CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
     ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
-    ChartSeries, ChartSpace, ChartTextProperties, LEVELS, Paint,
+    ChartSeries, ChartSpace, ChartTextProperties, DISPLAY_UNIT, LEVELS, Paint,
 };
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
@@ -172,11 +172,14 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         .take(MAX_AXES)
         .map(|axis| ChartAxis {
             // `format_with_code` would put a 1904 date four years early.
-            number_format: axis_format(axis, || linked(axis)).filter(|code| {
-                dates == DateSystem::V1900
-                    || format_as_cell(1000.0, code, dates)
-                        == format_as_cell(1000.0, code, DateSystem::V1900)
-            }),
+            number_format: with_display_unit(
+                axis,
+                axis_format(axis, || linked(axis)).filter(|code| {
+                    dates == DateSystem::V1900
+                        || format_as_cell(1000.0, code, dates)
+                            == format_as_cell(1000.0, code, DateSystem::V1900)
+                }),
+            ),
             ..parse_axis(axis)
         })
         .collect::<Vec<_>>();
@@ -279,6 +282,17 @@ fn axis_format<E: ChartXml>(axis: &E, kept: impl FnOnce() -> Option<String>) -> 
         return kept().or(own);
     }
     own
+}
+
+/// The number format of an axis after the unit that its numbers are shown in.
+fn with_display_unit<E: ChartXml>(axis: &E, format: Option<String>) -> Option<String> {
+    let Some((unit, _)) = child(axis, "dispUnits").and_then(parse_display_unit) else {
+        return format;
+    };
+    Some(format!(
+        "{DISPLAY_UNIT}{unit};{}",
+        format.unwrap_or_default()
+    ))
 }
 
 fn kept_format<E: ChartXml>(series: &E, slot: &str) -> Option<String> {
@@ -1010,9 +1024,18 @@ fn parse_legend<E: ChartXml>(chart_space: &E) -> Option<ChartLegend> {
 fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
     let scaling = child(axis, "scaling");
     let crosses = val_attr(child(axis, "crosses"));
+    let units = child(axis, "dispUnits");
+    let unit_name = units.and_then(parse_display_unit).map(|(_, name)| name);
+    let title = text_from_rich_text(child(axis, "title"));
+    let unit_label = units
+        .and_then(|units| child(units, "dispUnitsLbl"))
+        .and_then(|label| text_from_rich_text(Some(label)).or(unit_name));
     ChartAxis {
         id: val_attr(child(axis, "axId")).map(str::to_owned),
-        title: text_from_rich_text(child(axis, "title")),
+        title: match (title, unit_label) {
+            (Some(title), Some(unit)) => Some(format!("{title} ({unit})")),
+            (title, unit) => title.or(unit),
+        },
         min: parse_number(val_attr(scaling.and_then(|value| child(value, "min")))),
         max: parse_number(val_attr(scaling.and_then(|value| child(value, "max")))),
         labels: None,
@@ -1061,6 +1084,28 @@ fn parse_axis<E: ChartXml>(axis: &E) -> ChartAxis {
         text: parse_text_properties(child(axis, "txPr")),
         line: parse_line(child(axis, "spPr")),
     }
+}
+
+/// What the numbers of an axis are shown in, and its name.
+fn parse_display_unit<E: ChartXml>(units: &E) -> Option<(f64, String)> {
+    let (unit, name) = match val_attr(child(units, "builtInUnit")) {
+        Some("hundreds") => (1e2, "Hundreds"),
+        Some("thousands") => (1e3, "Thousands"),
+        Some("tenThousands") => (1e4, "x 10000"),
+        Some("hundredThousands") => (1e5, "x 100000"),
+        Some("millions") => (1e6, "Millions"),
+        Some("tenMillions") => (1e7, "x 10000000"),
+        Some("hundredMillions") => (1e8, "x 100000000"),
+        Some("billions") => (1e9, "Billions"),
+        Some("trillions") => (1e12, "Trillions"),
+        _ => {
+            let unit = parse_number(val_attr(child(units, "custUnit")));
+            return unit
+                .filter(|unit| *unit > 0.0)
+                .map(|unit| (unit, format!("x {unit}")));
+        }
+    };
+    Some((unit, name.to_owned()))
 }
 
 /// The fill declared directly on a `c:spPr`, ignoring the one its `a:ln` carries.
