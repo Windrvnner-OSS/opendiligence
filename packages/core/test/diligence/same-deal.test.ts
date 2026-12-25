@@ -106,7 +106,7 @@ const select = Effect.fnUntraced(function* (
 // As the app does while a deal is open: note the selected files and the folder itself.
 const observe = Effect.fnUntraced(function* (deal: Deal) {
   const project = { id: deal.id, directory: deal.canonical, canonical: deal.canonical }
-  return yield* yield* DealChanges.track(project)
+  return (yield* yield* DealChanges.track(project)).entries
 })
 
 const room = Effect.fnUntraced(function* (root: string, names = files) {

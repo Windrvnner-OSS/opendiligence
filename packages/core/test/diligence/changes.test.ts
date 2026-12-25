@@ -79,6 +79,39 @@ it.live("opening a deal detects offline changes without a session and excludes a
   }),
 )
 
+it.live("a request for changes names the archive folders it left out and counts their files", () =>
+  Effect.gen(function* () {
+    const atlas = yield* room
+    yield* atlas.write("VDR/Model.xlsx")
+    yield* atlas.write("VDR/Legal/0. Archives/Old.pdf")
+    yield* atlas.write("VDR/Legal/0. Archives/2024/Older.pdf")
+    yield* atlas.write("VDR/Legal/0. Archives/~$Old.docx")
+    yield* atlas.write("99_ARCHIVE/Old.pdf")
+    yield* Effect.promise(() => fs.mkdir(path.join(atlas.root, "VDR/Archive")))
+    yield* atlas.select(["VDR", "99_ARCHIVE"])
+    const refresh = yield* DealChanges.track(atlas.project)
+    const { archives } = yield* refresh
+    expect(archives.toSorted()).toEqual(["99_ARCHIVE", "VDR/Archive", "VDR/Legal/0. Archives"])
+    const scope = {
+      projectId: atlas.project.id,
+      root: atlas.root,
+      revision: "",
+      files: [],
+      folders: ["VDR", "99_ARCHIVE"],
+    }
+    const count = Effect.promise((signal) => DealChanges.count(scope, archives, signal))
+    // The empty folder has nothing that was left out.
+    expect(Object.fromEntries(yield* count)).toEqual({ "99_ARCHIVE": 1, "VDR/Legal/0. Archives": 2 })
+    // Stop ends the count.
+    const stopped = yield* Effect.promise(() => DealChanges.count(scope, archives, AbortSignal.abort()))
+    expect([...stopped.values()]).toEqual([undefined, undefined, undefined])
+    // A folder that disappears can't be counted.
+    yield* Effect.promise(() => fs.rm(path.join(atlas.root, "99_ARCHIVE"), { recursive: true }))
+    expect((yield* count).has("99_ARCHIVE")).toBe(true)
+    expect((yield* count).get("99_ARCHIVE")).toBeUndefined()
+  }),
+)
+
 it.live("restoring a folder with unchanged files preserves their previous observations", () =>
   Effect.gen(function* () {
     const atlas = yield* room
@@ -124,7 +157,7 @@ it.live("a replacement in a granted folder is revised and withdrawing the grant 
     yield* remove
     yield* refresh
     yield* atlas.select([])
-    expect(yield* refresh).toEqual([])
+    expect((yield* refresh).entries).toEqual([])
     expect((yield* DealChanges.inventory(yield* KV.Service, atlas.project))?.entries).toEqual([])
     yield* atlas.write(file)
     yield* atlas.select(["VDR"])
@@ -174,7 +207,7 @@ it.live("scratch files that an earlier version recorded are forgotten, not repor
       { path: "VDR/~$Model.xlsx", stamp: null, at: 1, change: "unavailable" },
     ]
     yield* kv.set(saved!.key, { ...inventory!, entries: [...inventory!.entries, ...scratch] })
-    expect((yield* refresh).map((entry) => entry.path)).toEqual(["VDR/Model.xlsx"])
+    expect((yield* refresh).entries.map((entry) => entry.path)).toEqual(["VDR/Model.xlsx"])
     expect(yield* atlas.changes).toEqual([])
   }),
 )
