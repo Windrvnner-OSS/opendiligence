@@ -194,7 +194,6 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: Item & { readonly type: Type }
-    readonly commit?: () => Effect.Effect<void>
   }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
@@ -206,7 +205,6 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           sessionID: request.sessionID,
           item: request.item,
         },
-        { commit: request.commit },
       )
       .pipe(
         Effect.map((event) =>
@@ -267,18 +265,6 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     )
   })
 
-  // Call with the inbox lock held. Use the existing cancellation projection to
-  // release any staged media and update all open Rune windows.
-  const discard = Effect.fn("SessionInbox.discard")(function* (sessionID: SessionSchema.ID) {
-    const pending = yield* db
-      .select({ inboxID: SessionInboxTable.id })
-      .from(SessionInboxTable)
-      .where(eq(SessionInboxTable.session_id, sessionID))
-      .all()
-      .pipe(Effect.orDie)
-    for (const item of pending) yield* bus.publish(SessionEvent.InboxCancelled, { sessionID, inboxID: item.inboxID })
-  })
-
   const cancel = Effect.fn("SessionInbox.cancel")((input: PendingRef) =>
     publishMutation(
       input,
@@ -329,7 +315,6 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     admit,
     admitCompaction,
     cancel,
-    discard,
     steer,
     queue,
   }

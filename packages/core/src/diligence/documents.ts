@@ -18,7 +18,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 7
+const VERSION = 8
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -117,7 +117,8 @@ const office = Effect.fn("Documents.office")(function* (
       stdin: bytes,
       // Each scenario calculates the workbook again.
       timeout: mode === "--recalculate" ? "5 minutes" : "80 seconds",
-      maxOutputBytes: 16 * 1024 * 1024,
+      // The macro code of a workbook has room of its own, as much again.
+      maxOutputBytes: 2 * wholeLimit,
       maxErrorBytes: 0,
     })
     .pipe(
@@ -620,9 +621,7 @@ export const text = Effect.fn("Documents.text")(function* (
             ? "No readable text. Scanned PDFs over 20 MiB can't be read."
             : "No readable text.",
       })
-    const notice = warnings.length
-      ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
-      : undefined
+    const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
     return { labels, values, warnings, notice, visual }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
@@ -753,8 +752,8 @@ export const read = Effect.fn("Documents.read")(function* (
   // Without any text, the original below tells the modeling tool that this is no input for it.
   if (doc.lines.length && (yield* WholeText)) {
     const content = doc.lines.map(([label, value]) => `${label}: ${value}`).join("\n")
-    if (Buffer.byteLength(content) > wholeLimit)
-      return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 16 MiB.` })
+    if (Buffer.byteLength(content) > 2 * wholeLimit)
+      return yield* new ToolFailure({ message: `The extracted text of ${resource} exceeds 32 MiB.` })
     const output: ReadToolFileSystem.TextPage = { type: "text", content, offset: 1, lineCount: doc.lines.length }
     return { output, notice: doc.notice }
   }

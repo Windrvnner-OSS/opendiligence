@@ -3,7 +3,7 @@ import { afterAll, expect, spyOn } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { Effect, Exit, Fiber, Schedule } from "effect"
+import { Cause, Effect, Exit, Fiber, Schedule } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -131,22 +131,27 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
     selection: { files, folders, experimental: { qa } },
   })
   const { id: sessionID } = yield* sessions.create({ location })
-  const messageID = SessionMessage.ID.create()
+  let messageID = SessionMessage.ID.create()
   const selected = yield* context.select(sessionID)
   // Another chat that is open while this one saves.
   const { id: otherID } = yield* sessions.create({ location })
   const other = yield* context.select(otherID)
-  const inboxID = SessionMessage.ID.create()
-  yield* sessions.prompt({ id: inboxID, sessionID, text: "Save it.", resume: false })
-  yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
-  yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
-  yield* bus.publish(SessionEvent.Step.Started, {
-    sessionID,
-    assistantMessageID: messageID,
-    agent: Agent.defaultID,
-    model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
-    started: 0,
+  // The banker's next message, and the start of the reply to it.
+  const ask = Effect.fnUntraced(function* (text: string) {
+    const inboxID = SessionMessage.ID.create()
+    messageID = SessionMessage.ID.create()
+    yield* sessions.prompt({ id: inboxID, sessionID, text, resume: false })
+    yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID })
+    yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID: messageID,
+      agent: Agent.defaultID,
+      model: { id: Model.ID.make("fixture"), providerID: Provider.ID.make("fixture") },
+      started: 0,
+    })
   })
+  yield* ask("Save it.")
   const call = (name: string, input: unknown) =>
     selected.tools
       .execute({ ...toolIdentity, messageID, sessionID, call: { type: "tool-call", name, id: name, input } })
@@ -203,7 +208,9 @@ const dealWith = Effect.fnUntraced(function* (log: string | Uint8Array, room = "
           call: { type: "tool-call", name: "read", id: "read", input: { path } },
         })
         .pipe(Effect.map((result) => ({ ...result, text: JSON.stringify(result.content) }))),
+    ask,
     inspect: (roles: object) => Effect.map(call("qa_inspect", roles), (result) => result.data),
+    prepare: (input: object) => Effect.map(call("qa_propose", input), (result) => result.data),
     selected: db
       .select({ at: KVTable.time_updated })
       .from(KVTable)
@@ -397,7 +404,7 @@ it.live("real log: adds questions below a filter, with sections, its own numbers
     const hiddenRows = [6, 9, 12].map((row) => [row, row])
     const room = yield* dealWith(source("filtered.xlsx", { cells, hidden, hiddenRows, formulas }))
     const append = ["Provide the 2025 tax return.", "Confirm the tax residence.", "Any audits?"]
-    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) }, { evidence: "tax" })
+    const { prompt } = yield* room.propose({ append: append.map((question) => ({ question })) })
     expect(prompt.slice(2)).toEqual([
       "Hidden in this sheet: rows 6 and 9",
       "New question in hidden row 12",
@@ -423,7 +430,7 @@ it.live("real log: new questions continue the formulas of the last one, also bes
     const room = yield* dealWith(source("continued.xlsx", { cells, formulas }))
     const save = Effect.fnUntraced(function* (row: number, question: string) {
       const append = [{ question, raised: "2026-12-21" }]
-      const { prompt } = yield* room.propose({ append }, { evidence: "tax" })
+      const { prompt } = yield* room.propose({ append })
       expect(prompt.slice(2)).toEqual([
         `Requests!A${row}  "" → same formula as row ${row - 1}`,
         `Requests!D${row}  "" → same formula as row ${row - 1}`,
@@ -469,11 +476,51 @@ for (const { name, file, sheet, first, second } of [
   it.live(`real log: ${name}`, () =>
     Effect.gen(function* () {
       const room = yield* dealWith(source(file, sheet))
-      const save = (question: string) => room.propose({ append: [{ question }] }, { evidence: "tax" })
+      const save = (question: string) => room.propose({ append: [{ question }] })
       expect((yield* save("Provide the 2025 tax return.")).prompt.slice(2)).toEqual(first)
       expect((yield* save("Confirm the tax residence.")).prompt.slice(2)).toEqual(second)
     }),
   )
+
+it.live("a question the banker dictates needs no search, also in a long log and with a later message", () =>
+  Effect.gen(function* () {
+    const long = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [
+        [`A${i + 2}`, i + 1],
+        [`B${i + 2}`, `Provide document ${i + 1}.`],
+      ]).flat(),
+    )
+    const room = yield* dealWith(book(long))
+    const { inspection, working, evidence } = yield* room.inspect({})
+    expect(working.next).toBeDefined()
+    expect(evidence).toBeUndefined()
+    yield* room.ask("Add: is there a parent guarantee?")
+    const { changes } = yield* room.prepare({ inspection, append: [{ question: "Is there a parent guarantee?" }] })
+    expect(changes).toMatchObject([
+      { cell: "A42", value: 41 },
+      { cell: "D42", value: "Open" },
+      { cell: "B42", value: "Is there a parent guarantee?" },
+    ])
+  }),
+)
+
+it.live("a search with many matches or an unreadable file is reported, and a question can still be added", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* Effect.sync(() => {
+      fs.writeFileSync(path.join(room.folder, "minutes.txt"), "The lease is under review.\n".repeat(30))
+      fs.writeFileSync(path.join(room.folder, "terms.txt"), "The lease ends in 2029.\n")
+      fs.writeFileSync(path.join(room.folder, "scan.pdf"), "not a PDF")
+    })
+    const { inspection, evidence } = yield* room.inspect({ evidence: "lease" })
+    expect(evidence).toContain("Unreviewed Deal/scan.pdf")
+    expect(evidence).toContain("Showing 12 of 31 matches.")
+    expect(evidence).toContain("Line 1: The lease ends in 2029.")
+    expect(evidence).toContain("More matches in Deal/minutes.txt.")
+    const { changes } = yield* room.prepare({ inspection, append: [{ question: "When does the lease end?" }] })
+    expect(changes).toContainEqual(expect.objectContaining({ cell: "B4", value: "When does the lease end?" }))
+  }),
+)
 
 it.live("real log: copies the good replies from a return with few headings and no title", () =>
   Effect.gen(function* () {
@@ -618,15 +665,21 @@ for (const step of ["reading the original", "writing the private backup", "writi
     }),
   )
 
-it.live("withdrawing another file stops the save and keeps Restore for the save before it", () =>
+it.live("removing another file from the deal does not refuse the approved save", () =>
   Effect.gen(function* () {
     const room = yield* deal
-    const { first, second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
-    expect(Exit.isFailure(second)).toBe(true)
-    const left = { folder: ["Archive", "Log.xlsx"], archived: 1, backups: 1, answers: ["First", undefined] }
-    expect(yield* room.left).toEqual({ ...left, record: first })
-    expect(yield* room.restore(first)).toBe("restored")
-    expect(yield* room.left).toEqual({ ...left, backups: 0, answers: [undefined, undefined], record: undefined })
+    const { second } = yield* interfere(room, "writing the Archive copy", room.select([], ["Deal"]))
+    if (Exit.isFailure(second)) return yield* second
+    expect(yield* room.left).toMatchObject({ archived: 2, answers: ["First", "Second"] })
+  }),
+)
+
+it.live("removing the log from the deal stops the save, and says why", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const { second } = yield* interfere(room, "writing the Archive copy", room.select(["Notes.txt"], []))
+    expect(Exit.isFailure(second) && Cause.pretty(second.cause)).toContain(Diligence.removed)
+    expect((yield* room.left).answers).toEqual(["First", undefined])
   }),
 )
 

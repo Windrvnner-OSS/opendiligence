@@ -18,15 +18,13 @@ export const pathType = (files: Environment.Files, absolute: string, display: st
     ),
   )
 
-export const unavailable = (file: string) => `Unreviewed ${file}: It changed or became unavailable.`
+export const unavailable = (file: string) =>
+  `Unreviewed ${file}: It changed, became unavailable or was removed from the deal.`
 
 export const partial = "Partial search: one or more files or folders could not be read."
 
-/** What a search or list left out, short enough to show with its result. */
-export const shown = (notices: readonly string[]) => [
-  ...new Set(notices.slice(0, 10)),
-  ...(notices.length > 10 ? ["Additional files unreviewed."] : []),
-]
+/** Everything a search or list left out, each once. */
+export const shown = (notices: readonly string[]) => [...new Set(notices)]
 
 // Fetches one result past the limit so truncation can be reported without a second search.
 export const page = <A, E, R>(limit: number, search: (limit: number) => Effect.Effect<readonly A[], E, R>) =>
