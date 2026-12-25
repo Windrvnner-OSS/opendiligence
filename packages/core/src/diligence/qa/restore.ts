@@ -230,7 +230,7 @@ export const recover = Effect.gen(function* () {
   // A failed database commit may leave a pending save even when the turn
   // itself finished. Repair that binding without reopening the conversation.
   const settle = Effect.fnUntraced(function* (sessionID: Session.ID, observed: Parameters<typeof reconcile>[3]) {
-    const scope = yield* Diligence.scopeFor(db, sessionID, "chat")
+    const scope = yield* Diligence.scopeFor(db, sessionID)
     if (!scope) return
     const result = yield* reconcile(kv, scope, sessionID, observed)
     if (!result?.messageID || !result.callID || !claimed.has(sessionID)) return result
@@ -289,7 +289,7 @@ export const recover = Effect.gen(function* () {
       if (!saved.headings?.length) continue
     }
     // Observe the workbook before the transaction so a slow share never holds the database lock.
-    const scope = yield* Diligence.scopeFor(db, id, "chat")
+    const scope = yield* Diligence.scopeFor(db, id)
     const observed = scope && (yield* observe(kv, scope, id, global.data))
     const result = yield* db.transaction(() => settle(id, observed), { behavior: "immediate" }).pipe(Effect.orDie)
     yield* committed(result)
@@ -334,7 +334,7 @@ export const make = Effect.gen(function* () {
     const mutations = yield* FileMutation.Service
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
-    const initial = yield* Diligence.scopeFor(db, session, "chat")
+    const initial = yield* Diligence.scopeFor(db, session)
     if (!initial?.qa || initial.qa.create) return "stale" as const
     const file = path.join(initial.root, initial.qa.file)
     const request = { sessionID: session, agent: Agent.defaultID }
@@ -346,7 +346,7 @@ export const make = Effect.gen(function* () {
         .get()
         .pipe(Effect.orDie)
       if (!row || row.archived || row.parent) return
-      const scope = yield* Diligence.scopeFor(db, session, "chat")
+      const scope = yield* Diligence.scopeFor(db, session)
       if (
         !scope?.qa ||
         scope.qa.create ||
