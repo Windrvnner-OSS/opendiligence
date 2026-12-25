@@ -34,7 +34,6 @@ import { McpTool } from "../tool/mcp.js"
 import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { EnvSecretInstructions } from "../env-secret/instructions.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
-import { Skill } from "../skill.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
 import { modelTools } from "../tool/model-policy.js"
@@ -133,7 +132,6 @@ const layer = Layer.effect(
     const request = yield* SessionModelRequest.Service
     const envSecretInstructions = yield* EnvSecretInstructions.Service
     const referenceInstructions = yield* ReferenceInstructions.Service
-    const skills = yield* Skill.Service
     const skillInstructions = yield* SkillInstructions.Service
     const store = yield* SessionStore.Service
     const registry = yield* Tool.Service
@@ -260,12 +258,8 @@ const layer = Layer.effect(
             ? "Use read on . to list the selected files and folders."
             : "No files are selected. For file requests, ask the user to select files or folders in Project Settings."
         const instructions = agent.info.instructions
-        const skill = Skill.available(yield* skills.list(), policy).find((item) => item.id === "diligence")
         const system = [
-          SessionSystemPrompt.make(
-            tools.definitions.map((tool) => tool.name),
-            skill?.content,
-          ),
+          SessionSystemPrompt.make(tools.definitions.map((tool) => tool.name)),
           // Only the user's own agents have a prompt here. It adds to the deal prompt and doesn't replace it.
           ...(agent.info.system ? [agent.info.system] : []),
         ].join("\n\n")
@@ -421,7 +415,6 @@ export const node = makeLocationNode({
     SessionRunnerModel.node,
     SessionModelRequest.node,
     SessionStore.node,
-    Skill.node,
     SkillInstructions.node,
     ThinkingSignature.node,
     Tool.node,

@@ -55,6 +55,8 @@ await Promise.all([
   write(path.join(own, "skills/memo/SKILL.md"), skill("memo")),
   write(path.join(own, "skills/memo/template.txt"), "Memo template"),
   write(path.join(own, "skills/denied/SKILL.md"), skill("denied")),
+  // The same name as the app's own.
+  write(path.join(own, "skills/diligence/SKILL.md"), skill("diligence")),
   write(path.join(own, "shared/nda/SKILL.md"), skill("nda")),
   write(path.join(home, ".claude/skills/tone/SKILL.md"), skill("tone")),
   write(path.join(home, ".agents/skills/terms/SKILL.md"), skill("terms")),
@@ -162,6 +164,10 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
         .execute({ ...toolIdentity, sessionID: chat.id, call: { type: "tool-call", name, id: name, input } })
         .pipe(Effect.map((result) => JSON.stringify(result.content)))
     expect(yield* call("skill", { id: "memo" })).toContain("Steps of memo")
+    // One named like the app's own rules is the user's skill, and the rules stay.
+    expect(text).toContain("About diligence")
+    expect(yield* call("skill", { id: "diligence" })).toContain("Steps of diligence")
+    expect(selected.agent.info.system).toContain("# Deal diligence")
     yield* sessions.prompt({
       sessionID: chat.id,
       text: "Write it",
