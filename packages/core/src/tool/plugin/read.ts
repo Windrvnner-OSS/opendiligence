@@ -136,31 +136,23 @@ export const Plugin = {
                   return { ...doc, path: resource, metadata }
                 }
                 const missing: string[] = []
-                const output = root
-                  ? ReadToolFileSystem.list(
-                      (yield* Effect.promise(() => Diligence.targets(latest, ".", missing))).map((item) => ({
-                        name: path.basename(item.absolute),
-                        type: item.directory ? "directory" : "file",
-                      })),
-                      input,
-                    )
-                  : yield* ReadToolFileSystem.read(
-                      target.environment.files,
-                      target.absolute,
-                      target.resource,
-                      input,
-                      (yield* Documents.WholeText) ? Documents.wholeLimit : undefined,
-                    )
+                const found = root
+                  ? {
+                      output: ReadToolFileSystem.list(
+                        (yield* Effect.promise(() => Diligence.targets(latest, ".", missing))).map((item) => ({
+                          name: path.basename(item.absolute),
+                          type: item.directory ? "directory" : "file",
+                        })),
+                        input,
+                      ),
+                      notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
+                      warning: missing.length
+                        ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
+                        : undefined,
+                    }
+                  : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
                 yield* validate
-                return {
-                  output,
-                  path: resource,
-                  metadata,
-                  notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
-                  warning: missing.length
-                    ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
-                    : undefined,
-                }
+                return { ...found, path: resource, metadata }
               }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)
