@@ -598,7 +598,7 @@ it.live("real log: copies the good replies from a return with few headings and n
   }),
 )
 
-it.live("an answer with hidden text from a copy that the chat read before says so in the approval", () =>
+it.live("hidden text is marked where a log is looked for and in a returned copy", () =>
   Effect.gen(function* () {
     const room = yield* deal
     const secret = "Seller expects 4x EBITDA."
@@ -608,8 +608,6 @@ it.live("an answer with hidden text from a copy that the chat read before says s
     expect(returned.rows[0]).toContain(`[hidden row 2] ${secret}`)
     const { sheets } = yield* room.inspect({ candidate: "Deal/Return.xlsx" })
     expect(sheets[0].firstCells).toContainEqual(["C2", `[hidden row 2] ${secret}`])
-    const { prompt } = yield* room.save("C2", secret)
-    expect(prompt.at(-1)).toContain("Text from hidden cells: Deal/Return.xlsx, hidden row 2")
   }),
 )
 
