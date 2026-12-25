@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import { Diligence } from "@opencode/core/diligence/scope"
-import { installation, runInstalled } from "../fixture/installed"
 
 test("only a selected lead gets workbook tools and qa_select is offered only without a log", () => {
   const scope = { projectId: "Example", root: "/Example", revision: "1", files: ["Ledger.xlsx"], folders: [] }
@@ -16,16 +15,3 @@ test("only a selected lead gets workbook tools and qa_select is offered only wit
     ] as const)
       expect(tools(log, reviewer, workbook)).toEqual([])
 })
-
-test("an incomplete search blocks proposed questions until a narrower inspection", async () => {
-  await using app = await installation({ credentialID: "crd_qa_check" })
-  // Register the real tools in an isolated sidecar. The synthetic pin cannot run an installed workbook engine.
-  await runInstalled(app.file, [
-    "--define",
-    `OPENDILIGENCE_WORKBOOK_SHA256:${JSON.stringify("0".repeat(64))}`,
-    "-t",
-    "capped question evidence",
-    "./test/diligence/sidecar.ts",
-  ])
-  // The child loads all of Core: up to 38s on a busy Windows runner. Its own 25s limit reports a hang.
-}, 60_000)

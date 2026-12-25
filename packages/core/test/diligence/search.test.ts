@@ -87,7 +87,7 @@ const found = (file: string, count: number, text = "match") => ({
       submatches: [],
     }),
   ),
-  more: false,
+  count,
 })
 const show = (match: { readonly line: number; readonly text: string }) => `${match.line}: ${match.text}`
 
@@ -108,6 +108,7 @@ test("matching files share the results", () => {
     "c.pdf:2",
   ])
   expect(shared.truncated).toBe(true)
+  expect(shared.content).toStartWith("Showing 5 of 9 matches.\n")
   expect(shared.content).toContain("More matches in a.csv, c.pdf.")
 
   const fewer = DealSearch.render(all, 2, ["Note"], 10_000, show)
