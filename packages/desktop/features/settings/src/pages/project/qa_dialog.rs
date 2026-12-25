@@ -4,7 +4,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
+use opencode_kit::client::{Server, WORKBOOK_TIMEOUT};
 use opencode_kit::project::{HeadingRow, LogColumns, SelectedSheet, SheetCandidate};
+use opencode_kit::wire_error::{WireError, WireKind};
+use opencode_search::query::percent_encode;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::popup::PopupHost;
 use opencode_ui::scroller::scroller;
@@ -419,4 +422,24 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -
         .modal_tx(true, |s: &mut H, tx: &mut Tx| cancel(s, tx))
         .child(inner);
     sized_modal("qa-log", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
+}
+
+/// Why the workbook request failed, in the server's words when it gave a reason.
+pub(crate) fn workbook_error(error: &WireError, fallback: &str) -> String {
+    if matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError") {
+        return "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.".to_owned();
+    }
+    error.message().unwrap_or(fallback).to_owned()
+}
+
+pub(crate) fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
+    let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
+    let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
+    let mut value = srv.get_within(&path, WORKBOOK_TIMEOUT).map_err(|error| workbook_error(&error, invalid))?;
+    let sheets = value.get_mut("sheets").map(Value::take).unwrap_or_default();
+    let sheets: Vec<SheetCandidate> = serde_json::from_value(sheets).map_err(|_| invalid.to_owned())?;
+    if sheets.is_empty() {
+        return Err("No worksheets were found in this workbook.".to_owned());
+    }
+    Ok(sheets)
 }

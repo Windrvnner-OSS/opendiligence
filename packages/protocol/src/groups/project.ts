@@ -34,7 +34,7 @@ export const ProjectGroup = HttpApiGroup.make("server.project")
     HttpApiEndpoint.patch("project.update", `${root}/:projectID`, {
       params: { projectID: Project.ID },
       payload: UpdatePayload,
-      success: Project.Info,
+      success: Project.UpdateResult,
       error: [ProjectNotFoundError, InvalidRequestError, ServiceUnavailableError],
     }).annotateMerge(
       OpenApi.annotations({

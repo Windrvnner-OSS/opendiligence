@@ -215,6 +215,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::session_state::reconnected(s, tx);
             s.kernel.slots.get_mut(&crate::mentions::SESSION_REFS).clear();
             crate::settings::pages::extensions::on_server_reconnected(s, &active_server);
+            crate::settings::pages::own_files::load(s);
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -234,6 +235,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::note_server_version(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             crate::start_location::ask(s);
+            crate::settings::pages::own_files::load(s);
             s.reconnected_starts(tx);
             crate::files::watch::connected(s);
             #[cfg(not(target_arch = "wasm32"))]

@@ -29,6 +29,7 @@ import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
+import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
@@ -189,6 +190,7 @@ const it = testEffect(
       Bus.node,
       BlobStore.node,
       Database.node,
+      Agent.node,
       Provider.node,
       Model.node,
       ModelResolver.node,
@@ -246,7 +248,25 @@ const it = testEffect(
                     info: Schema.decodeUnknownSync(Info)({ agents: { capped: { steps: 2 } } }),
                   }),
                 ]
-              : [],
+              : scenario === "off" || scenario === "opt-in"
+                ? [
+                    new Document({
+                      type: "document",
+                      path: ModelChoices.file(Global.Path.config),
+                      info: Schema.decodeUnknownSync(Info)({
+                        agents: { general: { model: "opencode/" + free }, title: { model: "opencode/" + free } },
+                      }),
+                    }),
+                    // An administrator's OpenCode config can't pick one.
+                    new Document({
+                      type: "document",
+                      path: AbsolutePath.make("/etc/opencode/opencode.json"),
+                      info: Schema.decodeUnknownSync(Info)({
+                        agents: { general: { model: "opencode/gpt-5.4" }, explore: { model: "opencode/" + free } },
+                      }),
+                    }),
+                  ]
+                : [],
         ),
       ),
       ...(stateful || scenario === "anthropic-rotation"
@@ -670,7 +690,7 @@ it.live("sidecar connection: " + scenario, () =>
       if (scenario === "north-sessions") {
         const empty = yield* sessions.create({ location, model, title: "Empty" })
         yield* kv.set("empty", empty.id)
-        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(["question"])
+        expect(names((yield* ask(empty.id, "Empty opening")).turn)).toEqual(withoutFiles)
         yield* projects.update({ projectID: atlas.id, selection: { files: ["a.txt"], folders: [] } })
         const lead = yield* sessions.create({ location, model, title: "Atlas A" })
         yield* kv.set("atlas", lead.id)
@@ -1304,7 +1324,7 @@ it.live("sidecar connection: " + scenario, () =>
         ])
         expect((yield* sessions.active).has(child.id)).toBeFalse()
         expect(parallel.last).toEqual([user("Beacon opening")])
-        expect(names(parallel.turn)).toEqual(["question"])
+        expect(names(parallel.turn)).toEqual(withoutFiles)
         expect(JSON.stringify(parallel.turn)).not.toMatch(/Atlas|First selection|Second selection/)
         start = turns.length
         yield* ask(beacon.id, "Beacon follow-up")
@@ -1339,7 +1359,7 @@ it.live("sidecar connection: " + scenario, () =>
         yield* sessions.prompt({ sessionID: scoped.id, text: "Late Atlas", resume: false })
         yield* sessions.resume(scoped.id)
         const narrowed = yield* ask(scoped.id, "New Atlas")
-        expect(names(narrowed.turn)).toEqual(["question"])
+        expect(names(narrowed.turn)).toEqual(withoutFiles)
         expect(narrowed.last).toContainEqual(assistant("Answer to Scoped opening"))
         expect(narrowed.last.at(-1)).toEqual(user("New Atlas"))
         expect(narrowed.last).toContainEqual(user("Queued"))
@@ -2102,6 +2122,16 @@ it.live("sidecar connection: " + scenario, () =>
       expect((yield* SubagentTool.resolveModelRef(models, "opencode/" + free).pipe(Effect.result))._tag).toBe(
         opted ? "Success" : "Failure",
       )
+      // Settings → Roles names the free model for helpers and titles. It counts only while free models are allowed.
+      const agents = yield* Agent.Service
+      expect((yield* agents.get(Agent.ID.make("general")))?.model).toEqual(ref)
+      expect((yield* agents.get(Agent.ID.make("explore")))?.model).toBeUndefined()
+      const session = yield* sessions.create({
+        location,
+        model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("mistral-large-4") }),
+      })
+      const title = yield* (yield* SessionContext.Service).selectTitle(session)
+      expect(title?.selected.ref.id === ref.id).toBe(opted)
       expect((yield* integrations.get(Integration.ID.make("opencode")))?.metadata?.installation).toMatchObject({
         allowFreeModels: opted,
         manualModels: true,
@@ -2719,6 +2749,16 @@ const uploads: string[] = []
 const lookups: unknown[] = []
 // A tool that North runs for the account's default agent.
 const prices = { type: "north_tool", north_tool: { name: "mcp.example/prices" } }
+// The tools of a lead whose deal has no selected files.
+const withoutFiles = [
+  "automation_create",
+  "automation_delete",
+  "automation_list",
+  "automation_pause",
+  "automation_resume",
+  "automation_update",
+  "question",
+]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []
 const plain = (content: NorthRequest["messages"][number]["content"]) =>

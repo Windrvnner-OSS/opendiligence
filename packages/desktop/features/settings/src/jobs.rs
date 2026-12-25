@@ -2,7 +2,7 @@
 //! `SettingsReply`) and applied back on the UI thread via [`apply_reply`].
 
 use opencode_i18n::t;
-use opencode_kit::client::{PluginEndpoint, Server};
+use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::project::SheetCandidate;
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
 use crate::pages::extensions;
+use crate::pages::own_files::{self, OwnFiles};
 use crate::pages::plugin_update;
 use crate::pages::project::{access, qa_dialog};
 use crate::pages::project::Field as ProjectField;
@@ -35,6 +36,7 @@ pub enum SettingsJob {
 /// Off-thread server work executed by [`execute_request`].
 #[derive(Clone, Debug)]
 pub enum SettingsRequest {
+    LoadOwnFiles,
     LoadExtensions {
         server: ServerKey,
         active_dir: Option<String>,
@@ -183,6 +185,8 @@ pub enum PluginUpdateResult {
 /// Result of a [`SettingsRequest`], applied on the UI thread by [`apply_reply`].
 #[derive(Clone, Debug)]
 pub enum SettingsReply {
+    /// `None` while the service can't answer; what was read before stays.
+    OwnFilesLoaded(Option<OwnFiles>),
     ExtensionsLoaded {
         server: ServerKey,
         plugins: Result<Vec<PluginInfo>, ()>,
@@ -233,6 +237,7 @@ pub enum SettingsReply {
         id: String,
         field: ProjectField,
         result: Result<Option<Project>, WireError>,
+        notice: Option<String>,
     },
     ProjectRenamed {
         result: Result<Option<Project>, WireError>,
@@ -328,32 +333,17 @@ fn load_skills(srv: &Server, dir: Option<&str>) -> Option<Vec<SkillInfo>> {
     srv.list_skills(dir).ok().map(|ep| ep.into_option().unwrap_or_default())
 }
 
-/// Why the workbook request failed, in the server's words when it gave a reason.
-fn workbook_error(error: &WireError, fallback: &str) -> String {
-    if matches!(&error.kind, WireKind::Status { status: 503, tag: Some(tag), .. } if tag == "ServiceUnavailableError") {
-        return "Workbook editing is unavailable. Check that your installation includes the matching workbook helper.".to_owned();
-    }
-    error.message().unwrap_or(fallback).to_owned()
-}
+/// The saved project, and what the user must know about the change, in the server's words.
+type Patched = (Option<Project>, Option<String>);
 
-fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
-    let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
-    let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
-    let mut value = srv.get(&path).map_err(|error| workbook_error(&error, invalid))?;
-    let sheets = value.get_mut("sheets").map(Value::take).unwrap_or_default();
-    let sheets: Vec<SheetCandidate> = serde_json::from_value(sheets).map_err(|_| invalid.to_owned())?;
-    if sheets.is_empty() {
-        return Err("No worksheets were found in this workbook.".to_owned());
-    }
-    Ok(sheets)
-}
-
-fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Option<Project>, WireError> {
+fn patch_project(srv: &Server, id: &str, body: Value, workbook: bool) -> Result<Patched, WireError> {
     let path = format!("/api/project/{}", percent_encode(id));
-    srv.write("PATCH", &path, Some(body)).map(|v| {
-        opencode_kit::project::with_project_scope(srv.project_scope(), || {
-            parse_project(v.get("data").unwrap_or(&v))
-        })
+    // Choosing a log reads its workbook.
+    let saved = if workbook { srv.write_within("PATCH", &path, Some(body), WORKBOOK_TIMEOUT) } else { srv.write("PATCH", &path, Some(body)) };
+    saved.map(|v| {
+        let v = v.get("data").unwrap_or(&v);
+        let notice = v["experimental"]["notice"].as_str().map(str::to_owned);
+        (opencode_kit::project::with_project_scope(srv.project_scope(), || parse_project(v)), notice)
     })
 }
 
@@ -369,6 +359,9 @@ fn load_console_sources(srv: &Server, active_dir: Option<&str>) -> Result<Vec<Co
 /// Executes a [`SettingsRequest`] off the UI thread against `srv`.
 pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply {
     match request {
+        SettingsRequest::LoadOwnFiles => {
+            SettingsReply::OwnFilesLoaded(ep_ok(srv.config_entries(None)).ok().flatten().and_then(|entries| OwnFiles::parse(&entries)))
+        }
         SettingsRequest::LoadExtensions { server, active_dir } => {
             let plugins = load_plugins(srv, None);
             // 503 until the server's plugins load; a list that still fails keeps the last one.
@@ -432,13 +425,17 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::ProjectLocationChecked { entries: access::entries(srv, &dir), dir, missing }
         }
         SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
-            SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
+            SettingsReply::WorkbookSheetsLoaded { result: qa_dialog::workbook_sheets(srv, &id, &file), id, attempt }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            SettingsReply::ProjectPatched { field, result: patch_project(srv, &id, body), id }
+            let (result, notice) = match patch_project(srv, &id, body, matches!(field, ProjectField::Workbook(_))) {
+                Ok((project, notice)) => (Ok(project), notice),
+                Err(error) => (Err(error), None),
+            };
+            SettingsReply::ProjectPatched { field, result, notice, id }
         }
         SettingsRequest::RenameProject { id, name } => {
-            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
+            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name }), false).map(|(project, _)| project) }
         }
         SettingsRequest::DisconnectProvider { server, id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
@@ -567,6 +564,7 @@ fn apply_plugins_list(host: &mut dyn SettingsHost, plugins: Result<Vec<PluginInf
 /// Applies a completed [`SettingsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut Tx) {
     match reply {
+        SettingsReply::OwnFilesLoaded(own) => own.into_iter().for_each(|own| own_files::loaded(host, own, tx)),
         SettingsReply::ExtensionsLoaded { server, plugins, skills, sources } => {
             if !check_extensions_server(host, &server, tx) {
                 return;
@@ -640,12 +638,15 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         SettingsReply::WorkbookSheetsLoaded { id, attempt, result } => {
             qa_dialog::sheets_loaded(host, &id, attempt, result, tx);
         }
-        SettingsReply::ProjectPatched { field, result, id } => {
-            if matches!(field, ProjectField::Access | ProjectField::Workbook(_)) {
+        SettingsReply::ProjectPatched { field, result, notice, id } => {
+            if let Some(notice) = notice {
+                host.toast_fail("Private copy not deleted".to_owned(), notice);
+            }
+            if matches!(field, ProjectField::Access | ProjectField::Web | ProjectField::Workbook(_)) {
                 let st = &host.settings_pages().project;
                 if st.server.as_ref() == Some(&host.active_server_key()) && host.project_at(&st.dir).is_some_and(|p| p.id == id) {
                     host.settings_pages_mut().project.access.step(access::Event::Saved);
-                } else if field == ProjectField::Access {
+                } else if !matches!(field, ProjectField::Workbook(_)) {
                     return;
                 }
             }
@@ -659,7 +660,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                             None
                         }
                         Ok(None) => Some(fallback.to_owned()),
-                        Err(error) => Some(workbook_error(&error, fallback)),
+                        Err(error) => Some(qa_dialog::workbook_error(&error, fallback)),
                     };
                     qa_dialog::save_settled(host, attempt, error);
                 }
