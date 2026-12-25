@@ -41,6 +41,11 @@ const RawMatch = Schema.Struct({
     ),
   }),
 })
+// Ends the matches of one file. rg counts all of them, also those that perFile leaves out.
+const RawEnd = Schema.Struct({
+  type: Schema.Literal("end"),
+  data: Schema.Struct({ path: RawData, stats: Schema.Struct({ matched_lines: NonNegativeInt }) }),
+})
 const decodeJsonRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
 
 const rawText = (data: typeof RawData.Type) =>
@@ -126,8 +131,10 @@ export interface GrepInput {
   readonly caseSensitive?: boolean
   /** Lets `$` match before a Windows line end. */
   readonly crlf?: boolean
-  /** The most matching lines of each file. */
+  /** The most matching lines to return of each file. */
   readonly perFile?: number
+  /** Runs after each file with matches, with the number of its matching lines, also those left out. */
+  readonly onCount?: (file: string, count: number) => void
   /** Whether to return a match, by the offset of its line. Those left out don't count towards the limit. */
   readonly keep?: (offset: number) => boolean
   readonly limit: number
@@ -307,8 +314,10 @@ const layer = Layer.effect(
           },
           onItem: input.onEntry,
         }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
-      grep: (input) =>
-        run({
+      grep: (input) => {
+        // rg reports one file after the other, each between a begin and an end.
+        let lines = 0
+        return run({
           ...input,
           args: [
             "--no-config",
@@ -318,7 +327,6 @@ const layer = Layer.effect(
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
             ...(input.crlf ? ["--crlf"] : []),
-            ...(input.perFile ? [`--max-count=${input.perFile}`] : []),
             ...(input.include ? [`--glob=${input.include}`] : []),
             "--glob=!**/.git/**",
             "--",
@@ -329,9 +337,19 @@ const layer = Layer.effect(
             // Decoding every match of a common word would take much longer than the search itself.
             const offset = input.keep && /"absolute_offset":(\d+)/.exec(line)?.[1]
             if (offset && !input.keep?.(Number(offset))) return Effect.undefined
+            if (line.startsWith('{"type":"begin"')) lines = 0
+            if (input.perFile && line.startsWith('{"type":"match"') && ++lines > input.perFile) return Effect.undefined
             return decodeJsonRecord(line).pipe(
               Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause)),
               Effect.flatMap((json) => {
+                if (input.onCount && line.startsWith('{"type":"end"'))
+                  return Schema.decodeUnknownEffect(RawEnd)(json).pipe(
+                    Effect.map(({ data }) => {
+                      input.onCount?.(normalizePath(rawText(data.path), input.environment), data.stats.matched_lines)
+                      return undefined
+                    }),
+                    Effect.mapError((cause) => failure("Invalid ripgrep count output", cause)),
+                  )
                 if (!json || typeof json !== "object" || !("type" in json) || json.type !== "match")
                   return Effect.undefined
                 return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
@@ -370,7 +388,8 @@ const layer = Layer.effect(
               }),
             ),
           ),
-        ),
+        )
+      },
     })
   }),
 )

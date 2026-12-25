@@ -50,10 +50,12 @@ const data = Effect.fn("FinancialModel.data")(function* (call: Tool.Context, sou
       )
     : page.content
   const notice = typeof file.metadata?.extractionNotice === "string" ? file.metadata.extractionNotice : undefined
-  const approximate = !!notice || !(/\.(json|csv|tsv)$/i.test(source) || Documents.workbook(source))
+  // The notice of a text file is about its letters. It is still complete.
+  const partial = !!notice && Documents.supports(source)
+  const approximate = partial || !(/\.(json|csv|tsv)$/i.test(source) || Documents.workbook(source))
   return {
     input,
-    provenance: approximate ? { source, approximate, partial: !!notice, ...(notice && { notice }) } : undefined,
+    provenance: approximate || notice ? { source, approximate, partial, ...(notice && { notice }) } : undefined,
   }
 })
 
