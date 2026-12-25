@@ -7,7 +7,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { DateTime, Effect, Exit, Record, Schema } from "effect"
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { Agent } from "../../agent.js"
@@ -84,7 +84,9 @@ const names = (pins: readonly WorkbookFiles.Pin[]) => pins.map((pin) => pin.file
 const failure = (message: string) => new ToolFailure({ message })
 const message = (e: unknown) => {
   if (Environment.isUnavailable(e)) return failure(Environment.unavailableMessage)
-  return failure(e instanceof Error && !("code" in e) ? e.message : stale)
+  const reason = WorkbookFiles.explain(e)
+  if (reason) return failure(`Nothing was saved. ${reason}`)
+  return failure(e instanceof Error ? e.message : stale)
 }
 const validate = <T>(fn: () => T) => Effect.try({ try: fn, catch: message })
 const attempt = <T>(fn: () => Promise<T>) => Effect.tryPromise({ try: fn, catch: message })
@@ -273,7 +275,19 @@ export const Plugin = {
           created: SessionMessageTable.time_created,
         })
         .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, call.sessionID), eq(SessionMessageTable.type, "user")))
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, call.sessionID),
+            // The banker's /goal is a request too. Only the goal plugin writes these notices, one per round.
+            or(
+              eq(SessionMessageTable.type, "user"),
+              and(
+                eq(SessionMessageTable.type, "synthetic"),
+                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'goal'`,
+              ),
+            ),
+          ),
+        )
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
@@ -305,7 +319,8 @@ export const Plugin = {
       const resource = create ? path.dirname(absolute) : absolute
       yield* Effect.tryPromise({
         try: () => Diligence.resolveRead(scope, resource, create ? undefined : "file"),
-        catch: (e) => (Environment.isUnavailable(e) ? message(e) : failure(reason)),
+        catch: (e) =>
+          Environment.isUnavailable(e) || (reason === stale && WorkbookFiles.explain(e)) ? message(e) : failure(reason),
       })
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
@@ -700,7 +715,13 @@ export const Plugin = {
                     transaction,
                   )
                   yield* committed(settled)
-                  if (settled?.status === "original") yield* WorkbookRestore.forget(global.data, prepared, archived)
+                  // A share can lose the reply to a rename it carried out.
+                  if (settled?.status === "saved" || settled?.status === "created") return { pending, finished: true }
+                  if (settled?.status !== "original") {
+                    yield* Effect.logWarning("Could not confirm a workbook save", result.cause)
+                    return yield* failure(WorkbookRestore.unconfirmed)
+                  }
+                  yield* WorkbookRestore.forget(global.data, prepared, archived)
                   return yield* Effect.failCause(result.cause)
                 }, Effect.uninterruptible)
                 // Nothing cuts staging short, so the staged copy is always removed again. A Stop
