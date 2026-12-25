@@ -62,7 +62,8 @@ pub(super) struct SessionScanEntry {
     pub(super) msg_len: usize,
     pub(super) extras_gen: u64,
     pub(super) media_flags: u8,
-    pub(super) last_save: Option<(usize, usize)>,
+    /// The last save of each workbook, as message and part index, oldest first.
+    pub(super) last_saves: Vec<(usize, usize)>,
     pub(super) tail_msg_id: String,
     pub(super) tail_settled_parts: usize,
     pub(super) follow_shells: Vec<String>,
@@ -249,6 +250,11 @@ pub(crate) fn estimated_bytes() -> usize {
                             .saturating_mul(size_of::<String>()),
                     )
                     .saturating_add(shell_strings)
+                    .saturating_add(
+                        e.last_saves
+                            .capacity()
+                            .saturating_mul(size_of::<(usize, usize)>()),
+                    )
             },
         )
     });

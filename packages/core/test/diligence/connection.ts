@@ -31,6 +31,7 @@ import { Integration } from "@opencode/core/integration"
 import { Installation } from "@opencode/core/diligence/installation"
 import { ModelChoices } from "@opencode/core/diligence/model-choices"
 import { ManualModels } from "@opencode/core/diligence/manual-models"
+import { Diligence } from "@opencode/core/diligence/scope"
 import { DiligenceSend } from "@opencode/core/diligence/send"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -57,7 +58,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
-const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook"]
+const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook", "skill"]
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
@@ -1343,6 +1344,17 @@ it.live("sidecar connection: " + scenario, () =>
         // Removing files from the deal stops neither the outstanding request nor its queue.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
+        // `/btw` sees the chat and the deal's instructions, and leaves nothing in the chat.
+        const opening = turns.at(-1)!
+        const chat = yield* sessions.messages({ sessionID: scoped.id })
+        yield* sessions.generate({ sessionID: scoped.id, prompt: "Side question" })
+        const side = turns.at(-1)!
+        expect(plain(side.messages.at(-1)!.content)).toBe("Side question")
+        expect(side.tools).toEqual([])
+        expect(side.messages[0]).toEqual(opening.messages[0])
+        expect(plain(side.messages[0].content)).toContain("You assist the banker with deal diligence.")
+        expect(JSON.stringify(side.messages)).toContain("Answer to Scoped opening")
+        expect(yield* sessions.messages({ sessionID: scoped.id })).toEqual(chat)
         // A one-shot generation is independent of the chat's running turn.
         const held = hold("Pending summary")
         const generation = yield* sessions
@@ -2634,6 +2646,10 @@ it.live("sidecar connection: " + scenario, () =>
       yield* runner.resolve(child, models.available, { kind: "primary", agent: child.agent ?? Agent.defaultID }),
     )
     const resolved = yield* resolver.resolveModel(choices[0])
+    // A tool of an MCP server that the user added runs in the app, like the app's own.
+    Diligence.mcpTools.add("files_echo")
+    const body = JSON.stringify({ model: resolved.model.id, tools: [{ type: "function", name: "files_echo" }] })
+    expect(DiligenceSend.validBody(resolved.model, body)).toBe(true)
     const beforeTools = sent.length
     for (const tool of [{ type: "web_search" }, { type: "mcp" }, { type: "function", name: "browser" }]) {
       const result = yield* Effect.tryPromise(() =>
@@ -2758,6 +2774,8 @@ const withoutFiles = [
   "automation_resume",
   "automation_update",
   "question",
+  "read",
+  "skill",
 ]
 const names = (turn: NorthRequest) => turn.tools.flatMap((tool) => tool.function?.name ?? [])
 const violations: string[] = []

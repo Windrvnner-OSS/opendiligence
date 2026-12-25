@@ -54,20 +54,20 @@ it.live("a worksheet binding survives added sources but cannot return with a rev
     const first = { files: ["Ledger.xlsx"], folders: [] }
     const initial = yield* update(first)
     const qa = { file: "Ledger.xlsx", sheet: "Requests", create: false }
-    const bound = yield* update({ ...first, experimental: { qa } })
-    expect(bound?.experimental?.qa).toMatchObject(qa)
+    const bound = yield* update({ ...first, experimental: { qa: [qa] } })
+    expect(bound?.experimental?.qa).toMatchObject([qa])
     expect(bound?.revision).toBe(initial?.revision)
     const added = yield* update({ ...first, folders: ["Extra"] })
     expect(added?.experimental?.qa).toEqual(bound?.experimental?.qa)
     const cleared = yield* update({ files: [], folders: ["Extra"] })
     expect(cleared?.experimental).toBeUndefined()
     expect((yield* update(first))?.experimental).toBeUndefined()
-    const wrong = yield* update({ ...first, experimental: { qa: { ...qa, file: "Other.xlsx", create: true } } })
+    const wrong = yield* update({ ...first, experimental: { qa: [{ ...qa, file: "Other.xlsx", create: true }] } })
     expect(wrong?.experimental).toBeUndefined()
     const folder = { files: [], folders: ["Room"] }
     const create = { file: "Room/QA.xlsx", sheet: "Q&A", create: true }
-    expect((yield* update({ ...folder, experimental: { qa: create } }))?.experimental?.qa).toMatchObject(create)
-    expect((yield* update({ ...folder, experimental: { qa: null } }))?.experimental).toBeUndefined()
+    expect((yield* update({ ...folder, experimental: { qa: [create] } }))?.experimental?.qa).toMatchObject([create])
+    expect((yield* update({ ...folder, experimental: { qa: [] } }))?.experimental).toBeUndefined()
   }),
 )
 
@@ -83,13 +83,13 @@ it.live("projects retain existing stored workbook bindings and grant revisions",
     yield* kv.set(key, { ...access, qa })
 
     const listed = (yield* projects.list()).find((entry) => entry.id === project.id)
-    expect(listed?.selection).toEqual({ ...access, experimental: { qa } })
+    expect(listed?.selection).toEqual({ ...access, experimental: { qa: [qa] } })
     const updated = yield* projects.update({
       projectID: project.id,
       selection: { files: access.files, folders: ["VDR"] },
     })
-    expect(updated.selection).toEqual({ ...access, folders: ["VDR"], experimental: { qa } })
-    expect(yield* kv.get(key)).toEqual({ ...access, folders: ["VDR"], qa })
+    expect(updated.selection).toEqual({ ...access, folders: ["VDR"], experimental: { qa: [qa] } })
+    expect(yield* kv.get(key)).toEqual({ ...access, folders: ["VDR"], logs: [qa] })
   }),
 )
 
@@ -115,21 +115,22 @@ it.live("a column change is saved and keeps the log's revision", () =>
     const log = { file: "Ledger.xlsx", sheet: "Requests", create: false }
     const save = (qa: typeof log & { columns?: typeof columns }) =>
       projects
-        .update({ projectID: project.id, selection: { files: [log.file], folders: [], experimental: { qa } } })
+        .update({ projectID: project.id, selection: { files: [log.file], folders: [], experimental: { qa: [qa] } } })
         .pipe(
           Effect.andThen(projects.list()),
-          Effect.map((list) => list.find((entry) => entry.id === project.id)?.selection?.experimental?.qa),
+          Effect.map((list) => list.find((entry) => entry.id === project.id)?.selection?.experimental?.qa?.[0]),
         )
     const first = yield* save(log)
     // Restore finds its backup by the revision.
-    const backup = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical })
-    yield* kv.set(backup, "backup")
+    const backup = WorkbookFiles.backupKey({ projectId: project.id, root: project.canonical }, log.file)
+    const saved = { binding: first!.revision }
+    yield* kv.set(backup, saved)
     const changed = { ...log, columns: { ...columns, status: "State" } }
     for (const qa of [{ ...log, columns }, changed])
       expect(yield* save(qa)).toEqual({ ...qa, revision: first!.revision })
     // Leaving the map out keeps the saved one.
     expect(yield* save(log)).toEqual({ ...changed, revision: first!.revision })
-    expect(yield* kv.get(backup)).toBe("backup")
+    expect(yield* kv.get(backup)).toEqual(saved)
     expect((yield* save({ ...log, sheet: "Other", columns }))?.revision).not.toBe(first!.revision)
     expect(yield* kv.get(backup)).toBeUndefined()
   }),
@@ -220,8 +221,11 @@ if (Diligence.desktop) {
     const project = yield* projects.resolve(AbsolutePath.make(dir.path))
     const save = (qa?: (typeof log & { columns?: Columns }) | null, folders = ["Room"]) =>
       projects
-        .update({ projectID: project.id, selection: { files: [], folders, experimental: { qa } } })
-        .pipe(Effect.map((saved) => saved.selection?.experimental?.qa))
+        .update({
+          projectID: project.id,
+          selection: { files: [], folders, experimental: { qa: qa === null ? [] : qa && [qa] } },
+        })
+        .pipe(Effect.map((saved) => saved.selection?.experimental?.qa?.[0]))
     yield* save()
     return { projects, project, save, file: path.join(project.canonical, log.file) }
   })
@@ -286,7 +290,7 @@ if (Diligence.desktop) {
         })
         const current = (yield* projects.list()).find((entry) => entry.id === project.id)?.selection
         expect(current?.folders).toEqual(folders)
-        expect(current?.experimental?.qa).toEqual(qa ? { ...qa, revision: expect.any(String) } : undefined)
+        expect(current?.experimental?.qa).toEqual(qa ? [{ ...qa, revision: expect.any(String) }] : undefined)
       }
       // The same choice sent twice is saved, in any folder order.
       yield* save(first, both)
@@ -358,7 +362,10 @@ if (Diligence.desktop) {
       const both = ["Room", "Notes"]
       type Mapped = typeof log & { columns: Columns }
       const save = (qa: Mapped | typeof log | null, folders: string[]) =>
-        projects.update({ projectID: project.id, selection: { files: [], folders, experimental: { qa } } })
+        projects.update({
+          projectID: project.id,
+          selection: { files: [], folders, experimental: { qa: qa ? [qa] : [] } },
+        })
       const selection = projects
         .list()
         .pipe(Effect.map((list) => list.find((entry) => entry.id === project.id)?.selection))
@@ -408,7 +415,7 @@ if (Diligence.desktop) {
           "qa_write",
           true,
           log.file,
-          `${root} · Requests · Use as the Q&A log`,
+          `${root} · Requests · Use as a Q&A log`,
           "Number → Q #",
           "Date of Question → Not in this sheet",
           "Asking Party / Firm → Not in this sheet",
@@ -428,7 +435,7 @@ if (Diligence.desktop) {
           "qa_write",
           true,
           "Room/New.xlsx",
-          `${root} · Q&A · Create from the standard template · Use as the Q&A log`,
+          `${root} · Q&A · Create from the standard template · Use as a Q&A log`,
           'Q&A!E3  "Project []" → "Project Alder"',
         ],
       }
@@ -456,7 +463,7 @@ if (Diligence.desktop) {
           waiting = Effect.void
           const current = yield* selection
           expect(current?.folders).toEqual(folders)
-          expect(current?.experimental?.qa).toEqual(qa && { ...qa, revision: expect.any(String) })
+          expect(current?.experimental?.qa).toEqual(qa && [{ ...qa, revision: expect.any(String) }])
         })
 
         reply = "reject"
@@ -483,9 +490,8 @@ if (Diligence.desktop) {
           waiting = Effect.void
           const current = yield* selection
           expect(current?.folders).toEqual(folders)
-          expect(current?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
+          expect(current?.experimental?.qa).toEqual([{ ...saved, revision: expect.any(String) }])
           expect((yield* text) === before).toBe(before !== undefined)
-          yield* refused("already has a Q&A log", saved, folders)
           yield* save(null, both)
           yield* reset
         }
@@ -550,7 +556,7 @@ if (Diligence.desktop) {
       )
       expect((yield* selection)?.experimental).toBeUndefined()
       yield* restart
-      expect((yield* selection)?.experimental?.qa).toMatchObject(create.saved)
+      expect((yield* selection)?.experimental?.qa).toMatchObject([create.saved])
       expect(prompts.splice(0)).toEqual([create.prompt])
 
       // Auto-accept may still answer for a save to the log that is set.
@@ -562,7 +568,7 @@ if (Diligence.desktop) {
         return yield* call("qa_write", { proposal })
       })
       const undo =
-        "Restore previous version below this reply can undo only the latest save. Later workbook edits are protected."
+        "Restore previous version below this reply can undo only the latest save to this workbook. Later workbook edits are protected."
       for (const [approving, recovery, saved] of [
         [Effect.void, undo, added],
         [refuse, `${undo} The app won't use the new columns until it restarts. Tell the banker.`, columns],
@@ -573,10 +579,10 @@ if (Diligence.desktop) {
         expect(prompts.splice(0)).toEqual([
           ["qa_write", undefined, log.file, `${root} · Requests`, 'Requests!E1  "" → "Date of Question"'],
         ])
-        expect((yield* selection)?.experimental?.qa?.columns).toEqual(saved)
+        expect((yield* selection)?.experimental?.qa?.[0]?.columns).toEqual(saved)
       }
       yield* restart
-      expect((yield* selection)?.experimental?.qa?.columns).toEqual(added)
+      expect((yield* selection)?.experimental?.qa?.[0]?.columns).toEqual(added)
       waiting = Effect.void
 
       // The date follows the banker's computer, here half an hour before midnight.
@@ -638,10 +644,13 @@ if (Diligence.desktop) {
       ] as const) {
         yield* save(qa, both)
         const real = fs[step]
-        const spy = spyOn(fs, step).mockImplementation((from: PathLike, to: PathLike) => real(from, to).then(dropped))
+        const spy = spyOn(fs, step).mockImplementation((from: PathLike, to: PathLike) =>
+          // The Archive copy of the log is complete by then.
+          real(from, to).then(path.basename(path.dirname(String(to))) === "Archive" ? undefined : dropped),
+        )
         const result = yield* act(yield* open).pipe(Effect.ensuring(Effect.sync(() => spy.mockRestore())))
         expect(result).toMatchObject({ file: saved.file, recovery: expect.not.stringContaining("restarts") })
-        expect((yield* selection)?.experimental?.qa).toEqual({ ...saved, revision: expect.any(String) })
+        expect((yield* selection)?.experimental?.qa).toEqual([{ ...saved, revision: expect.any(String) }])
       }
       // A share that dropped doesn't make the log a missing one.
       const lost = yield* open

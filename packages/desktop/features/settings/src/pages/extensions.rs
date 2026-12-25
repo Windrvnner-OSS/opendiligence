@@ -67,8 +67,10 @@ pub fn load(s: &mut dyn SettingsHost) {
         let _ = plugin_update::step(&mut st.updates, UpdateEvent::ServerChanged { unsupported });
     }
     st.active_dir = active_dir.clone();
-    s.sync_mcp("");
-    if let Some(dir) = active_dir.as_deref().filter(|d| !d.is_empty()) {
+    if ExtensionsTab::Mcps.available() {
+        s.sync_mcp("");
+    }
+    if let Some(dir) = active_dir.as_deref().filter(|d| !d.is_empty() && ExtensionsTab::Mcps.available()) {
         s.sync_mcp(dir);
     }
     s.sync_catalogs(active_dir.as_deref());
@@ -185,11 +187,14 @@ fn extensions_page_frame(p: &Pal, switcher: Option<El>, tabs_el: El, link: El, c
 }
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let tab = s.settings_pages().tab;
+    let tab = Some(s.settings_pages().tab).filter(|tab| tab.available()).unwrap_or(ExtensionsTab::Skills);
     let (link, content) = match tab {
         ExtensionsTab::Mcps => (manage(p), mcps::<H>(s, p)),
         ExtensionsTab::Plugins => (plugins_header_actions::<H>(s, p), plugins_body::<H>(s, p)),
-        ExtensionsTab::Skills => (skills_link::<H>(p, LINE), skills_body::<H>(s, p)),
+        ExtensionsTab::Skills => (
+            row().gap(12.0).center_y().child(skills_link::<H>(p, LINE)).children(super::own_files::folder_button(s, p)),
+            skills_body::<H>(s, p),
+        ),
     };
     let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
     extensions_page_frame(p, super::servers::switcher(s, p), tabs::<H>(p, tab), link, content, extra)
@@ -220,6 +225,7 @@ fn tabs<H: SettingsHost + 'static>(p: &Pal, on: ExtensionsTab) -> El {
         (ExtensionsTab::Skills, "skills", t!("settings.extensions.tab.skills")),
     ]
     .into_iter()
+    .filter(|(tab, ..)| tab.available())
     .map(|(tab, id, label)| tab_pill_face(p, id, label, tab == on).on_press(move |s: &mut H, tx: &mut Tx| select_tab(s, tab, tx)))
     .collect();
     tabs_bar(pills)

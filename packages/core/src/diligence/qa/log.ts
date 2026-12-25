@@ -42,6 +42,8 @@ export const Sheet = Schema.Struct({
       columns: Schema.Tuple([Schema.String, Schema.String]),
       rows: Schema.Tuple([Schema.Number, Schema.Number]),
       totals: Schema.Boolean,
+      // Whether it has its own heading row.
+      headings: Schema.Boolean,
     }),
   ),
   // The first and last cell of each merged area. Only its first cell can have a value.
@@ -201,15 +203,16 @@ const hidden = {
     "This sheet is hidden and Excel's Unhide menu doesn't list it. Ask whoever made the workbook to unhide it.",
 }
 export const locked = "This sheet is protected, or isn't a regular worksheet. Unprotect it in Excel."
+// A table further down with its own headings can be another list, such as contacts. One without continues the log.
+const separate = (sheet: Sheet, question: string, header: number) =>
+  sheet.tables.filter(({ columns, rows, headings }) => headings && covers(columns, question) && rows[0] > header + 1)
 const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
   const at = (key: Field, n: number) => (columns[key] ? columns[key] + n : "")
   // Only spaces look blank in Excel.
   const get = (key: Field, n: number) => String(sheet.cells[at(key, n)] ?? "").replace(/^\s+$/, "")
-  // The cells with content in one of the log's columns. Other tables aren't part of the log.
+  // The cells with content in one of the log's columns. A separate table isn't part of the log.
   const filled = (key: Field, header: number) => {
-    const others = sheet.tables.filter(
-      (table) => covers(table.columns, columns.question!) && table.rows[0] > header + 1,
-    )
+    const others = separate(sheet, columns.question!, header)
     return Object.entries(sheet.cells)
       .map(([cell, value]) => ({ cell, ...split(cell), value }))
       .filter(({ col, row }) => col === columns[key] && row > header)
@@ -312,6 +315,11 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
+}
+/** The rows of the tables below the headings that aren't read as part of the log, such as "rows 9–11". */
+export function leftOut({ sheet, header, all }: Log) {
+  const places = separate(sheet, all.columns.question!, header).map(({ rows: [first, last] }) => `${first}–${last}`)
+  return places.length ? `rows ${new Intl.ListFormat("en-GB").format(places)}` : ""
 }
 /** The question numbers that are used more than once, such as "number 2 is used in rows 3 and 4", or an empty string. */
 export function repeated({ sheet, header, all }: Log) {
@@ -699,8 +707,8 @@ function place(
   // The log's own table, unless visible questions are below it already.
   const visible = questions.findLast((row) => !(w.at("question", row) in sheet.hidden)) ?? header
   const table = sheet.tables.find(
-    ({ columns, rows: [top, bottom] }) =>
-      covers(columns, w.columns.question!) && top <= header + 1 && visible <= bottom,
+    ({ columns, rows: [top, bottom], headings }) =>
+      covers(columns, w.columns.question!) && (top <= header + 1 || (!headings && top <= visible)) && visible <= bottom,
   )
   const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
   // The questions of a log without numbers get theirs below.

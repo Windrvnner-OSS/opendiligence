@@ -637,7 +637,7 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
         let from = (pos.is_some() && t.messages.len() >= e.msg_len)
             .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
         if from == 0 {
-            e.last_save = None;
+            e.last_saves.clear();
             e.media_flags = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
         } else if e.extras_gen != extras_gen && e.media_flags & MEDIA_FILES == 0 {
             for m in &t.messages[..from] {
@@ -645,14 +645,13 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
             }
         }
         // A rewind can remove a save from the changed suffix. Recover the
-        // previous button only when its cached position could have moved.
-        if e.last_save.is_some_and(|(mi, _)| mi >= from) {
-            e.last_save = t.messages[..from].iter().enumerate().rev().find_map(|(mi, m)| {
-                let Message::Assistant(step) = m else { return None };
-                step.parts.iter().rposition(|part| matches!(part, Part::Tool(tool)
-                    if tool.name == "qa_write" && tool.status == opencode_kit::model::ToolStatus::Completed))
-                    .map(|pi| (mi, pi))
-            });
+        // previous buttons only when a cached position could have moved.
+        if e.last_saves.iter().any(|&(mi, _)| mi >= from) {
+            e.last_saves.clear();
+            for (mi, m) in t.messages[..from].iter().enumerate() {
+                let Message::Assistant(step) = m else { continue };
+                for pi in 0..step.parts.len() { note_save(&t.messages, &mut e.last_saves, (mi, pi)); }
+            }
         }
         let prev_shells = (e.follow_shells.len(), e.follow_overflow);
         let last_mi = t.messages.len().checked_sub(1);
@@ -685,9 +684,7 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
                             }
                             Part::Tool(tool) => {
                                 scan_tool_part(tool, e);
-                                if tool.name == "qa_write" && tool.status == opencode_kit::model::ToolStatus::Completed {
-                                    e.last_save = Some((from + off, pi));
-                                }
+                                note_save(&t.messages, &mut e.last_saves, (from + off, pi));
                             }
                             Part::Reasoning { .. } => {}
                         }
@@ -706,8 +703,26 @@ fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEnt
     })
 }
 
-pub(super) fn last_save(s: &App, shown: &str) -> Option<(usize, usize)> {
-    with_session_scan(s, shown, |e| e.last_save)
+/// The save Restore can undo at this place: its id and its workbook.
+pub(super) fn saved_at(messages: &[opencode_kit::model::Message], (mi, pi): (usize, usize)) -> Option<(String, String)> {
+    use opencode_kit::model::{Message, Part, ToolStatus};
+    let Message::Assistant(step) = messages.get(mi)? else { return None };
+    let Part::Tool(tool) = step.parts.get(pi)? else { return None };
+    if tool.name != "qa_write" || tool.status != ToolStatus::Completed { return None; }
+    let metadata = tool.payload.metadata();
+    let save = &metadata["restore"];
+    Some((save["id"].as_str()?.to_owned(), save["file"].as_str()?.to_owned()))
+}
+
+/// Each workbook keeps its own last save, so a save to one log leaves the button of another.
+fn note_save(messages: &[opencode_kit::model::Message], saves: &mut Vec<(usize, usize)>, at: (usize, usize)) {
+    let Some((_, file)) = saved_at(messages, at) else { return };
+    saves.retain(|&old| saved_at(messages, old).is_some_and(|(_, saved)| saved != file));
+    saves.push(at);
+}
+
+pub(super) fn last_saves(s: &App, shown: &str) -> Vec<(usize, usize)> {
+    with_session_scan(s, shown, |e| e.last_saves.clone())
 }
 
 /// Per-session `MediaStore` content stamp covering attachments, Markdown images/links/sources,

@@ -28,6 +28,7 @@ import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
 import { MachineInstructions } from "../machine/instructions.js"
 import { Environments } from "../environments.js"
+import { Mcp } from "../mcp/index.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
 import { WebFetchTool } from "../tool/plugin/webfetch.js"
@@ -125,6 +126,7 @@ const layer = Layer.effect(
     const sessionCwd = yield* SessionCwd.make
     const cwdInstructions = yield* SessionCwdInstructions.Service
     const machineInstructions = yield* MachineInstructions.Service
+    const mcp = yield* Mcp.Service
     const mcpInstructions = yield* McpInstructions.Service
     const mcpTools = yield* McpTool.Service
     const models = yield* SessionRunnerModel.Service
@@ -195,7 +197,7 @@ const layer = Layer.effect(
         return yield* Effect.interrupt
 
       const scope = Diligence.desktop ? yield* Diligence.check(db, session.id) : undefined
-      if (!scope) yield* mcpTools.flush
+      yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
@@ -241,11 +243,14 @@ const layer = Layer.effect(
         tools: scope
           ? {
               ...available,
-              allowed: Diligence.tools(
-                scope,
-                !!session.parentID || agent.info.mode === "subagent",
-                WorkbookEngine.enabled && agent.id === Agent.defaultID,
-              ),
+              allowed: new Set([
+                ...Diligence.tools(
+                  scope,
+                  !!session.parentID || agent.info.mode === "subagent",
+                  WorkbookEngine.enabled && agent.id === Agent.defaultID,
+                ),
+                ...((yield* mcp.servers()).length ? Diligence.mcpTools : []),
+              ]),
             }
           : available,
       })
@@ -285,6 +290,8 @@ const layer = Layer.effect(
                   }),
           },
           instructions: Instructions.combine([
+            yield* mcpInstructions.load(tools),
+            yield* skillInstructions.load(policy),
             yield* discovery.load(),
             // The other built-ins describe the server's folders and platform, which deal chats leave out.
             InstructionBuiltIns.date,
@@ -405,6 +412,7 @@ export const node = makeLocationNode({
     Location.node,
     MachineInstructions.node,
     Environments.node,
+    Mcp.node,
     McpInstructions.node,
     McpTool.node,
     EnvSecretInstructions.node,

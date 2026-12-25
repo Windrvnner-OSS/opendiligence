@@ -118,6 +118,9 @@ pub(super) fn action_icon(action: &AutomationAction) -> &'static rune::Icon {
 }
 
 fn row_dot(p: &Pal, info: &opencode_kit::model::AutomationInfo) -> Option<(Color, &'static str)> {
+    if let Some(problem) = info.problem {
+        return Some((p.danger, super::format::problem_note(problem)));
+    }
     if info.last_outcome == Some(AutomationOutcome::Failed) {
         return Some((p.danger, t!("automations.note.failed")));
     }

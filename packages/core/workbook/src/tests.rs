@@ -326,9 +326,30 @@ fn keeps_hidden_content_and_totals_out_of_the_cells() {
         parts.push((name.into(), xml.into()));
     }
     // K7 is beside the table.
-    let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true});
+    let table = json!({"columns": ["E", "E"], "rows": [5, 7], "totals": true, "headings": true});
     let shown = json!([{}, [], [table], [], [], [true, false, true, true, true]]);
     assert_eq!(read(&rezip_parts(&parts).unwrap()), shown);
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(part, _)| part == "xl/tables/table1.xml")
+        .unwrap();
+    *xml = (std::str::from_utf8(xml).unwrap())
+        .replace(" totalsRowCount", " headerRowCount=\"0\" totalsRowCount")
+        .into_bytes();
+    let tables = &read(&rezip_parts(&parts).unwrap())[2];
+    assert_eq!(tables[0]["headings"], false);
+    // A new question extends such a table that starts below the headings.
+    let (_, xml) = (parts.iter_mut())
+        .find(|(part, _)| part == "xl/tables/table1.xml")
+        .unwrap();
+    *xml = (std::str::from_utf8(xml).unwrap())
+        .replace("E5:E7", "E6:E7")
+        .replace(" totalsRowCount=\"1\"", "")
+        .into_bytes();
+    let longer = ask(&rezip_parts(&parts).unwrap(), "Q&A", 5, 8..=8).unwrap();
+    let sheets = catalog(&Workbook::open(&longer).unwrap()).unwrap();
+    let table = json!({"columns": ["E", "E"], "rows": [6, 8], "totals": false, "headings": false});
+    assert_eq!(sheets[1]["tables"], json!([table]));
 }
 
 #[test]
