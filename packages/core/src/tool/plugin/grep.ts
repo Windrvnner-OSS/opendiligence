@@ -143,12 +143,12 @@ export const Plugin = {
       const found = new Map<string, DealSearch.Found>()
       // Every file is searched, and each keeps as many matches as it can still show.
       const progress = { searched: 0, share: input.limit, reportedAt: yield* Clock.currentTimeMillis }
-      const add = (matches: readonly FileSystem.Match[], more = false) =>
+      const add = (matches: readonly FileSystem.Match[], counts: ReadonlyMap<string, number>) =>
         Map.groupBy(matches, (match) => match.entry.path).forEach((matches, file) =>
           found.set(file, {
             file,
             matches: matches.slice(0, progress.share),
-            more: more || matches.length > progress.share,
+            count: counts.get(file)!,
           }),
         )
       // Only a search that takes a while says how far it is.
@@ -196,15 +196,20 @@ export const Plugin = {
         const readable = yield* Effect.filter(batch, (file) => check(file).pipe(Effect.map((source) => !!source)), {
           concurrency: 16,
         })
+        const counts = new Map<string, number>()
         const matches = yield* ripgrep.grep({
           ...options,
           include: undefined,
           targets: readable.map((file) => "./" + file),
-          perFile: progress.share + 1,
+          perFile: progress.share,
+          onCount: (file, count) => counts.set(file, count),
           onUnreadable,
         })
         const kept = new Set<string>(yield* Effect.filter(readable, unchanged, { concurrency: 16 }))
-        add(matches.filter((match) => kept.has(match.entry.path)))
+        add(
+          matches.filter((match) => kept.has(match.entry.path)),
+          counts,
+        )
       })
       // Emails, archives and pictures are named instead of searched for text that they can't have.
       const searchable = Effect.fnUntraced(function* (file: string) {
@@ -236,7 +241,7 @@ export const Plugin = {
           include: undefined,
           stdin: Buffer.concat(documents.map((document) => document.values)),
           width,
-          keep: (offset) => kept[ends.findIndex((end) => offset < end)]!++ <= progress.share,
+          keep: (offset) => kept[ends.findIndex((end) => offset < end)]!++ < progress.share,
         })
         if (!matches.length) return
         // ripgrep counts lines and bytes over all documents together.
@@ -269,6 +274,7 @@ export const Plugin = {
               text: text + DealSearch.row(part.labels, part.values, line, offset),
             }
           }),
+          new Map(documents.map((document, index) => [document.file, kept[index]!])),
         )
       })
 
@@ -333,7 +339,7 @@ export const Plugin = {
         yield* flush(pending.toSorted((a, b) => documents.indexOf(a.file) - documents.indexOf(b.file)))
         yield* texts(rest)
         progress.share = DealSearch.share([...found.values()], input.limit)
-        found.forEach((item) => add(item.matches, item.more))
+        found.forEach((item) => found.set(item.file, { ...item, matches: item.matches.slice(0, progress.share) }))
       }
       return files.flatMap((file) => found.get(file) ?? [])
     })

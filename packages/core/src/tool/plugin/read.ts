@@ -144,7 +144,13 @@ export const Plugin = {
                       })),
                       input,
                     )
-                  : yield* ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, input)
+                  : yield* ReadToolFileSystem.read(
+                      target.environment.files,
+                      target.absolute,
+                      target.resource,
+                      input,
+                      (yield* Documents.WholeText) ? Documents.wholeLimit : undefined,
+                    )
                 yield* validate
                 return {
                   output,
