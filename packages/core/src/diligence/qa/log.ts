@@ -58,11 +58,13 @@ export const Sheet = Schema.Struct({
   cells: Cells,
 })
 type Sheet = typeof Sheet.Type
-// The file can leave out the cells of a merged area that have no value.
+// The file can leave out the cells of a merged area that have no value. The first cell of an area in one row is like any
+// other.
 export const isMerged = (sheet: Sheet, cell: string) => {
   const { col, row } = split(cell)
   return sheet.merged.some((area) => {
     const [first, last] = [split(area[0]), split(area[1])]
+    if (first.row === last.row && first.col === col) return false
     return first.row <= row && row <= last.row && covers([first.col, last.col], col)
   })
 }
@@ -426,6 +428,10 @@ export function prepare(
   )
   const titled = working.headings.filter((cell) => cell.value !== null)
   let end = [...titled, ...hidden].toSorted((a, b) => byColumn(a.col, b.col)).at(-1)!.col
+  const merged = sheet.merged
+    .map(([first, last]) => [split(first), split(last)] as const)
+    .filter(([, last]) => last.row >= header)
+    .map(([first, last]) => [first.col, last.col] as const)
   for (const key of input.headings ?? []) {
     const value = Template.columns[key]
     const same = (text: unknown) => normalize(`${text}`) === normalize(value)
@@ -441,9 +447,14 @@ export function prepare(
       )
     // Notes without a heading must not become the new column's values.
     do end = nextColumn(end)
-    while (working.headings.some((cell) => cell.col === end) || sheet.hiddenColumns.some((span) => covers(span, end)))
+    while (
+      working.headings.some((cell) => cell.col === end) ||
+      [...sheet.hiddenColumns, ...merged].some((span) => covers(span, end))
+    )
     if (end === "XFE")
-      throw new Error("There is no visible free column to the right of the log. Unhide one in Excel to add a heading.")
+      throw new Error(
+        "There is no free column to the right of the log. In Excel, unhide one or unmerge the cells that go across it.",
+      )
     columns[key] = end
     changes.push({ cell: end + header, value, before: "" })
   }
@@ -455,7 +466,7 @@ export function prepare(
   const fallback = input.undated ? undefined : today
   const add = (cell: string, value: string | number | { formulaRow: number }, source?: string) => {
     const before = cells[cell] ?? ""
-    if (!cell || String(value).trim() === "" || cells[cell] === null || targets.has(cell))
+    if (!cell || String(value).trim() === "" || cells[cell] === null || isMerged(sheet, cell) || targets.has(cell))
       throw new Error(
         `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
       )
@@ -598,7 +609,7 @@ export function prepare(
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {
         const cell = w.at("number", row)
-        if (cell && cells[cell] !== null && !formulas.has(cell)) add(cell, i + 1)
+        if (cell && cells[cell] !== null && !isMerged(sheet, cell) && !formulas.has(cell)) add(cell, i + 1)
       }
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
