@@ -99,7 +99,8 @@ struct Fetches {
 /// copy before it connects, so images wait for the host's waker and fetches; the worker starts
 /// with the first image asked for, and a new fetch (a reconnect, another server) or waker
 /// starts a new one, the old one finishing what it was asked first.
-type ReadWork = (Source, f32, f32, Retention);
+/// The last item is `project_web_version` when the picture was asked for.
+type ReadWork = (Source, f32, f32, Retention, u64);
 type ReadPool = Arc<Mutex<(VecDeque<ReadWork>, usize)>>;
 
 enum Enqueue {
@@ -151,7 +152,8 @@ struct Landed {
     thumb: Thumb,
 }
 
-type FetchedEntry = (Source, Result<Landed, String>);
+/// `None` when web access changed before the fetch: a reply that may still show the picture asks again.
+type FetchedEntry = (Source, Option<Result<Landed, String>>);
 
 /// The pictures markdown in replies shows, shared by every reply's view (`Rc`, so a view's
 /// closures can hold it).
@@ -477,6 +479,10 @@ impl MdStore {
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
         let mut last = None;
         for (source, read) in fetched {
+            let Some(read) = read else {
+                slots.remove(&source);
+                continue;
+            };
             let slot = match read {
                 Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, thumb: l.thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) },
                 Err(reason) => Slot::Failed(reason),
@@ -540,7 +546,7 @@ impl MdStore {
         let Some(cache) = self.cache() else { return Enqueue::Unready };
         let key_for_rollback = source.clone();
         let mut p = pool.lock().unwrap_or_else(|e| e.into_inner());
-        p.0.push_back((source, max_pt, scale, display));
+        p.0.push_back((source, max_pt, scale, display, opencode_kit::project::project_web_version()));
         if p.1 >= MAX_READERS {
             return Enqueue::Queued;
         }
@@ -564,9 +570,14 @@ impl MdStore {
                         }
                     }
                 };
-                let (source, max_pt, scale, display) = next;
+                let (source, max_pt, scale, display, asked) = next;
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { continue; }
+                if matches!(source, Source::Web(_)) && asked != opencode_kit::project::project_web_version() {
+                    fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, None));
+                    notify_landed(&version, &landed, Some(&waker));
+                    continue;
+                }
                 let bytes = match &source {
                     Source::File { directory, path } => (fetch.files)(directory, path),
                     Source::Web(url) => (fetch.web)(url),
@@ -581,7 +592,7 @@ impl MdStore {
                     let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display);
                     Landed { image, bytes, size, thumb }
                 });
-                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, read));
+                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, Some(read)));
                 notify_landed(&version, &landed, Some(&waker));
             }
         })
