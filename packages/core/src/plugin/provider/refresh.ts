@@ -3,6 +3,7 @@ export * as ProviderRefresh from "./refresh.js"
 import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Scope, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Installation } from "../../diligence/installation.js"
+import { SavedModels } from "../../diligence/saved-models.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "@opencode/schema/integration"
@@ -78,6 +79,9 @@ export const onModelEdit = <R>(refresh: Effect.Effect<void, never, R>) =>
     ),
   )
 
+/** How soon a list that failed to load for a reason that may pass is asked for again. */
+const retry: Duration.Input = "1 minute"
+
 /** Runs `reload` when `load` reports that the derived state changed. */
 export const reloadIfChanged = <E, R>(load: Effect.Effect<boolean, E, R>, reload: Effect.Effect<void>) =>
   load.pipe(Effect.flatMap((changed) => (changed ? reload : Effect.void)))
@@ -108,30 +112,43 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   readonly load: (
     current: A,
     options: Options,
-  ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
+  ) => Effect.Effect<{
+    readonly connection: Connection
+    readonly value: A
+    readonly poll?: boolean
+    /** Present for the installed provider: why its list isn't current, or undefined when it is. */
+    readonly failure?: SavedModels.Failure | undefined
+  }>
   readonly reload: Effect.Effect<void>
   /** Whether a desktop switch only renewed the same account's login, so its value stays until the refresh answers. */
   readonly keep?: Effect.Effect<boolean>
 }): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
   const interval = input.interval ?? SharedCache.interval
+  const bus = yield* Bus.Service
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
   const polling = yield* FiberHandle.make<void, never>()
-  const state = { current: input.initial }
-  const load = (options: Options) => Effect.suspend(() => input.load(state.current, { interval, ...options }))
+  const state = { current: input.initial, interval }
+  const load = (options: Options) =>
+    Effect.suspend(() => input.load(state.current, { interval: state.interval, ...options }))
   const apply = (next: {
     readonly connection: Connection
     readonly value: A
     readonly poll?: boolean
+    readonly failure?: SavedModels.Failure | undefined
   }): Effect.Effect<void> =>
     lock
       .withPermit(
         Effect.gen(function* () {
           if (IntegrationConnection.key(next.connection) !== IntegrationConnection.key(yield* input.active)) return
+          state.interval = next.failure?.retry ? retry : interval
+          // Settings reads the reason with the integration.
+          if ("failure" in next && SavedModels.report(next.failure))
+            yield* bus.publish(Integration.Event.Updated, {}, { global: true })
           yield* (next.poll ?? next.connection !== undefined)
             ? FiberHandle.run(
                 polling,
-                Effect.sleep(interval).pipe(
+                Effect.suspend(() => Effect.sleep(state.interval)).pipe(
                   Effect.andThen(FiberHandle.run(loading, refresh, { onlyIfMissing: true })),
                   Effect.flatMap(Fiber.await),
                   Effect.forever,

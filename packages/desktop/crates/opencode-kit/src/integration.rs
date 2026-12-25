@@ -19,6 +19,9 @@ pub struct Installation {
     /// The sign-in the server waits for because North stopped accepting the saved token.
     #[serde(default)]
     pub renewal: Option<String>,
+    /// Why the provider's model list isn't current, while the server couldn't load it.
+    #[serde(rename = "modelList", default)]
+    pub model_list: Option<String>,
     #[serde(flatten)]
     pub state: InstallationState,
 }

@@ -561,7 +561,9 @@ export function verifyIDToken(
   })
 }
 
-class SignInExpired extends Error {}
+class SignInExpired extends Error {
+  readonly status = 401
+}
 
 // `rejected` replaces the error when OpenAI answers invalid_grant, which means different things per grant type.
 function request<A>(url: string, init: RequestInit, rejected?: string) {

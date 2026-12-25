@@ -7,6 +7,16 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 export const accountModelsKey = (provider: string, id: string, key: string) =>
   `account-models:${provider}:${id}:${SharedCache.fingerprint(key)}`
 
+// An overloaded provider or one with an outage says nothing about the key.
+const rejected = (status: number) =>
+  Object.assign(
+    new Error(
+      `Could not list models (HTTP ${status}).` +
+        (status === 429 || status >= 500 ? "" : " Check the API key and its model access."),
+    ),
+    { status },
+  )
+
 const GooglePage = Schema.Struct({
   models: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })),
   nextPageToken: Schema.optional(Schema.String),
@@ -63,10 +73,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
         Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
         Effect.mapError((error) =>
           error instanceof Rejected
-            ? Object.assign(
-                new Error(`Could not list models (HTTP ${error.status}). Check the API key and its model access.`),
-                { status: error.status },
-              )
+            ? rejected(error.status)
             : Installation.unreachable(error, "Could not list models. Check the API base URL and try again."),
         ),
       )
@@ -96,13 +103,7 @@ export const accountModels = Effect.fn("AccountModels.list")(
           Installation.unreachable(error, "Could not reach this provider. Check the connection and try again."),
         ),
       )
-      if (response.status !== 200)
-        return yield* Effect.fail(
-          Object.assign(
-            new Error(`Could not list models (HTTP ${response.status}). Check the API key and its model access.`),
-            { status: response.status },
-          ),
-        )
+      if (response.status !== 200) return yield* Effect.fail(rejected(response.status))
       if (providerID === "cohere") {
         const page = yield* HttpClientResponse.schemaBodyJson(CoherePage)(response).pipe(
           Effect.mapError(() => new Error("Invalid model list.")),

@@ -1,11 +1,12 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Model } from "@opencode/schema/model"
 import { Hash } from "@opencode/util/hash"
-import { Effect, Option, Result, Schema } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { HttpClient } from "effect/http"
 import { Credential } from "../../credential.js"
 import { Installation } from "../../diligence/installation.js"
 import { ManualModels } from "../../diligence/manual-models.js"
+import { SavedModels } from "../../diligence/saved-models.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -18,23 +19,6 @@ export { model } from "./cohere-north-chat.js"
 const integrationID = Integration.ID.make(providerID)
 const name = "Cohere North"
 const Models = Schema.Array(Model.Info)
-const decodeModels = Schema.decodeUnknownOption(Models)
-const encodeModels = Schema.encodeEffect(Models)
-
-/** The approved account's last model list, kept while its expired token is renewed. */
-const saved = Effect.fnUntraced(function* (kv: KV.Interface) {
-  const marker = Installation.current()
-  const login = marker?.connection
-  const at = `diligence.north-models:${marker?.id}:${Hash.sha256(JSON.stringify([login?.baseURL, login?.northAccount]))}`
-  return {
-    read: kv.get(at).pipe(Effect.map((value) => Option.getOrUndefined(decodeModels(value)))),
-    write: (models: readonly Model.Info[]) =>
-      encodeModels(models).pipe(
-        Effect.flatMap((value) => kv.set(at, value)),
-        Effect.ignore,
-      ),
-  }
-})
 
 export const CohereNorthPlugin = define({
   id: "opencode.provider.cohere-north",
@@ -117,9 +101,8 @@ export const CohereNorthPlugin = define({
             keep: () => false,
           })
           .pipe(Effect.result)
-        const history = Installation.renewable(credential) ? yield* saved(kv) : undefined
-        if (history && Result.isSuccess(listed)) yield* history.write(listed.success)
-        const expired = history && Result.isFailure(listed) && ManualModels.unauthenticated(listed.failure)
+        const expired =
+          Installation.renewable(credential) && Result.isFailure(listed) && ManualModels.unauthenticated(listed.failure)
         // The desktop signs in again by itself. Keep the models it had, so a message can wait for the new token.
         if (expired)
           yield* integrations.renew({
@@ -127,11 +110,18 @@ export const CohereNorthPlugin = define({
             rejected: credential.key,
             background: true,
           })
-        const known = expired ? yield* history.read : undefined
-        const answer = known ? [...known] : Result.isSuccess(listed) ? listed.success : listed.failure
+        const kept = yield* SavedModels.keep({
+          kv,
+          schema: Models,
+          listed,
+          // North answers 403 when the account may not list models, which says nothing about its chat.
+          keeps: (error) => expired || !ManualModels.unauthenticated(error),
+        })
+        const failure = expired ? undefined : kept.failure
+        const answer = Result.isSuccess(kept.listed) ? [...kept.listed.success] : kept.listed.failure
         const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
         if (answer instanceof Error && (!manual.length || ManualModels.unauthenticated(answer)))
-          return { connection, value: undefined }
+          return { connection, value: undefined, failure }
         const keys = Installation.desktop ? yield* ManualModels.northKeys(kv, answer, manual) : undefined
         const models =
           answer instanceof Error
@@ -140,7 +130,7 @@ export const CohereNorthPlugin = define({
                 const id = keys?.get(model.modelID ?? model.id)
                 return id && id !== model.id ? { ...model, id: Model.ID.make(id) } : model
               })
-        return { connection, value: { baseURL, models, manual, keys, connection } }
+        return { connection, value: { baseURL, models, manual, keys, connection }, failure }
       }),
     })
     if (Installation.desktop) yield* ProviderRefresh.onModelEdit(inventory.refresh)

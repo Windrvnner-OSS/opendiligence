@@ -1555,9 +1555,13 @@ it.live("sidecar connection: " + scenario, () =>
     if (scenario === "anthropic-restart" || scenario === "anthropic-denied") {
       if (scenario === "anthropic-restart") {
         expect(yield* credentials.all()).toMatchObject([{ value: { key: "third" } }])
-        // A restart during the outage keeps both IDs without a new test.
-        const entered = yield* eventually(models.available(), (xs) => xs.length === 2)
-        expect(entered.every((m) => m.experimental?.manual)).toBe(true)
+        // A restart during the outage keeps the saved list, and both IDs without a new test.
+        const kept = yield* eventually(models.available(), (xs) => xs.length === 3)
+        expect(kept.filter((m) => m.experimental?.manual)).toHaveLength(2)
+        expect((yield* integrations.get(Integration.ID.make("anthropic")))?.metadata?.installation).toMatchObject({
+          state: "locked",
+          modelList: expect.stringContaining("HTTP 503"),
+        })
         expect(sent.filter((r) => r.method === "POST")).toHaveLength(0)
         return
       }
@@ -1794,10 +1798,36 @@ it.live("sidecar connection: " + scenario, () =>
         }
       }
       const saved = Installation.current()!.connection!
-      const [choice] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      yield* eventually(models.available(), (xs) => xs.length === 1)
       expect(sent.filter((r) => r.url === list)).toHaveLength(4)
-      const resolved = yield* resolver.resolveModel(choice)
-      yield* record(choice, "x".repeat(2 ** 20))
+      // The next check gets no usable list, then a refused login. Only the second takes the models away.
+      const check = Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        Installation.resetLogin()
+        yield* bus.publish(
+          Credential.Event.Switched,
+          { integrationID: openai, credentialID: saved.credentialID },
+          { global: true },
+        )
+      })
+      const notice = integrations
+        .get(openai)
+        .pipe(Effect.map((info) => (info?.metadata?.installation as { modelList?: string } | undefined)?.modelList))
+      entitlement = undefined
+      yield* check
+      expect(yield* eventually(notice, (text) => text !== undefined)).toContain("tries again every minute")
+      yield* eventually(models.available(), (xs) => xs.length === 1)
+      keyList = "refused"
+      yield* check
+      expect(yield* eventually(notice, (text) => !!text?.includes("HTTP 403"))).not.toContain("tries again")
+      yield* eventually(models.available(), (xs) => xs.length === 0)
+      keyList = undefined
+      entitlement = ["gpt-5.5"]
+      yield* check
+      yield* eventually(notice, (text) => text === undefined)
+      const [restored] = yield* eventually(models.available(), (xs) => xs.length === 1)
+      const resolved = yield* resolver.resolveModel(restored)
+      yield* record(restored, "x".repeat(2 ** 20))
       const post = sent.at(-1)!
       expect(post.url).toBe(url)
       expect(post.headers.get("content-encoding")).toBe("zstd")
@@ -1876,7 +1906,16 @@ it.live("sidecar connection: " + scenario, () =>
       keyList = "outage"
       yield* add("gpt-excluded")
       const fallback = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "gpt-excluded"))
-      expect(fallback.map((m) => String(m.id)).toSorted()).toEqual(["gpt-5.4", "gpt-excluded", "gpt-unbundled"])
+      // An outage keeps the last list beside the entered IDs, and says why it isn't current.
+      expect(fallback.map((m) => String(m.id))).toEqual(
+        expect.arrayContaining(["gpt-5.4", "gpt-6-luna", "gpt-excluded", "gpt-unbundled"]),
+      )
+      const missing = () =>
+        new SessionRunnerModel.ModelUnavailableError({ providerID: Provider.ID.openai, modelID: Model.ID.make("gone") })
+          .message
+      yield* eventually(Effect.sync(missing), (message) => message.includes("HTTP 503"))
+      expect(missing()).toContain("tries again every minute")
+      expect(missing()).not.toContain(Installation.restore)
       expect(yield* Effect.promise(() => posts()[1].json())).toMatchObject({
         model: "gpt-excluded",
         max_output_tokens: 1024,
@@ -2539,6 +2578,11 @@ it.live("sidecar connection: " + scenario, () =>
         expect(yield* ManualModels.list(kv)).toEqual(ids)
       }
       yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "second"))
+      // An outage keeps the models North listed last.
+      northList = "outage"
+      yield* add("Team/Trial:V2")
+      const kept = yield* eventually(models.available(), (xs) => xs.some((m) => m.id === "record"))
+      expect(kept.find((m) => m.id === "record")?.experimental?.manual).toBeUndefined()
       // A previously listed model retains its picker identity if it is saved while absent.
       northList = "outage"
       yield* add("chat")

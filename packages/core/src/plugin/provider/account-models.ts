@@ -5,7 +5,7 @@ import { ConfigProviderPlugin } from "../../config/plugin/provider.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { AI, AIError, ai } from "@opencode/ai/effect"
 import { AppProcess } from "@opencode/util/process"
-import { Effect, Result } from "effect"
+import { Effect, Result, Schema } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
@@ -13,6 +13,7 @@ import { ManagedPolicy } from "../../managed-policy.js"
 import { Installation } from "../../diligence/installation.js"
 import { DiligenceSend } from "../../diligence/send.js"
 import { ManualModels } from "../../diligence/manual-models.js"
+import { SavedModels } from "../../diligence/saved-models.js"
 import { DiligenceAccount } from "../../diligence/account.js"
 import { Integration } from "../../integration.js"
 import { KV } from "../../kv.js"
@@ -29,6 +30,7 @@ import { ProviderRefresh } from "./refresh.js"
 
 const compatible = "@opencode/ai/providers/openai-compatible"
 const custom = "custom"
+const Ids = Schema.Array(Schema.String)
 const customName = "Custom provider (OpenAI-compatible)"
 
 function selected() {
@@ -258,7 +260,7 @@ export const AccountModelsPlugin = define({
             return { connection, value: { connection, ids, manual: yield* ManualModels.list(kv) }, poll: false }
           }
           if (credential?.type !== "key") return { connection, value: undefined }
-          const ids = yield* cache
+          const listed = yield* cache
             .get({
               key: accountModelsKey(integrationID, connection.id, credential.key),
               ...options,
@@ -267,12 +269,18 @@ export const AccountModelsPlugin = define({
                 Effect.provideService(HttpClient.HttpClient, http),
               ),
             })
-            .pipe(Effect.result)
+            .pipe(
+              Effect.map((ids): readonly string[] => Array.from(ids)),
+              Effect.result,
+            )
+          const { listed: ids, failure } = yield* SavedModels.keep({ kv, schema: Ids, listed })
           const manual = Installation.desktop ? yield* ManualModels.list(kv) : []
-          if (Result.isSuccess(ids)) return { connection, value: { connection, ids: ids.success, manual } }
-          // During an outage the entered IDs are all there is.
-          if (ManualModels.unauthenticated(ids.failure) || !manual.length) return { connection, value: undefined }
-          return { connection, value: { connection, manual } }
+          if (Result.isSuccess(ids))
+            return { connection, value: { connection, ids: new Set(ids.success), manual }, failure }
+          // Without a saved list, the entered IDs are all there is.
+          if (ManualModels.unauthenticated(ids.failure) || !manual.length)
+            return { connection, value: undefined, failure }
+          return { connection, value: { connection, manual }, failure }
         }),
       })
       if (Installation.desktop) yield* ProviderRefresh.onModelEdit(listed.refresh)

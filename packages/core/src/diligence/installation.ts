@@ -10,6 +10,7 @@ import type { Form } from "@opencode/schema/form"
 import type { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Renewal } from "./renewal.js"
+import { SavedModels } from "./saved-models.js"
 
 // Set once, before importing the service graph. The shared library also runs
 // in upstream SDKs and tests. No client, flag or environment selects policy.
@@ -246,7 +247,7 @@ export function accountNames(value: Credential.Value) {
 const same = (a: Connection["account"], b: Connection["account"]) =>
   JSON.stringify(Object.entries(a ?? {}).toSorted()) === JSON.stringify(Object.entries(b ?? {}).toSorted())
 
-function pin(saved: Connection) {
+export function pin(saved: Connection) {
   return "keyDigest" in saved ? (saved.keyDigest ?? saved.identity) : saved.identity
 }
 
@@ -458,6 +459,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
   const saved = marker?.connection
   const state = !saved ? "setup" : info.connections.length ? "locked" : "unavailable"
   const renewal = Renewal.current()
+  const modelList = saved && SavedModels.current()
   const key = info.methods.find((method) => method.type === "key")
   const installation = {
     id: marker?.id,
@@ -466,6 +468,7 @@ export function project(info: Integration.Info, manualModels = false): Integrati
     baseURL: saved?.baseURL ?? (key && defaultEndpoint(key)) ?? base(info.id),
     ...(saved?.providerID === "opencode" ? { allowFreeModels: free() } : {}),
     ...(renewal && { renewal }),
+    ...(modelList && { modelList }),
     ...(state === "unavailable"
       ? {
           message:

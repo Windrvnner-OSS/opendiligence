@@ -1,6 +1,7 @@
 export * as SessionRunnerModel from "./model.js"
 
 import { Installation } from "../../diligence/installation.js"
+import { SavedModels } from "../../diligence/saved-models.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "../../model.js"
@@ -15,12 +16,18 @@ import { Provider } from "../../provider.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 
+// Restoring or reinstalling helps only when the connection itself is gone.
+function advice() {
+  if (!Installation.active()?.connection) return Installation.restore
+  return SavedModels.current() ?? "Check the models your account can use, or add one in Settings."
+}
+
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
   "SessionRunnerModel.ModelNotSelectedError",
   { sessionID: SessionSchema.ID },
 ) {
   override get message() {
-    if (Installation.desktop) return "No approved model is available. " + Installation.restore
+    if (Installation.desktop) return "No approved model is available. " + advice()
     return `No model is available for session ${this.sessionID}`
   }
 }
@@ -30,7 +37,7 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
   { providerID: Provider.ID, modelID: Model.ID },
 ) {
   override get message() {
-    if (Installation.desktop) return "Select an available model on the saved connection. " + Installation.restore
+    if (Installation.desktop) return "Select an available model on the saved connection. " + advice()
     if (this.providerID === "azure-cognitive-services")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")

@@ -1,18 +1,21 @@
 import { Installation } from "../../diligence/installation.js"
+import { SavedModels } from "../../diligence/saved-models.js"
 export * as OpenAISubscriptionModels from "./openai-subscription-models.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Equal, Schema, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Cause, Effect, Equal, Result, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
+import { Integration } from "../../integration.js"
+import { KV } from "../../kv.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { ModelsDev } from "../../models-dev.js"
 import { SharedCache } from "../../shared-cache.js"
-import { activeCredential, storedCredential } from "./credential-settings.js"
+import { storedCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
 // Temporary stopgap, OpenAI-only, until opencode moves to the official v2 models.dev API. The Codex and Sign in with
@@ -74,11 +77,26 @@ const Listed = Schema.Struct({
   ),
 })
 
+const Tiers = Schema.Record(Schema.String, Schema.Array(Schema.String))
+
+/** What the user can be told, with the status of a refused login. */
+function explain(error: unknown): Error {
+  if (error instanceof Integration.AuthorizationError) return explain(error.cause)
+  if (HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError") {
+    const status = error.reason.response.status
+    return Object.assign(new Error(`Could not list models (HTTP ${status}).`), { status })
+  }
+  if (Cause.isTimeoutError(error)) return new Error("Model discovery timed out.")
+  if (HttpClientError.isHttpClientError(error))
+    return Installation.unreachable(error, "Could not reach OpenAI. Check the connection.")
+  return error instanceof Error ? error : new Error("Could not list models.")
+}
+
 /**
  * The models the signed-in account itself can use, with the service tiers each one offers there, refreshed like GitHub
  * Copilot's list and shared across Locations. `current` maps each model ID to its tiers ("priority", "ultrafast", ...),
- * and is undefined until the first good load for the active account. Only unbound credentials may keep the last
- * good list or fall back to the plan when a load fails.
+ * and is undefined until the first good load for the active account. When a load fails, unbound credentials keep the
+ * last good list or fall back to the plan. A bound grant keeps its own last list, unless OpenAI refuses the login.
  */
 export const live = Effect.fnUntraced(function* (
   ctx: Context,
@@ -89,6 +107,7 @@ export const live = Effect.fnUntraced(function* (
 ) {
   const cache = yield* SharedCache.Service
   const credentials = yield* Credential.Service
+  const kv = yield* KV.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
   const list = (credential: Credential.OAuth, options: ProviderRefresh.Options, connection?: string) => {
     // A bound grant is checked before it has a stored connection. Share only that grant's result with activation.
@@ -97,7 +116,7 @@ export const live = Effect.fnUntraced(function* (
       .get({
         key: `openai-subscription-models:${credential.methodID}:${key}`,
         ...options,
-        // Never reuse a previous entitlement list after a failed refresh for a bound grant.
+        // `SavedModels` decides which failures keep a bound grant's list.
         keep: () => !credential.metadata?.subject,
         load: Installation.authorize("openai", "oauth", Installation.keyBases.openai)
           .pipe(
@@ -122,7 +141,7 @@ export const live = Effect.fnUntraced(function* (
             Effect.timeout("15 seconds"),
           ),
       })
-      .pipe(Effect.orElseSucceed(() => undefined))
+      .pipe(Effect.mapError(explain))
   }
   const state = yield* ProviderRefresh.start({
     integrationID: "openai",
@@ -134,14 +153,24 @@ export const live = Effect.fnUntraced(function* (
       const stored = yield* storedCredential(ctx, "openai").pipe(Effect.provideService(Credential.Service, credentials))
       if (!stored.connection || stored.credential?.type !== "oauth" || !input.methods.has(stored.credential.methodID))
         return { connection: stored.connection, value: undefined, poll: false }
-      const { connection, credential } = yield* activeCredential(ctx, "openai")
-      if (!connection || credential?.type !== "oauth") return { connection, value: undefined }
-      const value = yield* list(credential, options, IntegrationConnection.key(connection))
-      return { connection, value }
+      const connection = stored.connection
+      const listed = yield* ctx.integration.connection.resolve(connection).pipe(
+        // Without a network, an expired token can't be renewed either.
+        Effect.mapError(explain),
+        Effect.flatMap((credential) =>
+          credential?.type === "oauth"
+            ? list(credential, options, IntegrationConnection.key(connection))
+            : Effect.fail(new Error(Installation.restore)),
+        ),
+        Effect.result,
+      )
+      const kept = yield* SavedModels.keep({ kv, schema: Tiers, listed })
+      return { connection, value: Result.getOrUndefined(kept.listed), failure: kept.failure }
     }),
   })
   return Object.assign(state, {
-    preflight: (credential: Credential.OAuth) => list(credential, { force: true }),
+    preflight: (credential: Credential.OAuth) =>
+      list(credential, { force: true }).pipe(Effect.orElseSucceed(() => undefined)),
   })
 })
 

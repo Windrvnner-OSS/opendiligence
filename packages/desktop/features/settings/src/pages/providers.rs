@@ -342,7 +342,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         ));
         let connected = connected_row_frame(p, &pi, Some(i), None, trailing, false);
         let connected = if crate::rows_wrap() { connected.flex_wrap() } else { connected };
-        return page(p, "settings-providers-page", header, catalog(p, "connected-providers", vec![connected]));
+        let mut body = col().w_full().gap(12.0).child(catalog(p, "connected-providers", vec![connected]));
+        if let Some(reason) = i.installation.as_ref().and_then(|it| it.model_list.as_deref()) {
+            body = body.child(text(reason).key("settings-provider-model-list").role("status").font(BODY).color(p.warning).wrap().w_full());
+        }
+        return page(p, "settings-providers-page", header, body);
     }
     let integration = |pi: &ProviderRow| integrations.iter().find(|i| i.id == pi.integration.as_deref().unwrap_or(&pi.id)).map(std::sync::Arc::as_ref);
     let provider_rows = s.provider_rows(None);
