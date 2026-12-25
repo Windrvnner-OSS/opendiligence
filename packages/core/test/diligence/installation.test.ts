@@ -70,3 +70,74 @@ test.each(["committed", "uncommitted", "tampered", "invalid", "save-interrupted"
     expect(status, stderr).toBe(0)
   },
 )
+
+test.each(["for a moment", "for good"])(
+  "keeps the connection while its file can't be replaced %s",
+  async (scenario) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--eval",
+        `
+        import assert from "node:assert/strict"
+        import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+        import { tmpdir } from "node:os"
+        import { join } from "node:path"
+        import { Installation } from "./src/diligence/installation.ts"
+        import { Hash } from "@opencode/util/hash"
+
+        const scenario = process.argv.at(-1)
+        const root = realpathSync(mkdtempSync(join(tmpdir(), "od-replace-")))
+        try {
+          const file = join(root, "installation.json")
+          const prior = { id: "00000000-0000-4000-8000-000000000001", state: "setup" }
+          const original = JSON.stringify(prior)
+          writeFileSync(file, original)
+          let receipt = Hash.sha256(original)
+          let blocked = true
+          let during
+          await Installation.protect(file, {
+            read: async () => receipt,
+            save: async (value) => {
+              receipt = value
+              if (!blocked || value === Hash.sha256(original)) return
+              // Without its stage, the file can't be replaced.
+              const stage = file + "." + value
+              renameSync(stage, stage + ".held")
+              during = Bun.sleep(30).then(async () => {
+                const found = await Installation.verified()
+                if (scenario === "for a moment") renameSync(stage + ".held", stage)
+                return found
+              })
+            },
+          })
+          const failure = await Installation.reinstall(prior.id).then(
+            () => undefined,
+            (error) => error,
+          )
+          assert.deepEqual(await during, prior)
+          const saved = await Installation.verified()
+          assert.equal(Hash.sha256(readFileSync(file, "utf8")), receipt)
+          if (scenario === "for a moment") {
+            assert.equal(failure, undefined)
+            assert.notEqual(saved.id, prior.id)
+          }
+          if (scenario === "for good") {
+            assert(failure instanceof Installation.SaveError)
+            assert.deepEqual(saved, prior)
+            blocked = false
+            await Installation.reinstall(prior.id)
+            assert.notEqual((await Installation.verified()).id, prior.id)
+          }
+        } finally {
+          rmSync(root, { recursive: true, force: true })
+        }
+      `,
+        scenario,
+      ],
+      { cwd: import.meta.dir + "/../..", stderr: "pipe" },
+    )
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+    expect(status, stderr).toBe(0)
+  },
+)

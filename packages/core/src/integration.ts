@@ -550,7 +550,11 @@ const layer = Layer.effect(
           }).pipe(
             Effect.uninterruptible,
             flock.withLock("diligence-installation"),
-            Effect.mapError(() => new Error(Installation.restore)),
+            Effect.mapError((error) =>
+              "cause" in error && error.cause instanceof Installation.SaveError
+                ? error.cause
+                : new Error(Installation.restore),
+            ),
           ),
         )
       }

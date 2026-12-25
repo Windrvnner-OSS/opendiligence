@@ -14,6 +14,7 @@ import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { SessionContext } from "@opencode/core/session/context"
 import { afterAll, expect } from "bun:test"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
+import { rename } from "node:fs/promises"
 import path from "node:path"
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
@@ -22,6 +23,7 @@ import { AI, ai, Media, Message, ToolDefinition } from "@opencode/ai/effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { Global } from "@opencode/util/global"
+import { Hash } from "@opencode/util/hash"
 import { App } from "@opencode/core/app"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
@@ -52,6 +54,7 @@ import { pdfOf } from "../fixture/pdf"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
 import { eventually } from "../lib/eventually"
+import { store } from "./preload"
 
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
@@ -2010,6 +2013,17 @@ it.live("sidecar connection: " + scenario, () =>
       expect(sent.filter((r) => r.method === "POST").map((r) => r.headers.get("x-api-key"))).toEqual([
         "fixture-key",
         "third",
+      ])
+      // Another program holds the installation file: the message says so, and the saved key stays in use.
+      const original = yield* Effect.promise(() => Bun.file(file).text())
+      store.onSave = async (next) => {
+        if (next !== Hash.sha256(original)) await rename(file + "." + next, file + ".held")
+      }
+      const failed = yield* connect("anthropic", "fourth").pipe(Effect.flip)
+      expect(failed.cause).toBeInstanceOf(Installation.SaveError)
+      expect(yield* Effect.promise(() => Installation.verified())).toEqual(JSON.parse(original))
+      expect((yield* credentials.list(Integration.ID.make("anthropic"))).map((item) => item.value)).toMatchObject([
+        { type: "key", key: "third" },
       ])
       return
     }

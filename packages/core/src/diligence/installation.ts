@@ -3,6 +3,7 @@ export * as Installation from "./installation.js"
 import { randomUUID } from "node:crypto"
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
+import { setTimeout } from "node:timers/promises"
 import { Array, Effect, Option, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { Hash } from "@opencode/util/hash"
@@ -18,6 +19,16 @@ declare const OPENDILIGENCE_BACKEND: boolean
 export let desktop = typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDILIGENCE_BACKEND
 export const restore = "Restore the original connection in Connect or reinstall OpenDiligence to change it."
 export const replaceKey = "Replace the API key in Settings → Providers → Replace API key."
+
+/** The new connection couldn't be saved, and the one before it still stands. */
+export class SaveError extends Error {
+  constructor(cause?: unknown) {
+    super(
+      "OpenDiligence couldn't save this change because its installation file can't be replaced right now. Nothing was changed. Try again in a moment.",
+      { cause },
+    )
+  }
+}
 
 /** This computer's proxy settings stopped a request (packages/cli/src/system-proxy.ts). */
 export class ProxyError extends Error {
@@ -50,6 +61,8 @@ interface Authority {
 let authority: Authority | undefined
 let file: string | undefined
 let receipt: string | undefined
+// The receipt being saved. The store has it before the file does.
+let saving: string | undefined
 
 const fields = {
   baseURL: Schema.String,
@@ -189,13 +202,14 @@ function read(path = file, expected = receipt) {
 // The OS receipt selects one staged marker. Validate its contents and path
 // before publication, then validate the installed marker even if another
 // process won the rename.
-function publish(path: string, expected: string) {
+function publish(path: string, expected: string, failed?: (cause: unknown) => void) {
   const staged = path + "." + expected
   if (!/^[0-9a-f]{64}$/.test(expected)) return
   try {
     if (lstatSync(path).isFile() && realpathSync(path) === path && read(staged, expected)) renameSync(staged, path)
-  } catch {
+  } catch (cause) {
     // The committed stage remains retryable if publication failed.
+    failed?.(cause)
   }
   return read(path, expected)
 }
@@ -224,7 +238,9 @@ export async function protect(path: string | undefined, store: Authority) {
 // Check both copies at execution time. Rolling back a setup file, clearing
 // preferences or losing access to the OS credential store cannot reopen Connect.
 export async function verified() {
-  if (!authority || !receipt || (await authority.read().catch(() => undefined)) !== receipt) return
+  if (!authority || !receipt) return
+  const stored = await authority.read().catch(() => undefined)
+  if (!stored || (stored !== receipt && stored !== saving)) return
   return active()
 }
 
@@ -442,16 +458,36 @@ async function commit(next: NonNullable<ReturnType<typeof read>>) {
   try {
     writeFileSync(temp, text, { mode: 0o600, flag: "wx" })
     renameSync(temp, staged)
+  } catch (cause) {
+    throw new SaveError(cause)
   } finally {
     rmSync(temp, { force: true })
   }
-  if (!(await verified())) throw new Error(restore)
-  // Keep the stage on error; the OS store may have committed before throwing.
-  await authority.save(expected)
-  const installed = publish(file, expected)
-  if (!installed) throw new Error(restore)
-  receipt = expected
-  marker = installed
+  const prior = receipt
+  if (!prior || !(await verified())) throw new Error(restore)
+  saving = expected
+  try {
+    // Keep the stage on error; the OS store may have committed before throwing.
+    await authority.save(expected)
+    const installed = await replace(file, expected).catch(async (cause) => {
+      await authority?.save(prior)
+      throw cause
+    })
+    receipt = expected
+    marker = installed
+  } finally {
+    saving = undefined
+  }
+}
+
+// Another program, such as a virus scanner, can hold the file for a moment. Waits up to 2.5 seconds, like Flock.
+async function replace(path: string, expected: string, attempt = 0): Promise<NonNullable<typeof marker>> {
+  let cause: unknown
+  const installed = publish(path, expected, (error) => (cause = error))
+  if (installed) return installed
+  if (attempt >= 8) throw new SaveError(cause)
+  await setTimeout(10 * 2 ** attempt)
+  return replace(path, expected, attempt + 1)
 }
 
 export function project(info: Integration.Info, manualModels = false): Integration.Info {
