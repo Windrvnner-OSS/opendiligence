@@ -9,6 +9,7 @@ use vello::kurbo::{Affine, Line, Rect, Stroke};
 use vello::peniko::Fill;
 use vello::{Glyph, Scene};
 
+use super::charts::Charts;
 use super::fonts::FontRegistry;
 use super::images::ImageRegistry;
 use super::paint::{
@@ -18,13 +19,13 @@ use super::paint::{
 use crate::shared::{PageScene, Skipped, color, with_clip_layers, with_dashes};
 
 /// Page `page`: its scene, from its paper up, in CSS px.
-pub fn translate_page(page: &DisplayPage, fonts: &FontRegistry, images: &ImageRegistry) -> Result<PageScene> {
+pub fn translate_page(page: &DisplayPage, fonts: &FontRegistry, images: &ImageRegistry, charts: Option<&Charts>) -> Result<PageScene> {
     let width = number(&page.width).map_err(anyhow::Error::msg)?;
     let height = number(&page.height).map_err(anyhow::Error::msg)?;
     let mut scene = Scene::new();
     let paper = color(page.background.as_deref().unwrap_or("#ffffff"), 1.0).map_err(anyhow::Error::msg)?;
     scene.fill(Fill::NonZero, Affine::IDENTITY, paper, None, &Rect::new(0.0, 0.0, width, height));
-    let mut page_cx = PageCx { scene, fonts, images, width, height, skipped: Skipped::default() };
+    let mut page_cx = PageCx { scene, fonts, images, charts, width, height, skipped: Skipped::default() };
     for border in page.page_borders.iter().filter(|b| b.z_order == Some(PageBorderZOrder::Back)) {
         if let Err(reason) = translate_border(&mut page_cx.scene, border) {
             page_cx.skipped.record("pageBorder", reason);
@@ -52,6 +53,7 @@ struct PageCx<'a> {
     scene: Scene,
     fonts: &'a FontRegistry,
     images: &'a ImageRegistry,
+    charts: Option<&'a Charts>,
     width: f64,
     height: f64,
     skipped: Skipped,
@@ -59,7 +61,7 @@ struct PageCx<'a> {
 
 impl PageCx<'_> {
     fn draw(&mut self, primitive: &Primitive, scope: ImageScope<'_>) {
-        if let Err(reason) = translate_primitive(&mut self.scene, primitive, self.fonts, self.images, scope, self.width, self.height) {
+        if let Err(reason) = translate_primitive(&mut self.scene, primitive, self.fonts, self.images, self.charts, &mut self.skipped, scope, self.width, self.height) {
             self.skipped.record(primitive_kind(primitive), reason);
         }
     }
@@ -71,6 +73,8 @@ fn translate_primitive(
     primitive: &Primitive,
     fonts: &FontRegistry,
     images: &ImageRegistry,
+    charts: Option<&Charts>,
+    skipped: &mut Skipped,
     scope: ImageScope<'_>,
     page_width: f64,
     page_height: f64,
@@ -119,6 +123,9 @@ fn translate_primitive(
         }
         Primitive::Line(line) => draw_line(scene, line, primitive_opacity(primitive)?),
         Primitive::Image(image) => {
+            if charts.map_or(Ok(false), |charts| charts.draw(scene, image, skipped))? {
+                return Ok(());
+            }
             draw_image(scene, image, images, scope, primitive_opacity(primitive)?)
         }
         Primitive::Shape(shape) => draw_shape(scene, shape, primitive_opacity(primitive)?),

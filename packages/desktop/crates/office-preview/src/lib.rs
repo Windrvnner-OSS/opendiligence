@@ -10,7 +10,6 @@
 #![forbid(unsafe_code)]
 
 pub mod cjk;
-mod colors;
 mod docx;
 pub mod extract;
 pub mod fonts;
@@ -18,6 +17,7 @@ mod media;
 mod pptx;
 pub mod recalculate;
 mod shared;
+mod slides;
 mod system_cjk;
 pub mod xlsx;
 

@@ -1,6 +1,6 @@
-//! A chart keeps a copy of its cells. Excel makes it anew, with the number formats and without hidden cells. BetterOffice
-//! takes the bare values of all cells, or what the file has. Python's openpyxl and XlsxWriter leave parts of the copy out,
-//! and that the bars of a series have one colour.
+//! A chart keeps a copy of its cells, which BetterOffice draws. Excel makes it anew, with the number formats and without
+//! hidden cells. Python's openpyxl and XlsxWriter leave parts of the copy out, and that the bars of a series have one
+//! colour.
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -100,14 +100,12 @@ fn completed(data: &[u8], workbook: &Workbook) -> Result<Option<Vec<u8>>> {
             _ => {}
         }
     }
-    let (mut in_file, mut from_cells, mut refused, mut copies) = (true, true, false, Vec::new());
+    let (mut in_file, mut copies) = (true, Vec::new());
     for reference in references {
         let address = unescape(std::str::from_utf8(&data[reference.formula.clone()])?)?;
         let Some(cells) = filled(workbook, &address, visible_only && reference.role != Role::Name) else { continue };
         let copy = copied(data, workbook, &reference, &cells);
         in_file &= copy.in_file;
-        from_cells &= copy.from_cells;
-        refused |= copy.refused;
         let name = format!("{}{}Ref", reference.prefix, copy.kind);
         copies.push((reference.copy.clone(), format!("{}</{name}>", copy.text)));
         copies.push((reference.tag.clone(), name));
@@ -115,9 +113,10 @@ fn completed(data: &[u8], workbook: &Workbook) -> Result<Option<Vec<u8>>> {
         if reference.role == Role::Values && cells.levels.iter().all(Vec::is_empty) {
             let hidden = series.iter().find(|series| series.contains(&reference.tag.start));
             copies.extend(hidden.map(|series| (series.clone(), String::new())));
+            in_file = false;
         }
     }
-    if !from_cells || (refused && !in_file) {
+    if !in_file {
         edits.extend(copies);
     }
     edits.extend(since_1904);
@@ -150,16 +149,11 @@ struct Copy {
     text: String,
     /// The file has the same one.
     in_file: bool,
-    /// BetterOffice makes the same one from the cells.
-    from_cells: bool,
-    /// BetterOffice makes none, because of a gap, and shows the series as it is in the file.
-    refused: bool,
 }
 
 fn copied(data: &[u8], workbook: &Workbook, reference: &Reference, cells: &Cells) -> Copy {
     let Reference { role, prefix, .. } = *reference;
     let shown = |cell: &Cell| format_value(&cell.value, format_code(workbook, cell), workbook.model().date_system).text;
-    let is_number = |cell: &Cell| matches!(cell.value, CellValue::Number { .. });
     let is_text = |cell: &Cell| matches!(cell.value, CellValue::Text { .. } | CellValue::Bool { .. });
     let all = || cells.levels.iter().flatten().map(|(_, cell)| *cell);
     // Only categories have levels, such as years and their quarters.
@@ -190,25 +184,19 @@ fn copied(data: &[u8], workbook: &Workbook, reference: &Reference, cells: &Cells
     let general = stored.is_empty() || stored.eq_ignore_ascii_case(b"General");
     let (format, points) = match kind {
         "multiLvlStr" => (String::new(), levels.iter().map(|level| format!("<{prefix}lvl>{level}</{prefix}lvl>")).collect()),
-        // BetterOffice leaves a copy with an extension as it is.
-        "str" => (String::new(), format!("{}<{prefix}extLst/>", levels[0])),
+        "str" => (String::new(), levels.concat()),
         _ => {
             let format = if general { escape(first) } else { String::from_utf8_lossy(stored) };
-            (format!("<{prefix}formatCode>{format}</{prefix}formatCode>"), format!("{}<{prefix}extLst/>", levels[0]))
+            (format!("<{prefix}formatCode>{format}</{prefix}formatCode>"), levels.concat())
         }
     };
     let same_kind = data[reference.tag.clone()] == *format!("{prefix}{kind}Ref").as_bytes() && (kind != "num" || !general || first == "General");
-    let has_gap = cells.levels.iter().any(|cells| cells.last().is_some_and(|(last, _)| *last as usize + 1 > cells.len()));
-    let bare = all().all(|cell| match kind {
-        "num" => role != Role::Labels || own_format(cell).is_none(),
-        _ => !is_number(cell) || shown(cell) == kept(&cell.value),
-    });
+    // Python's packages also leave out that a point has a format of its own.
+    let own_formats = kind != "num" || all().all(|cell| own_format(cell).is_none()) || String::from_utf8_lossy(&data[reference.copy.clone()]).contains(" formatCode=");
     Copy {
         kind,
         text: format!("<{prefix}{kind}Cache>{format}<{prefix}ptCount val=\"{}\"/>{points}</{prefix}{kind}Cache>", cells.count),
-        in_file: same_kind && same_text,
-        from_cells: same_kind && !cells.hidden && bare && !reference.values.is_empty(),
-        refused: kind == "multiLvlStr" || has_gap || (kind == "num" && !all().all(is_number)),
+        in_file: same_kind && same_text && own_formats,
     }
 }
 
@@ -223,7 +211,6 @@ fn alike(stored: &[u8], text: &str) -> bool {
 struct Cells<'a> {
     /// How many there are, without the hidden ones.
     count: usize,
-    hidden: bool,
     /// Those with a value, each with its place. Several columns beside each other are the levels of categories. The first
     /// one here is the one next to the axis, the last column.
     levels: Vec<Vec<(u32, &'a Cell)>>,
@@ -262,7 +249,7 @@ fn filled<'a>(workbook: &'a Workbook, address: &str, visible_only: bool) -> Opti
         });
         cells.collect()
     };
-    Some(Cells { count: places.len(), hidden: places.len() < length as usize, levels: (0..depth).rev().map(level).collect() })
+    Some(Cells { count: places.len(), levels: (0..depth).rev().map(level).collect() })
 }
 
 /// As many as BetterOffice draws.

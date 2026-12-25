@@ -2,6 +2,7 @@
 //! bundled faces, and builds its display list; each page then becomes a scene on request. After
 //! BetterOffice's native viewer (`document.rs` `load_docx`, Apache-2.0).
 
+mod charts;
 mod fonts;
 mod images;
 mod paint;
@@ -17,7 +18,6 @@ use docx_parse::{S9PackageWire, S9ParseOptions, parse_docx_s9_wire};
 use quick_xml::{Reader, Writer, events::Event};
 use serde_json::{Value, json};
 
-use crate::colors;
 use crate::fonts::FontPacks;
 use crate::shared::PageScene;
 use crate::{PageInfo, cjk_requested};
@@ -26,6 +26,7 @@ pub struct Docx {
     display_list: DisplayList,
     fonts: fonts::FontRegistry,
     images: images::ImageRegistry,
+    charts: Option<charts::Charts>,
     /// A requirement named a Chinese, Japanese or Korean script.
     pub wants_cjk: bool,
 }
@@ -33,7 +34,9 @@ pub struct Docx {
 impl Docx {
     pub fn open(bytes: &[u8], packs: &FontPacks) -> Result<Docx> {
         let bytes = undirected(bytes);
-        let bytes = &colors::resolve(&bytes).unwrap_or(Cow::Borrowed(&bytes));
+        let pictures = charts::as_pictures(&bytes).unwrap_or_default();
+        let file = &bytes;
+        let bytes = pictures.as_deref().unwrap_or(file);
         let package = parse_docx_s9_wire(bytes, S9ParseOptions::default())?.document.package;
         let engine = EngineSession::new(0x0056_454c_4c4f);
         seed_from_docx(engine.doc(), bytes).map_err(anyhow::Error::msg)?;
@@ -56,7 +59,10 @@ impl Docx {
         let display_list = engine.with_display_list(Clone::clone).context("the document produced no display list")?;
         drop(_clear_measure_fonts);
         let images = images::ImageRegistry::load(bytes)?;
-        Ok(Docx { display_list, fonts, images, wants_cjk })
+        // Without the slides, the page counts the charts as pictures that it can't draw.
+        let charts = pictures.as_ref().and_then(|_| charts::Charts::open(file, &display_list, packs).ok());
+        let wants_cjk = wants_cjk || charts.as_ref().is_some_and(charts::Charts::wants_cjk);
+        Ok(Docx { display_list, fonts, images, charts, wants_cjk })
     }
 
     pub fn pages(&self) -> Vec<PageInfo> {
@@ -89,7 +95,7 @@ impl Docx {
 
     pub fn scene(&self, page: usize) -> Result<PageScene> {
         let page = self.display_list.pages.get(page).context("page out of range")?;
-        scene::translate_page(page, &self.fonts, &self.images)
+        scene::translate_page(page, &self.fonts, &self.images, self.charts.as_ref())
     }
 }
 

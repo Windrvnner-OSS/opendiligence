@@ -100,7 +100,7 @@ pub fn draw_shape(scene: &mut Scene, shape: &ShapePrimitive, opacity: f32) -> Re
     Ok(())
 }
 
-fn image_frame(primitive: &ImagePrimitive) -> Result<Rect, String> {
+pub fn image_frame(primitive: &ImagePrimitive) -> Result<Rect, String> {
     let frame = primitive.attrs.content_frame.as_ref();
     rect_from_numbers(
         frame

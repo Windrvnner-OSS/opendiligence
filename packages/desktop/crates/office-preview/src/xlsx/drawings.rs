@@ -1,23 +1,19 @@
-//! Pictures, text boxes and other shapes on a sheet, for which BetterOffice's Excel packages have no code. Its PowerPoint
-//! packages draw the same kinds of objects, so they become slides of the sheet's size.
+//! The pictures, text boxes, charts and other shapes of a sheet. They become a slide of its size.
 use anyhow::{Context, Result, anyhow};
 use docx_parse::relationships::{parse_relationships, resolve_relative_path};
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, XmlNode, parse_xml};
-use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, rezip_parts, unzip_parts_where};
+use ooxml_opc::{MAX_TOTAL_UNCOMPRESSED_BYTES, unzip_parts_where};
 use vello::kurbo::{Point, Rect};
 
 use super::LAST_CELL;
 use crate::fonts::FontPacks;
 use crate::pptx::{EMU_PER_PX, Pptx};
+use crate::slides::{self, PACKAGE, Slide, emu};
 
 #[derive(Default)]
 pub struct Drawings {
-    pub slides: Option<Pptx>,
-    /// For each slide, the place of the first chart that can lie over its objects.
-    pub places: Vec<usize>,
-    /// The places of charts within a group, which the slides draw.
-    pub grouped: Vec<usize>,
-    /// Where the last object or chart ends.
+    pub slide: Option<Pptx>,
+    /// Where the last object ends.
     pub end: Point,
 }
 
@@ -34,38 +30,21 @@ impl Drawings {
         let root = document.root().context("The drawing is empty.")?;
 
         let mut drawings = Drawings::default();
-        let (mut slides, mut covered) = (Vec::<String>::new(), true);
-        // Counts objects and charts as BetterOffice does.
-        let mut place = 0;
-        for child in root.child_elements() {
-            // Excel wraps what older versions can't show. The parser of the slides takes the replacement for these too.
-            let wrapped = child.local_name() == "AlternateContent";
-            place += usize::from(!wrapped && child.local_name().ends_with("Anchor"));
-            let anchors = if wrapped { child.child_by_local_name("Fallback").map(|old| old.child_elements().collect()).unwrap_or_default() } else { vec![child] };
-            for anchor in anchors {
-                let Some(area) = area(anchor, &cell)? else { continue };
-                let object = anchor.child_elements().find(|child| !["from", "to", "pos", "ext", "clientData"].contains(&child.local_name()));
-                if let Some(object) = object.filter(|object| !hidden(object)) {
-                    drawings.end = Point::new(drawings.end.x.max(area.x1), drawings.end.y.max(area.y1));
-                    let chart = object.find_deep("c", "chart").is_some();
-                    if chart && object.local_name() != "grpSp" {
-                        covered = true;
-                        continue;
-                    }
-                    if chart && !wrapped {
-                        drawings.grouped.push(place - 1);
-                    }
-                    if std::mem::take(&mut covered) {
-                        slides.push(String::new());
-                        drawings.places.push(place);
-                    }
-                    let mut object = object.clone();
-                    put(&mut object, area, &mut budget)?;
-                    slides.last_mut().context("no slide")?.push_str(&object.to_xml());
-                }
+        let mut objects = String::new();
+        // Excel wraps what older versions can't show. The parser of the slides takes the replacement for these too.
+        let old = |wrapped: &XmlElement| wrapped.child_by_local_name("Fallback").map(|old| old.child_elements().cloned().collect()).unwrap_or_default();
+        let anchors = root.child_elements().flat_map(|child| if child.local_name() == "AlternateContent" { old(child) } else { vec![child.clone()] });
+        for anchor in anchors {
+            let Some(area) = area(&anchor, &cell)? else { continue };
+            let object = anchor.child_elements().find(|child| !["from", "to", "pos", "ext", "clientData"].contains(&child.local_name()));
+            if let Some(object) = object.filter(|object| !hidden(object)) {
+                drawings.end = Point::new(drawings.end.x.max(area.x1), drawings.end.y.max(area.y1));
+                let mut object = object.clone();
+                put(&mut object, area, &mut budget)?;
+                objects.push_str(&object.to_xml());
             }
         }
-        if slides.is_empty() {
+        if objects.is_empty() {
             return Ok(drawings);
         }
 
@@ -73,40 +52,15 @@ impl Drawings {
         let targets: Vec<_> = targets.values().filter_map(|link| resolve_relative_path(part, &link.target).ok()).collect();
         // The pictures of a SmartArt diagram hang on its own parts.
         let diagram = targets.iter().any(|target| target.starts_with("xl/diagrams/"));
-        let mut deck = parts(&|name| {
+        let parts = parts(&|name| {
             let folder = |folders: &[&str]| folders.iter().any(|folder| name.starts_with(folder));
             targets.iter().any(|target| target == name) || folder(&["xl/theme/", "[Content_Types].xml"]) || diagram && folder(&["xl/diagrams/", "xl/media/"])
         })?;
-        // All in the folder that a presentation has them in, so that they lead to the same parts.
-        deck.iter_mut().for_each(|(name, _)| *name = name.replacen("xl/", "ppt/", 1));
+        let namespaces = root.attributes.iter().filter(|(name, _)| name.starts_with("xmlns")).map(|(name, value)| format!(" {name}=\"{value}\"")).collect();
         let links = String::from_utf8(links)?.replace("\"/xl/", "\"/ppt/");
-        let namespaces: String = root.attributes.iter().filter(|(name, _)| name.starts_with("xmlns")).map(|(name, value)| format!(" {name}=\"{value}\"")).collect();
-        let (mut list, mut list_links) = (String::new(), String::new());
-        for (i, objects) in slides.iter().enumerate() {
-            list.push_str(&format!("<p:sldId id=\"{}\" r:id=\"slide{i}\"/>", 256 + i));
-            list_links.push_str(&format!("<Relationship Id=\"slide{i}\" Type=\"{RELATIONSHIPS}/slide\" Target=\"drawings/slide{i}.xml\"/>"));
-            let slide = format!("<p:sld xmlns:p=\"{PRESENTATION}\"{namespaces}><p:cSld><p:spTree>{objects}</p:spTree></p:cSld></p:sld>");
-            deck.push((format!("ppt/drawings/slide{i}.xml"), slide.into_bytes()));
-            deck.push((format!("ppt/drawings/_rels/slide{i}.xml.rels"), links.clone().into_bytes()));
-        }
-        let (width, height) = (emu(drawings.end.x).max(1), emu(drawings.end.y).max(1));
-        // Text without a size has 11 points in Excel.
-        let deck_list = format!("<p:presentation xmlns:p=\"{PRESENTATION}\" xmlns:a=\"{DRAWING}\" xmlns:r=\"{RELATIONSHIPS}\"><p:sldIdLst>{list}</p:sldIdLst><p:sldSz cx=\"{width}\" cy=\"{height}\"/><p:defaultTextStyle><a:defPPr><a:defRPr sz=\"1100\"/></a:defPPr></p:defaultTextStyle></p:presentation>");
-        deck.push(("ppt/presentation.xml".into(), deck_list.into_bytes()));
-        deck.push(("ppt/_rels/presentation.xml.rels".into(), format!("<Relationships xmlns=\"{PACKAGE}\">{list_links}</Relationships>").into_bytes()));
-        let deck = rezip_parts(&deck).map_err(|e| anyhow!(e))?;
-        drawings.slides = Some(Pptx::open(&deck, packs)?);
+        drawings.slide = Some(slides::open(parts, vec![Slide { namespaces, objects, links }], drawings.end.to_vec2().to_size(), packs)?);
         Ok(drawings)
     }
-}
-
-const PRESENTATION: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
-const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-
-fn emu(px: f64) -> i64 {
-    (px * EMU_PER_PX).round() as i64
 }
 
 fn hidden(object: &XmlElement) -> bool {

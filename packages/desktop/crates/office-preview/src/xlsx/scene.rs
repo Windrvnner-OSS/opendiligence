@@ -16,19 +16,18 @@ use xlsx_render::{Align, DisplayList, DrawCmd, GeometryPathCommand, NumberFormat
 use super::text::{FontChain, PX_PER_PT, PreparedText, SheetFonts, measure_text};
 use crate::shared::{PageScene, Skipped, strict_color, with_clip_layers, with_dashes};
 
-/// `ratio`: device pixels per px, which bordered lines snap to as Desktop's canvas snaps them. `objects` draws the other
-/// objects of the sheet that a chart lies over and tells if the chart is to be drawn. Last, it draws the rest of them.
-/// `broken`: the texts of turned cells that break into lines.
-pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts, grid_lines: bool, broken: &HashSet<String>, mut objects: impl FnMut(Option<usize>, &mut Scene, &mut Skipped) -> bool) -> Result<PageScene> {
+/// The cells of a sheet. `ratio`: device pixels per px, which bordered lines snap to as Desktop's canvas snaps them.
+/// `broken`: the texts of turned cells that break into lines. `charts`: draws these too, as far as it can.
+pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts, grid_lines: bool, broken: &HashSet<String>, charts: bool) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
     let height = frame_dimension(display_list.height, "height")?;
     let mut scene = Scene::new();
     scene.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &Rect::new(0.0, 0.0, width, height));
     let mut skipped = Skipped::default();
     let mut tiles = PatternTiles::default();
-    let mut draw = |scene: &mut Scene, skipped: &mut Skipped, commands: &[DrawCmd]| {
-        for command in commands {
-            if let Err(reason) = translate_command(scene, command, &mut tiles, ratio, fonts, broken) {
+    let mut draw = |commands: &[DrawCmd]| {
+        for command in commands.iter().filter(|command| charts || !of_chart(command)) {
+            if let Err(reason) = translate_command(&mut scene, command, &mut tiles, ratio, fonts, broken) {
                 skipped.record(command_kind(command), reason);
             }
         }
@@ -36,22 +35,21 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFont
     let commands = &display_list.commands;
     let grid = grid_lines_of(commands);
     // The first command is the paper.
-    draw(&mut scene, &mut skipped, &commands[..1]);
+    draw(&commands[..1]);
     if grid_lines {
-        draw(&mut scene, &mut skipped, &without_run_over(&commands[grid.clone()], &commands[grid.end..], fonts));
+        draw(&without_run_over(&commands[grid.clone()], &commands[grid.end..], fonts));
     }
-    draw(&mut scene, &mut skipped, &commands[1..grid.start]);
-    let mut next = grid.end;
-    for (place, chart) in charts(display_list) {
-        draw(&mut scene, &mut skipped, &commands[next..chart.start]);
-        next = chart.end;
-        if objects(Some(place), &mut scene, &mut skipped) {
-            draw(&mut scene, &mut skipped, &commands[chart]);
-        }
-    }
-    draw(&mut scene, &mut skipped, &commands[next..]);
-    objects(None, &mut scene, &mut skipped);
+    draw(&commands[1..grid.start]);
+    draw(&commands[grid.end..]);
     Ok(PageScene { scene, width, height, skipped })
+}
+
+/// Only what belongs to a chart is cut off at an area.
+fn of_chart(command: &DrawCmd) -> bool {
+    match command {
+        DrawCmd::PatternFill { clip, .. } | DrawCmd::FillRect { clip, .. } | DrawCmd::Line { clip, .. } | DrawCmd::Path { clip, .. } => clip.is_some(),
+        DrawCmd::Text { chart, .. } => *chart,
+    }
 }
 
 /// The commands of the grid lines. BetterOffice puts them over the colours of the cells, which cover them in Excel. They
@@ -102,27 +100,6 @@ fn without_run_over(grid: &[DrawCmd], commands: &[DrawCmd], fonts: &SheetFonts) 
         }
     }
     lines
-}
-
-/// The place of each chart among the objects and charts of the sheet, with its commands. They follow those of the cells.
-fn charts(display_list: &DisplayList) -> Vec<(usize, Range<usize>)> {
-    let commands = &display_list.commands;
-    // The edges of frozen panes come last.
-    let edge = |command: &DrawCmd| matches!(command, DrawCmd::Line { clip: None, .. });
-    let mut end = commands.iter().rposition(|command| !edge(command)).map_or(0, |last| last + 1);
-    let charts = display_list.charts.iter().rev().filter_map(|chart| {
-        let area = chart.clip;
-        let of_chart = |command: &DrawCmd| match command {
-            DrawCmd::PatternFill { clip, .. } | DrawCmd::FillRect { clip, .. } | DrawCmd::Line { clip, .. } | DrawCmd::Path { clip, .. } => *clip == Some(area),
-            DrawCmd::Text { clip, chart, .. } => *chart && (area.x..area.x + area.w).contains(&clip.x) && (area.y..area.y + area.h).contains(&clip.y),
-        };
-        let start = commands[..end].iter().rposition(|command| !of_chart(command)).map_or(0, |last| last + 1);
-        let commands = start..std::mem::replace(&mut end, start);
-        Some((chart.id.rsplit_once('#')?.1.parse().ok()?, commands))
-    });
-    let mut charts: Vec<_> = charts.collect();
-    charts.reverse();
-    charts
 }
 
 /// One 8x8 tile per pattern and color pair, shared by every cell that uses it.

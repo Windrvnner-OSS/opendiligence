@@ -25,7 +25,6 @@ use vello::kurbo::{Affine, Point, Rect, Vec2};
 use vello::peniko::Fill;
 use xlsx_model::Cell;
 
-use crate::colors;
 use crate::fonts::{FontPacks, cjk_text};
 use crate::shared::PageScene;
 
@@ -164,12 +163,8 @@ impl Xlsx {
         let bytes = addressed(bytes);
         let bytes = rows::show(&bytes).unwrap_or(Cow::Borrowed(&bytes));
         let bytes = geneva_as_verdana(&bytes).unwrap_or(Cow::Borrowed(&bytes));
-        let bytes = colors::resolve(&bytes).unwrap_or(Cow::Borrowed(&bytes));
-        let (mut workbook, _) = open_workbook(&bytes, now_serial)?;
+        let (workbook, _) = open_workbook(&bytes, now_serial)?;
         let bytes = charts::complete(&bytes, &workbook).unwrap_or(Cow::Borrowed(&bytes));
-        if let Cow::Owned(bytes) = &bytes {
-            (workbook, _) = open_workbook(bytes, now_serial)?;
-        }
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let drawings = unzip_parts_where(&bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part.starts_with("xl/drawings/drawing")).unwrap_or_default();
         let wants_cjk = has_cjk_content(&workbook) || drawings.iter().any(|(_, data)| cjk_text(&String::from_utf8_lossy(data)));
@@ -271,35 +266,29 @@ impl Xlsx {
         let columns = parts(edge.x, viewport.x, viewport.width);
         let rows = parts(edge.y, viewport.y, viewport.height);
         let shown = self.shown(sheet);
-        let mut next = 0;
-        let page = scene::translate_sheet(&list, ratio as f32, &self.fonts, shown.grid_lines, &shown.broken, |chart, scene, skipped| {
-            let drawings = match &shown.drawings {
-                Ok(drawings) => drawings,
-                Err(reason) => {
-                    if chart.is_none() {
-                        skipped.record("drawing", reason.clone());
-                    }
-                    return true;
-                }
-            };
-            let Some(slides) = &drawings.slides else { return true };
-            while drawings.places.get(next).is_some_and(|place| chart.is_none_or(|chart| *place <= chart)) {
-                for (&(x0, x1, x), &(y0, y1, y)) in columns.iter().flat_map(|column| rows.iter().map(move |row| (column, row))) {
-                    let visible = Rect { x0, y0, x1, y1 };
-                    match slides.objects(next, visible + Vec2::new(x, y)) {
-                        Ok((objects, left_out)) => {
-                            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &visible);
-                            scene.append(&objects, Some(Affine::translate((-x, -y))));
-                            scene.pop_layer();
-                            skipped.add(left_out);
-                        }
-                        Err(e) => skipped.record("drawing", format!("{e:#}")),
-                    }
-                }
-                next += 1;
+        // Without the slide, at least what BetterOffice's Excel packages draw of the charts.
+        let mut page = scene::translate_sheet(&list, ratio as f32, &self.fonts, shown.grid_lines, &shown.broken, shown.drawings.is_err())?;
+        let slide = match &shown.drawings {
+            Ok(drawings) => drawings.slide.as_ref(),
+            Err(reason) => {
+                page.skipped.record("drawing", reason.clone());
+                None
             }
-            chart.is_none_or(|chart| !drawings.grouped.contains(&chart))
-        })?;
+        };
+        for (slide, &(x0, x1, x)) in slide.iter().flat_map(|slide| columns.iter().map(move |column| (slide, column))) {
+            for &(y0, y1, y) in &rows {
+                let visible = Rect { x0, y0, x1, y1 };
+                match slide.objects(0, visible + Vec2::new(x, y)) {
+                    Ok((objects, left_out)) => {
+                        page.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &visible);
+                        page.scene.append(&objects, Some(Affine::translate((-x, -y))));
+                        page.scene.pop_layer();
+                        page.skipped.add(left_out);
+                    }
+                    Err(e) => page.skipped.record("drawing", format!("{e:#}")),
+                }
+            }
+        }
         Ok(SheetFrame { page, grid: list.grid, links: list.hyperlinks })
     }
 }

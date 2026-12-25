@@ -141,7 +141,7 @@ fn lowercase_owned(mut s: String) -> String {
     }
 }
 
-fn relationship_owner(path: &str) -> Option<String> {
+pub fn relationship_owner(path: &str) -> Option<String> {
     let normalized = if path.contains('\\') {
         std::borrow::Cow::Owned(path.replace('\\', "/"))
     } else {

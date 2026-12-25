@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use xlsx_model::DateSystem;
 
 use super::geometry::{CHART_AXIS_COLOR, format_as_cell, plot_fill_color, plot_fill_from_model};
+use crate::color::{ColorTransform, ColorValue, resolve_color_value_to_hex};
+
 use super::model::{
     CLEAR, CONNECTED, ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend,
     ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel,
@@ -37,6 +39,8 @@ const MAX_TEXT_SPACING_HUNDREDTHS: f64 = 400_000.0;
 struct Budget {
     series: usize,
     points: usize,
+    /// The highest number of a series, which the automatic colours depend on.
+    last_series: usize,
 }
 
 impl Budget {
@@ -44,6 +48,7 @@ impl Budget {
         Self {
             series: MAX_CHART_SERIES,
             points: MAX_CHART_POINTS,
+            last_series: 0,
         }
     }
 
@@ -100,6 +105,12 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
     }
     let plot_layout = parse_plot_layout(plot_area);
     let budget = &mut Budget::new();
+    budget.last_series = chart_elements
+        .iter()
+        .flat_map(|chart| children(*chart, "ser").enumerate())
+        .map(|(place, series)| series_number(series, place))
+        .max()
+        .unwrap_or(0);
     let mut plot_groups = chart_elements
         .iter()
         .map(|chart| parse_plot_group(*chart, budget))
@@ -767,11 +778,29 @@ fn unlist<E: ChartXml>(chart_space: &E, charts: &[&E], groups: &mut [ChartPlotGr
 
 /// A series or point the deck gives no `c:spPr` is drawn in the theme's
 /// accents, cycled in order — the deck's own palette, not Office's current
-/// default one.
-fn accent_color<E: ChartXml>(element: &E, index: usize) -> String {
-    element
-        .theme_color_hex(&format!("accent{}", index % 6 + 1))
-        .unwrap_or_else(|| DEFAULT_SERIES_COLORS[index % DEFAULT_SERIES_COLORS.len()].to_owned())
+/// default one. If the `last` one is beyond the first round, the early rounds
+/// are darker and the late ones lighter, in the steps that LibreOffice takes.
+fn accent_color<E: ChartXml>(element: &E, index: usize, last: usize) -> String {
+    let Some(accent) = element.theme_color_hex(&format!("accent{}", index % 6 + 1)) else {
+        return DEFAULT_SERIES_COLORS[index % DEFAULT_SERIES_COLORS.len()].to_owned();
+    };
+    let step = (index / 6 + 1) as f64 / (last.max(index) / 6 + 2) as f64 * 1.4 - 0.7;
+    let transform = match step {
+        0.0 => return accent,
+        step if step < 0.0 => ColorTransform::Shade(1.0 + step),
+        step => ColorTransform::Tint(1.0 - step),
+    };
+    let color = ColorValue {
+        rgb: Some(accent.trim_start_matches('#').to_owned()),
+        transforms: vec![transform],
+        ..ColorValue::default()
+    };
+    resolve_color_value_to_hex(Some(&color)).unwrap_or(accent)
+}
+
+/// The number of a series, also where another kind of chart has the series before it.
+fn series_number<E: ChartXml>(series: &E, place: usize) -> usize {
+    parse_index(val_attr(child(series, "idx"))).map_or(place, |own| own as usize)
 }
 
 /// Office varies colors unless `c:varyColors` says `0`, including when the
@@ -813,6 +842,7 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
         .collect();
     let before = points.len();
     let room = budget.point_cap(plotted.len());
+    let last = plotted.last().copied().unwrap_or(0);
     points.extend(
         plotted
             .into_iter()
@@ -822,7 +852,7 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
                 index: Some(index as f64),
                 explosion: None,
                 color: Paint {
-                    fill: accent_color(chart, index),
+                    fill: accent_color(chart, index, last),
                     line: series.line.clone(),
                     ..Paint::default()
                 }
@@ -859,9 +889,8 @@ fn parse_series<E: ChartXml>(
             let marker_line = marker.and_then(|marker| parse_line(child(marker, "spPr")));
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
-            // Its own number, also where another kind of chart has the series before it.
-            let index =
-                parse_index(val_attr(child(series, "idx"))).map_or(index, |own| own as usize);
+            let index = series_number(series, index);
+            let last = budget.last_series;
             let line = parse_line(child(series, "spPr"));
             let only_markers = lined && line.as_ref().is_some_and(|line| line.none);
             let series_fill = explicit_fill(series, lined).or_else(|| {
@@ -881,9 +910,11 @@ fn parse_series<E: ChartXml>(
                         .or_else(|| series_fill.clone())
                         .unwrap_or_else(|| match point_index {
                             Some(point_index) if varied => {
-                                accent_color(point, point_index as usize)
+                                let count = value.and_then(|value| first_deep(value, "ptCount", 0));
+                                let last = parse_index(val_attr(count)).unwrap_or(1.0) - 1.0;
+                                accent_color(point, point_index as usize, last.max(0.0) as usize)
                             }
-                            _ => accent_color(point, index),
+                            _ => accent_color(point, index, last),
                         }),
                     line: parse_line(child(point, "spPr")).or_else(|| line.clone()),
                     marker: marker
@@ -915,7 +946,7 @@ fn parse_series<E: ChartXml>(
                 categories,
                 values,
                 color: Paint {
-                    fill: series_fill.unwrap_or_else(|| accent_color(series, index)),
+                    fill: series_fill.unwrap_or_else(|| accent_color(series, index, last)),
                     line: line.clone(),
                     marker: marker_color.clone(),
                     marker_line,

@@ -1141,24 +1141,7 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         bands.left = bands.left.max(table.names_width + CHART_PAD);
         bands.bottom += table.height;
     }
-    // The titles of upright value axes that are not turned lie side by side above the plot.
-    let turned = ops.sink.turns_text();
-    let flat_titles = families
-        .iter()
-        .copied()
-        .filter(|family| {
-            has_axes(family.chart_type)
-                && !family.transposed()
-                && !family.axis_drawn
-                && (family.secondary || !turned)
-                && family
-                    .axis_titles
-                    .value
-                    .is_some_and(|title| !title.is_empty())
-        })
-        .collect::<Vec<_>>();
-    let axis_header = if has_transposed_category_title(chart)
-        || !flat_titles.is_empty()
+    let axis_header = if has_transposed_category_title(chart) && !ops.sink.turns_text()
         || secondary_value_axis(chart, true).is_some_and(legacy_secondary_labels)
     {
         AXIS_HEADER
@@ -1212,20 +1195,12 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
         Some(band) if band.horizontal && legend_reserves => band.h,
         _ => 0.0,
     };
-    let secondary_w = if secondary_value_axis(chart, false).is_some_and(legacy_secondary_labels) {
-        if ops.sink.anchors_text_end() {
-            families
-                .iter()
-                .copied()
-                .filter(|family| family.secondary && !family.transposed())
-                .map(|family| secondary_axis_band(ops, family))
-                .fold(38.0, f64::max)
-        } else {
-            38.0
-        }
-    } else {
-        0.0
-    };
+    let secondary_w = families
+        .iter()
+        .copied()
+        .filter(|family| family.secondary && !family.transposed() && has_axes(family.chart_type))
+        .map(|family| secondary_axis_band(ops, family))
+        .fold(0.0, f64::max);
     let band_top = if legend_position == "top" && legend_h > 0.0 {
         legend_h + BAND_GAP
     } else {
@@ -1300,29 +1275,6 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
             [plot.x, plot.y, plot.w, plot.h],
             &fill.and_then(plot_fill_color).unwrap_or(CLEAR.to_owned()),
             space.plot_line.clone().and_then(outline),
-        );
-    }
-    for family in &flat_titles {
-        let style = family.scoped(family.axis.map(|axis| axis.text).unwrap_or_default());
-        let left = plot.x - plot.gutter + 4.0;
-        let room = (plot.x + plot.w + secondary_w - left).max(0.0);
-        let width = room / flat_titles.len() as f64;
-        push_text_aligned(
-            ops,
-            family.axis_titles.value.unwrap_or_default(),
-            if family.secondary {
-                left + room - width
-            } else {
-                left
-            },
-            plot.y - 0.5 * style.font.size_px - 5.0,
-            width,
-            &style,
-            if family.secondary {
-                TextAnchor::End
-            } else {
-                TextAnchor::Start
-            },
         );
     }
     for &family in &families {
@@ -1810,7 +1762,7 @@ fn axis_bands<S: PlotSink + ?Sized>(
         }
     };
     let (value_title, category_title) = (
-        if family.secondary || !family.transposed() && !ops.sink.turns_text() {
+        if family.secondary {
             0.0
         } else {
             titled(family.axis_titles.value)
@@ -1937,29 +1889,26 @@ fn secondary_axis_band<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
     family: PlotFamily<'_>,
 ) -> f64 {
-    if family
-        .axis
-        .is_some_and(|axis| axis.tick_label_position == Some("none"))
-    {
-        return 0.0;
+    let style = family.scoped(family.axis.map(|axis| axis.text).unwrap_or_default());
+    let title = match family.axis_titles.value {
+        Some(title) if !title.is_empty() && ops.sink.turns_text() => {
+            AXIS_TITLE_EM * style.font.size_px
+        }
+        _ => 0.0,
+    };
+    if !family.axis.is_some_and(legacy_secondary_labels) {
+        return title;
     }
     if axis_labels_hidden(family.axis) {
-        return 38.0;
+        return title + 38.0;
     }
-    let style = family.scoped(family.axis.map(|axis| axis.text).unwrap_or_default());
     let scale = value_scale(family);
     let format = family.axis.and_then(|axis| axis.number_format);
-    axis_ticks(scale, family.axis.and_then(|axis| axis.major_unit))
+    let labels = axis_ticks(scale, family.axis.and_then(|axis| axis.major_unit))
         .into_iter()
-        .map(|value| {
-            let text = scale.format(value, format);
-            if measured_text_width(&text, &style, ops).is_some() {
-                38.0
-            } else {
-                fallback_font_width(&text, &style.font) + LABEL_TEXT_SLACK + label_gap(&style)
-            }
-        })
-        .fold(38.0, f64::max)
+        .map(|value| axis_text_width(&scale.format(value, format), &style, ops))
+        .fold(0.0, f64::max);
+    title + (labels + label_gap(&style)).max(38.0)
 }
 
 /// Draw ops for `chart` inside `rect`, collected into one vector.
@@ -4308,7 +4257,31 @@ fn emit_axes<S: PlotSink + ?Sized>(
             }
         }
     }
+    // An axis title at a side of the plot stands on it, centred on the axis it names. The baseline sits half an ascent
+    // below the centre the box turns about.
+    let push_side_title = |ops: &mut Emitter<'_, S>, title: &str, centre: f64| {
+        push_text_turned(
+            ops,
+            title,
+            centre - plot.h / 2.0,
+            plot.y + plot.h / 2.0 + tick_style.font.size_px * 0.34,
+            plot.h,
+            tick_style,
+            TextAnchor::Center,
+            -90.0,
+        );
+    };
+    let half_title = AXIS_TITLE_EM / 2.0 * tick_style.font.size_px;
+    let value_title = family.axis_titles.value.filter(|title| !title.is_empty());
     if family.secondary {
+        if let Some(title) = value_title.filter(|_| !transposed && ops.sink.turns_text()) {
+            let labels = if labels_far {
+                label_gap(tick_style) + widest
+            } else {
+                0.0
+            };
+            push_side_title(ops, title, plot.x + plot.w + labels + half_title);
+        }
         if let Some((color, width)) = axis_stroke(axis) {
             if transposed {
                 push_line(ops, plot.x, plot.y, plot.x + plot.w, plot.y, color, width);
@@ -4362,40 +4335,28 @@ fn emit_axes<S: PlotSink + ?Sized>(
     let mut below = below_plot(plot, below_labels, lines, tick_style);
     below.1 += family.below_labels;
     emit_outer_levels(ops, family, plot, &category_style);
-    let (value_title, category_title) = if transposed {
-        (below, left_of_plot(plot))
-    } else {
-        (left_of_plot(plot), below)
-    };
-    if let Some(title) = family.axis_titles.value.filter(|title| !title.is_empty()) {
+    let left = left_of_plot(plot);
+    let turned = ops.sink.turns_text();
+    if let Some(title) = value_title {
         if transposed {
             push_text_aligned(
                 ops,
                 title,
-                value_title.0,
-                value_title.1,
-                value_title.2,
+                below.0,
+                below.1,
+                below.2,
                 tick_style,
                 TextAnchor::Center,
             );
-        } else if ops.sink.turns_text() {
-            // PowerPoint stands a value-axis title on its side, centred on the
-            // axis it names; the baseline sits half an ascent below the centre
-            // the box turns about.
-            push_text_turned(
-                ops,
-                title,
-                plot.x
-                    - label_gap(tick_style)
-                    - widest
-                    - AXIS_TITLE_EM / 2.0 * tick_style.font.size_px
-                    - plot.h / 2.0,
-                plot.y + plot.h / 2.0 + tick_style.font.size_px * 0.34,
-                plot.h,
-                tick_style,
-                TextAnchor::Center,
-                -90.0,
-            );
+        } else if turned {
+            let labels = if labels_far {
+                0.0
+            } else {
+                label_gap(tick_style) + widest
+            };
+            push_side_title(ops, title, plot.x - labels - half_title);
+        } else {
+            push_text(ops, title, left.0, left.1, left.2, tick_style);
         }
     }
     if let Some(title) = family
@@ -4403,19 +4364,21 @@ fn emit_axes<S: PlotSink + ?Sized>(
         .category
         .filter(|title| !title.is_empty())
     {
-        push_text_aligned(
-            ops,
-            title,
-            category_title.0,
-            category_title.1,
-            category_title.2,
-            tick_style,
-            if transposed {
-                TextAnchor::Start
-            } else {
-                TextAnchor::Center
-            },
-        );
+        if !transposed {
+            push_text_aligned(
+                ops,
+                title,
+                below.0,
+                below.1,
+                below.2,
+                tick_style,
+                TextAnchor::Center,
+            );
+        } else if turned {
+            push_side_title(ops, title, plot.x - plot.gutter + CHART_PAD + half_title);
+        } else {
+            push_text(ops, title, left.0, left.1, left.2, tick_style);
+        }
     }
 }
 
