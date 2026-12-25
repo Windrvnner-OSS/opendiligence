@@ -2980,6 +2980,7 @@
                         "full",
                         "missing",
                         "backup",
+                        "unchanged",
                         "unavailable",
                         "uncertain"
                       ]

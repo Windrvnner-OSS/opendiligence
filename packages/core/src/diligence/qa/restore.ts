@@ -387,7 +387,7 @@ export const make = Effect.gen(function* () {
       if (outcome.status !== "uncertain") return outcome.status
       // A share can lose the reply to a rename it carried out. Look again, outside the transaction.
       const found = yield* Effect.promise(() => WorkbookFiles.outcome(before.scope, staged.prepared))
-      if (found === "original") return "unavailable" as const
+      if (found === "original") return "unchanged" as const
       if (found !== "saved") return "uncertain" as const
       restored = true
       const settled = yield* db.transaction(

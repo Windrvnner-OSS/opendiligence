@@ -3181,6 +3181,7 @@ ExperimentalSessionRestoreWorkbookOutputStatus {
     Full => "full",
     Missing => "missing",
     Backup => "backup",
+    Unchanged => "unchanged",
     Unavailable => "unavailable",
     Uncertain => "uncertain",
 }
