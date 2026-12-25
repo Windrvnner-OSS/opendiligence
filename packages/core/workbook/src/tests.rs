@@ -420,7 +420,7 @@ fn reads_formula_values_and_merged_headings() {
         cells(&Workbook::open(&package(model)).unwrap(), 0),
         json!({"A1": 1.0, "B1": null})
     );
-    // Without a value, only an area over several rows is not blank.
+    // Without a value, only an area over several rows is listed.
     let mut model = log.model().clone();
     for (first, last) in [("Q6", "R6"), ("Q7", "R8")] {
         let [start, end] = [first, last].map(|a1| CellRef::parse_a1(a1).unwrap());
@@ -438,7 +438,7 @@ fn reads_formula_values_and_merged_headings() {
     }
     let blank = cells(&Workbook::open(&package(model)).unwrap(), 1);
     let read = ["Q6", "R6", "Q7", "R8"].map(|a1| blank.get(a1));
-    assert_eq!(read, [None, None, Some(&Value::Null), Some(&Value::Null)]);
+    assert_eq!(read, [None, None, Some(&json!("")), Some(&Value::Null)]);
     // A date formula over a blank cell saves 0. Neither that nor a day past 9999 is a date.
     for value in [0., 2_026_122_101.] {
         let mut model = Workbook::open(LOG).unwrap().model().clone();

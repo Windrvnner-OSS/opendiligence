@@ -89,6 +89,28 @@ test("a page leaves out no question or hidden cell, and says what is hidden or c
   }
 })
 
+test("the banker is told which cells of a log aren't read as they are", () => {
+  expect(WorkbookTools.warning([{ file: "Log.xlsx", log: log() }])).toEqual({
+    summary: "Some cells of the Q&A log can't be read",
+    details: [
+      "Log.xlsx: Cells that can't be read: C4 and B7",
+      "Log.xlsx: Questions that are only a number or date: B5 and B6",
+      "Log.xlsx: Answers without a question in their row: C8 and C10",
+    ],
+  })
+  const chosen = { ...none, ...named, date: null, status: null }
+  const cells = { A1: "Number", B1: "Question", C1: "Answer", A2: 1, B2: "Any audits?" }
+  const warned = (more: object) => {
+    const plain = { ...sheet, cells: { ...cells, ...more }, hidden: {} }
+    return WorkbookTools.warning([{ file: "Log.xlsx", log: Workbook.log([plain], sheet.name, chosen) }])
+  }
+  expect(warned({})).toBeUndefined()
+  expect(warned({ C4: "VDR 2" })).toEqual({
+    summary: "Some rows of the Q&A log have no text question",
+    details: ["Log.xlsx: Answers without a question in their row: C4"],
+  })
+})
+
 test("a page says which question numbers are used more than once", () => {
   const twice = { ...sheet, cells: { ...sheet.cells, A7: " 3 ", A9: 2 } }
   const chosen = { ...none, ...named }

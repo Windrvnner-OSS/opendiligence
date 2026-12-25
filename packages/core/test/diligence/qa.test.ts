@@ -244,7 +244,6 @@ if (Diligence.desktop) {
         ],
         [{ ...log, sheet: "Requests\nStatus", columns }, unnamed],
         [log, "No Question column was found. Choose the heading row and columns."],
-        [{ ...log, sheet: "Twice" }, "Rows 1 and 3 have the same headings. Remove one in Excel."],
         [{ ...log, columns: { ...columns, question: null } }, "Choose the Question column."],
         [{ ...log, columns: { ...columns, answer: "Reply" } }, missing],
         [

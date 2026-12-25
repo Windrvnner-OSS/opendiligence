@@ -152,14 +152,10 @@ type Row = ReturnType<typeof read>[number]
 const has = (row: Row | undefined, key: Field) => !!row?.pairs.some((pair) => pair.key === key)
 const recognized = (row: Row) => has(row, "question") && (has(row, "answer") || has(row, "number"))
 
-// The row with the most chosen headings. A second one is refused even if a heading was edited in either.
-function locate(
-  rows: Row[],
-  chosen: Project.Columns,
-  advice: string,
-  hidden: Sheet["hidden"],
-  required: readonly Field[],
-) {
+// The heading rows. Each starts a list of its own: the one with the most chosen headings, and every other with a
+// Question and an Answer or Number, under the chosen names or those the app knows. Any other row that repeats the chosen
+// headings is refused.
+function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: string, required: readonly Field[]) {
   const wanted = fields.filter((key) => chosen[key])
   const count = (row: Row) => wanted.filter((key) => has(row, key)).length
   const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
@@ -171,21 +167,71 @@ function locate(
   // other cells can hold that text.
   const second = (row: Row) =>
     count(row) * 2 >= needed.length && (count(row) > 1 || needed.length === 1 || repeated(row))
-  const [upper, lower] = rows.filter((row) => row === best || second(row))
+  const known = new Map(read(sheet).map(({ row, pairs }) => [row, pairs]))
+  const candidates = rows.flatMap((row) => {
+    if (row === best) return [row]
+    // Two columns can match a name that wasn't chosen for this list, so neither is used.
+    const single = (pairs: Row["pairs"]) =>
+      pairs.filter((pair) => pairs.every((other) => other === pair || other.key !== pair.key))
+    const own = has(row, "question") ? single(row.pairs) : []
+    const others = single(known.get(row.row) ?? []).filter(
+      ({ key, column }) =>
+        (!own.length || wanted.includes(key)) && !own.some((pair) => pair.key === key || pair.column === column),
+    )
+    const list = { ...row, pairs: [...own, ...others] }
+    return recognized(list) ? [list] : []
+  })
+  // Group headings can be directly above the headings.
+  const lists = candidates.filter(
+    ({ row }) => row === best?.row || !candidates.some((other) => Math.abs(other.row - row) === 1),
+  )
+  const [upper, lower] = rows.filter(
+    (row) => row === best || (second(row) && !lists.some((list) => list.row === row.row)),
+  )
   if (lower) throw new Error(`Rows ${upper!.row} and ${lower.row} both contain the Q&A log headings. Remove one.`)
   for (const key of needed) {
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
     if (!cell) {
       const same = (value: unknown) => normalize(`${value}`) === normalize(chosen[key]!)
-      const unhide = Object.values(hidden).some(same) ? "If its column is hidden, unhide it in Excel. " : ""
+      const unhide = Object.values(sheet.hidden).some(same) ? "If its column is hidden, unhide it in Excel. " : ""
       throw new Error(`${heading} is missing. ${unhide}${advice}`)
     }
     if (other) throw new Error(`${heading} appears twice. Rename one in Excel.`)
     if (pairs.some((pair) => pair.key !== key && pair.column === cell.column))
       throw new Error(`${heading} is chosen for two columns. Choose a different heading for each.`)
   }
-  return best!
+  return lists
+}
+// The part of a sheet above a row.
+const above = (sheet: Sheet, end: number): Sheet => {
+  const keep = (cell: string) => split(cell).row < end
+  const only = <T>(cells: Record<string, T>) => Object.fromEntries(Object.entries(cells).filter(([cell]) => keep(cell)))
+  return {
+    ...sheet,
+    cells: only(sheet.cells),
+    hidden: only(sheet.hidden),
+    formulas: sheet.formulas.map((same) => same.filter(keep)).filter((same) => same.length),
+    tables: sheet.tables.filter(({ rows }) => rows[0] < end),
+    merged: sheet.merged.filter(([first]) => keep(first)),
+  }
+}
+// The title above a list's headings, and the row where it starts. Between two lists, a row with one cell can also be the
+// last question of the upper one. In a numbered list, that has a number.
+function titled(sheet: Sheet, header: number, upper?: Row) {
+  const column = (key: Field) => upper?.pairs.find((pair) => pair.key === key)?.column
+  const cells = Object.entries({ ...sheet.cells, ...sheet.hidden })
+    .map(([cell, value]) => ({ ...split(cell), value }))
+    .filter(({ row, value }) => row > (upper?.row ?? 0) && row < header && (value === null || `${value}`.trim()))
+  const rows = [...Map.groupBy(cells, ({ row }) => row)].sort(([a], [b]) => b - a)
+  const inColumn = (row: typeof cells, key: Field) => row.find(({ col }) => col === column(key))
+  const numbered = rows.some(([, row]) => inColumn(row, "number") && inColumn(row, "question"))
+  const end = rows.findIndex(([, row], i) => {
+    const number = normalize(`${inColumn(row, "number")?.value ?? ""}`)
+    return row.length > 1 || !!inColumn(row, "answer") || /^\S*\d$/.test(number) || (i > 0 && !numbered)
+  })
+  const title = rows.slice(0, end < 0 ? undefined : end).reverse()
+  return { start: title[0]?.[0] ?? header, title: title.map(([, [cell]]) => `${cell!.value ?? ""}`.trim()).join(" / ") }
 }
 
 // Only the cells that are typed and not merged.
@@ -225,7 +271,8 @@ const access = (sheet: Sheet, columns: Partial<Record<Field, string>>) => {
     filled("question", header).flatMap(({ row, value }) => (typeof value === "string" && !isExact(value) ? [row] : []))
   return { columns, at, get, filled, asked }
 }
-export function log(
+/** The lists of questions in a sheet, from top to bottom. Each has its own headings and columns. */
+export function lists(
   book: readonly Sheet[],
   name?: string,
   chosen?: Project.Columns,
@@ -241,14 +288,19 @@ export function log(
     if (name && original.name !== name) return []
     if (name && original.visibility !== "visible") throw new Error(hidden[original.visibility])
     // A log saved without columns can have merged group headings, or formulas that repeat its own.
-    const sheet = chosen ? original : typed(original, [])
-    const rows = read(sheet, chosen)
+    const full = chosen ? original : typed(original, [])
     const matches = !chosen
       ? read(evidence[i]!).filter(recognized)
       : chosen.question
-        ? [locate(rows, chosen, advice, sheet.hidden, required)]
+        ? locate(full, read(full, chosen), chosen, advice, required)
         : []
-    return matches.map(({ row: header, pairs }) => {
+    if (matches.some(({ row }, i) => matches[i + 1]?.row === row + 1)) return []
+    const titles = matches.map(({ row }, i) => titled(full, row, matches[i - 1]))
+    const parts = matches.map(({ row: header, pairs }, i) => {
+      // The next list and its title aren't part of this one.
+      const next = titles[i + 1]?.start
+      const sheet = next ? above(full, next) : full
+      const rows = read(sheet, chosen)
       const { columns, at, get, asked } = access(
         sheet,
         Object.fromEntries(pairs.map((pair) => [pair.key, pair.column])),
@@ -265,9 +317,10 @@ export function log(
       const everything = { ...sheet, cells: { ...sheet.cells, ...sheet.hidden } }
       const all = access(everything, {
         ...Object.fromEntries(
-          read(everything, chosen)
-            .find(({ row }) => row === header)!
-            .pairs.map((pair) => [pair.key, pair.column]),
+          (i > 0 ? pairs : read(everything, chosen).find(({ row }) => row === header)!.pairs).map((pair) => [
+            pair.key,
+            pair.column,
+          ]),
         ),
         ...columns,
       })
@@ -276,7 +329,8 @@ export function log(
           evidence.flatMap((source) =>
             Object.entries(source.cells).flatMap(([address, value]) => {
               const location = split(address)
-              if ((source.name === sheet.name && location.row >= header) || typeof value !== "string") return []
+              if ((source.name === sheet.name && location.row >= matches[0]!.row) || typeof value !== "string")
+                return []
               const label =
                 /^(project(?: name)?|target(?: company)?)\s*[:–—-]\s*(.+)$/i.exec(value.trim()) ??
                 /^(project)\s+(?!name\s*$)(.+)$/i.exec(value.trim())
@@ -295,14 +349,45 @@ export function log(
           ),
         ),
       ].sort()
-      return { sheet, header, headings, columns, at, get, asked, questions, all, cover }
+      const missing = fields.filter((key) => chosen?.[key] && !all.columns[key])
+      const { title } = titles[i]!
+      return { sheet, header, headings, columns, at, get, asked, questions, all, cover, title, next, missing }
     })
+    // Numbers go on over the whole sheet, unless one is used twice. Then each list has its own.
+    const values = parts.map(({ all, header }) => all.filled("number", header).flatMap(({ value }) => value ?? []))
+    const unique = new Set(values.flat().map((value) => normalize(`${value}`))).size === values.flat().length
+    return parts.map((part, i) => ({
+      ...part,
+      others: parts.filter((other) => other !== part).map(({ header, title }) => ({ header, title })),
+      elsewhere: unique ? values.filter((_, other) => other !== i).flat() : [],
+    }))
   })
-  if (found.length !== 1) throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
-  return found[0]!
+  if (new Set(found.map(({ sheet }) => sheet.name)).size !== 1)
+    throw new Error("Confirm a unique Q&A sheet and headings in Project Settings.")
+  return found
+}
+/** How a list is named to the banker, by its title and heading row. */
+export const listName = ({ header, title }: { header: number; title: string }) =>
+  `${title ? `“${title}” with ` : ""}headings in row ${header}`
+/** The one list of a sheet, or the one whose headings are in row `list`. */
+export function log(
+  book: readonly Sheet[],
+  name?: string,
+  chosen?: Project.Columns,
+  advice?: string,
+  renamed?: string,
+  required?: readonly Field[],
+  list?: number,
+) {
+  const found = lists(book, name, chosen, advice, renamed, required)
+  const one = list === undefined ? found.length === 1 && found[0] : found.find(({ header }) => header === list)
+  if (one) return one
+  throw new Error(
+    `${found[0]!.sheet.name} has ${found.length === 1 ? "one list" : "several lists"} of questions: ${new Intl.ListFormat("en-GB").format(found.map(listName))}. Name one by its heading row.`,
+  )
 }
 // Bankers often remove columns from a copy. It needs only the question and the answer, and the others only help to match.
-export function copy(file: string, book: readonly Sheet[], name?: string, chosen?: Project.Columns) {
+export function copy(file: string, book: readonly Sheet[], name?: string, chosen?: Project.Columns, list?: number) {
   if (chosen && !chosen.answer) throw new Error("This log has no Answer column, so it can't take replies.")
   try {
     const visible = book.filter((sheet) => sheet.visibility === "visible")
@@ -311,7 +396,15 @@ export function copy(file: string, book: readonly Sheet[], name?: string, chosen
     const ignored = { raised: null, party: null, category: null, status: null, priority: null }
     const columns = chosen && { ...chosen, ...ignored }
     const advice = "Rename that column in this copy to match the log."
-    return log(name ? book : visible, name, columns, advice, "Name the sheet with the replies.", ["question", "answer"])
+    return log(
+      name ? book : visible,
+      name,
+      columns,
+      advice,
+      "Name the sheet with the replies.",
+      ["question", "answer"],
+      list,
+    )
   } catch (error) {
     throw new Error(`${file}: ${error instanceof Error ? error.message : error}`)
   }
@@ -333,6 +426,31 @@ export function repeated({ sheet, header, all }: Log) {
     })
     .join("; ")
 }
+/** Cells that can't be read, questions that aren't text and answers without one, such as "cells that can't be read: C3 and B5", for the banker. */
+export function unread({ sheet, header, all }: Log, answers = true) {
+  // A prepared row can have formulas for its number and status before it has a question.
+  const rows = [...all.filled("question", header), ...all.filled("answer", header)].map(({ row }) => row)
+  const names = (cells: { cell: string }[]) => new Intl.ListFormat("en-GB").format(cells.map(({ cell }) => cell))
+  const errors = listedFields
+    .filter((key) => answers || key !== "answer")
+    .flatMap((key) => all.filled(key, header))
+    .filter(({ cell, row }) => rows.includes(row) && unreadable(sheet, cell))
+    .sort((a, b) => a.row - b.row || byColumn(a.col, b.col))
+  const texts = all.asked(header)
+  const plain = all.filled("question", header).filter(({ row, value }) => value !== null && !texts.includes(row))
+  const asked = all.filled("question", header).map(({ row }) => row)
+  const alone = answers ? all.filled("answer", header).filter(({ row }) => !asked.includes(row)) : []
+  return [
+    ...(errors.length ? [`cells that can't be read: ${names(errors)}`] : []),
+    ...(plain.length ? [`questions that are only a number or date: ${names(plain)}`] : []),
+    ...(alone.length ? [`answers without a question in their row: ${names(alone)}`] : []),
+  ]
+}
+/** Why a typed error value, or another that the app can't read, isn't overwritten. Empty for any other cell. */
+export const errorAt = (sheet: Sheet, cell: string) =>
+  unreadable(sheet, cell) && !isMerged(sheet, cell) && !sheet.formulas.some((same) => same.includes(cell))
+    ? `${cell} holds a value that can't be read, such as #REF!`
+    : ""
 // Every row with a question, an answer or hidden content, for the model, and what is unusual about it.
 export function listed({ sheet, header, all }: Log) {
   // The hidden heading row is listed with the headings.
@@ -377,7 +495,6 @@ export function marked(sheet: Sheet, cell = "") {
 export function describe(sheet: Sheet) {
   const rows = read(sheet).filter((row) => row.texts.length)
   const [first, second] = rows.filter(recognized)
-  const headings = (row: Row) => JSON.stringify(row.texts.map((cell) => normalize(cell.text)).sort())
   const header = first ?? rows.find((row) => has(row, "question")) ?? rows.find((row) => row.texts.length >= 3)
   const reason =
     hidden[sheet.visibility] ??
@@ -386,11 +503,8 @@ export function describe(sheet: Sheet) {
       : !rows.length
         ? "This sheet has no headings. Choose another sheet."
         : second
-          ? `Rows ${first!.row} and ${second.row} ${
-              // The log is saved by its headings, so they must differ.
-              headings(first!) === headings(second)
-                ? "have the same headings. Remove one in Excel."
-                : "both look like heading rows. Remove one, or choose the row."
+          ? `Rows ${first!.row} and ${second.row} both look like heading rows. ${
+              second.row === first!.row + 1 ? "Remove one, or choose the row." : "Each starts a list of questions."
             }`
           : !has(header, "question")
             ? "No Question column was found. Choose the heading row and columns."
@@ -421,11 +535,15 @@ export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.
   const sheet = book.find((sheet) => sheet.name === name)
   if (sheet) {
     if (!allowedName(name)) throw new Error("The name of this sheet isn't allowed in Excel. Rename the sheet.")
-    const { usable, reason } = describe(chosen ? sheet : typed(sheet))
-    if (reason && (!usable || !chosen)) throw new Error(reason)
+    const { usable, reason, header, second } = describe(chosen ? sheet : typed(sheet))
+    const several = second !== undefined && second !== header! + 1
+    if (reason && (!usable || (!chosen && !several))) throw new Error(reason)
   }
   if (chosen && !chosen.question) throw new Error("Choose the Question column.")
-  return log(book, name, chosen, advice, "Choose the workbook again.")
+  // The one with the most of the chosen headings, if there are several.
+  return lists(book, name, chosen, advice, "Choose the workbook again.").toSorted(
+    (a, b) => a.missing.length - b.missing.length,
+  )[0]!
 }
 
 type Log = ReturnType<typeof log>
@@ -487,8 +605,15 @@ export function prepare(
   const notes: string[] = []
   if (hidden.length && (input.append?.length || input.headings?.length))
     notes.push(`Hidden in this sheet: ${whereHidden(sheet, hidden)}`)
+  if (working.others.length) {
+    notes.push(`List: ${listName(working)}`)
+    const missing = working.missing.filter((key) => !input.headings?.includes(key))
+    if (missing.length)
+      notes.push(`Headings this list doesn't have: ${missing.map((key) => Template.columns[key]).join(", ")}`)
+  }
   const twice = repeated(working)
   if (twice) notes.push(capital(twice))
+  notes.push(...unread(working).map(capital))
   const changes: Change[] = []
   const columns = { ...working.columns }
   const untitled = working.headings.find(
@@ -536,6 +661,8 @@ export function prepare(
   const add = (cell: string, value: string | number | { formulaRow: number }, source?: string) => {
     const before = cells[cell] ?? ""
     const blank = value !== "" && String(value).trim() === ""
+    const error = errorAt(sheet, cell)
+    if (error) throw new Error(`${sheet.name}!${error}. Clear it in Excel first.`)
     if (!cell || blank || cells[cell] === null || isMerged(sheet, cell) || targets.has(cell))
       throw new Error(
         `${sheet.name}!${cell || "(missing cell)"} can't be written. It may be merged, repeated or unsupported, or the new value is blank. Confirm one writable cell for each change.`,
@@ -712,7 +839,8 @@ function place(
   )
   const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
   // The questions of a log without numbers get theirs below.
-  const used = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
+  const own = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
+  const used = numbered.length || !questions.length ? [...w.elsewhere, ...own] : own
   const inUse = (number: unknown) => used.some((n) => normalize(`${n}`) === normalize(`${number}`))
   const rows = Object.entries(cells)
     .map(([cell, value]) => ({ cell, value, ...split(cell) }))
@@ -734,7 +862,7 @@ function place(
           row === header + 1 || (!(cell in sheet.hidden) && kind(value) === kind(plain[i + 1]?.value)),
       )
     : spare.find(({ row, value }) => row === header + 1 && kind(value) === kind(spare[1]?.value))
-  const latest = used.at(-1) ?? shown?.value ?? 1
+  const latest = own.at(-1) ?? shown?.value ?? 1
   const alike = spare.filter(({ value }) => kind(value) === kind(latest))
   // Below such a number, a question without one is the title of a later section.
   const last =
@@ -751,7 +879,7 @@ function place(
   const content = rows
     .filter(({ cell, row }) => row > last && !filledDown.has(cell))
     .filter(({ col, row }) => col !== w.columns.status || !filledDown.has(w.at("number", row)))
-    .filter(({ value }) => value === null || String(value).trim())
+    .filter(({ cell, value }) => value === null || String(value).trim() || isMerged(sheet, cell))
   // A row with only an unused number like the log's, and maybe a status, was prepared. A hidden one of another section
   // is not for this question.
   const section = (number: unknown) => normalize(`${number}`).replace(/\d+$/, "")
@@ -772,8 +900,17 @@ function place(
       return below.every((other) => (prepared.includes(row) ? other.row !== row : other.row < row))
     })
   const free = (below.at(-1)?.row ?? last) + 1
-  const start = prepared.find((row) => ready || row >= free) ?? free
+  // Between two lists, they can only go directly below the last question.
+  const between = w.next && (open ? next : last + 1)
+  const start = between || (prepared.find((row) => ready || row >= free) ?? free)
   const end = start + count - 1
+  const wall = w.next && (below.find(({ row }) => row >= start)?.row ?? w.next)
+  if (wall && end >= wall) {
+    const lacking = end - wall + 1
+    throw new Error(
+      `${sheet.name} has too few free rows for ${count === 1 ? "the new question" : "the new questions"}. In Excel, insert ${lacking === 1 ? "a row" : `${lacking} rows`} above row ${wall}, then try again.`,
+    )
+  }
   // It would keep the new questions out of the table, a total would be continued as their formula, or another table
   // would take them in. A number that is in use would be there twice.
   const under = below.filter(
@@ -786,8 +923,8 @@ function place(
               covers(columns, w.columns.question!) && last < top && top <= row && row <= bottom,
           ))),
   )
-  const stops = (ready ? under : below).filter(({ cell }) => !(cell in sheet.hidden))
-  const fewer = open && !ready
+  const stops = (ready || between ? under : below).filter(({ cell }) => !(cell in sheet.hidden))
+  const fewer = open && !ready && !between
   const blocked = (fewer && stops.find(({ row }) => next < row)) || stops[0]
   if (blocked)
     throw new Error(

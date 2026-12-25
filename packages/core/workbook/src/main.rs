@@ -254,6 +254,8 @@ fn catalog(book: &Workbook) -> Result<Value> {
             }
             let value = match cell.value {
                 _ if area.is_some_and(|area| area.start != at) => Value::Null,
+                // The first cell of a merged area. Without a value it is empty, not unreadable.
+                _ if blank => json!(""),
                 CellValue::Text { ref value } => json!(value),
                 CellValue::Number { value } => {
                     let date = value.fract() == 0.0 && shows_dates(&book.model().styles, model, at);
