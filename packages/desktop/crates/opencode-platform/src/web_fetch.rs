@@ -372,7 +372,7 @@ fn fetch(url: &str, server: Option<&opencode_kit::client::Server>) -> Result<Vec
         #[cfg(not(target_arch = "wasm32"))]
         let answer = server.map(|s| proxied(agent, s, &current)).transpose()?.flatten();
         #[cfg(target_arch = "wasm32")]
-        let answer = None;
+        let answer = server.and(None);
         let (status, location, bytes) = answer.map_or_else(|| direct(agent, &current), Ok)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {

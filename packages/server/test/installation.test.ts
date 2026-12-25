@@ -71,6 +71,7 @@ const locked = [
   "DELETE experimental/fs/watch",
   "POST experimental/job/ses_1/cancel",
   `GET experimental/media/${"a".repeat(64)}`,
+  "GET experimental/web/picture",
   "GET experimental/job",
   "GET experimental/session/ses_1/context/usage",
   "GET experimental/session/ses_1/context/raw",

@@ -205,7 +205,9 @@ test("follows the computer's proxy settings as they change, except for this comp
   )
   expect(await (await send(direct.url)).text()).toBe("direct")
   expect(await (await send("data:text/plain,inline")).text()).toBe("inline")
+  expect(await send.proxied("http://api.example.test/v3")).toBe(true)
   settings = { http: `http://${address}`, bypass: ["*.example.test"] }
+  expect(await send.proxied("http://api.example.test/v3")).toBe(false)
   await expect(send("http://api.example.test/v3")).rejects.toMatchObject({ code: noName })
   expect(seen).toEqual(["GET http://api.example.test/v1 HTTP/1.1", "POST http://api.example.test/v2 HTTP/1.1"])
 })

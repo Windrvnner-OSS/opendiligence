@@ -101,6 +101,7 @@ const chat = await Effect.gen(function* () {
     { method: "DELETE", target: watch, expected: 204 },
     { method: "DELETE", target: new URL("/api/experimental/project/project_1/text", url), expected: 204 },
     { method: "GET", target: new URL("/api/experimental/media/" + "a".repeat(64), url), expected: 404 },
+    { method: "GET", target: new URL("/api/experimental/web/picture?url=https://example.test", url), expected: 204 },
     { method: "POST", target: new URL("/api/experimental/job/ses_1/cancel", url), expected: 204 },
   ]
   const request = (route: (typeof routes)[number], headers: Record<string, string>) =>
