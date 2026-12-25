@@ -1834,6 +1834,10 @@ const misread: ReadonlyArray<readonly [string, ...(number | string | boolean)[]]
   ['SUM(IF(K1:K5="cherry",I1:J5))+B20', 53.5, 58.5, 38.5, 53.5, 53.5],
   ["SUM(IF(A1:E1>B20,A1:E3,0))", 193.5, 193.5, 317.5, 193.5, 193.5],
   ['SUM(IF(K1:K5="cherry",I1:J5/(K1:K5="cherry"),0))', 33.5, 33.5, 33.5, 33.5, 33.5],
+  // The range is wider than the tests, but shorter.
+  ['COUNT(IF(K1:K3<>"cherry",I1:J2,0))', 6, 6, 6, 6, 6],
+  ['SUM(IFERROR(IF(K1:K3<>"cherry",I1:J2,B20),0))', 74, 84, 44, 74, 74],
+  ['SUM(IFERROR(IF(K1:K3<>"cherry",OFFSET(I1,0,0,2,2),B20),0))', 74, 84, 44, 74, 74],
   ['SUM(_xlfn.SWITCH(C20,"banana",A1:E1,"c*",A2:E2))', 150, 150, 150, 17.5, "#N/A"],
   // A list picks cell by cell, whatever its shape, and one cell counts for the whole column.
   ["SUM(CHOOSE({1;2},I1:I2,J1:J2))*B20", 250, 312.5, 62.5, 250, 250],

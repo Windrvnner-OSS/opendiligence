@@ -223,11 +223,13 @@ fn choice(expr: &Expr, cells: &Cells) -> Option<Expr> {
     if !args.iter().any(|arg| cells.several(arg)) || args.len() * expr.to_formula().len() > LONGEST {
         return None;
     }
-    // The engine's `IF` gives no more rows and columns than its test has, so the test gets those of each choice.
+    // The engine's `IF` gives no more rows and columns than its test has, so the test gets those of each choice. The outer
+    // `ISERROR` takes away the errors where one is smaller than another.
     let fits = |choice: &&Expr| matches!((cells.shape(test), cells.shape(choice)), (Some((rows, columns)), Some((least_rows, least_columns))) if least_rows <= rows && least_columns <= columns);
     let widened = || {
         let mut larger = choices.iter().filter(|choice| cells.several(test) && cells.several(choice) && !fits(choice));
-        larger.try_fold(test.clone(), |test, choice| form("TEST+0*ISERROR(CHOICE)", &[("TEST", &test), ("CHOICE", choice)]))
+        let all = larger.try_fold(test.clone(), |all, choice| form("ALL+ISERROR(CHOICE)", &[("ALL", &all), ("CHOICE", choice)]))?;
+        if all == *test { Some(all) } else { form("TEST+0*ISERROR(ALL)", &[("TEST", test), ("ALL", &all)]) }
     };
     match (bare(name), test) {
         ("CHOOSE" | "IF", Expr::ArrayLiteral { cols, values }) if let Some(columns) = beside(bare(name), *cols, values, choices, cells) => Some(columns),
