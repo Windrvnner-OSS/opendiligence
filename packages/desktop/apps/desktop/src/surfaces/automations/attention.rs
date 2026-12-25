@@ -91,8 +91,12 @@ pub fn event(s: &mut App, ty: &str, data: &Value, session: &str) {
     if !matches!(event, Event::Enqueued(_)) && !s.kernel.slots.untracked(&AUTOMATIONS).runs.contains_key(session) {
         return;
     }
+    let answering = listed(s, session);
     let runs = &mut s.kernel.slots.get_mut(&AUTOMATIONS).runs;
-    let work = runs.entry(session.to_owned()).or_insert_with(|| Work::Queued(Vec::new()));
+    let work = runs.entry(session.to_owned()).or_insert_with(|| match answering {
+        Some(run) => Work::Answering { run, queued: Vec::new() },
+        None => Work::Queued(Vec::new()),
+    });
     step(work, event);
     if matches!(work, Work::Queued(queued) if queued.is_empty()) {
         runs.remove(session);
@@ -120,20 +124,22 @@ pub fn resync(s: &mut App) {
     super::source::invalidate_commands(s, &server, None, true);
 }
 
-/// The automation that `session`, or the chat that started it, is running for. A run that began before the app saw its
-/// events is known from the list of automations.
+/// The automation that `chat` still answers according to the list, for a run that began before the app saw its events.
+fn listed(s: &App, chat: &str) -> Option<Run> {
+    let servers = &s.kernel.slots.get(&AUTOMATIONS).servers;
+    let row = servers.get(crate::servers::runtime::active(s))?.rows.iter().find(|row| row.replying_session_id.as_deref() == Some(chat))?;
+    Some(Run { id: row.id.clone(), name: row.name.clone(), number: row.run_count })
+}
+
+/// The automation that `session`, or the chat that started it, is running for.
 pub fn run(s: &App, session: &str) -> Option<Run> {
-    let state = s.kernel.slots.get(&AUTOMATIONS);
-    let rows = state.servers.get(crate::servers::runtime::active(s)).map_or(&[][..], |srv| &srv.rows);
+    let runs = &s.kernel.slots.get(&AUTOMATIONS).runs;
     opencode_feature_subagents::ancestors(s, session)
         .take(32)
-        .find_map(|chat| match state.runs.get(chat) {
+        .find_map(|chat| match runs.get(chat) {
             Some(Work::Answering { run, .. }) => Some(Some(run.clone())),
             Some(Work::Queued(_)) => Some(None),
-            None => rows
-                .iter()
-                .find(|row| row.replying_session_id.as_deref() == Some(chat))
-                .map(|row| Some(Run { id: row.id.clone(), name: row.name.clone(), number: row.run_count })),
+            None => listed(s, chat).map(Some),
         })
         .flatten()
 }
