@@ -610,7 +610,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let subagents = s.settings_pages().roles.subagents(server);
     let mut body = col().key("settings-roles").w_full().gap(32.0);
     if s.settings_pages().roles.by_server.get(server).is_some_and(|snap| snap.damaged) {
-        let note = "Your model choices couldn't be read. Please choose them again.";
+        let note = "Your model choices in opencode.jsonc couldn't be read. Please choose them again. The app then keeps the old file as opencode.jsonc.damaged.";
         body = body.child(text(note).key("settings-roles-damaged").role("alert").font(super::BODY).color(p.danger).wrap());
     }
     if !subagents.is_empty() {

@@ -143,5 +143,12 @@ it.live("a deal chat follows the user's own instructions and none from the deal 
       agents: { general: { model: "openai/helper-b" } },
     })
     expect(yield* Effect.promise(() => Bun.file(`${roles}.damaged`).text())).toBe('{ "agents": { "general": ')
+
+    // A second damaged file doesn't replace the first copy.
+    yield* Effect.promise(() => write(roles, "{ again"))
+    yield* config.update!({ agents: { [Agent.ID.make("general")]: { model: "openai/helper-b" } } })
+    expect(yield* Effect.promise(() => Bun.file(`${roles}.damaged`).text())).toBe("{ again")
+    const [first] = yield* Effect.promise(() => Array.fromAsync(new Bun.Glob("opencode.jsonc.damaged-*").scan(own)))
+    expect(yield* Effect.promise(() => Bun.file(path.join(own, first)).text())).toBe('{ "agents": { "general": ')
   }),
 )

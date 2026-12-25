@@ -591,7 +591,12 @@ export const layer = (settings?: Options) =>
           const saved = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
           // The installed app is the only writer of this file, and its settings can all be chosen again.
           const damaged = Diligence.desktop && !(yield* parseInfo(saved, filepath))
-          if (damaged) yield* fs.writeWithDirs(`${filepath}.damaged`, saved)
+          if (damaged) {
+            const copy = `${filepath}.damaged`
+            // The notice names this copy, so an earlier one makes room for it.
+            if (yield* fs.exists(copy)) yield* fs.rename(copy, `${copy}-${Date.now()}`)
+            yield* fs.writeWithDirs(copy, saved)
+          }
           const text = damaged ? "{}\n" : saved
           const updated = yield* Effect.try({
             try: () => applyPatch(text, patch),

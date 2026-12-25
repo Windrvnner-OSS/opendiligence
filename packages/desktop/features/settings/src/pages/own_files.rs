@@ -12,7 +12,7 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{list, setting_with};
 
-const MODEL_CHOICES: &str = "Your model choices couldn't be read. Please choose them again in Settings → Roles.";
+const MODEL_CHOICES: &str = "Your model choices in opencode.jsonc couldn't be read. Please choose them again in Settings → Roles. The app then keeps the old file as opencode.jsonc.damaged.";
 
 /// The folder and the problems the service last reported (`GET /api/config`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
