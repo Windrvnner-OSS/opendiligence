@@ -27,7 +27,8 @@ const TOKEN_COOKIE: &str = "authToken";
 const BROWSER: &str = "north";
 const UNAVAILABLE: &str = "The integrated browser is unavailable. Paste a North API token instead.";
 const NO_COOKIES: &str = "The integrated browser cannot read North sign-in cookies. Paste a North API token instead.";
-const NOT_LOADED: &str = "The sign-in page could not be loaded. Check your network or VPN, then try again.";
+/// How long a page can load before the user is told that they may be waiting for nothing.
+const SLOW: f64 = 15.0;
 
 /// One sign-in at a time in the whole app: a second engine can't open the same profile.
 static CLAIMED: AtomicBool = AtomicBool::new(false);
@@ -58,6 +59,7 @@ enum Ask {
     Clear,
     Press,
     Read,
+    Check,
 }
 
 struct Attempt {
@@ -66,6 +68,12 @@ struct Attempt {
     state: State,
     /// The latest unanswered request of each kind.
     asked: Vec<(Ask, u64)>,
+    /// Since when the page has been loading.
+    loading: Option<f64>,
+    /// The loaded page that was last checked.
+    checked: Option<String>,
+    /// What the user should know about the page.
+    notice: Option<String>,
     _claim: Claim,
 }
 
@@ -115,10 +123,30 @@ impl Target {
             return Place::Elsewhere;
         }
         if url.path().trim_end_matches('/') == self.login.path() {
-            return Place::Login;
+            // North returns here with the company's refusal. Pressing on would hide it.
+            return if url.query_pairs().any(|(name, _)| name == "error") { Place::Elsewhere } else { Place::Login };
         }
         let inside = url.path().strip_prefix(&self.prefix).is_some_and(|tail| tail.is_empty() || tail.starts_with('/'));
         if inside { Place::North } else { Place::Elsewhere }
+    }
+
+    /// Why `url` shows no page, from Chromium's name for the error.
+    fn not_loaded(&self, url: &str, error: &str) -> String {
+        let host = Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_else(|| self.host.clone());
+        let has = |names: &[&str]| names.iter().any(|name| error.contains(name));
+        if has(&["ERR_NAME_NOT_RESOLVED"]) {
+            format!("{host} was not found. Check the address and your network or VPN, then try again.")
+        } else if has(&["ERR_CERT_"]) {
+            format!("This computer doesn’t trust the certificate of {host}. Check the address or ask your administrator.")
+        } else if has(&["ERR_CONNECTION_REFUSED"]) {
+            format!("{host} refused the connection. Check the address, then try again.")
+        } else if has(&["ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT"]) {
+            format!("{host} didn’t answer. Check the address and your network or VPN, then try again.")
+        } else if has(&["ERR_HTTP_RESPONSE_CODE_FAILURE", "ERR_EMPTY_RESPONSE", "ERR_INVALID_RESPONSE"]) {
+            format!("{host} answered with an error and no page. Check the address or try again later.")
+        } else {
+            format!("The sign-in page could not be loaded ({error}). Check your network or VPN, then try again.")
+        }
     }
 }
 
@@ -149,7 +177,7 @@ pub(super) fn open(s: &mut App, base_url: &str) -> Result<(), String> {
     let tab = browser.open_tab_with_context("about:blank", Vec::new(), ContextKind::Default, false, false);
     // Keeps the page running at full speed while nothing shows it.
     browser.set_visible_tabs(&[tab]);
-    let attempt = Attempt { target, tab, state: State::default(), asked: Vec::new(), _claim: claim };
+    let attempt = Attempt { target, tab, state: State::default(), asked: Vec::new(), loading: None, checked: None, notice: None, _claim: claim };
     s.kernel.slots.insert(&NORTH, North { browser, attempt: Some(attempt) });
     Ok(())
 }
@@ -205,12 +233,13 @@ fn advance(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let North { browser, attempt: Some(attempt) } = north else { return false };
     let painted = !browser.quiet() && browser.poll();
     let shown = std::mem::discriminant(&attempt.state);
+    let notice = attempt.notice.clone();
     attempt.advance(browser, now);
     if !matches!(attempt.state, State::Done(_)) {
         // Deadlines and the next read. The engine's own news wakes the app by itself.
         tx.wake_after(Duration::from_millis(500));
     }
-    let changed = painted || shown != std::mem::discriminant(&attempt.state);
+    let changed = painted || shown != std::mem::discriminant(&attempt.state) || notice != attempt.notice;
     if changed {
         s.kernel.slots.touch(&NORTH);
     }
@@ -228,21 +257,54 @@ impl Attempt {
                 self.run(browser, effect);
             }
         }
+        self.check(browser, now);
+    }
+
+    /// Asks once per loaded page of the deployment what is wrong with it.
+    fn check(&mut self, browser: &mut BrowserHost, now: f64) {
+        let State::SigningIn(_) = self.state else { return };
+        let Some((url, loading)) = browser.tab(self.tab).map(|tab| (tab.url.clone(), tab.loading)) else { return };
+        let loading = loading || url == "about:blank";
+        if (loading || self.checked.as_ref() != Some(&url))
+            && let Some(earlier) = self.answered(Ask::Check)
+        {
+            browser.cancel_cdp(earlier);
+        }
+        if loading {
+            let slow = now - *self.loading.get_or_insert(now) >= SLOW;
+            self.checked = None;
+            self.notice = slow.then(|| "Still waiting for this page. Check the address and your network or VPN, or choose Paste a token instead.".into());
+            return;
+        }
+        self.loading = None;
+        if self.checked.as_ref() == Some(&url) {
+            return;
+        }
+        self.notice = None;
+        if Url::parse(&url).is_ok_and(|url| url.origin() == self.target.login.origin()) {
+            let login = self.target.place(&url) == Place::Login;
+            let script = json!({ "expression": format!("({})({login})", signin::CHECK), "returnByValue": true, "awaitPromise": true });
+            let id = browser.send_cdp(self.tab, "Runtime.evaluate", script, None).ok();
+            self.asked.extend(id.map(|id| (Ask::Check, id)));
+        }
+        self.checked = Some(url);
     }
 
     fn seen(&self, browser: &BrowserHost) -> Seen {
         match browser.status() {
             EngineStatus::Ready => {}
-            EngineStatus::Unsupported | EngineStatus::Failed(_) => return Seen::Failed(UNAVAILABLE),
+            EngineStatus::Unsupported | EngineStatus::Failed(_) => return Seen::Failed(UNAVAILABLE.into()),
             _ => return Seen::Starting,
         }
         if !browser.engine_cookies() {
-            return Seen::Failed(NO_COOKIES);
+            return Seen::Failed(NO_COOKIES.into());
         }
         match browser.tab(self.tab) {
-            None => Seen::Failed(UNAVAILABLE),
-            Some(tab) if tab.load_error.is_some() => Seen::Failed(NOT_LOADED),
-            Some(tab) => Seen::Page { place: self.target.place(&tab.url), loading: tab.loading },
+            None => Seen::Failed(UNAVAILABLE.into()),
+            Some(tab) => match &tab.load_error {
+                Some(error) => Seen::Failed(self.target.not_loaded(&tab.url, error)),
+                None => Seen::Page { place: self.target.place(&tab.url), loading: tab.loading },
+            },
         }
     }
 
@@ -297,6 +359,8 @@ impl Attempt {
                 _ => {}
             }
         }
+        // The browser holds an answer back until the DevTools events before it are read. Nothing here needs those.
+        browser.clear_cdp_events();
         let press = self.asked.iter().find(|(ask, _)| *ask == Ask::Press).copied();
         if let Some((_, id)) = press
             && let Some(answer) = browser.take_cdp_response(id)
@@ -308,6 +372,17 @@ impl Attempt {
                 Some(false) => Press::Left,
                 None => Press::Lost,
             }));
+        }
+        let check = self.asked.iter().find(|(ask, _)| *ask == Ask::Check).copied();
+        if let Some((_, id)) = check
+            && let Some(answer) = browser.take_cdp_response(id)
+        {
+            self.answered(Ask::Check);
+            self.notice = match answer.ok().and_then(|answer| answer.pointer("/result/value").and_then(Value::as_i64)) {
+                Some(-1) => Some("This doesn’t look like a North sign-in page. Check the address, or choose Paste a token instead.".into()),
+                Some(status @ 400..) => Some(format!("North answered with an error (HTTP {status}). Check the address, ask your administrator, or choose Paste a token instead.")),
+                _ => None,
+            };
         }
         events
     }
@@ -350,7 +425,8 @@ pub(super) fn view(s: &App, p: &Pal) -> Option<El> {
             // loses the opener relationship some sign-ins need and may leave the deployment.
             let popup = browser.has_popup_opens() || tab.prompts.popup.blocked().is_some();
             let origin = Url::parse(&tab.url).ok().filter(|url| url.has_host()).map(|url| url.origin().ascii_serialization());
-            (origin, popup.then_some("This sign-in tried to open a pop-up. Continue in this window or choose Paste a token instead."), browser.surface_el_with_read(
+            let popup = popup.then_some("This sign-in tried to open a pop-up. Continue in this window or choose Paste a token instead.");
+            (origin, popup.or(attempt.notice.as_deref()), browser.surface_el_with_read(
                 "north-sign-in-page",
                 tab.id,
                 tab.id,
@@ -365,7 +441,7 @@ pub(super) fn view(s: &App, p: &Pal) -> Option<El> {
     };
     let title = origin.map_or_else(|| "North sign-in".to_owned(), |origin| format!("North sign-in · {origin}"));
     let header = text(title).font(BODY).color(p.text).wrap().px(16.0).py(12.0);
-    let notice = notice.map(|notice| text(notice).font(BODY).color(p.text).wrap().px(16.0).pb(12.0).role("alert"));
+    let notice = notice.map(|notice| text(notice.to_owned()).font(BODY).color(p.text).wrap().px(16.0).pb(12.0).role("alert"));
     Some(col().key("connect-focus-host").w_full().grow(1.0).min_h(0.0)
         .focusable(true).tab_index(-1).child(header).children(notice).child(page))
 }

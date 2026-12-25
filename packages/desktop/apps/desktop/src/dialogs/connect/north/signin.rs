@@ -5,6 +5,8 @@
 
 /// Presses the login page's single sign-on control. Its answer is whether it did.
 pub(super) const PRESS_SSO: &str = include_str!("sso.js");
+/// A function of whether this is the login page. Its answer is a number, and 0 is a page without a problem.
+pub(super) const CHECK: &str = include_str!("check.js");
 
 const UNAVAILABLE: &str = "The integrated browser stopped answering. Try again or paste a North API token instead.";
 /// An answer that takes longer is lost, and asked for again.
@@ -30,12 +32,12 @@ pub(super) enum Place {
     Elsewhere,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Seen {
     /// The engine is downloading or starting.
     Starting,
     Page { place: Place, loading: bool },
-    Failed(&'static str),
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +126,7 @@ pub(super) fn step(state: State, now: f64, event: Event) -> (State, Vec<Effect>)
         (State::Saving { token, .. }, Event::Cleared(_) | Event::Seen(Seen::Failed(_))) => (State::Done(Ok(token)), vec![]),
         (State::Saving { token, until }, _) if now >= until => (State::Done(Ok(token)), vec![]),
         (state @ State::Saving { .. }, _) => (state, vec![]),
-        (_, Event::Seen(Seen::Failed(why))) => fail(why),
+        (_, Event::Seen(Seen::Failed(why))) => fail(&why),
         (State::Starting, Event::Seen(Seen::Page { .. })) => clear(1, now),
         (State::Clearing { .. }, Event::Cleared(true)) => (
             State::SigningIn(SigningIn {
@@ -189,8 +191,10 @@ fn look(mut s: SigningIn, now: f64, place: Place, loading: bool) -> (State, Vec<
             effects.push(Effect::PressSso);
             Sso::Looking { tries: tries + 1, until: now + LOOK }
         }
-        Sso::Looking { tries, until } if now >= until || place != Place::Login => again(tries),
-        Sso::Pressed { .. } if place != Place::Login => Sso::Over,
+        // A press can move the page on before it is answered, or lose its answer that way. A login page that
+        // comes back after that is the user's: it can say why they were refused.
+        Sso::Waiting { tries: 1.. } | Sso::Looking { .. } | Sso::Pressed { .. } if place != Place::Login => Sso::Over,
+        Sso::Looking { tries, until } if now >= until => again(tries),
         // The page reloaded under the press, or wasn't listening yet.
         Sso::Pressed { tries, until } if now >= until && !loading => again(tries),
         sso => sso,
