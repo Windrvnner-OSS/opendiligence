@@ -205,25 +205,19 @@ export async function targets(scope: Scope, input: string, missing: string[] = [
   const root = path.resolve(scope.root, input)
   const candidates =
     root === scope.root ? [...allowedRoots(scope), ...scope.files.map((name) => path.join(root, name))] : [root]
-  const checked: { absolute: string; directory: boolean }[] = []
-  // On a drive that hangs, each check holds one of the service's file workers (UV_THREADPOOL_SIZE in shell_env.rs).
-  // Leave some for everything else.
-  for (let i = 0; i < candidates.length; i += 32) {
-    const batch = await Promise.all(
-      candidates.slice(i, i + 32).map(async (candidate) => {
-        const file = await resolveRead(scope, candidate).catch((error: unknown) => {
-          if (error instanceof LinkError) return error
-        })
-        const relative = path.relative(scope.root, candidate)
-        if (file instanceof LinkError) return void links.push(relative.replaceAll(path.sep, "/"))
-        const info = file && (await fs.stat(file).catch(() => undefined))
-        if (info) return { absolute: file, directory: info.isDirectory() }
-        missing.push(relative)
-      }),
-    )
-    checked.push(...batch.filter((item) => item !== undefined))
-  }
-  return checked
+  const checked = await Promise.all(
+    candidates.map(async (candidate) => {
+      const file = await resolveRead(scope, candidate).catch((error: unknown) => {
+        if (error instanceof LinkError) return error
+      })
+      const relative = path.relative(scope.root, candidate)
+      if (file instanceof LinkError) return void links.push(relative.replaceAll(path.sep, "/"))
+      const info = file && (await fs.stat(file).catch(() => undefined))
+      if (info) return { absolute: file, directory: info.isDirectory() }
+      missing.push(relative)
+    }),
+  )
+  return checked.filter((item) => item !== undefined)
 }
 
 // rg always includes explicit file arguments, even if they do not match its --glob.

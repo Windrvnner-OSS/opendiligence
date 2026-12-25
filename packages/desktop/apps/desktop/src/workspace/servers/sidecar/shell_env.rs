@@ -11,8 +11,5 @@ pub(super) fn service_env() -> BTreeMap<String, String> {
         // The backend's Bun runtime uploads crash reports to bun.report by default on macOS and
         // Windows; DO_NOT_TRACK=1 turns that off (https://bun.com/docs/runtime/env).
         .chain([("DO_NOT_TRACK".to_owned(), "1".to_owned())])
-        // Bun starts with few file workers, and a network drive that hangs holds them until it answers.
-        // Bun's docs don't list this variable; packages/cli/test/file-workers.test.ts checks that it works.
-        .chain([("UV_THREADPOOL_SIZE".to_owned(), "64".to_owned())])
         .collect()
 }
