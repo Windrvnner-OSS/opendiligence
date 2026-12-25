@@ -229,7 +229,14 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     const research = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("explore") })
     for (const reviewer of [child, research]) {
       const snapshot = yield* context.select(reviewer.id)
-      expect(snapshot.tools.definitions.map((t) => t.name)).toEqual(["glob", "grep", "read"])
+      expect(snapshot.tools.definitions.map((t) => t.name)).toEqual([
+        "deal_changes",
+        "financial_model",
+        "glob",
+        "grep",
+        "read",
+        "recalculate_workbook",
+      ])
       const invoke = (name: string, input: unknown) =>
         snapshot.tools.execute({
           ...toolIdentity,
@@ -240,9 +247,16 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect(JSON.stringify((yield* invoke("read", { path: "VDR/claim.txt" })).content)).toContain(
         "Atlas unique phrase",
       )
-      for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"])
+      const code = "return input.includes('Atlas')"
+      expect(JSON.stringify((yield* invoke("financial_model", { code, source: "VDR/claim.txt" })).content)).toContain(
+        '\\"result\\":true',
+      )
+      expect(JSON.stringify((yield* invoke("deal_changes", {})).content)).toContain("changes")
+      for (const path of ["Private.txt", "VDR/denied.txt", "VDR/outside/Private.txt"]) {
         expect((yield* invoke("read", { path }).pipe(Effect.result))._tag).toBe("Failure")
-      for (const tool of ["subagent", "webfetch", "write"])
+        expect((yield* invoke("financial_model", { code, source: path }).pipe(Effect.result))._tag).toBe("Failure")
+      }
+      for (const tool of ["subagent", "question", "qa_inspect", "qa_write", "webfetch", "write"])
         expect((yield* invoke(tool, {}).pipe(Effect.result))._tag).toBe("Failure")
     }
     expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
@@ -1371,6 +1385,20 @@ it.live("financial models use full-precision cells and label estimates and incom
       outputs: [{ cell: "Forecast!A4", saved: 2469.2 }],
       scenarios: [{ changes: [{ cell: "Forecast!A1", from: 1234.6, to: 2000 }], results: { "Forecast!A4": 4000 } }],
     })
+    // A helper recalculates the same model.
+    const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
+    const delegated = yield* (yield* context.select(helper.id)).tools.execute({
+      ...toolIdentity,
+      sessionID: helper.id,
+      agent: Agent.ID.make("general"),
+      call: {
+        type: "tool-call",
+        id: "recalculate",
+        name: "recalculate_workbook",
+        input: { source, outputs: ["Forecast!A4"], scenarios: [[{ cell: "Forecast!A1", value: 2000 }]] },
+      },
+    })
+    expect(delegated.content).toEqual(recalculated.content)
     // A model larger than one read page reaches the program whole.
     const large = "Model/Large.xlsx"
     yield* Effect.promise(async () =>
