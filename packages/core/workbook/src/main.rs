@@ -13,7 +13,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     io::{Read, Write},
 };
-use xlsx_calc::{parse_formula, references};
+use xlsx_calc::{TokKind, lex_for_rewrite, parse_formula, references};
 use xlsx_model::{
     FormatCode, MAX_COLS, MAX_ROWS, Stylesheet,
     addr::col_to_letters,
@@ -172,6 +172,60 @@ fn places(cells: &BTreeMap<(u32, u32, &String), Vec<u32>>, names: &[String]) -> 
     runs.chain(names.iter().cloned()).collect()
 }
 
+// The ranges across sheets with simple names, which Excel writes without quotes, and those that end at a fixed row
+// through INDEX or TAKE.
+fn counted(formula: &str) -> Vec<(Option<String>, CellRange)> {
+    use TokKind::{Colon, ColumnRange, Comma, Ident, LParen, Num, Range, Ref};
+    let tokens = lex_for_rewrite(formula).unwrap_or_default();
+    let kinds = tokens
+        .into_iter()
+        .map(|token| token.kind)
+        .collect::<Vec<_>>();
+    let found = (0..kinds.len()).filter_map(|i| {
+        let (sheet, start, area, row) = match &kinds[i..] {
+            [Ident(first), Colon, Range { sheet, range }, ..] => {
+                let sheets = format!("{first}:{}", sheet.as_ref()?);
+                return Some((Some(sheets), range.start, range.end));
+            }
+            [
+                Ident(call),
+                LParen,
+                Range { sheet, range },
+                Comma,
+                Num(row),
+                ..,
+            ] if call.ends_with("TAKE") => (sheet, range.start, *range, row),
+            [
+                Ref { sheet, cell },
+                Colon,
+                Ident(call),
+                LParen,
+                Range { range, .. },
+                Comma,
+                Num(row),
+                ..,
+            ] if call == "INDEX" => (sheet, *cell, *range, row),
+            [
+                Ref { sheet, cell },
+                Colon,
+                Ident(call),
+                LParen,
+                ColumnRange { range, .. },
+                Comma,
+                Num(row),
+                ..,
+            ] if call == "INDEX" => (sheet, *cell, range.cell_range(), row),
+            _ => return None,
+        };
+        let end = area.start.row + (*row as u32).checked_sub(1)?;
+        Some((sheet.clone(), start, CellRef::new(end, area.end.col)))
+    });
+    let plain = |at: CellRef| CellRef::new(at.row, at.col);
+    found
+        .map(|(sheet, start, end)| (sheet, CellRange::new(plain(start), plain(end))))
+        .collect()
+}
+
 fn catalog(book: &Workbook) -> Result<Value> {
     let read = book
         .read_cells(&ReadRequest::default())?
@@ -179,60 +233,69 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .context("Cannot read catalog")?;
     let hides = |visibility| visibility != XlsxSheetVisibility::Visible;
     let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
-    // Each range in a formula, name or chart, by sheet, and the names, charts and the rows of each column that read it.
+    // Each range in a formula or name, by sheet, and the names and the rows of each column that read it.
     type Readers<'a> = (BTreeMap<(u32, u32, &'a String), Vec<u32>>, Vec<String>);
     let mut reads = vec![BTreeMap::<_, Readers>::new(); book.model().sheets.len()];
     let ranges = |text: &str| text.contains(':') || text.to_ascii_uppercase().contains("OFFSET(");
-    let charts = (book.model().sheets.iter()).flat_map(|Sheet { name, charts, .. }| {
-        charts.iter().flat_map(move |chart| {
-            let place = match chart.anchor.from_cell() {
-                Some(at) => format!("at {name}!{}", CellRef::new(at.row, at.col).to_a1()),
-                None => format!("on {name}"),
-            };
+    let charts = (book.model().sheets.iter()).flat_map(|sheet| {
+        (sheet.charts.iter()).flat_map(move |chart| {
+            let at = (chart.anchor.from_cell()).map(|at| CellRef::new(at.row, at.col).to_a1());
+            let place = at.map_or(format!("on {}", sheet.name), |at| {
+                format!("at {}!{at}", sheet.name)
+            });
             (chart.refs.iter()).map(move |read| (format!("the chart {place}"), &read.formula))
         })
     });
     let owners = (formulas(book.model()))
-        .map(|(owner, cell, text)| {
+        .map(|(owner, cell, formula)| {
             (
-                cell.map(|(sheet, at)| (sheet, at, owner)),
+                cell.map(|at| (at, owner)),
                 format!("the name {owner}"),
-                text,
+                formula,
             )
         })
-        .chain(charts.map(|(chart, text)| (None, chart, text)));
+        .chain(charts.map(|(chart, formula)| (None, chart, formula)));
     for (cell, label, formula) in owners.filter(|(.., text)| ranges(text)) {
         let read = |text: &str| {
-            (parse_formula(text).map(|formula| references(&formula))).unwrap_or_default()
+            let written = parse_formula(text).map(|formula| references(&formula));
+            [written.unwrap_or_default(), counted(text)].concat()
         };
         for (name, range) in read(formula) {
-            let sheet = match &name {
-                Some(name) => book.model().sheet_by_name(name).map(|(id, _)| id),
-                None => cell.map(|(sheet, ..)| sheet),
+            let find = |name: &str| book.model().sheet_by_name(name).map(|(SheetId(id), _)| id);
+            let sheets = match &name {
+                Some(name) => {
+                    let (first, last) = name.split_once(':').unwrap_or((name, name));
+                    find(first).zip(find(last))
+                }
+                None => cell.map(|((SheetId(own), _), _)| (own, own)),
+            };
+            let Some((first, last)) = sheets else {
+                continue;
             };
             // One that ends in the row above is a total or a running count. So is one that ends in its own row, unless it
             // would read the same range from far below, such as a share of the total.
-            let running = cell.is_some_and(|(own, at, _)| {
+            let running = cell.is_some_and(|((SheetId(own), at), _)| {
                 let moved = || translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col));
                 let same = |moved: String| read(&moved).contains(&(name.clone(), range));
-                Some(own) == sheet
+                own == first
+                    && own == last
                     && (at.row == range.end.row + 1
                         || at.row == range.end.row && !moved().is_ok_and(same))
             });
             let column = range.end.row + 1 == MAX_ROWS;
-            let Some(sheet) =
-                sheet.filter(|_| range.start.row < range.end.row && !column && !running)
-            else {
+            if range.start.row >= range.end.row || column || running {
                 continue;
-            };
-            let (cells, names) = (reads[sheet.0 as usize])
-                .entry([range.start, range.end].map(|at| at.to_a1()))
-                .or_default();
-            match cell {
-                Some((own, at, owner)) => {
-                    (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
+            }
+            for sheet in first..=last {
+                let (cells, names) = (reads[sheet as usize])
+                    .entry([range.start, range.end].map(|at| at.to_a1()))
+                    .or_default();
+                match cell {
+                    Some(((own, at), owner)) => {
+                        (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
+                    }
+                    None => names.push(label.clone()),
                 }
-                None => names.push(label.clone()),
             }
         }
     }

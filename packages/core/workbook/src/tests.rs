@@ -369,6 +369,14 @@ fn lists_the_ranges_that_formulas_and_names_read() {
         ("U7", "N7/SUM(N$6:N$7)"),
         ("U8", "SUM(N$6:N$7)"),
         ("V7", "SUM(O$6:O7)-SUM(O$6:O6)"),
+        // Ranges that aren't written out. The number in INDEX and TAKE counts from the first row.
+        ("W1", "1-COUNTA(P6:INDEX(P:P,7))"),
+        ("W2", "COUNTA(P6:INDEX(P1:P9,7,1))"),
+        ("W3", "IF(TRUE,COUNTA(_xlfn.TAKE(P6:P100,2)))"),
+        (
+            "W4",
+            "COUNTA(_xlfn.TAKE(P6:P100,-2))+COUNTA(P6:INDEX(P:P,A1))",
+        ),
     ];
     for (sheet, cell, formula) in same.chain(own.map(|(cell, text)| (1, cell.into(), text))) {
         let value = Cell {
@@ -376,6 +384,16 @@ fn lists_the_ranges_that_formulas_and_names_read() {
             ..Cell::default()
         };
         model.sheets[sheet].set_cell(CellRef::parse_a1(&cell).unwrap(), value);
+    }
+    // Ranges across sheets. Excel writes simple names without quotes.
+    for (name, range) in [("Summary", "'Q&A:Summary'"), ("Totals", "Summary:Totals")] {
+        let mut sheet = Sheet::new(name);
+        let value = Cell {
+            formula: Some(format!("SUM({range}!R6:R7)")),
+            ..Cell::default()
+        };
+        sheet.set_cell(CellRef::new(0, 0), value);
+        model.sheets.push(sheet);
     }
     for name in ["Questions", "Z_1_.wvu.FilterData", "_xlnm.Print_Titles"] {
         model.defined_names.push(xlsx_model::DefinedName {
@@ -394,10 +412,22 @@ fn lists_the_ranges_that_formulas_and_names_read() {
         ["K6", "K7", places],
         ["L6", "L7", ["the name Questions"]],
         ["M6", "M7", ["Q&A!T2"]],
-        ["N6", "N7", ["Q&A!U6:U7"]]
+        ["N6", "N7", ["Q&A!U6:U7"]],
+        ["P1", "P9", ["Q&A!W2"]],
+        ["P6", "P100", ["Q&A!W3:W4"]],
+        ["P6", "P7", ["Q&A!W1:W3"]],
+        ["R6", "R7", ["Summary!A1"]]
     ]);
     assert_eq!(sheets[1]["reads"], reads);
     assert_eq!(sheets[0]["reads"], json!([]));
+    let sheets = sheets.as_array().unwrap();
+    let [summary, totals] =
+        ["Summary", "Totals"].map(|name| sheets.iter().find(|s| s["name"] == name).unwrap());
+    assert_eq!(
+        summary["reads"],
+        json!([["R6", "R7", ["Summary!A1", "Totals!A1"]]])
+    );
+    assert_eq!(totals["reads"], json!([["R6", "R7", ["Totals!A1"]]]));
 }
 
 #[test]
