@@ -485,10 +485,12 @@ impl App {
                     Ok(names) => format!(" Its {} automations are paused. You can resume them on the Automations page.", names.len()),
                     Err(_) => " Its automations could not be paused and may still run. Check the Automations page.".to_owned(),
                 };
-                // Only frees disk space, so a failure is not worth a message.
-                server.remove_project_text(&removed).ok();
+                let deleted = server.remove_project_text(&removed);
                 Box::new(move |s: &mut App, _: &mut Tx| {
                     crate::status_toast::say(s, "Project removed", &format!("Your folder and files are unchanged. Choosing the folder again restores its chats and file access settings.{automations}"));
+                    if deleted.is_err() {
+                        crate::status_toast::fail(s, "Saved text not deleted", "Text saved from this project’s documents may still be on this computer. To delete it, add the project and remove it again.");
+                    }
                 }) as crate::jobs::Apply
             });
         });
