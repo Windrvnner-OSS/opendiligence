@@ -14,6 +14,7 @@ export const Info = Project.Info
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 
 export type Opened = Project.Opened
+export type UpdateResult = Project.UpdateResult
 
 export const UpdateInput = Project.UpdateInput
 export type UpdateInput = typeof UpdateInput.Type

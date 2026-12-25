@@ -146,6 +146,24 @@ fn formulas(
     cells.chain(names)
 }
 
+// Neighbours in a column are named together, such as "Summary!B2:B40", because a formula is often filled down.
+fn places(cells: &BTreeMap<(u32, u32, &String), Vec<u32>>, names: &[&String]) -> Vec<String> {
+    let runs = cells.iter().flat_map(|(&(_, col, sheet), rows)| {
+        // A formula can read the same range twice.
+        (rows.chunk_by(|row, next| next - row < 2)).map(move |run| {
+            let [first, last] =
+                [run[0], run[run.len() - 1]].map(|row| CellRef::new(row, col).to_a1());
+            if first == last {
+                format!("{sheet}!{first}")
+            } else {
+                format!("{sheet}!{first}:{last}")
+            }
+        })
+    });
+    runs.chain(names.iter().map(|name| format!("the name {name}")))
+        .collect()
+}
+
 fn catalog(book: &Workbook) -> Result<Value> {
     let read = book
         .read_cells(&ReadRequest::default())?
@@ -153,20 +171,27 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .context("Cannot read catalog")?;
     let hides = |visibility| visibility != XlsxSheetVisibility::Visible;
     let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
-    // Each range in a formula or name, by sheet, and the cells or names that read it.
-    let mut reads = vec![BTreeMap::<_, Vec<_>>::new(); book.model().sheets.len()];
-    for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| text.contains(':')) {
-        for (sheet, range) in parse_formula(formula)
-            .map(|formula| references(&formula))
-            .unwrap_or_default()
-        {
-            let sheet = match sheet {
-                Some(name) => book.model().sheet_by_name(&name).map(|(id, _)| id),
+    // Each range in a formula or name, by sheet, and the names and the rows of each column that read it.
+    type Readers<'a> = (BTreeMap<(u32, u32, &'a String), Vec<u32>>, Vec<&'a String>);
+    let mut reads = vec![BTreeMap::<_, Readers>::new(); book.model().sheets.len()];
+    let ranges = |text: &str| text.contains(':') || text.to_ascii_uppercase().contains("OFFSET(");
+    for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| ranges(text)) {
+        let read = |text: &str| {
+            (parse_formula(text).map(|formula| references(&formula))).unwrap_or_default()
+        };
+        for (name, range) in read(formula) {
+            let sheet = match &name {
+                Some(name) => book.model().sheet_by_name(name).map(|(id, _)| id),
                 None => cell.map(|(sheet, _)| sheet),
             };
-            // One that ends in its own row or the one above is filled down, such as a running count.
+            // One that ends in the row above is a total or a running count. So is one that ends in its own row, unless it
+            // would read the same range from far below, such as a share of the total.
             let running = cell.is_some_and(|(own, at)| {
-                Some(own) == sheet && (range.end.row..=range.end.row + 1).contains(&at.row)
+                let moved = || translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col));
+                let same = |moved: String| read(&moved).contains(&(name.clone(), range));
+                Some(own) == sheet
+                    && (at.row == range.end.row + 1
+                        || at.row == range.end.row && !moved().is_ok_and(same))
             });
             let column = range.end.row + 1 == MAX_ROWS;
             let Some(sheet) =
@@ -174,15 +199,14 @@ fn catalog(book: &Workbook) -> Result<Value> {
             else {
                 continue;
             };
-            let places = (reads[sheet.0 as usize])
+            let (cells, names) = (reads[sheet.0 as usize])
                 .entry([range.start, range.end].map(|at| at.to_a1()))
                 .or_default();
-            // The app names at most 9.
-            if places.len() < 10 {
-                places.push(match cell {
-                    Some((_, at)) => format!("{owner}!{}", at.to_a1()),
-                    None => format!("the name {owner}"),
-                });
+            match cell {
+                Some((own, at)) => {
+                    (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
+                }
+                None => names.push(owner),
             }
         }
     }
@@ -263,7 +287,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .next()
                 .is_some()
         });
-        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], places)| json!([from, to, places])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], (cells, names))| json!([from, to, places(cells, names)])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     Ok(sheets.into())
 }

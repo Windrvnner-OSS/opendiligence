@@ -1,6 +1,5 @@
 export * as SessionCompaction from "./compaction.js"
 
-import { Diligence } from "../diligence/scope.js"
 import {
   AI,
   ai,
@@ -1070,7 +1069,6 @@ export const layer = Layer.effect(
       const context = trigger.context
       const sessionID = context.session.id
       const reason = trigger.reason === "manual" ? "manual" : "auto"
-      if (Diligence.desktop) yield* Diligence.check(db, sessionID)
       const usage = spent.get(sessionID)
 
       if ("error" in outcome) {
