@@ -129,6 +129,27 @@ test("a heading added to one list isn't demanded from the others", () => {
   expect(() => list(4, cells)).toThrow('The "Category" heading is missing.')
 })
 
+test("a list with another name for Question can have the most of the chosen headings", () => {
+  const all = {
+    ...{ A1: "No.", B1: "Question", C1: "Reply", A2: 1, B2: "Provide the leases." },
+    ...{ A5: "No.", B5: "Request", C5: "Reply", D5: "Category", A6: 2, B6: "Provide the permits." },
+  }
+  const chosen = { ...columns, date: null, status: null, category: "Category" }
+  const list = (header: number) => Workbook.log([sheet(all)], "Q&A", chosen, undefined, undefined, undefined, header)
+  expect(list(1)).toMatchObject({ questions: [2], missing: ["category"] })
+  expect(list(5)).toMatchObject({ questions: [6], missing: [], columns: { question: "B", category: "D" } })
+  // Only a chosen name counts, not another one for the same field.
+  expect(() => Workbook.checkLog([sheet({ ...all, D5: "Topic" })], "Q&A", chosen)).toThrow(
+    '"Category" heading is missing',
+  )
+})
+
+test("the chosen headings are found in whichever list has them", () => {
+  const all = { ...cells, F11: " category " }
+  const log = Workbook.checkLog([sheet(all)], "Q&A", { ...columns, category: "Category" })
+  expect(log.spelled).toMatchObject({ status: "Status", category: " category ", question: "Question", party: null })
+})
+
 test("numbers go on over the sheet, unless the lists have their own", () => {
   const number = (working: ReturnType<typeof read>) => add(working).changes.map(({ value }) => value)
   expect(number(read(4))).toContain(5)

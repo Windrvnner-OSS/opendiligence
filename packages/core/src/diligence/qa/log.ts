@@ -170,7 +170,9 @@ function matched(own: Row["pairs"], known: Row["pairs"], chosen: Project.Columns
 function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: string, required: readonly Field[]) {
   const wanted = fields.filter((key) => chosen[key])
   const count = (row: Row) => wanted.filter((key) => has(row, key)).length
-  const [best] = rows.toSorted((a, b) => count(b) - count(a) || b.texts.length - a.texts.length)
+  // A list can have another name for Question and still the most of the others.
+  const named = (row: Row) => Number(recognized(row))
+  const [best] = rows.toSorted((a, b) => named(b) - named(a) || count(b) - count(a) || b.texts.length - a.texts.length)
   const needed = wanted.filter((key) => required.includes(key) || has(best, key))
   const pairs = best?.pairs ?? []
   const repeated = (row: Row) =>
@@ -197,7 +199,13 @@ function locate(sheet: Sheet, rows: Row[], chosen: Project.Columns, advice: stri
     const [cell, other] = pairs.filter((pair) => pair.key === key)
     const heading = `The "${chosen[key]}" heading`
     // Only another list can have it, such as one that was added there in a chat.
-    if (!cell && best && recognized(best) && lists.some((list) => has(list, key))) continue
+    if (
+      !cell &&
+      best &&
+      recognized(best) &&
+      rows.some((row) => has(row, key) && lists.some((list) => list.row === row.row))
+    )
+      continue
     if (!cell) {
       const same = (value: unknown) => normalize(`${value}`) === normalize(chosen[key]!)
       const unhide = Object.values(sheet.hidden).some(same) ? "If its column is hidden, unhide it in Excel. " : ""
@@ -551,10 +559,16 @@ export function checkLog(book: readonly Sheet[], name: string, chosen?: Project.
     if (reason && (!usable || (!chosen && !several))) throw new Error(reason)
   }
   if (chosen && !chosen.question) throw new Error("Choose the Question column.")
+  const found = lists(book, name, chosen, advice, "Choose the workbook again.")
+  // The chosen headings as the sheet spells them, in any of its lists.
+  const spelled = Object.fromEntries(
+    fields.map((key) => {
+      const texts = found.map((log) => log.get(key, log.header))
+      return [key, texts.find((text) => text && normalize(text) === normalize(chosen?.[key] ?? "")) ?? null]
+    }),
+  )
   // The one with the most of the chosen headings, if there are several.
-  return lists(book, name, chosen, advice, "Choose the workbook again.").toSorted(
-    (a, b) => a.missing.length - b.missing.length,
-  )[0]!
+  return { ...found.toSorted((a, b) => a.missing.length - b.missing.length)[0]!, spelled }
 }
 
 type Log = ReturnType<typeof log>

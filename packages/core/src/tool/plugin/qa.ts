@@ -549,8 +549,7 @@ export const Plugin = {
               const { pin, sheets } = yield* inspect(scope, call, input.file)
               const advice = "Use the exact text from qa_inspect with candidate."
               const log = yield* validate(() => Workbook.checkLog(sheets, input.sheet, input.columns, advice))
-              // The headings as the sheet spells them.
-              const columns = Record.map(input.columns, (_, key) => log.get(key, log.header) || null)
+              const columns = Record.map(input.columns, (_, key) => log.spelled[key] ?? null)
               const chosen = { ...input, columns }
               yield* active(call, scope, banker)
               yield* permission.assert({
