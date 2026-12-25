@@ -40,12 +40,19 @@ pub struct Xlsx {
     pub sheets: Vec<String>,
     /// The workbook holds Chinese, Japanese or Korean text.
     pub wants_cjk: bool,
-    /// For each sheet, the texts of turned cells that break into lines, which the display list doesn't tell.
-    broken: Vec<HashSet<String>>,
-    /// The workbook and the fonts for its drawings, if it has any.
-    source: Option<(Vec<u8>, FontPacks)>,
-    /// The drawings of the sheet that shows, or why they can't.
-    drawings: RefCell<Option<(usize, Rc<Result<Drawings, String>>)>>,
+    file: Vec<u8>,
+    packs: FontPacks,
+    shown: RefCell<Option<Rc<Shown>>>,
+}
+
+/// What the display list of a sheet doesn't tell.
+struct Shown {
+    sheet: usize,
+    /// Its pictures, text boxes and other shapes, or why they can't show.
+    drawings: Result<Drawings, String>,
+    grid_lines: bool,
+    /// The texts of turned cells that break into lines.
+    broken: HashSet<String>,
 }
 
 /// A range of cells, zero-based and inclusive: top, left, bottom, right (`CellRange`).
@@ -166,10 +173,8 @@ impl Xlsx {
         let sheets = (0..workbook.sheet_count()).map(|i| workbook.sheet(SheetId(i as u32)).map(|s| s.name.clone()).unwrap_or_default()).collect();
         let drawings = unzip_parts_where(&bytes, MAX_TOTAL_UNCOMPRESSED_BYTES, |part| part.starts_with("xl/drawings/drawing")).unwrap_or_default();
         let wants_cjk = has_cjk_content(&workbook) || drawings.iter().any(|(_, data)| cjk_text(&String::from_utf8_lossy(data)));
-        let source = (!drawings.is_empty()).then(|| (bytes.into_owned(), packs.clone()));
         let fonts = text::SheetFonts::new(packs.clone());
-        let broken = broken_texts(&workbook);
-        Ok(Xlsx { workbook, fonts, sheets, wants_cjk, broken, source, drawings: RefCell::default() })
+        Ok(Xlsx { file: bytes.into_owned(), workbook, fonts, sheets, wants_cjk, packs: packs.clone(), shown: RefCell::default() })
     }
 
     pub fn layout(&mut self, sheet: usize) -> Result<SheetLayout> {
@@ -184,7 +189,7 @@ impl Xlsx {
             scroll_y: f64::from(info.initial_scroll_y),
             ..SheetLayout::default()
         };
-        if let Ok(drawings) = &*self.drawings(sheet) {
+        if let Ok(drawings) = &self.shown(sheet).drawings {
             // Room to scroll past the last one, as past the last cell.
             let end = drawings.end + (64.0, 20.0);
             (layout.width, layout.height) = (layout.width.max(end.x), layout.height.max(end.y));
@@ -211,22 +216,22 @@ impl Xlsx {
         self.workbook.export_structured(&options).ok()?.ok()?.content.sheets.into_iter().next()
     }
 
-    /// The pictures, text boxes and other shapes of a sheet.
-    fn drawings(&self, sheet: usize) -> Rc<Result<Drawings, String>> {
-        if let Some((_, drawings)) = self.drawings.borrow().as_ref().filter(|(shown, _)| *shown == sheet) {
-            return drawings.clone();
+    fn shown(&self, sheet: usize) -> Rc<Shown> {
+        if let Some(shown) = self.shown.borrow().as_ref().filter(|shown| shown.sheet == sheet) {
+            return shown.clone();
         }
-        let part = || self.exported(sheet)?.objects.into_iter().find_map(|object| object.source).map(|source| source.part);
-        let drawings = match self.source.as_ref().and_then(|source| Some((source, part()?))) {
-            Some(((file, packs), part)) => {
-                let cell = |row, col| self.position(sheet, row, col).map(|[x0, y0, x1, y1]| Rect { x0, y0, x1, y1 });
-                Drawings::open(file, &part, packs, cell).map_err(|e| format!("{e:#}"))
-            }
-            None => Ok(Drawings::default()),
-        };
-        let drawings = Rc::new(drawings);
-        *self.drawings.borrow_mut() = Some((sheet, drawings.clone()));
-        drawings
+        let exported = self.exported(sheet);
+        let drawing = exported.as_ref().and_then(|sheet| sheet.objects.iter().find_map(|object| object.source.as_ref()));
+        let drawings = drawing.map_or(Ok(Drawings::default()), |drawing| {
+            let cell = |row, col| self.position(sheet, row, col).map(|[x0, y0, x1, y1]| Rect { x0, y0, x1, y1 });
+            Drawings::open(&self.file, &drawing.part, &self.packs, cell).map_err(|e| format!("{e:#}"))
+        });
+        let part = exported.and_then(|sheet| sheet.source).map(|source| source.part);
+        let part = unzip_parts_where(&self.file, MAX_TOTAL_UNCOMPRESSED_BYTES, |name| Some(name) == part.as_deref());
+        let grid_lines = part.ok().and_then(|mut parts| parts.pop()).is_none_or(|(_, data)| has_grid_lines(&data).unwrap_or(true));
+        let shown = Rc::new(Shown { sheet, drawings, grid_lines, broken: broken_texts(&self.workbook, sheet) });
+        *self.shown.borrow_mut() = Some(shown.clone());
+        shown
     }
 
     /// The cells of `range` on `sheet` as they show, row by row (`read`).
@@ -265,10 +270,10 @@ impl Xlsx {
         };
         let columns = parts(edge.x, viewport.x, viewport.width);
         let rows = parts(edge.y, viewport.y, viewport.height);
-        let drawings = self.drawings(sheet);
+        let shown = self.shown(sheet);
         let mut next = 0;
-        let page = scene::translate_sheet(&list, ratio as f32, &self.fonts, &self.broken[sheet], |chart, scene, skipped| {
-            let drawings = match &*drawings {
+        let page = scene::translate_sheet(&list, ratio as f32, &self.fonts, shown.grid_lines, &shown.broken, |chart, scene, skipped| {
+            let drawings = match &shown.drawings {
                 Ok(drawings) => drawings,
                 Err(reason) => {
                     if chart.is_none() {
@@ -323,18 +328,36 @@ fn has_cjk_content(workbook: &Workbook) -> bool {
     false
 }
 
-fn broken_texts(workbook: &Workbook) -> Vec<HashSet<String>> {
+fn has_grid_lines(sheet: &[u8]) -> Result<bool> {
+    let mut reader = Reader::from_reader(sheet);
+    loop {
+        match reader.read_event()? {
+            Event::Start(node) | Event::Empty(node) if node.local_name().as_ref() == b"sheetView" => {
+                let on = node.try_get_attribute("showGridLines")?;
+                return Ok(!on.is_some_and(|on| matches!(on.value.as_ref(), b"0" | b"false")));
+            }
+            Event::Start(node) if node.local_name().as_ref() == b"sheetData" => return Ok(true),
+            Event::Eof => return Ok(true),
+            _ => {}
+        }
+    }
+}
+
+fn broken_texts(workbook: &Workbook, sheet: usize) -> HashSet<String> {
     let model = workbook.model();
     let breaks = |style: u32| {
         let alignment = model.styles.alignment_for(style);
         alignment.is_some_and(|alignment| alignment.wrap_text && !alignment.shrink_to_fit && alignment.text_rotation.is_some_and(|turn| turn != 0))
     };
     let styles: HashSet<u32> = (0..model.styles.cell_xfs.len() as u32).filter(|style| breaks(*style)).collect();
+    if styles.is_empty() {
+        return HashSet::new();
+    }
     let text = |cell: &Cell| match &cell.value {
         CellValue::Text { value } if cell.style.is_some_and(|style| styles.contains(&style)) => Some(value.to_string()),
         _ => None,
     };
-    model.sheets.iter().map(|sheet| if styles.is_empty() { HashSet::new() } else { sheet.iter_cells().filter_map(|(_, cell)| text(cell)).collect() }).collect()
+    model.sheets[sheet].iter_cells().filter_map(|(_, cell)| text(cell)).collect()
 }
 
 /// The sheet's last cell, zero-based: row 1,048,576 in column XFD (`lastCell`).

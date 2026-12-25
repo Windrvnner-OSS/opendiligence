@@ -19,7 +19,7 @@ use crate::shared::{PageScene, Skipped, strict_color, with_clip_layers, with_das
 /// `ratio`: device pixels per px, which bordered lines snap to as Desktop's canvas snaps them. `objects` draws the other
 /// objects of the sheet that a chart lies over and tells if the chart is to be drawn. Last, it draws the rest of them.
 /// `broken`: the texts of turned cells that break into lines.
-pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts, broken: &HashSet<String>, mut objects: impl FnMut(Option<usize>, &mut Scene, &mut Skipped) -> bool) -> Result<PageScene> {
+pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFonts, grid_lines: bool, broken: &HashSet<String>, mut objects: impl FnMut(Option<usize>, &mut Scene, &mut Skipped) -> bool) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
     let height = frame_dimension(display_list.height, "height")?;
     let mut scene = Scene::new();
@@ -34,7 +34,14 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFont
         }
     };
     let commands = &display_list.commands;
-    let mut next = 0;
+    let grid = grid_lines_of(commands);
+    // The first command is the paper.
+    draw(&mut scene, &mut skipped, &commands[..1]);
+    if grid_lines {
+        draw(&mut scene, &mut skipped, &without_run_over(&commands[grid.clone()], &commands[grid.end..], fonts));
+    }
+    draw(&mut scene, &mut skipped, &commands[1..grid.start]);
+    let mut next = grid.end;
     for (place, chart) in charts(display_list) {
         draw(&mut scene, &mut skipped, &commands[next..chart.start]);
         next = chart.end;
@@ -45,6 +52,56 @@ pub fn translate_sheet(display_list: &DisplayList, ratio: f32, fonts: &SheetFont
     draw(&mut scene, &mut skipped, &commands[next..]);
     objects(None, &mut scene, &mut skipped);
     Ok(PageScene { scene, width, height, skipped })
+}
+
+/// The commands of the grid lines. BetterOffice puts them over the colours of the cells, which cover them in Excel. They
+/// share one colour, which no border does.
+fn grid_lines_of(commands: &[DrawCmd]) -> Range<usize> {
+    let color = |command: &DrawCmd| match command {
+        DrawCmd::Line { color, .. } if &**color == "#d4d4d4" => Some(color.clone()),
+        _ => None,
+    };
+    let start = commands.iter().position(|command| matches!(command, DrawCmd::Line { .. })).unwrap_or(commands.len());
+    let Some(grid) = commands.get(start).and_then(color) else { return start..start };
+    let lines = commands[start..].iter().take_while(|command| color(command).is_some_and(|color| Arc::ptr_eq(&color, &grid)));
+    start..start + lines.count()
+}
+
+/// The grid lines without the parts between cells that a text runs over.
+fn without_run_over(grid: &[DrawCmd], commands: &[DrawCmd], fonts: &SheetFonts) -> Vec<DrawCmd> {
+    let texts = commands.iter().filter_map(|command| match command {
+        DrawCmd::Text { x, text, font_size, align, bold, italic, font_family, clip, wrap: None, rotation_box: None, chart: false, .. } => {
+            let chain = fonts.chain(font_family.as_deref(), *bold, *italic, false, text);
+            let width = measure_text(&chain, fonts, text, *font_size);
+            let left = x - width * before(*align);
+            Some((left.max(clip.x)..(left + width).min(clip.x + clip.w), clip.y..clip.y + clip.h))
+        }
+        _ => None,
+    });
+    // From the top down, as the commands are.
+    let texts: Vec<_> = texts.collect();
+    let part = |line: &DrawCmd, from: f32, to: f32| {
+        let mut line = line.clone();
+        if let DrawCmd::Line { y1, y2, .. } = &mut line {
+            (*y1, *y2) = (from, to);
+        }
+        (from < to).then_some(line)
+    };
+    let mut lines = Vec::new();
+    for line in grid {
+        match line {
+            DrawCmd::Line { x1, y1, x2, y2, .. } if x1 == x2 => {
+                let mut from = *y1;
+                for (_, rows) in texts.iter().filter(|(columns, rows)| columns.start < *x1 && *x1 < columns.end && rows.start < *y2) {
+                    lines.extend(part(line, from, rows.start));
+                    from = from.max(rows.end);
+                }
+                lines.extend(part(line, from, *y2));
+            }
+            _ => lines.push(line.clone()),
+        }
+    }
+    lines
 }
 
 /// The place of each chart among the objects and charts of the sheet, with its commands. They follow those of the cells.
@@ -125,7 +182,10 @@ fn translate_command(
             origin_y,
             clip,
         } => {
-            let rect = rectangle(*x, *y, *w, *h, "pattern fill")?;
+            let mut rect = rectangle(*x, *y, *w, *h, "pattern fill")?;
+            if clip.is_none() {
+                rect = on_pixels(rect, ratio);
+            }
             let origin = Affine::translate((
                 f64::from(finite(*origin_x, "pattern origin x")?),
                 f64::from(finite(*origin_y, "pattern origin y")?),
@@ -158,7 +218,7 @@ fn translate_command(
                     }
                     clipped
                 }
-                None => rect,
+                None => on_pixels(rect, ratio),
             };
             scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &drawn);
             Ok(())
@@ -312,6 +372,12 @@ fn translate_command(
             }
         }
     }
+}
+
+/// The colour of a cell on whole device pixels, so that nothing shows between it and the next one.
+fn on_pixels(cell: Rect, ratio: f32) -> Rect {
+    let edge = |v: f64| (v * f64::from(ratio)).round() / f64::from(ratio);
+    Rect::new(edge(cell.x0), edge(cell.y0), edge(cell.x1), edge(cell.y1))
 }
 
 /// Text at an angle, which lies as in BetterOffice's own painters.
