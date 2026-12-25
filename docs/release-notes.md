@@ -18,6 +18,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Your own skills.** Add skills to the same folder, or use the ones you have in `.claude/skills` or `.agents/skills` in your home folder. Type @ in a chat to attach one, or let the assistant pick. **Settings → Extensions** lists them. Skills in a deal folder are ignored, and a skill can't run commands.
 - **Network drives.** A deal stays in the list while its drive is disconnected. A search or file list says what it couldn't reach, and a project folder works again without a restart.
 - **Returned Q&A logs.** The app matches each reply to its question, shows what differs, and asks you when it isn't sure. A placeholder such as "TBC" is no longer copied as an answer.
+- **Several Q&A logs.** A project can have several logs, such as one for each counterparty. You can add, change and remove them in **Project Settings**.
 - **Saving a Q&A log.** The app checks the parts of the workbook it changed, and doesn't save if it finds damage. Text with an invisible character, such as a manual line break pasted from Word, is saved correctly.
 - **Archive folder.** The app can read the Archive folder it creates beside your Q&A log.
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.

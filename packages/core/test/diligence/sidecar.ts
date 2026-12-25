@@ -52,6 +52,7 @@ import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
+import { keepDatabase } from "../fixture/keep-database"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -1428,8 +1429,9 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     const project = yield* projects.resolve(location.directory)
     const root = location.directory
     const names = ["Cabinet/a.pdf", "Cabinet/b.pdf", "Shelf/k.pdf", "loose.pdf"]
+    const late = "Shelf/late.pdf"
+    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
     yield* Effect.promise(async () => {
-      const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
       await Promise.all(["Cabinet", "Shelf"].map((name) => fs.mkdir(path.join(root, name))))
       await Promise.all(names.map((name) => fs.copyFile(pdf, path.join(root, name))))
     })
@@ -1438,7 +1440,7 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     const stored = () =>
       savedFiles(global.data)
         .map((row) => path.relative(root, row.file).split(path.sep).join("/"))
-        .filter((name) => names.includes(name))
+        .filter((name) => [...names, late].includes(name))
     const until = (expected: string[]) =>
       Effect.sync(stored).pipe(
         Effect.repeat({
@@ -1452,10 +1454,14 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
     yield* until(names)
 
-    // Deleted from the folder. The app notices when it reads the deal again.
-    yield* Effect.promise(() => fs.rm(path.join(root, "Cabinet/b.pdf")))
+    // Deleted from the folder. The app notices when it reads the deal again. It then lists the deal, and Windows
+    // refuses to rename a folder meanwhile: the text of a new file is only saved after that.
+    yield* Effect.promise(async () => {
+      await fs.rm(path.join(root, "Cabinet/b.pdf"))
+      await fs.copyFile(pdf, path.join(root, late))
+    })
     yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
-    yield* until(["Cabinet/a.pdf", "Shelf/k.pdf", "loose.pdf"])
+    yield* until(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
 
     // A drive that is away: its folder is missing, or an empty one is in its place.
     const away = root + "-away"
@@ -1474,7 +1480,7 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
     yield* looked(4)
     yield* Effect.sleep("100 millis")
-    expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", "loose.pdf"])
+    expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
     yield* Effect.promise(async () => {
       await fs.rmdir(root)
       await fs.rename(away, root)
@@ -1482,19 +1488,18 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
 
     // Removed from the deal. The text is gone when the change is saved.
     expect((yield* select(["Shelf"])).experimental?.notice).toBeUndefined()
-    expect(stored()).toEqual(["Shelf/k.pdf"])
+    expect(stored()).toEqual(["Shelf/k.pdf", late])
 
     // If the text can't be deleted, the user is told.
     const file = path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`)
-    yield* Effect.promise(async () => {
+    const release = yield* Effect.promise(() => {
       const db = new SQLite(file)
       db.run("CREATE TRIGGER refuse BEFORE DELETE ON document_text BEGIN SELECT RAISE(ABORT, 'refused'); END")
       db.close()
-      await fs.rm(file + "-shm", { force: true })
-      await fs.mkdir(file + "-shm")
+      return keepDatabase(file)
     })
     expect((yield* select([])).experimental?.notice).toContain("text saved from removed files could not be deleted")
-    yield* Effect.promise(() => fs.rmdir(file + "-shm"))
+    yield* Effect.promise(release)
     expect((yield* select([], ["another.pdf"])).experimental?.notice).toBeUndefined()
     expect(stored()).toEqual([])
   }),

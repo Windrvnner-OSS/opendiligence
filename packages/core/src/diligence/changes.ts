@@ -220,7 +220,7 @@ export const track = Effect.fn("DealChanges.track")(function* (project: Project.
       targets.push({ type: "entries", path: scope.root, names })
       for (const folder of scope.folders) {
         const absolute = yield* Effect.promise(() => Diligence.resolveRead(scope, folder).catch(() => undefined))
-        if (absolute) targets.push({ type: "directory", path: absolute })
+        if (absolute) targets.push({ type: "directory", path: absolute, root: scope.root })
       }
     }
     const next = new Map(targets.map((target) => [JSON.stringify(target), target]))
