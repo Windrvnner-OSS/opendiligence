@@ -6465,35 +6465,41 @@ fn emit_pie<S: PlotSink + ?Sized>(
     width: f64,
     height: f64,
 ) {
-    let Some(series) = family.series.first() else {
-        return;
+    // A pie shows one series, a doughnut each in a ring of its own, with the first one inside.
+    let shown = match family.chart_type {
+        "doughnut" => family.series.len(),
+        _ => 1,
     };
-    let scanned = series
-        .series
-        .values
-        .len()
-        .max(series.series.points.len())
-        .min(MAX_PLOT_DATA_SCAN);
-    let available = ops.remaining;
-    let total: f64 = (0..scanned)
-        .map(|index| (index, series.value(index)))
-        .filter(|(_, value)| *value > 0.0 && value.is_finite())
-        .take(available)
-        .map(|(_, value)| value)
-        .sum();
-    if total <= 0.0 || !total.is_finite() {
+    let mut rings = Vec::new();
+    for series in family.series.iter().take(shown) {
+        let scanned = series
+            .series
+            .values
+            .len()
+            .max(series.series.points.len())
+            .min(MAX_PLOT_DATA_SCAN);
+        let wedges: Vec<_> = (0..scanned)
+            .map(|index| (index, series.value(index)))
+            .filter(|(_, value)| *value > 0.0 && value.is_finite())
+            .take(ops.remaining)
+            .collect();
+        let total: f64 = wedges.iter().map(|(_, value)| value).sum();
+        rings.push((series, wedges, total));
+    }
+    if !rings
+        .iter()
+        .any(|(_, _, total)| *total > 0.0 && total.is_finite())
+    {
         return;
     }
-    let wedges: Vec<_> = (0..scanned)
-        .map(|index| (index, series.value(index)))
-        .filter(|(_, value)| *value > 0.0 && value.is_finite())
-        .take(available)
-        .collect();
-    let automatic_labels = wedges.iter().any(|(index, _)| {
-        matches!(
-            point_label_spec(series, *index).and_then(|labels| labels.position),
-            None | Some("bestFit") | Some("outEnd")
-        ) && point_label(family, series, *index, total).is_some_and(|text| !text.trim().is_empty())
+    let automatic_labels = rings.iter().any(|(series, wedges, total)| {
+        wedges.iter().any(|(index, _)| {
+            matches!(
+                point_label_spec(series, *index).and_then(|labels| labels.position),
+                None | Some("bestFit") | Some("outEnd")
+            ) && point_label(family, series, *index, *total)
+                .is_some_and(|text| !text.trim().is_empty())
+        })
     });
     let mut r = (width.min(height) * 0.45).max(10.0_f64.min(width.min(height) / 2.0).max(0.0));
     if automatic_labels {
@@ -6502,7 +6508,7 @@ fn emit_pie<S: PlotSink + ?Sized>(
     let cx = x + width / 2.0;
     let cy = y + height / 2.0;
     let group = family.group;
-    let inner_r = if family.chart_type == "doughnut" {
+    let hole = if family.chart_type == "doughnut" {
         r * group
             .and_then(|group| group.hole_size)
             .filter(|size| size.is_finite())
@@ -6519,76 +6525,89 @@ fn emit_pie<S: PlotSink + ?Sized>(
             .unwrap_or(0.0)
             .rem_euclid(360.0)
             .to_radians();
-    let mut angle = start;
-    for (index, value) in wedges {
-        let sweep = (value / total) * std::f64::consts::TAU;
-        let middle = angle + sweep / 2.0;
-        let offset = r * series.explosion(index) / 100.0;
-        let (ox, oy) = (
-            cx + offset * fmath::cos(middle),
-            cy + offset * fmath::sin(middle),
-        );
-        // Varied slices arrive as points; a slice without one keeps the
-        // series' own fill.
-        let color = series.point_color(index, index);
-        ops.push(PlotOp::Path {
-            x: ox - r,
-            y: oy - r,
-            w: r * 2.0,
-            h: r * 2.0,
-            commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
-            fill: color,
-            stroke: series
-                .line(index)
-                .map_or_else(|| Some(separator()), outline),
-        });
-        if let Some(text) = point_label(family, series, index, total) {
-            let spec = point_label_spec(series, index);
-            let style = family.scoped(spec.map(|labels| labels.text).unwrap_or_default());
-            let lines: Vec<String> = text
-                .split('\n')
-                .map(|line| line.trim().chars().take(MAX_LABEL_CHARS).collect())
-                .collect();
-            let mut label_width = 1.0_f64;
-            for line in &lines {
-                if ops.exhausted() {
-                    break;
-                }
-                label_width = label_width.max(text_width(line, &style, ops));
-            }
-            let step = style.font.size_px * 1.2;
-            let label_height = style.font.size_px * 1.22 + step * (lines.len() - 1) as f64;
-            let key_width = if spec.is_some_and(|labels| labels.show_legend_key) {
-                10.0
-            } else {
-                0.0
-            };
-            let box_width = label_width + key_width;
-            let reach = pie_label_reach(
-                spec.and_then(|labels| labels.position),
-                r,
-                (family.chart_type == "doughnut").then_some(inner_r),
-                (box_width / 2.0, label_height / 2.0),
-                middle,
-                sweep,
-            );
-            let left = ox + reach * fmath::cos(middle) - box_width / 2.0 + key_width;
-            let baseline = oy + reach * fmath::sin(middle) + style.font.size_px * 0.34;
-            push_legend_key(ops, series, index, index, left, baseline);
-            let top = baseline - step * (lines.len() - 1) as f64 / 2.0;
-            for (line, text) in lines.iter().enumerate() {
-                push_text_aligned(
-                    ops,
-                    text,
-                    left,
-                    top + step * line as f64,
-                    label_width,
-                    &style,
-                    TextAnchor::Center,
-                );
-            }
+    let deep = (r - hole) / rings.len() as f64;
+    // Over all slices, as one may be wider than its own.
+    let mut labels = Vec::new();
+    for (place, (series, wedges, total)) in rings.into_iter().enumerate() {
+        if !total.is_finite() {
+            continue;
         }
-        angle += sweep;
+        let inner_r = hole + deep * place as f64;
+        let r = inner_r + deep;
+        let mut angle = start;
+        for (index, value) in wedges {
+            let sweep = (value / total) * std::f64::consts::TAU;
+            let middle = angle + sweep / 2.0;
+            let offset = r * series.explosion(index) / 100.0;
+            let (ox, oy) = (
+                cx + offset * fmath::cos(middle),
+                cy + offset * fmath::sin(middle),
+            );
+            // Varied slices arrive as points; a slice without one keeps the
+            // series' own fill.
+            let color = series.point_color(index, index);
+            ops.push(PlotOp::Path {
+                x: ox - r,
+                y: oy - r,
+                w: r * 2.0,
+                h: r * 2.0,
+                commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
+                fill: color,
+                stroke: series
+                    .line(index)
+                    .map_or_else(|| Some(separator()), outline),
+            });
+            if let Some(text) = point_label(family, series, index, total) {
+                labels.push((series, index, text, (ox, oy), (inner_r, r), (middle, sweep)));
+            }
+            angle += sweep;
+        }
+    }
+    for (series, index, text, (ox, oy), (inner_r, r), (middle, sweep)) in labels {
+        let spec = point_label_spec(series, index);
+        let style = family.scoped(spec.map(|labels| labels.text).unwrap_or_default());
+        let lines: Vec<String> = text
+            .split('\n')
+            .map(|line| line.trim().chars().take(MAX_LABEL_CHARS).collect())
+            .collect();
+        let mut label_width = 1.0_f64;
+        for line in &lines {
+            if ops.exhausted() {
+                break;
+            }
+            label_width = label_width.max(text_width(line, &style, ops));
+        }
+        let step = style.font.size_px * 1.2;
+        let label_height = style.font.size_px * 1.22 + step * (lines.len() - 1) as f64;
+        let key_width = if spec.is_some_and(|labels| labels.show_legend_key) {
+            10.0
+        } else {
+            0.0
+        };
+        let box_width = label_width + key_width;
+        let reach = pie_label_reach(
+            spec.and_then(|labels| labels.position),
+            r,
+            (family.chart_type == "doughnut").then_some(inner_r),
+            (box_width / 2.0, label_height / 2.0),
+            middle,
+            sweep,
+        );
+        let left = ox + reach * fmath::cos(middle) - box_width / 2.0 + key_width;
+        let baseline = oy + reach * fmath::sin(middle) + style.font.size_px * 0.34;
+        push_legend_key(ops, series, index, index, left, baseline);
+        let top = baseline - step * (lines.len() - 1) as f64 / 2.0;
+        for (line, text) in lines.iter().enumerate() {
+            push_text_aligned(
+                ops,
+                text,
+                left,
+                top + step * line as f64,
+                label_width,
+                &style,
+                TextAnchor::Center,
+            );
+        }
     }
 }
 
