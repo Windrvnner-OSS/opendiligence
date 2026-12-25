@@ -10063,6 +10063,9 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "web": {
+                            "type": "boolean"
                           }
                         },
                         "additionalProperties": false
@@ -29146,9 +29149,11 @@
                 },
                 "required": ["file", "sheet", "create", "revision"],
                 "additionalProperties": false
+              },
+              "web": {
+                "type": "boolean"
               }
             },
-            "required": ["qa"],
             "additionalProperties": false
           },
           "revision": {
