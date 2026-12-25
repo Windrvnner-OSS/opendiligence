@@ -36,7 +36,7 @@ impl Page {
     /// Keep the native installation's navigation, search and restored routes in sync.
     pub(crate) fn available(&self) -> bool {
         cfg!(target_arch = "wasm32") || !matches!(self,
-            Page::Extensions | Page::Worktrees | Page::Servers | Page::Experimental |
+            Page::Worktrees | Page::Servers | Page::Experimental |
             Page::Project(_, project::Tab::Worktrees | project::Tab::Extensions))
     }
 
@@ -153,4 +153,11 @@ pub enum ExtensionsTab {
     Mcps,
     Plugins,
     Skills,
+}
+
+impl ExtensionsTab {
+    /// The installed app has the user's own skills, but no plugins or MCP servers.
+    pub(crate) fn available(self) -> bool {
+        cfg!(target_arch = "wasm32") || self == Self::Skills
+    }
 }

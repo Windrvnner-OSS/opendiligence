@@ -285,6 +285,7 @@ const layer = Layer.effect(
                   }),
           },
           instructions: Instructions.combine([
+            yield* skillInstructions.load(policy),
             yield* discovery.load(),
             // The other built-ins describe the server's folders and platform, which deal chats leave out.
             InstructionBuiltIns.date,
