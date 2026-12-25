@@ -52,9 +52,12 @@ export const isUnreachable = (error: AIError) =>
 const CERTIFICATE_FAILURE =
   /(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate)/i
 
+/** Whether an error's code or message is about a certificate. */
+export const certificateText = (text: string) => CERTIFICATE_FAILURE.test(text)
+
 /** Whether the failure is certificate validation that another attempt cannot fix. */
 export const isCertificateFailure = (reason: AIError["reason"]) =>
-  reason._tag === "Network" && CERTIFICATE_FAILURE.test(`${reason.code ?? ""} ${reason.message}`)
+  reason._tag === "Network" && certificateText(`${reason.code ?? ""} ${reason.message}`)
 
 const unreachableSchedule = Schedule.max([
   Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced(Duration.millis(UNREACHABLE_GAP_MAX))]),

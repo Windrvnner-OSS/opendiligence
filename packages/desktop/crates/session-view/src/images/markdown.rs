@@ -308,16 +308,39 @@ impl MdStore {
     }
 
     /// What to say below a reply in `directory` whose web pictures don't all show.
-    pub(crate) fn web_notice(&self, directory: Option<&str>, body: &str) -> Option<&'static str> {
-        let mut pictures = crate::media::parse::web_images(body).peekable();
-        pictures.peek()?;
+    pub(crate) fn web_notice(&self, directory: Option<&str>, body: &str) -> Option<String> {
+        let pictures: Vec<String> = crate::media::parse::web_images(body).collect();
+        if pictures.is_empty() {
+            return None;
+        }
         if !directory.is_some_and(|d| self.web.borrow().contains(d)) {
-            return Some("A web picture was left out. To show web pictures in a project's chats, turn on Web access in Project Settings.");
+            return Some("A web picture was left out. To show web pictures in a project's chats, turn on Web access in Project Settings.".to_owned());
         }
         self.land();
-        pictures
-            .any(|src| self.source(directory, &src).is_none_or(|source| self.failure(&source).is_some()))
-            .then_some("A web picture could not be loaded. Web pictures can't load on networks that require a proxy.")
+        let failed: Vec<String> = pictures.iter().filter_map(|src| self.web_failure(directory, src)).collect();
+        let mut notice = match failed.len() {
+            0 => return None,
+            1 => "A web picture could not be loaded.".to_owned(),
+            n => format!("{n} web pictures could not be loaded."),
+        };
+        // Each is said once, however many pictures it is about.
+        for sentence in failed.iter().flat_map(|reason| reason.lines()) {
+            if !notice.contains(sentence) {
+                notice.push(' ');
+                notice.push_str(sentence);
+            }
+        }
+        Some(notice)
+    }
+
+    /// Why the web picture `src` can't be shown, one sentence a line; `None` while it loads or shows.
+    fn web_failure(&self, directory: Option<&str>, src: &str) -> Option<String> {
+        let Some(source) = self.source(directory, src) else {
+            return Some("Pictures at private addresses aren't opened.".to_owned());
+        };
+        let reason = self.failure(&source)?;
+        let fetched = matches!(self.slots.borrow().get(&source), Some(Slot::Decoding { .. }));
+        Some(if fetched { "The file isn't a picture that the app can show.".to_owned() } else { reason })
     }
 
     /// The picture for markdown image `src` in a reply of a session in `directory`, once it is
@@ -459,7 +482,7 @@ impl MdStore {
         match self.enqueue(source.clone(), max_pt, scale, display) {
             Enqueue::Unready => {}
             Enqueue::Queued => { self.slots.borrow_mut().insert(source, Slot::Fetching); }
-            Enqueue::Failed => { self.slots.borrow_mut().insert(source, Slot::Failed("Image reader stopped".into())); }
+            Enqueue::Failed => { self.slots.borrow_mut().insert(source, Slot::Failed("The app couldn't start loading it.".into())); }
         }
         None
     }

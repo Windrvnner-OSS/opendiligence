@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Duration, Effect, Fiber, Layer, Schema } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
@@ -29,7 +29,9 @@ const requests: Array<{ readonly url: string; readonly headers: Record<string, s
 const assertions: Permission.AssertInput[] = []
 const checks: Permission.AssertInput[] = []
 const denied = new Set<string>()
-let respond = (_request: HttpClientRequest.HttpClientRequest) =>
+let respond = (
+  _request: HttpClientRequest.HttpClientRequest,
+): Effect.Effect<Response, HttpClientError.HttpClientError> =>
   Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
 
 const http = Layer.succeed(
@@ -508,9 +510,11 @@ describe("WebFetchTool registration", () => {
           const registry = yield* Tool.Service
           const url = new URL("/redirect", server.url).toString()
 
+          const target = new URL("/target", server.url).toString()
           expect(yield* executeTool(registry, call({ url, format: "text" }))).toMatchObject({
             status: "completed",
-            content: [{ type: "text", text: "redirected" }],
+            content: [{ type: "text", text: `[The site led to ${target}]\n\nredirected` }],
+            metadata: { warning: { summary: "Led to another address", details: [`The site led to ${target}`] } },
           })
           expect(assertions).toMatchObject([
             {
@@ -521,7 +525,6 @@ describe("WebFetchTool registration", () => {
               metadata: { url, format: "text" },
             },
           ])
-          const target = new URL("/target", server.url).toString()
           expect(checks).toMatchObject([{ sessionID, action: "webfetch", resources: [target] }])
           expect(received).toEqual(
             Array.from({ length: 2 }, () => ({
@@ -586,7 +589,7 @@ describe("WebFetchTool registration", () => {
       respond = (request) => Effect.succeed(new Response("", { status: 307, headers: { location: `${request.url}x` } }))
       expect(yield* executeTool(registry, call({ url: "https://example.com/a", format: "text" }))).toMatchObject({
         status: "error",
-        error: { message: `Too many redirects (more than ${WebFetchTool.MAX_REDIRECTS})` },
+        error: { message: `The site redirects without end (more than ${WebFetchTool.MAX_REDIRECTS} times)` },
       })
       expect(requests).toHaveLength(WebFetchTool.MAX_REDIRECTS + 1)
     }),
@@ -643,7 +646,7 @@ describe("WebFetchTool registration", () => {
         status: "error",
         error: {
           type: "unknown",
-          message: `Response too large (exceeds ${WebFetchTool.MAX_RESPONSE_BYTES} byte limit)`,
+          message: "The page is too large (over 5 MB)",
         },
       })
 
@@ -655,7 +658,7 @@ describe("WebFetchTool registration", () => {
         status: "error",
         error: {
           type: "unknown",
-          message: `Response too large (exceeds ${WebFetchTool.MAX_RESPONSE_BYTES} byte limit)`,
+          message: "The page is too large (over 5 MB)",
         },
       })
     }),
@@ -668,13 +671,63 @@ describe("WebFetchTool registration", () => {
       respond = () => Effect.succeed(new Response("png", { headers: { "content-type": "image/png" } }))
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1/image", format: "html" }))).toEqual({
         status: "error",
-        error: { type: "unknown", message: "Unsupported fetched image content type: image/png" },
+        error: { type: "unknown", message: "This is a picture, which can't be opened as a web page" },
       })
 
       respond = () => Effect.succeed(new Response("pdf", { headers: { "content-type": "application/pdf" } }))
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1/file", format: "html" }))).toEqual({
         status: "error",
-        error: { type: "unknown", message: "Unsupported fetched file content type: application/pdf" },
+        error: { type: "unknown", message: "This is a PDF, which can't be opened from the web" },
+      })
+    }),
+  )
+
+  it.effect("says why a page could not be opened", () =>
+    Effect.gen(function* () {
+      reset()
+      const registry = yield* Tool.Service
+      const failure = (response: typeof respond) =>
+        Effect.suspend(() => {
+          respond = response
+          return registry.snapshot().pipe(
+            Effect.flatMap((tools) => tools.execute(call({ url: "https://example.com/a", format: "text" }))),
+            Effect.flip,
+            Effect.map((error) => error.message),
+          )
+        })
+      const status = (code: number) => failure(() => Effect.succeed(new Response("", { status: code })))
+      const transport = (code: string) =>
+        failure((request) =>
+          Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                cause: Object.assign(new Error(code), { code }),
+              }),
+            }),
+          ),
+        )
+
+      expect(yield* status(401)).toBe("The site asks for a sign-in (401)")
+      expect(yield* status(404)).toBe("The page doesn't exist (404)")
+      expect(yield* status(500)).toBe("The site has a problem (500)")
+      expect(yield* transport("ENOTFOUND")).toBe("The site wasn't found")
+      expect(yield* transport("DEPTH_ZERO_SELF_SIGNED_CERT")).toBe("The site's certificate isn't trusted")
+      expect(yield* transport("ECONNREFUSED")).toBe("The site couldn't be reached")
+    }),
+  )
+
+  it.effect("says when a page has no readable text", () =>
+    Effect.gen(function* () {
+      reset()
+      const registry = yield* Tool.Service
+      respond = () =>
+        Effect.succeed(
+          new Response("<div id=app></div><script>run()</script>", { headers: { "content-type": "text/html" } }),
+        )
+      expect(yield* executeTool(registry, call({ url: "https://example.com", format: "markdown" }))).toMatchObject({
+        status: "completed",
+        metadata: { warning: { summary: "No readable text" } },
       })
     }),
   )
@@ -730,7 +783,7 @@ describe("WebFetchTool registration", () => {
 
       expect(yield* Fiber.join(fiber)).toEqual({
         status: "error",
-        error: { type: "unknown", message: "Request timed out" },
+        error: { type: "unknown", message: "The site didn't answer in 1 second" },
       })
     }),
   )

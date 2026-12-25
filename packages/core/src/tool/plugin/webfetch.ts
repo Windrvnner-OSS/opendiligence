@@ -5,6 +5,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Duration, Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Parser } from "htmlparser2"
+import { WebPage } from "../../diligence/web-page.js"
 import { Mime } from "../../mime.js"
 import { Permission } from "../../permission.js"
 import { convertHTMLToMarkdown, MAX_MARKDOWN_BYTES } from "../html-markdown.js"
@@ -89,7 +90,7 @@ const execute = (
     Effect.flatMap((response) => {
       const location = response.headers.location
       if (!redirectStatuses.has(response.status) || !location) return HttpClientResponse.filterStatusOk(response)
-      if (redirects >= MAX_REDIRECTS) return Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
+      if (redirects >= MAX_REDIRECTS) return Effect.fail(new Error(`The site redirects without end (more than ${MAX_REDIRECTS} times)`))
       return Effect.gen(function* () {
         const next = yield* Effect.try({
           try: () => {
@@ -110,7 +111,7 @@ const collectBody = (response: HttpClientResponse.HttpClientResponse) =>
   collectBoundedResponseBody(
     response,
     MAX_RESPONSE_BYTES,
-    () => new Error(`Response too large (exceeds ${MAX_RESPONSE_BYTES} byte limit)`),
+    () => new Error(`The page is too large (over ${MAX_RESPONSE_BYTES / 1024 / 1024} MB)`),
   )
 
 const isImageAttachment = (mime: string) =>
@@ -141,6 +142,7 @@ export const Plugin = {
               // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact
               // URL from matching.
               const url = input.url.split("#")[0]
+              const timeout = input.timeout ?? DEFAULT_TIMEOUT_SECONDS
               yield* Effect.try({
                 try: () => assertHttpUrl(new URL(url)),
                 catch: (error) => error,
@@ -154,7 +156,7 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
 
-              const { body, contentType } = yield* Effect.gen(function* () {
+              const { body, contentType, opened } = yield* Effect.gen(function* () {
                 const check = (next: string) =>
                   permission.assertNotDenied({
                     action: name,
@@ -168,14 +170,18 @@ export const Plugin = {
                 const contentType = response.headers["content-type"] || ""
                 const mime = Mime.essence(contentType)
                 if (isImageAttachment(mime))
-                  return yield* Effect.fail(new Error(`Unsupported fetched image content type: ${mime}`))
+                  return yield* Effect.fail(new Error("This is a picture, which can't be opened as a web page"))
                 if (!Mime.isTextual(mime))
-                  return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
-                return { body: yield* collectBody(response), contentType }
+                  return yield* Effect.fail(
+                    new Error(
+                      `This is ${mime === "application/pdf" ? "a PDF" : `a file (${mime})`}, which can't be opened from the web`,
+                    ),
+                  )
+                return { body: yield* collectBody(response), contentType, opened: response.request.url }
               }).pipe(
                 Effect.timeoutOrElse({
-                  duration: Duration.seconds(input.timeout ?? DEFAULT_TIMEOUT_SECONDS),
-                  orElse: () => Effect.fail(new Error("Request timed out")),
+                  duration: Duration.seconds(timeout),
+                  orElse: () => Effect.fail(new Error(`The site didn't answer in ${timeout} ${timeout === 1 ? "second" : "seconds"}`)),
                 }),
               )
               const content = new TextDecoder().decode(body)
@@ -183,8 +189,25 @@ export const Plugin = {
                 try: () => convert(content, contentType, input.format),
                 catch: (error) => error,
               })
-              return { output: { contentType, output }, content: output, metadata: { contentType } }
-            }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unable to fetch ${input.url}`, error }))),
+              const notes = WebPage.notes(url, opened, output)
+              return {
+                output: { contentType, output },
+                content: [...notes.map((note) => `[${note.detail}]`), output].join("\n\n"),
+                metadata: {
+                  contentType,
+                  ...(notes.length > 0 && {
+                    warning: {
+                      summary: notes.map((note) => note.summary).join(", "),
+                      details: notes.map((note) => note.detail),
+                    },
+                  }),
+                },
+              }
+            }).pipe(
+              Effect.mapError(
+                (error) => new ToolFailure({ message: WebPage.failure(error) || `Unable to fetch ${input.url}`, error }),
+              ),
+            ),
         }),
       )
       .pipe(Effect.orDie)

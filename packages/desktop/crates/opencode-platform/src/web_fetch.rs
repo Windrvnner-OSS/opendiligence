@@ -199,7 +199,7 @@ fn hashbrown_table_bytes<K, V>(cap: usize) -> usize {
 
 pub fn get(url: &str) -> Result<Vec<u8>, String> {
     if !browser_policy::is_public_http_url(url) {
-        return Err(format!("GET {url}: refused non-public destination"));
+        return Err(PRIVATE.to_owned());
     }
     let (lock, landed) = CACHE.get_or_init(Default::default);
     let mut cache = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -262,7 +262,10 @@ impl ureq::unversioned::resolver::Resolver for PublicOnlyResolver {
         config: &ureq::config::Config,
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
-        let addrs = self.0.resolve(uri, config, timeout)?;
+        let addrs = self.0.resolve(uri, config, timeout).map_err(|e| match e {
+            ureq::Error::Io(_) => ureq::Error::HostNotFound,
+            e => e,
+        })?;
         if addrs.is_empty() || addrs.iter().any(|a| !browser_policy::is_public_ip(a.ip())) {
             return Err(ureq::Error::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -308,6 +311,26 @@ fn resolve_redirect(current: &str, location: &str) -> Option<String> {
     Some([base_dir, loc].concat())
 }
 
+const PRIVATE: &str = "Pictures at private addresses aren't opened.";
+const REDIRECTS: &str = "The site's redirect doesn't lead to a picture.";
+
+/// Why a picture couldn't be read, one sentence a line. Only a failed connection can be about a proxy.
+fn failure(e: &ureq::Error) -> String {
+    const PROXY: &str = "Web pictures can't load on networks that require a proxy.";
+    #[cfg(not(target_arch = "wasm32"))]
+    match e {
+        ureq::Error::HostNotFound => return format!("The site wasn't found.\n{PROXY}"),
+        ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => return PRIVATE.to_owned(),
+        _ => {}
+    }
+    match e {
+        ureq::Error::BodyExceedsLimit(_) => "The picture is larger than 8 MB.".to_owned(),
+        ureq::Error::Timeout(_) => format!("The site didn't answer in time.\n{PROXY}"),
+        e if net_trust::is_certificate_refusal(e) => "The site's certificate isn't trusted.".to_owned(),
+        _ => format!("The site couldn't be reached.\n{PROXY}"),
+    }
+}
+
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     let agent = AGENT.get_or_init(|| {
@@ -340,32 +363,36 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let mut current = url.to_owned();
     for hop in 0..=MAX_REDIRECTS {
         if !browser_policy::is_public_http_url(&current) {
-            return Err(format!("GET {current}: refused non-public destination"));
+            return Err(PRIVATE.to_owned());
         }
-        let mut resp = agent.get(&current).call().map_err(|e| format!("GET {current}: {e}"))?;
+        let mut resp = agent.get(&current).call().map_err(|e| failure(&e))?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if hop == MAX_REDIRECTS {
-                return Err(format!("GET {current}: too many redirects"));
+                return Err(REDIRECTS.to_owned());
             }
             let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
-                return Err(format!("GET {current}: redirect missing Location"));
+                return Err(REDIRECTS.to_owned());
             };
             let Some(next) = resolve_redirect(&current, loc) else {
-                return Err(format!("GET {current}: invalid redirect Location"));
+                return Err(REDIRECTS.to_owned());
             };
             current = next;
             continue;
         }
         if !(200..300).contains(&status) {
-            return Err(format!("GET {current}: http status: {status}"));
+            return Err(match status {
+                401 | 403 => format!("The site refused access ({status})."),
+                404 | 410 => format!("The picture doesn't exist ({status})."),
+                _ => format!("The site answered with an error ({status})."),
+            });
         }
         return resp
             .body_mut()
             .with_config()
             .limit(8 << 20)
             .read_to_vec()
-            .map_err(|e| format!("GET {current}: {e}"));
+            .map_err(|e| failure(&e));
     }
-    Err(format!("GET {url}: too many redirects"))
+    Err(REDIRECTS.to_owned())
 }
