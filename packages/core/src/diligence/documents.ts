@@ -18,7 +18,7 @@ import type { SavedText } from "./saved-text.js"
 
 // Raise this whenever extraction, here or in the Office engine, returns something else for the same file, so that text
 // saved before is read again.
-const VERSION = 7
+const VERSION = 8
 
 // The engine labels each cell of these Sheet!A1. Binary workbooks come through a second reader with the values
 // Excel saved.
@@ -620,9 +620,7 @@ export const text = Effect.fn("Documents.text")(function* (
             ? "No readable text. Scanned PDFs over 20 MiB can't be read."
             : "No readable text.",
       })
-    const notice = warnings.length
-      ? `Partial review of ${resource}: ${warnings.slice(0, 8).join(", ")}${warnings.length > 8 ? "…" : ""}`
-      : undefined
+    const notice = warnings.length ? `Partial review of ${resource}: ${warnings.join(", ")}` : undefined
     return { labels, values, warnings, notice, visual }
   }).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unreviewed ${resource}: ${reason(error)}` })))
 })
