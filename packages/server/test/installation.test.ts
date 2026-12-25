@@ -92,6 +92,7 @@ const locked = [
   "GET command",
   "POST session/ses_1/command",
   "POST rpc/opencode.goal/get",
+  "POST session/ses_1/generate",
 ]
 const denied = [
   "GET experimental/project/open",
@@ -111,7 +112,8 @@ const denied = [
   "GET experimental/session/ses_1/wait",
   "POST experimental/session/ses_1/wait/more",
   "POST session/ses_1/shell",
-  "POST session/ses_1/generate",
+  "GET session/ses_1/generate",
+  "POST session/ses_1/generate/other",
   "POST session/ses_1/background",
   "POST credential/cred_1/activate",
   "GET credential",

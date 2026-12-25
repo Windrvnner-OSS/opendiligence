@@ -301,6 +301,8 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (get && path === "/api/command") return true
   if (method === "POST" && /^\/api\/session\/[\w-]+\/command$/.test(path)) return true
   if (method === "POST" && path === "/api/rpc/opencode.goal/get") return true
+  // `/btw`: a side question to the chat's own model, with its scope check and provider lock.
+  if (method === "POST" && /^\/api\/session\/[\w-]+\/generate$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
   if (
     get &&
