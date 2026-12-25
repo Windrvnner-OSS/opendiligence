@@ -89,7 +89,7 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             ),
             "A1",
             "Original",
-            "Refused: Example!A1 is hidden, merged or linked",
+            "Refused: Example!A1 is hidden or merged",
         ),
         (
             fixture("", "", r#"<sheetProtection sheet="1"/>"#),
@@ -101,21 +101,11 @@ fn protected_unsupported_and_stale_targets_produce_no_workbook() {
             fixture(
                 "",
                 "",
-                r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#,
+                r#"<mergeCells count="1"><mergeCell ref="A1:B2"/></mergeCells>"#,
             ),
             "A1",
             "Original",
-            "Refused: Example!A1 is hidden, merged or linked",
-        ),
-        (
-            fixture(
-                "",
-                "",
-                r#"<hyperlinks><hyperlink ref="A1" location="B1"/></hyperlinks>"#,
-            ),
-            "A1",
-            "Original",
-            "Refused: Example!A1 is hidden, merged or linked",
+            "Refused: Example!A1 is hidden or merged",
         ),
     ] {
         let output = edit(&source, cell, before, "Revised");
@@ -146,6 +136,8 @@ fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
     let rest = r#"</row><row r="2"><c r="B2" t="inlineStr"><is><t>04/12/2026</t></is></c><c r="M2" t="str"><v>04/12/2026</v></c>"#;
     let calc = r#"<calcPr iterate="1" iterateCount="20"/>"#;
     let flagged = r#"<calcPr iterate="1" iterateCount="20" fullCalcOnLoad="1"/>"#;
+    // An area in one row is like a single cell, and a cell keeps its link.
+    let joined = r#"<mergeCells count="1"><mergeCell ref="A3:B3"/></mergeCells><hyperlinks><hyperlink ref="A1" location="B1"/><hyperlink ref="A3" location="B1"/></hyperlinks>"#;
     let names =
         r#"<definedNames><definedName name="Due">Example!$B$2</definedName></definedNames>"#;
     for (formulas, before, after) in [
@@ -159,7 +151,7 @@ fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
         (&[], calc, calc.to_owned()),
     ] {
         // The app may write into a hidden row.
-        let source = fixture(&(formulas.concat() + rest), r#" hidden="1""#, "");
+        let source = fixture(&(formulas.concat() + rest), r#" hidden="1""#, joined);
         let mut parts = unzip_parts(&source).unwrap();
         let (_, workbook) = (parts.iter_mut())
             .find(|(name, _)| name == "xl/workbook.xml")
@@ -187,6 +179,7 @@ fn a_save_changes_only_its_own_cells_and_leaves_formulas_to_excel() {
             for formula in formulas {
                 assert!(sheet.contains(formula), "{formula}: {sheet}");
             }
+            assert!(sheet.contains(joined), "{sheet}");
             if value.contains('&') {
                 let text = r#"<c r="A1" t="inlineStr"><is><t xml:space="preserve">  Revised &amp; &lt;checked&gt;  </t></is></c>"#;
                 let source = std::str::from_utf8(&expected[SHEET]).unwrap();
