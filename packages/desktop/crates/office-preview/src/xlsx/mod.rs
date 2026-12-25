@@ -100,9 +100,11 @@ pub(crate) fn open_workbook(bytes: &[u8], now_serial: Option<f64>) -> Result<(Wo
     let (mut originals, mut ops) = (Originals::new(), Vec::new());
     for (sheet, at, formula) in rewritten(workbook.model()) {
         let stored = workbook.model().sheets[sheet.0 as usize].cell(at).context("Missing cell")?;
-        // Excel saves a prefix with the name of a newer function, and does not show it.
-        let shown = ["_xlfn.", "_xlws.", "_xlpm."].iter().fold(stored.formula.clone().unwrap_or_default(), |text, prefix| text.replace(prefix, ""));
-        originals.insert((sheet.0, at.to_a1()), shown);
+        // Excel saves a prefix with the name of a newer function, and does not show it. Every second part is a text in quotes.
+        let named = |part: &str| part.replace("_xlfn.", "").replace("_xlws.", "").replace("_xlpm.", "");
+        let parts = stored.formula.as_deref().unwrap_or_default().split('"').enumerate();
+        let shown: Vec<_> = parts.map(|(at, part)| if at % 2 == 0 { named(part) } else { part.into() }).collect();
+        originals.insert((sheet.0, at.to_a1()), shown.join("\""));
         ops.push(Op::SetCell { sheet, at, cell: CellState { formula: Some(formula), ..CellState::from(stored) } });
     }
     let options = CalculationOptions { now_serial };

@@ -2120,6 +2120,16 @@ office("reads a name inside another one from the sheet or workbook that it belon
   }),
 )
 
+office("leaves out the prefixes that Excel saves with a formula, but not those in its texts", () =>
+  Effect.gen(function* () {
+    const text = 'IF(B1=1,"_xlfn.a",_xlfn.XLOOKUP(B1,B1:B2,C1:C2,,-1))'
+    const doc = yield* extractWorkbook("model.xlsx", [
+      ["Data", row(1, `<c r="A1"><f>${text}</f></c>`, number("B1", 1), number("C1", 2))],
+    ])
+    expect(shown(doc, "Data!A1")).toBe(`_xlfn.a [formula =${text.replace("_xlfn.X", "X")}; verify result]`)
+  }),
+)
+
 office("reads a workbook whose formula chains many comparisons", () =>
   Effect.gen(function* () {
     const cells = Array.from({ length: 40 }, (_, i) => `A${i + 1}`)
