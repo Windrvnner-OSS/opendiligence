@@ -267,6 +267,9 @@ impl BrowserHost {
             if !link.current() || is_sock_preserved(&sock, profile.as_deref()) {
                 return;
             }
+            if profile.as_deref().is_some_and(|dir| !profile::finish_forgetting(dir)) {
+                return link.set(EngineStatus::Failed(Fault::Launch("its earlier profile couldn't be deleted".to_owned()).into()));
+            }
             match try_attach_existing(&link, start == Start::FreshForPage, &connect_guard) {
                 AttachExisting::Attached => {
                     crate::engine_log::log(

@@ -77,8 +77,11 @@ impl BrowserHost {
     pub fn dedicated(_name: &'static str) -> Result<Self, &'static str> {
         Err("The integrated browser is unavailable.")
     }
-    pub fn forget_dedicated(_name: &'static str) -> Option<std::thread::JoinHandle<()>> {
+    pub fn forget_dedicated(_name: &'static str) -> Option<std::thread::JoinHandle<bool>> {
         None
+    }
+    pub fn forgetting_dedicated(_name: &'static str) -> bool {
+        false
     }
 }
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};

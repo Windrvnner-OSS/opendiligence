@@ -16,6 +16,7 @@ use url::Url;
 
 use super::installation;
 use crate::App;
+use crate::jobs::Apply;
 use signin::{Effect, Event, Place, Press, Read, Seen, State};
 
 pub(super) mod renewal;
@@ -27,6 +28,7 @@ const TOKEN_COOKIE: &str = "authToken";
 const BROWSER: &str = "north";
 const UNAVAILABLE: &str = "The integrated browser is unavailable. Paste a North API token instead.";
 const NO_COOKIES: &str = "The integrated browser cannot read North sign-in cookies. Paste a North API token instead.";
+const NOT_FORGOTTEN: &str = "The company sign-in from before is still on this computer, so the integrated browser can’t be used yet. Restart OpenDiligence to delete it, or paste a North API token instead.";
 /// How long a page can load before the user is told that they may be waiting for nothing.
 const SLOW: f64 = 15.0;
 
@@ -34,6 +36,8 @@ const SLOW: f64 = 15.0;
 static CLAIMED: AtomicBool = AtomicBool::new(false);
 /// Whether a window has seen North signed in since the saved login was last forgotten.
 static SIGNED_IN: AtomicBool = AtomicBool::new(false);
+/// Whether this run of the app has looked for a saved login that an earlier one couldn't delete.
+static LOOKED: AtomicBool = AtomicBool::new(false);
 
 struct Claim;
 
@@ -212,13 +216,28 @@ pub(super) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
 /// Signing out of North also ends the company login its browser kept.
 fn forget_after_sign_out(s: &App) {
+    if !LOOKED.swap(true, Ordering::AcqRel) && BrowserHost::forgetting_dedicated(BROWSER) {
+        forget_login(s);
+    }
     let Some((i, InstallationState::Locked { .. } | InstallationState::Unavailable { .. })) = installation::connection(s) else { return };
     let signed_in = i.id == PROVIDER && i.connections.iter().any(|c| c.credential);
     if signed_in {
         SIGNED_IN.store(true, Ordering::Release);
     } else if SIGNED_IN.swap(false, Ordering::AcqRel) {
-        BrowserHost::forget_dedicated(BROWSER);
+        forget_login(s);
     }
+}
+
+fn forget_login(s: &App) {
+    let Some(done) = BrowserHost::forget_dedicated(BROWSER) else { return };
+    s.job(move |_| {
+        let gone = done.join().unwrap_or(false);
+        Box::new(move |s: &mut App, _: &mut Tx| {
+            if !gone {
+                crate::status_toast::fail(s, "Your company sign-in is still on this computer", "OpenDiligence couldn’t delete it from the North sign-in browser. It tries again at the next start.");
+            }
+        }) as Apply
+    });
 }
 
 /// Deletes the saved company login and waits for it, before a reinstall restarts the app.
@@ -293,6 +312,7 @@ impl Attempt {
     fn seen(&self, browser: &BrowserHost) -> Seen {
         match browser.status() {
             EngineStatus::Ready => {}
+            EngineStatus::Failed(_) if BrowserHost::forgetting_dedicated(BROWSER) => return Seen::Failed(NOT_FORGOTTEN.into()),
             EngineStatus::Unsupported | EngineStatus::Failed(_) => return Seen::Failed(UNAVAILABLE.into()),
             _ => return Seen::Starting,
         }

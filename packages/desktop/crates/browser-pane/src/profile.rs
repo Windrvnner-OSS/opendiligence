@@ -53,6 +53,28 @@ fn dedicated(name: &str) -> Result<(PathBuf, PathBuf), &'static str> {
     Ok((app.with_file_name(leaf), crate::installer::custom_socket(&socket)?))
 }
 
+/// The note beside a profile that must be deleted before an engine uses it again. It outlasts the app.
+fn note(profile: &Path) -> PathBuf {
+    let mut leaf = profile.file_name().unwrap_or_default().to_owned();
+    leaf.push(".forget");
+    profile.with_file_name(leaf)
+}
+
+/// Deletes a noted profile once no engine holds it. True when none is noted any more.
+pub(crate) fn finish_forgetting(profile: &Path) -> bool {
+    let note = note(profile);
+    if !note.exists() {
+        return true;
+    }
+    if !wait_until_free(profile, UNLOCK_WAIT) {
+        return false;
+    }
+    match std::fs::remove_dir_all(profile) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => false,
+        _ => std::fs::remove_file(note).is_ok(),
+    }
+}
+
 impl crate::BrowserHost {
     /// A host with an engine and a lasting profile of its own. `name` is short (at most five
     /// letters), so the socket's path stays within its limit.
@@ -64,18 +86,25 @@ impl crate::BrowserHost {
         Ok(host)
     }
 
-    /// Deletes what the engine kept for `name` has saved, once that engine is gone. An engine
-    /// started meanwhile waits for it. Join the thread to know it's done.
-    pub fn forget_dedicated(name: &'static str) -> Option<std::thread::JoinHandle<()>> {
+    /// Whether what the engine kept for `name` has saved still waits to be deleted.
+    pub fn forgetting_dedicated(name: &'static str) -> bool {
+        dedicated(name).is_ok_and(|(profile, _)| note(&profile).exists())
+    }
+
+    /// Deletes what the engine kept for `name` has saved, once that engine is gone. No engine
+    /// uses it before that, also after a restart. Join the thread to know whether it's done.
+    pub fn forget_dedicated(name: &'static str) -> Option<std::thread::JoinHandle<bool>> {
         let (profile, socket) = dedicated(name).ok()?;
+        let noted = !profile.is_dir() || std::fs::write(note(&profile), "").is_ok();
         std::thread::Builder::new()
             .name("opencode-browser-forget".into())
             .spawn(move || {
                 let gate = crate::transport::connect_gate(&crate::transport::MuxKey::new(&socket, Some(&profile)));
                 let _starting = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if profile.is_dir() && wait_until_free(&profile, UNLOCK_WAIT) {
-                    std::fs::remove_dir_all(&profile).ok();
+                if noted {
+                    return finish_forgetting(&profile);
                 }
+                wait_until_free(&profile, UNLOCK_WAIT) && std::fs::remove_dir_all(&profile).is_ok()
             })
             .ok()
     }
