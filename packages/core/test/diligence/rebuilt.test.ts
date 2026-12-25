@@ -59,8 +59,24 @@ test("names cells without a saved result apart from those that differ", () => {
   expect(warning?.summary).toBe("1 result differs from the workbook, 4 results not compared")
   expect(warning?.details[0]).toStartWith("Does not match the workbook: Model!B4 (saved 3641.4, calculated null).")
   expect(warning?.details[1]).toBe(
-    "Could not be compared, because the workbook has no saved formula result there: Model!B5, Model!B9, Model!Z9, Assumptions!B1.",
+    "Could not be compared, because the workbook has no formula result there: Model!B5, Model!B9, Model!Z9, Assumptions!B1.",
   )
+})
+
+test("does not call the app's own calculation a saved result", () => {
+  const differs = Rebuilt.warning(input, { unchanged: { "Model!B4": 3570 } }, true)
+  expect(differs?.summary).toBe("1 result differs from the app's own calculation")
+  expect(differs?.details).toEqual([
+    expect.stringMatching(/^Does not match the app's own calculation: Model!B4 \(app 3641\.4, calculated 3570\)\./),
+    expect.stringContaining("not with results saved by Excel"),
+  ])
+  expect(JSON.stringify(differs)).not.toContain("(saved")
+  // A match is no proof against Excel, so it is said, but quietly.
+  expect(Rebuilt.warning(input, { unchanged: { "Model!B4": 3641.4 } }, true)).toEqual({
+    summary: "Compared with the app's own calculation only",
+    details: [expect.stringContaining("not with results saved by Excel")],
+    minor: true,
+  })
 })
 
 test("says that nothing was compared, but only for a workbook with formulas", () => {

@@ -19,9 +19,10 @@ const address = (cell: string) => {
 /**
  * What to say about a calculation on a workbook's text. A script that rebuilds formulas returns its results for the
  * unchanged inputs as `unchanged`, by cell. They must be the ones that the workbook holds. The chat shows `summary` on
- * the calculation's row, and `details` when it is opened.
+ * the calculation's row, and `details` when it is opened. `own` is for a file whose figures the app calculated, because
+ * Excel saved none or asks for it.
  */
-export function warning(input: string, result: unknown) {
+export function warning(input: string, result: unknown, own = false) {
   if (!formula.test(input)) return
   const unchanged = isRecord(result) && isRecord(result.unchanged) ? Object.entries(result.unchanged) : []
   const wanted = new Set(unchanged.map(([cell]) => address(cell)))
@@ -40,17 +41,25 @@ export function warning(input: string, result: unknown) {
   })
   const different = compared.filter((item) => !matches(item.saved, item.calculated))
   const missing = unchanged.flatMap(([cell]) => (saved.has(address(cell)) ? [] : [cell]))
-  const list = different.map((item) => `${item.cell} (saved ${item.saved}, calculated ${shown(item.calculated)})`)
+  const reference = own ? "the app's own calculation" : "the workbook"
+  const list = different.map(
+    (item) => `${item.cell} (${own ? "app" : "saved"} ${item.saved}, calculated ${shown(item.calculated)})`,
+  )
   const details = [
     ...(list.length
       ? [
-          `Does not match the workbook: ${list.join(", ")}. The calculation can have left something out, or the saved values are out of date.`,
+          `Does not match ${reference}: ${list.join(", ")}. The calculation can have left something out, or ${own ? "the app calculates a formula differently" : "the saved values are out of date"}.`,
         ]
       : []),
     ...(missing.length
-      ? [`Could not be compared, because the workbook has no saved formula result there: ${missing.join(", ")}.`]
+      ? [`Could not be compared, because the workbook has no formula result there: ${missing.join(", ")}.`]
       : []),
     ...(compared.length ? [] : ["Not compared with the results saved in the workbook."]),
+    ...(own && compared.length
+      ? [
+          "Compared with the app's own calculation, not with results saved by Excel: the file has none for some formulas, or asks to be calculated when it opens.",
+        ]
+      : []),
   ]
   if (!details.length) return
   // Plain totals get this too. As a minor note, it doesn't take attention from real differences.
@@ -58,10 +67,11 @@ export function warning(input: string, result: unknown) {
     return { summary: "Not compared with the workbook", details, ...(!unchanged.length && { minor: true }) }
   const summary = [
     ...(list.length
-      ? [`${list.length} ${list.length === 1 ? "result differs" : "results differ"} from the workbook`]
+      ? [`${list.length} ${list.length === 1 ? "result differs" : "results differ"} from ${reference}`]
       : []),
     ...(missing.length ? [`${missing.length} ${missing.length === 1 ? "result" : "results"} not compared`] : []),
   ]
+  if (!summary.length) return { summary: "Compared with the app's own calculation only", details, minor: true }
   return { summary: summary.join(", "), details }
 }
 

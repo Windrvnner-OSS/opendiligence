@@ -1424,6 +1424,24 @@ it.live("financial models use full-precision cells and label estimates and incom
       warnings: ["Not compared with the results saved in the workbook."],
       result: 1,
     })
+    // This file has formulas without saved results, so the figures are the app's own.
+    const unsaved = "Model/Unsaved.xlsx"
+    yield* Effect.promise(async () =>
+      Bun.write(
+        path.join(location.directory, unsaved),
+        await Bun.file(path.join(fixtures, "office/model.xlsx")).bytes(),
+      ),
+    )
+    expect(
+      (yield* invoke("financial_model", { source: unsaved, code: "return { unchanged: { 'Model!B3': 400 } }" }))
+        .metadata,
+    ).toMatchObject({ warning: { summary: "Compared with the app's own calculation only", minor: true } })
+    expect(yield* calculate(unsaved, "return { unchanged: { 'Model!B3': 1 } }")).toMatchObject({
+      warnings: [
+        expect.stringContaining("Does not match the app's own calculation: Model!B3 (app 400, calculated 1)"),
+        expect.stringContaining("not with results saved by Excel"),
+      ],
+    })
     // A helper recalculates the same model.
     const helper = yield* sessions.create({ parentID: lead.id, agent: Agent.ID.make("general") })
     const delegated = yield* (yield* context.select(helper.id)).tools.execute({
