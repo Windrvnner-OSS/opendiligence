@@ -155,3 +155,43 @@ it.effect("asks for the list at start and then once a day, or every five minutes
     )
   }),
 )
+
+it.effect("a refreshed list may add effort and speed settings to a provider, but no other new field", () =>
+  Effect.gen(function* () {
+    const provider = bundled.modelscope
+    const source = Object.values(provider.models)[0]
+    const mode = (id: string, body: object) => ({ ...source, id, experimental: { modes: { extra: { body } } } })
+    const list = JSON.stringify({
+      modelscope: {
+        ...provider,
+        models: {
+          thinker: {
+            ...source,
+            id: "thinker",
+            capabilities: { tools: { supported: true }, reasoning: { supported: true, effort: ["low", "high"] } },
+          },
+          quick: mode("quick", { speed: "fast" }),
+          searcher: mode("searcher", { web_search: true }),
+        },
+      },
+    })
+    yield* run(
+      yield* KV.Service,
+      () => new Response(list),
+      (service) =>
+        Effect.gen(function* () {
+          yield* service.refresh()
+          const models = (yield* service.get()).find((item) => item.info.id === "modelscope")!.models
+          expect(models.map((model) => model.id as string).filter((id) => !(id in provider.models))).toEqual([
+            "thinker",
+            "quick",
+            "quick-extra",
+            "searcher",
+          ])
+          expect(JSON.stringify(models)).toContain('"reasoningEffort":"high"')
+          expect(JSON.stringify(models)).not.toContain("web_search")
+        }),
+      { fetch: false },
+    )
+  }),
+)

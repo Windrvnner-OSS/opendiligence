@@ -5,7 +5,8 @@ import type { Snapshot } from "../models-dev.js"
 /**
  * The bundled catalog, brought up to date from a refreshed one that can't change where requests go or what they carry.
  * Providers stay as bundled. A model is taken only at a package and address its provider already uses in the bundled
- * catalog, with settings, headers and body fields it already uses there. A bundled model that moved stays as it was.
+ * catalog, with settings, headers and body fields it already uses there, or ones that only set its effort or speed.
+ * A bundled model that moved stays as it was.
  */
 export const approve = (bundled: readonly Snapshot[], refreshed: readonly Snapshot[]): readonly Snapshot[] =>
   bundled.map((own) => {
@@ -13,7 +14,7 @@ export const approve = (bundled: readonly Snapshot[], refreshed: readonly Snapsh
     if (!latest) return own
     const known = [...own.models, ...(own.speeds ?? [])]
     const routes = new Set(known.map((model) => route(own, model)))
-    const fields = new Set(known.flatMap(requestFields))
+    const fields = new Set([...EFFORT_AND_SPEED, ...known.flatMap(requestFields)])
     const merge = (before: readonly Model.Info[], after: readonly Model.Info[]) => {
       const previous = new Map(before.map((model) => [model.id, model]))
       const accepted = after.flatMap((model) => {
@@ -41,6 +42,16 @@ export const approve = (bundled: readonly Snapshot[], refreshed: readonly Snapsh
       ...(latest.subscriptions ? { subscriptions: latest.subscriptions } : {}),
     }
   })
+
+// How hard or how fast a model works. These change neither where a request goes nor what it carries.
+const EFFORT_AND_SPEED = [
+  "settings.reasoningEffort",
+  "settings.effort",
+  "settings.speed",
+  "settings.serviceTier",
+  "body.speed",
+  "body.service_tier",
+]
 
 const route = (provider: Snapshot, model: Model.Info) =>
   JSON.stringify([model.package ?? provider.info.package, model.settings?.baseURL ?? provider.info.settings?.baseURL])
