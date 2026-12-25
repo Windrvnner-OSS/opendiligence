@@ -2253,10 +2253,10 @@ office("calculates with every value of a list, also where a function takes one",
       ["IF(COUNTA({1,2})=2,BITAND(A1:E1,28),0)", 20],
       ["IF(COUNTA({1,2})=2,SUBTOTAL(9,OFFSET(I1,A1:E1/10,0)),0)", 30],
       // The engine can't do these, and not even one of the values may show instead.
-      ["SUM(OFFSET(A1,0,{0,2}))", "#VALUE!"],
-      ["SUM(INDEX(A1:E2,0,{1,3}))", "#VALUE!"],
+      ["SUM(OFFSET(A1,0,{0,2}))", "[result"],
+      ["SUM(INDEX(A1:E2,0,{1,3}))", "[result"],
       ["VLOOKUP({1,2})", "#VALUE!"],
-      ["SUM(SERIESSUM(2,0,1,{1,2,3}))", "#VALUE!"],
+      ["SUM(SERIESSUM(2,0,1,{1,2,3}))", "[result"],
     ] as const
     const rows = cases.map(([text], i) => row(i + 30, `<c r="B${i + 30}"><f>${escaped(text)}</f></c>`))
     const doc = yield* extractWorkbook("model.xlsx", [["Data", tables + rows.join("")]])
@@ -2285,7 +2285,7 @@ office("reads a workbook whose formula chains many comparisons", () =>
       ["Data", `${rows.join("")}<row r="41"><c r="A41"><f>${chain}</f></c></row>`],
     ])
     // Written out for the engine it gets too long, which has to show.
-    expect(shown(doc, "Data!A41")).toBe(`#VALUE! [formula =${chain}; verify result]`)
+    expect(shown(doc, "Data!A41")).toBe(`[result unresolved] [formula =${chain}; verify result]`)
   }),
 )
 
@@ -2516,7 +2516,110 @@ office("gives no old figure for a formula that INDIRECT leads back to itself", (
       ],
     ])
     expect(shown(macro, "Model!B1")).toStartWith("2 [formula")
-    expect(shown(macro, "Model!B2")).toStartWith("0.2 [formula")
+    expect(shown(macro, "Model!B2")).toStartWith("[result unresolved] [formula")
+  }),
+)
+
+const months = (["Jan", "Feb 25", "Mar"] as const).map(
+  (name, i) =>
+    [name, row(1, number("B1", (i + 1) * 100)) + row(2, formula("B2", "B1*(1+In!B1)", (i + 1) * 106))] as const,
+)
+
+office("shows no figure for a formula that it cannot calculate, nor for what reads it", () =>
+  Effect.gen(function* () {
+    // The engine doesn't have the first two, and the third is for no function that takes several sheets.
+    for (const missing of ["MacroIRR(In!B1)", "SUM(Jan:Mar!B2 Jan!B2)", "SUMPRODUCT(Jan:Mar!B2)"]) {
+      const cells = [
+        ["A1", missing, 636],
+        ["A2", "A1*2", 1272],
+        ["A3", "IFERROR(A2,0)+1", 1273],
+        ["A4", 'INDIRECT("A"&amp;1)+1', 637],
+        ["A5", "In!B1*2", 0.12],
+      ] as const
+      const sheets = (saved: boolean) =>
+        [
+          ["In", row(1, number("B1", 0.06))],
+          ...months,
+          [
+            "Sum",
+            cells
+              .map(([at, text, value], i) =>
+                row(i + 1, saved ? formula(at, text, value) : `<c r="${at}"><f>${text}</f></c>`),
+              )
+              .join(""),
+          ],
+        ] as const
+      const doc = yield* extractWorkbook("model.xlsx", sheets(false))
+      const shownText = (at: string) => shown(doc, `Sum!${at}`)
+      expect(shownText("A1")).toStartWith("[result unresolved] [formula =")
+      expect(shownText("A2")).toBe("[result unresolved] [formula =A1*2; verify result]")
+      expect(shownText("A3")).toBe("[result unresolved] [formula =IFERROR(A2,0)+1; verify result]")
+      expect(shownText("A4")).toBe('[result unresolved] [formula =INDIRECT("A"&1)+1; verify result]')
+      expect(shownText("A5")).toStartWith("0.12 ")
+      expect(doc.notice).toContain("Some formulas have no saved result")
+
+      const outputs = cells.map(([at]) => `Sum!${at}`)
+      const result = yield* recalculate(sheets(true), [[["In!B1", 0.1]]], outputs)
+      expect(result.notCalculated).toEqual({ count: 4, cells: outputs.slice(0, 4) })
+      expect(result.matching).toBe(4)
+      result.outputs
+        .slice(0, 4)
+        .forEach((output: { problem?: string }) => expect(output.problem).toMatch(/^(Depends on|The app cannot)/))
+      expect(result.scenarios.map((scenario: { results: unknown }) => scenario.results)).toEqual([{ "Sum!A5": 0.2 }])
+    }
+  }),
+)
+
+office("shows no figure for what an array formula or a data table that it cannot calculate fills", () =>
+  Effect.gen(function* () {
+    const doc = yield* extractWorkbook("model.xlsx", [
+      [
+        "Model",
+        row(
+          1,
+          number("A1", 1),
+          '<c r="B1"><f t="array" ref="B1:B2">MacroX(A1:A2)</f></c>',
+          '<c r="C1"><f t="dataTable" ref="C1:C2" dt2D="0" r1="A1"/><v>5</v></c>',
+          '<c r="D1"><f>A1+1</f></c>',
+        ) + row(2, number("B2", 7), number("C2", 6), '<c r="D2"><f>B2+1</f></c>', '<c r="E2"><f>C2*2</f></c>'),
+      ],
+    ])
+    const cells = ["B1", "B2", "C1", "C2", "D2", "E2"].map((at) => shown(doc, `Model!${at}`))
+    cells.forEach((cell) => expect(cell).toStartWith("[result unresolved]"))
+    expect(shown(doc, "Model!D1")).toStartWith("2 ")
+  }),
+)
+
+office("calculates the sum of a cell on several sheets", () =>
+  Effect.gen(function* () {
+    const cells = [
+      ["SUM('Jan:Mar'!B2)", 636, 660],
+      ["SUM(Jan:Mar!B2)", 636, 660],
+      ["SUM(Mar:Jan!B1:B2)+1", 1237, 1261],
+      ["IFERROR(AVERAGE('Feb 25:Mar'!B2),0)", 265, 275],
+      ["MAX(Jan:Mar!B:B,7)", 318, 330],
+      ['IF("Jan:Mar!B2"="",0,COUNT(Jan:Mar!B2))', 3, 3],
+    ] as const
+    const sheets = (saved: boolean) =>
+      [
+        ["In", row(1, number("B1", 0.06))],
+        ...months,
+        [
+          "Sum",
+          cells
+            .map(([text, value], i) =>
+              row(i + 1, saved ? formula(`A${i + 1}`, text, value) : `<c r="A${i + 1}"><f>${text}</f></c>`),
+            )
+            .join(""),
+        ],
+      ] as const
+    const doc = yield* extractWorkbook("model.xlsx", sheets(false))
+    const outputs = cells.map((_, i) => `Sum!A${i + 1}`)
+    expect(outputs.map((at) => Number.parseFloat(shown(doc, at)!))).toEqual(cells.map((cell) => cell[1]))
+    expect(shown(doc, "Sum!A2")).toContain("[formula =SUM(Jan:Mar!B2); verify result]")
+    const result = yield* recalculate(sheets(true), [[["In!B1", 0.1]]], outputs)
+    expect(result.matching).toBe(9)
+    outputs.forEach((at, i) => expect(result.scenarios[0].results[at]).toBeCloseTo(cells[i]![2], 6))
   }),
 )
 
