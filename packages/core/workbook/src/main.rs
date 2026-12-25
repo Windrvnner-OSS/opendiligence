@@ -184,14 +184,14 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 Some(name) => book.model().sheet_by_name(name).map(|(id, _)| id),
                 None => cell.map(|(sheet, _)| sheet),
             };
-            // One that ends in the row above is a total or a running count. So is one that ends in its own row, unless the
-            // next row would read the same range, such as a share of the total.
+            // One that ends in the row above is a total or a running count. So is one that ends in its own row, unless it
+            // would read the same range from far below, such as a share of the total.
             let running = cell.is_some_and(|(own, at)| {
-                let next = || translate_formula(formula, at, CellRef::new(at.row + 1, at.col));
-                let same = |next: String| read(&next).contains(&(name.clone(), range));
+                let moved = || translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col));
+                let same = |moved: String| read(&moved).contains(&(name.clone(), range));
                 Some(own) == sheet
                     && (at.row == range.end.row + 1
-                        || at.row == range.end.row && !next().is_ok_and(same))
+                        || at.row == range.end.row && !moved().is_ok_and(same))
             });
             let column = range.end.row + 1 == MAX_ROWS;
             let Some(sheet) =

@@ -181,6 +181,9 @@ test("the banker is told which formulas miss a new question", () => {
   expect(add({ H2: "Amount" }, {}, { ...reading, tables: [own] }).notes).toEqual([missed])
   const firms = { columns: ["H", "I"], rows: [2, 4], totals: false } as const
   expect(add({ H2: "Firm" }, {}, { ...reading, tables: [own, firms] }).notes).toEqual([])
+  // One above the log doesn't matter.
+  const above = { columns: ["H", "I"], rows: [1, 2], totals: false } as const
+  expect(add({ H2: "Amount" }, {}, { ...reading, tables: [above] }).notes).toEqual([missed])
   // One reads the new row already, one ends above the last question, and one reads a column beside the log.
   expect(
     notes([

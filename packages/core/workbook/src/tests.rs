@@ -345,6 +345,7 @@ fn lists_the_ranges_that_formulas_and_names_read() {
         ("U6", "N6/SUM(N$6:N$7)"),
         ("U7", "N7/SUM(N$6:N$7)"),
         ("U8", "SUM(N$6:N$7)"),
+        ("V7", "SUM(O$6:O7)-SUM(O$6:O6)"),
     ];
     for (sheet, cell, formula) in same.chain(own.map(|(cell, text)| (1, cell.into(), text))) {
         let value = Cell {
@@ -859,7 +860,7 @@ fn addresses_follow_the_totals_row() {
         "totalsRowFunction=\"custom\"><totalsRowFormula>SUBTOTAL(103,C$4:C$6)&amp;A7</totalsRowFormula></tableColumn>",
     );
     // Only the addresses change, also in a formula with parts that the app can't read.
-    let mixed = "IF('Q&amp;A'!$C$7,Requests[[#Totals],[Question]],)&amp;SUM([1]!Total,ROWS('Q&amp;A'!C4:C7),'Q&amp;A'!C6)";
+    let mixed = "IF('Q&amp;A'!$C$7,Requests[[#Totals],[Question]],)&amp;SUM(ROWS('Q&amp;A'!C4:C7),'Q&amp;A'!C6)";
     change(cover, "Requests[[#Totals],[Question]]", mixed);
     // Two cells share a formula, and a table keeps the one of its column.
     change(
@@ -925,7 +926,7 @@ fn changes_only_the_addresses_it_is_sure_about() {
     let table = CellRange::parse_a1("A4:C9").unwrap();
     let moved = |own, formula: &str| {
         let owner = if own { "Log" } else { "Summary" };
-        package::moved(formula, own, owner, &batch, table, 3)
+        package::moved(formula, own, owner, &batch, ("Log", table), 3)
     };
     let changes = [
         (true, "COUNTA(B5:B8)/A9", "COUNTA(B5:B11)/A12"),
@@ -937,6 +938,17 @@ fn changes_only_the_addresses_it_is_sure_about() {
             "SUM('log'!A12:C12,[1]Log!B9)",
         ),
         (false, "COUNTA(Log!B5:B9)", "COUNTA(Log!B5:B12)"),
+        (
+            false,
+            "Rate*INDEX(Log!A9:C9,2)",
+            "Rate*INDEX(Log!A12:C12,2)",
+        ),
+        (false, "[1]!Rate*Log!B9", "[1]!Rate*Log!B12"),
+        (
+            true,
+            "SUMPRODUCT((C5:C8=\"Open\")*B5:B8)",
+            "SUMPRODUCT((C5:C11=\"Open\")*B5:B11)",
+        ),
         // BetterOffice can't read the heading "#" by itself.
         (true, "SUM(C5:C8)/MAX(Log['#])", "SUM(C5:C11)/MAX(Log['#])"),
     ];
@@ -982,6 +994,12 @@ fn changes_only_the_addresses_it_is_sure_about() {
         (false, "SUM(Log!B9:B200)"),
         (true, "SUMPRODUCT(C5:C8,Summary!B5:B8)"),
         (false, "SUMPRODUCT(Log!C5:C9,B5:B9)"),
+        // The other half can be as long, but its size isn't visible.
+        (false, "SUMPRODUCT(Log!C5:C9,Weights)"),
+        (false, "SUMPRODUCT(Log!C5:C9,Summary!Weights)"),
+        (false, "SUMPRODUCT(Log!C5:C9,TRANSPOSE(B1:F1))"),
+        (false, "SUMPRODUCT(Log!C5:C9,{1;2;3;4;5})"),
+        (true, "SUMPRODUCT(C5:C8,Fees[Weight])"),
         (true, "COUNTA(B5:B8)-Closed?"),
         (false, "Closed?+Log!B9"),
     ];
@@ -989,7 +1007,7 @@ fn changes_only_the_addresses_it_is_sure_about() {
         assert_eq!(moved(own, formula), None, "{formula}");
     }
     batch.sheet = "Bob's".into();
-    let moved = |formula| package::moved(formula, false, "Summary", &batch, table, 3);
+    let moved = |formula| package::moved(formula, false, "Summary", &batch, ("Log", table), 3);
     assert_eq!(moved("'Bob''s'!B9"), Some(Some("'Bob''s'!B12".into())));
     assert_eq!(moved("Closed?+'Bob''s'!B9"), None);
 }

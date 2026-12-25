@@ -150,7 +150,7 @@ pub fn prepare(
                 // A formula beside the total belongs to a question.
                 let fixed = place
                     .filter(|&(sheet, at)| own || sheet != id || at.row < table.range.start.row);
-                let next = moved(formula, own, owner, batch, table.range, by);
+                let next = moved(formula, own, owner, batch, (&table.name, table.range), by);
                 // One that shares its formula names the old row, also if the formula stays the same.
                 let shared = |(_, at): &(SheetId, CellRef)| {
                     own && (taken.get(&at.to_a1())).is_some_and(|cell| cell.contains(" si=\""))
@@ -837,6 +837,11 @@ pub fn check_xml(source: &[u8], saved: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// None of these makes a list of its own or picks a row by its number.
+const PLAIN: &str = "ABS AGGREGATE AND AVERAGE AVERAGEIF AVERAGEIFS COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS IF IFERROR \
+    INT ISBLANK ISNUMBER LARGE LEN MATCH MAX MAXIFS MEDIAN MIN MINIFS NOT OR PRODUCT ROUND ROUNDDOWN ROUNDUP ROWS \
+    SMALL SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT TEXT TODAY TRIM VLOOKUP XLOOKUP";
+
 // A formula after the table's totals row has moved down. The address of a total follows it, and a range of questions
 // down to the last one, or to the total, takes in the new ones. Some(None) if it stays the same, and None if the app can't
 // be sure.
@@ -845,7 +850,7 @@ pub fn moved(
     own: bool,
     owner: &str,
     batch: &Batch,
-    table: CellRange,
+    (name, table): (&str, CellRange),
     by: u32,
 ) -> Option<Option<String>> {
     // BetterOffice can't read the heading "#", which Excel writes as '#.
@@ -863,14 +868,23 @@ pub fn moved(
     };
     // The addresses on the log's sheet that are below the headings, and those on other sheets.
     let (mut typed, mut others) = (Vec::new(), Vec::new());
-    // These pick rows by their number, which doesn't follow the total. Excel writes the newer ones as _xlfn.TAKE.
-    let picks = ["OFFSET", "INDEX", "HLOOKUP", "CHOOSEROWS", "TAKE", "DROP"];
-    let mut picked = false;
+    // Whether something else, such as a name or another table, can be a list or pick a row in one.
+    let (mut offset, mut unseen) = (false, false);
     for token in tokens {
         let (sheet, range) = match token.kind {
-            TokKind::Ident(name) => {
-                let name = name.rsplit('.').next().unwrap_or(&name);
-                picked |= picks.iter().any(|pick| pick.eq_ignore_ascii_case(name));
+            TokKind::Ident(word) => {
+                // Excel writes the newer functions as _xlfn.XLOOKUP.
+                let word = word.to_ascii_uppercase().replace("_XLFN.", "");
+                offset |= word == "OFFSET";
+                unseen |= !PLAIN.split(' ').any(|plain| plain == word);
+                continue;
+            }
+            TokKind::TableRef { table, .. } => {
+                unseen |= !table.eq_ignore_ascii_case(name);
+                continue;
+            }
+            TokKind::Name { .. } | TokKind::LBrace => {
+                unseen = true;
                 continue;
             }
             TokKind::Ref { sheet, cell } => (sheet, CellRange::new(cell, cell)),
@@ -925,9 +939,9 @@ pub fn moved(
     let short = same.iter().any(list);
     others.extend(same);
     let pair = |range: &CellRange| {
-        list(range) && (short || others.iter().any(|other| rows(other) == rows(range)))
+        list(range) && (unseen || short || others.iter().any(|other| rows(other) == rows(range)))
     };
-    if picked || stale_reads.iter().any(|range| pair(range) || !clear(range)) {
+    if offset || stale_reads.iter().any(|range| pair(range) || !clear(range)) {
         return None;
     }
     let (mut next, mut done) = (String::new(), 0);
