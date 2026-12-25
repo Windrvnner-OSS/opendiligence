@@ -16,6 +16,7 @@ import { AppProcess } from "@opencode/util/process"
 import { Global } from "@opencode/util/global"
 import { Deferred, Effect, Fiber } from "effect"
 import { withEnv } from "../fixture/env"
+import { keepDatabase } from "../fixture/keep-database"
 import { pdfOf } from "../fixture/pdf"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { TestClock } from "effect/testing"
@@ -838,12 +839,10 @@ it.live("deletes a removed deal's text when the database refuses, or fails", () 
     const removed = yield* launch(data, ({ store }) =>
       Effect.gen(function* () {
         yield* store.has("/atlas.pdf", ["1"])
-        // Something that can't be deleted like a file.
-        yield* Effect.promise(async () => {
-          await fs.rm(savedFile(data) + "-shm", { force: true })
-          await fs.mkdir(savedFile(data) + "-shm")
-        })
-        return yield* store.remove("atlas").pipe(Effect.exit)
+        const release = yield* Effect.promise(() => keepDatabase(savedFile(data)))
+        const exit = yield* store.remove("atlas").pipe(Effect.exit)
+        yield* Effect.promise(release)
+        return exit
       }),
     )
     expect(removed._tag).toBe("Failure")
