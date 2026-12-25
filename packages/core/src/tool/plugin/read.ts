@@ -180,6 +180,9 @@ export const Plugin = {
                         input,
                       ),
                       notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
+                      warning: missing.length
+                        ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
+                        : undefined,
                     }
                   : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
                 yield* validate
@@ -298,6 +301,7 @@ export const Plugin = {
                 const content = toModelContent(result.path, input.offset, result.output)
                 const metadata = "metadata" in result ? result.metadata : undefined
                 const notice = "notice" in result ? result.notice : undefined
+                const warning = "warning" in result ? result.warning : undefined
                 const attachment = "attachment" in result && result.attachment
                 const old = scoped && inArchive(result.path + (result.output.type === "directory" ? "/" : ""))
                 const body = (text: string, attached?: string) =>
@@ -318,6 +322,7 @@ export const Plugin = {
                         : body(content),
                   metadata: {
                     ...(notice && { extractionNotice: notice }),
+                    ...(warning && { warning }),
                     truncated:
                       result.output.type !== "media" && (result.output.next !== undefined || !!page?.oversized),
                   },
