@@ -70,10 +70,27 @@ fn confirm_reinstall() -> bool {
 fn replace_installation(id: &str, profile: &Path) -> Result<(), String> {
     let file = profile.join("opencode/service.json");
     super::service::stop(&file, super::service::PtyMode::Clear, super::service::DEFAULT_TIMING)?;
-    run(&resolve()?, &["--reinstall", id])?;
+    let left = run(&resolve()?, &["--reinstall", id])?;
     // A new installation doesn't start with the old one's company login.
     crate::connect::forget_north_login();
+    show_left_behind(&left, profile);
     Ok(())
+}
+
+/// Says once which of the user's own files the service didn't copy, one name a line.
+fn show_left_behind(names: &str, profile: &Path) {
+    use opencode_feature_updater::dialog::{Kind, alert, confirm};
+    if names.is_empty() {
+        return;
+    }
+    let names = names.lines().collect::<Vec<_>>().join(", ");
+    let message = format!("Not copied to the new installation: {names}. A settings file is never copied, because it can contain keys. You can copy what you need from the old folder.");
+    if !confirm("Your files", &message, "Show old folder", "Continue") {
+        return;
+    }
+    if let Err(error) = crate::view::location_card::reveal(&profile.join("config/opencode").to_string_lossy()) {
+        alert(Kind::Error, "The folder can't be opened", &error);
+    }
 }
 
 pub(crate) fn reinstall() -> Result<bool, String> {

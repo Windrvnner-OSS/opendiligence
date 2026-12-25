@@ -937,6 +937,18 @@ for (const [name, response, message] of [
   )
 }
 
+it.effect("a North certificate failure keeps its own reason, since the question was never sent", () =>
+  Effect.gen(function* () {
+    const model = yield* language()
+    const untrusted = Object.assign(new Error("self signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" })
+    const failure = yield* ai
+      .generate({ model, messages: [prompt("one")] })
+      .pipe(Effect.provide(AI.layer), Effect.provide(recording(untrusted).http), Effect.flip)
+    expect(failure.message).not.toContain("uncertain")
+    expect(ModelRetry.isCertificateFailure(failure.reason)).toBeTrue()
+  }),
+)
+
 it.effect("each reply must carry a conversation ID, which is never compared, stored or sent", () =>
   Effect.gen(function* () {
     const model = yield* language()

@@ -7,24 +7,31 @@ import { ChatCompletions } from "@opencode/ai/apis"
 import { AI } from "@opencode/ai/effect"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { Automation } from "@opencode/core/automation"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
+import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
+import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { PluginHost } from "@opencode/core/plugin/host"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { and, eq } from "drizzle-orm"
-import { Context, Deferred, Effect, Layer, Schedule, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Latch, Layer, Schedule, Schema, Scope, Stream } from "effect"
 import { languageModel } from "../../../ai/test/lib/model"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
@@ -34,7 +41,15 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.empty)
 const refused = "Only an active lead responding to a fresh banker request can change the log."
 
-const nodes = LayerNode.group([Database.node, Project.node, Session.node, LocationServiceMap.node])
+const nodes = LayerNode.group([
+  Automation.node,
+  Database.node,
+  KV.node,
+  Project.node,
+  Session.node,
+  SessionRestart.node,
+  LocationServiceMap.node,
+])
 // Every request goes to the scripted model, which tells lead and reviewer apart by the model ID.
 const models = Layer.succeed(
   SessionRunnerModel.Service,
@@ -57,6 +72,23 @@ const models = Layer.succeed(
       ),
   }),
 )
+
+// Stands in for a share that doesn't answer until `answered` opens.
+const silent = { folder: "", looks: 0, answered: Latch.makeUnsafe() }
+const shares = Layer.effect(
+  FSUtil.Service,
+  Effect.map(FSUtil.Service, (files) =>
+    FSUtil.Service.of({
+      ...files,
+      realPath: (target) =>
+        Effect.suspend(() => {
+          if (target !== silent.folder) return files.realPath(target)
+          silent.looks++
+          return silent.answered.await.pipe(Effect.andThen(files.realPath(target)))
+        }),
+    }),
+  ),
+).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
 
 type Step = Effect.Effect<TestLLM.Response>
 
@@ -89,30 +121,39 @@ const deal = Effect.gen(function* () {
   const scope = yield* Effect.scope
   const global = yield* Layer.buildWithScope(tempGlobalLayer, scope)
   const ai = yield* Layer.buildWithScope(TestLLM.layer(), scope)
-  const app = yield* Layer.buildWithScope(
-    AppNodeBuilder.build(nodes, [
-      Database.node.replace(Database.configured({ path: ":memory:" })),
-      Global.node.replace(Layer.succeedContext(global)),
-      offlineModels,
-      LayerNodePlatform.aiClient.replace(Layer.succeedContext(ai as Context.Context<AI.Service>)),
-      SessionRunnerModel.node.replace(models),
-    ]),
+  const database = yield* Layer.buildWithScope(
+    Database.layer().pipe(Layer.provide(Layer.succeedContext(global))),
     scope,
   )
+  // Everything of the app but the database and the model ends with `server`.
+  const boot = (server: Scope.Scope) =>
+    Layer.buildWithScope(
+      AppNodeBuilder.build(nodes, [
+        Database.node.replace(Layer.succeedContext(database)),
+        Global.node.replace(Layer.succeedContext(global)),
+        FSUtil.node.replace(shares),
+        offlineModels,
+        LayerNodePlatform.aiClient.replace(Layer.succeedContext(ai as Context.Context<AI.Service>)),
+        SessionRunnerModel.node.replace(models),
+      ]),
+      server,
+    )
+  const first = yield* Scope.fork(scope)
+  const app = yield* boot(first)
   const sessions = Context.get(app, Session.Service)
   const projects = Context.get(app, Project.Service)
   const { db } = Context.get(app, Database.Service)
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
-  const local = yield* Layer.buildWithScope(Context.get(app, LocationServiceMap.Service).get(location), scope)
+  const local = yield* Layer.buildWithScope(Context.get(app, LocationServiceMap.Service).get(location), first)
   yield* Context.get(local, Plugin.Service).awaitActivation
   const project = yield* projects.resolve(location.directory)
-  const select = (files: string[]) =>
+  const select = (files: string[], web?: boolean) =>
     projects.update({
       projectID: project.id,
       selection: {
         files,
         folders: ["Deal"],
-        experimental: { qa: { file: "Deal/Log.xlsx", sheet: "Requests", create: false } },
+        experimental: { qa: [{ file: "Deal/Log.xlsx", sheet: "Requests", create: false }], web },
       },
     })
   yield* projects.update({ projectID: project.id, selection: { files: ["Notes.txt"], folders: ["Deal"] } })
@@ -158,15 +199,17 @@ const deal = Effect.gen(function* () {
   const permission = Context.get(local, Permission.Service)
   // The banker answers every save with `reply`, and `approved` keeps what they were asked.
   const approved: string[] = []
-  const banker = { reply: "once" as "once" | "reject" }
+  const banker = { reply: "once" as "once" | "reject" | "wait" }
   yield* permission
     .forSession(sessionID)
     .pipe(
       Effect.flatMap(
         Effect.forEach((request) =>
-          permission
-            .reply({ requestID: request.id, reply: banker.reply })
-            .pipe(Effect.tap(() => Effect.sync(() => approved.push(request.action)))),
+          banker.reply === "wait"
+            ? Effect.void
+            : permission
+                .reply({ requestID: request.id, reply: banker.reply })
+                .pipe(Effect.tap(() => Effect.sync(() => approved.push(request.action)))),
         ),
       ),
       Effect.repeat(Schedule.spaced("5 millis")),
@@ -174,8 +217,11 @@ const deal = Effect.gen(function* () {
     )
   const id = () => crypto.randomUUID()
   const call = (name: string, input: unknown) => TestLLM.toolCall(id(), name, input)
+  const propose = (edit: { cell: string; value: string }) =>
+    last.pipe(Effect.map(({ inspection }) => call("qa_propose", { inspection, edits: [edit] })))
   return {
     db,
+    kv: Context.get(app, KV.Service),
     agents: Context.get(local, Agent.Service),
     requests: Context.get(ai, TestLLM.Test).requests(),
     sessions,
@@ -183,6 +229,22 @@ const deal = Effect.gen(function* () {
     select,
     workbook,
     calls,
+    automations: Context.get(app, Automation.Service),
+    // The approval card that waits for the banker.
+    card: until(permission.forSession(sessionID), (requests) => requests.length > 0).pipe(
+      Effect.map((requests) => requests[0]!),
+    ),
+    // Starts the app again on the same database, after closing it or, as a crash does, leaving everything as it was.
+    restart: Effect.fnUntraced(function* (crashed: boolean) {
+      if (!crashed) yield* Scope.close(first, Exit.void)
+      const next = yield* boot(scope)
+      const restart = Context.get(next, SessionRestart.Service)
+      yield* restart.finishReviewStops
+      yield* restart.resumeSuspendedSessions
+      const reopened = Context.get(next, Session.Service)
+      yield* reopened.wait(sessionID)
+      return reopened
+    }),
     approved,
     banker,
     reviewers,
@@ -213,9 +275,8 @@ const deal = Effect.gen(function* () {
     say: (text: string): Step => Effect.succeed(TestLLM.text(text, id())),
     launch: Effect.sync(() => call("subagent", { agent: "general", description: "review", prompt: "Review it." })),
     inspect: Effect.sync(() => call("qa_inspect", {})),
-    propose: last.pipe(
-      Effect.map(({ inspection }) => call("qa_propose", { inspection, edits: [{ cell: "C2", value: "Attached." }] })),
-    ),
+    propose: propose({ cell: "C2", value: "Attached." }),
+    close: propose({ cell: "D2", value: "Closed" }),
     write: last.pipe(Effect.map(({ proposal }) => call("qa_write", { proposal }))),
     answer: Effect.sync(() => JSON.parse(fs.readFileSync(workbook, "utf8"))[0].cells.C2),
   }
@@ -285,12 +346,6 @@ type Room = Effect.Success<typeof deal>
 // Each happens while the lead works, beside a report that alone would keep the request open.
 const meanwhile: Record<string, (room: Room) => Effect.Effect<unknown, unknown>> = {
   "an unrelated notice": (room) => room.sessions.synthetic({ sessionID: room.sessionID, text: "A command ended." }),
-  "an automation's task": (room) =>
-    room.sessions.synthetic({
-      sessionID: room.sessionID,
-      text: "Update the log.",
-      metadata: { source: "automation" },
-    }),
   "a report from a reviewer the lead did not start": (room) =>
     Effect.gen(function* () {
       const other = yield* room.sessions.create({ parentID: room.sessionID, agent: Agent.ID.make("general") })
@@ -329,7 +384,7 @@ for (const [name, change] of Object.entries(meanwhile))
     }),
   )
 
-it.live("changed file access stops the lead despite a report", () =>
+it.live("removing another file from the deal leaves the lead working", () =>
   Effect.gen(function* () {
     const room = yield* deal
     yield* room.ask(
@@ -341,9 +396,9 @@ it.live("changed file access stops the lead despite a report", () =>
       room.select([]).pipe(Effect.orDie, Effect.andThen(room.write)),
     )
     yield* room.settled(1)
-    expect((yield* room.calls).filter((call) => call.name === "qa_write" && !call.error)).toEqual([])
-    expect(room.approved).toEqual([])
-    expect(yield* room.answer).toBeUndefined()
+    expect((yield* room.calls).map((call) => call.error ?? call.name).at(-1)).toBe("qa_write")
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
   }),
 )
 
@@ -443,6 +498,74 @@ for (const working of [true, false])
     }),
   )
 
+const verdict = (verdict: string, reason: string) => JSON.stringify({ verdict, reason })
+const goalOf = (room: Room) =>
+  PluginHost.storage(room.kv, GoalPlugin.Plugin.id)
+    .get(`session:${room.sessionID}`)
+    .pipe(Effect.map(Schema.decodeUnknownSync(Goal.State)))
+
+it.live("a goal saves to the log in its first and later rounds, and asks the banker each time", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.then(
+      room.inspect,
+      room.propose,
+      room.write,
+      room.say("Saved."),
+      room.say(verdict("continue", "The question is still open.")),
+      room.inspect,
+      room.close,
+      room.write,
+      room.say("Saved."),
+      room.say(verdict("done", "The log has every answer.")),
+    )
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual([
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+    ])
+    expect(room.approved).toEqual(["qa_write", "qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
+    expect(yield* goalOf(room)).toMatchObject({ status: "complete", reason: "The log has every answer." })
+    // The installed app has no shell, tests or credentials to ask for.
+    const notices = JSON.stringify((yield* room.requests).map((request) => request.messages))
+    expect(notices).toContain("Answer the open questions")
+    expect(notices).not.toMatch(/command output|test results|shell|credentials/)
+  }),
+)
+
+it.live("a save declined during a goal changes nothing and is not asked again", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    room.banker.reply = "reject"
+    yield* room.then(room.inspect, room.propose, room.write)
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect(room.approved).toEqual(["qa_write"])
+    expect(yield* room.answer).toBeUndefined()
+    expect(yield* goalOf(room)).toMatchObject({ status: "paused" })
+  }),
+)
+
+it.live("a goal that was paused no longer keeps the request open", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.then(room.say("I need the schedule."), room.say(verdict("blocked", "The schedule is missing.")))
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "goal", text: "Answer the open questions" })
+    yield* room.settled(1)
+    expect(yield* goalOf(room)).toMatchObject({ status: "paused", reason: "The schedule is missing." })
+    yield* room.then(room.inspect)
+    yield* room.sessions.resume(room.sessionID)
+    yield* room.settled(2)
+    expect((yield* room.calls).map((call) => call.error)).toEqual([refused])
+  }),
+)
+
 it.live("a reviewer cannot use the log tools", () =>
   Effect.gen(function* () {
     const room = yield* deal
@@ -507,5 +630,237 @@ it.live("a lead at its step limit replies without tools and continues when asked
     expect(JSON.stringify(lead[1]!.messages.at(-1))).toContain("step limit")
     expect(JSON.stringify(lead[2]!.messages)).not.toContain("your last step")
     expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual(["qa_inspect", "qa_inspect"])
+  }),
+)
+
+const hourly = { type: "every", every: "1 hour" } as const
+const schedule = (room: Room) =>
+  room.automations.create({
+    sessionID: room.sessionID,
+    name: "Update the log",
+    trigger: hourly,
+    action: { type: "prompt", prompt: "Update the log." },
+  })
+
+it.live("a scheduled run drafts log changes and its save waits for the banker", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    room.banker.reply = "wait"
+    const automation = yield* schedule(room)
+    yield* room.then(room.inspect, room.propose, room.write)
+    yield* room.automations.runNow(automation.id)
+    const card = yield* room.card
+    expect(card.action).toBe("qa_write")
+    // As in any chat, Auto Accept may answer this card.
+    expect(card.metadata?.required).toBeUndefined()
+    expect(yield* room.answer).toBeUndefined()
+    room.banker.reply = "once"
+    yield* room.settled(1)
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual(["qa_inspect", "qa_propose", "qa_write"])
+    expect(yield* room.answer).toBe("Attached.")
+  }),
+)
+
+it.live("a scheduled run that arrives while the lead works is a new request", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    yield* room.ask(
+      "Update the log.",
+      room.inspect,
+      room.propose,
+      room.automations.runNow(automation.id).pipe(Effect.orDie, Effect.andThen(room.inspect)),
+      room.inspect,
+      room.propose,
+      room.write,
+    )
+    yield* room.settled(1)
+    expect((yield* room.calls).map((call) => call.error ?? call.name)).toEqual([
+      "qa_inspect",
+      "qa_propose",
+      "qa_inspect",
+      "qa_inspect",
+      "qa_propose",
+      "qa_write",
+    ])
+    expect(yield* room.answer).toBe("Attached.")
+  }),
+)
+
+it.live("/automation names the tools that the chat has", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.sessions.command({ sessionID: room.sessionID, command: "automation", text: "Every day" })
+    yield* room.settled(1)
+    const request = (yield* room.requests).find((request) => request.model.id === "build")!
+    expect(request.tools.map((tool) => tool.name)).toContain("automation_create")
+    expect(JSON.stringify(request.messages)).toContain("`automation_create`")
+    expect(JSON.stringify(request.messages)).not.toContain("tools.automation")
+  }),
+)
+
+it.live("a scheduled run follows the project's web access", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    const offered: boolean[] = []
+    for (const [index, web] of [undefined, true, false].entries()) {
+      yield* room.select(["Notes.txt"], web)
+      yield* room.automations.runNow(automation.id)
+      yield* room.settled(index + 1)
+      const request = (yield* room.requests).findLast((request) => request.model.id === "build")
+      const tools = request?.tools.map((tool) => tool.name) ?? []
+      expect(tools).toContain("automation_create")
+      offered.push(tools.includes("webfetch"))
+    }
+    expect(offered).toEqual([false, true, false])
+  }),
+)
+
+it.live("automations refuse scripts and say why", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    for (const action of [
+      { type: "shell", command: "ls" },
+      { type: "code", code: "return" },
+    ] as const) {
+      const input = { sessionID: room.sessionID, name: "script", trigger: hourly, action }
+      for (const attempt of [room.automations.create(input), room.automations.update({ id: automation.id, action })])
+        expect((yield* attempt.pipe(Effect.flip)).message).toBe(
+          "OpenDiligence has no command line, so an automation can't run a script. Use a prompt instead.",
+        )
+    }
+  }),
+)
+
+const lost = "The app closed before this Q&A draft was saved, so the draft is lost. Ask for it again."
+for (const crashed of [false, true])
+  it.live(`a ${crashed ? "crash" : "restart"} that loses a draft waiting for approval says so in the chat`, () =>
+    Effect.gen(function* () {
+      const room = yield* deal
+      room.banker.reply = "wait"
+      yield* room.ask("Update the log.", room.inspect, room.propose, room.write)
+      yield* room.card
+      const messages = yield* (yield* room.restart(crashed)).messages({ sessionID: room.sessionID, order: "asc" })
+      expect(messages.findLast((message) => message.type === "assistant")).toMatchObject({
+        // The window doesn't draw the error of a tool or of the whole run, so the chat says it in words.
+        content: [
+          { type: "tool", name: "qa_write", state: { status: "error" } },
+          { type: "text", text: lost },
+        ],
+      })
+      // No model continues without the draft.
+      expect(messages.at(-1)).toMatchObject({ type: "idle", outcome: "failed", error: { message: lost } })
+      expect(yield* room.answer).toBeUndefined()
+    }),
+  )
+
+it.live("a crash after a declined draft doesn't call it lost", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    room.banker.reply = "reject"
+    yield* room.ask("Update the log.", room.inspect, room.propose, room.write)
+    yield* room.settled(1)
+    const reached = yield* Deferred.make<void>()
+    yield* room.ask("Go on.", Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never)))
+    yield* Deferred.await(reached)
+    const messages = yield* (yield* room.restart(true)).messages({ sessionID: room.sessionID, order: "asc" })
+    expect(messages).toContainEqual(expect.objectContaining({ metadata: { notice: "restart" } }))
+    expect(JSON.stringify(messages)).not.toContain(lost)
+  }),
+)
+
+it.live("a save asked for after a restart says the draft is gone", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    yield* room.ask("Update the log.", room.inspect, room.propose, room.say("Shall I save it?"))
+    yield* room.settled(1)
+    const sessions = yield* room.restart(false)
+    yield* room.then(room.write)
+    yield* sessions.prompt({ sessionID: room.sessionID, text: "Save it." })
+    yield* sessions.wait(room.sessionID)
+    expect((yield* room.calls).at(-1)).toEqual({
+      name: "qa_write",
+      error:
+        "The app no longer holds this draft, for example because it restarted. Tell the banker, then inspect the workbooks again.",
+    })
+  }),
+)
+
+it.live("a scheduled run whose reply fails shows as failed until the next run", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    yield* room.then(Effect.die(new Error("The provider failed.")))
+    yield* room.automations.runNow(automation.id)
+    yield* room.settled(1)
+    const failed = {
+      status: "active",
+      lastOutcome: "failed",
+      lastOutput: expect.stringContaining("The provider failed."),
+    }
+    expect(yield* room.automations.get(automation.id)).toMatchObject(failed)
+    expect(yield* room.automations.list()).toMatchObject([failed])
+    yield* room.automations.runNow(automation.id)
+    yield* room.settled(2)
+    expect(yield* room.automations.get(automation.id)).toMatchObject({ status: "active", lastOutcome: "fired" })
+  }),
+)
+
+it.live("a run whose folder or chat went away says so, and works again once the folder is back", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    const folder = path.dirname(path.dirname(room.workbook))
+    yield* Effect.promise(() => fs.promises.rename(folder, folder + "-away"))
+    // The folder's services are still loaded.
+    yield* room.automations.runNow(automation.id)
+    expect(yield* room.automations.list()).toMatchObject([
+      {
+        status: "active",
+        problem: "folder-unavailable",
+        runCount: 0,
+        lastOutcome: "failed",
+        lastOutput: `This folder can't be found: ${folder}`,
+      },
+    ])
+    // A share that dropped can fail with other errors too, here a link that leads to itself.
+    yield* Effect.promise(() => fs.promises.symlink(folder, folder))
+    yield* room.automations.runNow(automation.id)
+    expect(yield* room.automations.list()).toMatchObject([
+      { status: "active", problem: "folder-unavailable", lastOutput: `This folder can't be opened: ${folder}` },
+    ])
+    yield* Effect.promise(() => fs.promises.unlink(folder))
+    // Or never answer. Looking again must not add to the looks that already wait.
+    silent.folder = folder
+    yield* room.automations.runNow(automation.id)
+    expect(yield* room.automations.list().pipe(Effect.timeout("10 seconds"))).toMatchObject([
+      { status: "active", problem: "folder-unavailable", lastOutput: `This folder can't be opened: ${folder}` },
+    ])
+    expect(silent.looks).toBe(1)
+    yield* Effect.promise(() => fs.promises.rename(folder + "-away", folder))
+    yield* silent.answered.open
+    yield* room.automations.runNow(automation.id)
+    yield* room.settled(1)
+    expect(yield* room.automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
+    expect((yield* room.automations.get(automation.id)).problem).toBeUndefined()
+    yield* room.sessions.remove(room.sessionID)
+    expect(yield* room.automations.get(automation.id)).toMatchObject({ status: "active", problem: "chat-deleted" })
+  }),
+)
+
+it.live("a scheduled run that finds its last message still waiting is skipped and says why", () =>
+  Effect.gen(function* () {
+    const room = yield* deal
+    const automation = yield* schedule(room)
+    const reached = yield* Deferred.make<void>()
+    yield* room.ask("Go on.", Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never)))
+    yield* Deferred.await(reached)
+    yield* room.automations.runNow(automation.id)
+    expect(yield* room.automations.runNow(automation.id)).toMatchObject({
+      lastOutcome: "skipped",
+      lastOutput: "The last run's message is still waiting in the chat",
+    })
   }),
 )

@@ -20,12 +20,16 @@ pub struct Text {
     incomplete: Vec<String>,
     coverage: Vec<String>,
     warnings: std::collections::BTreeSet<String>,
-    /// What a Word document has that its text does not show, and where.
-    omitted: BTreeMap<&'static str, Vec<String>>,
+    /// What a document has that its text does not show, and where.
+    omitted: BTreeMap<String, Vec<String>>,
+    /// What a workbook has that its text does not show, and the sheets by their exact names.
+    unread: BTreeMap<String, Vec<String>>,
     /// The drawings of the Word story being read that no paragraph has shown yet. None if they are not known.
     drawings: Option<VecDeque<Drawing>>,
     bytes: usize,
     stopped: Option<String>,
+    /// The formulas to show in place of the ones the engine calculated.
+    originals: xlsx::Originals,
     /// A formula or defined name uses the current date, or not all of them were read, so the text can be different on
     /// another day.
     dated: bool,
@@ -39,8 +43,6 @@ const MAX_ROW_BYTES: usize = 1000;
 // Word's own limit for a table.
 const MAX_COLUMNS: u32 = 63;
 const MISPLACED: &str = "Text boxes may be shown at the wrong paragraph";
-// Places that a note names, before it only counts them.
-const MAX_PLACES: usize = 5;
 
 /// How far a Word story has been read.
 #[derive(Default)]
@@ -204,7 +206,8 @@ pub fn write(kind: Kind, bytes: &[u8], now: Option<f64>, numbers: Numbers, out: 
     match kind {
         Kind::Spreadsheet => {
             let bytes = &xlsx::addressed(bytes);
-            let (workbook, results) = xlsx::open_workbook(bytes, now)?;
+            let (workbook, results, originals) = xlsx::open_workbook(bytes, now)?;
+            text.originals = originals;
             match results {
                 Results::Saved => {}
                 Results::Calculated => text.note("Formulas show the app's own calculation, not Excel's saved results: the file has none for some of them, or asks to be calculated when it opens".into()),
@@ -407,18 +410,16 @@ impl Text {
     }
 
     /// Writes JSON `(rows, coverage, dated)`. Coverage has where the output stopped, incomplete sheets, then notes in order, then warnings.
-    /// Core shows only the first few, so what is missing comes first.
+    /// What is missing comes first.
     pub fn finish(self, out: &mut dyn Write) -> Result<()> {
         let stopped = self.stopped.map(|label| {
             format!("Export stopped at the 16 MiB text limit before {label}; nothing from there on is covered.")
         });
         let incomplete = (!self.incomplete.is_empty())
             .then(|| format!("Sheets that could not be read, or only in part: {}", self.incomplete.join(", ")));
-        let omitted = self.omitted.into_iter().map(|(what, places)| {
-            let more = if places.len() > MAX_PLACES { format!(" and {} more", places.len() - MAX_PLACES) } else { String::new() };
-            format!("{what}: {}{more}", places[..places.len().min(MAX_PLACES)].join(", "))
-        });
-        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(omitted).chain(self.warnings).collect();
+        let omitted = self.omitted.into_iter().map(|(what, places)| format!("{what}: {}", ranges(&places)));
+        let unread = self.unread.into_iter().map(|(what, sheets)| format!("{what}: {}", sheets.join(", ")));
+        let coverage: Vec<_> = stopped.into_iter().chain(incomplete).chain(self.coverage).chain(unread).chain(omitted).chain(self.warnings).collect();
         serde_json::to_writer(out, &(&self.rows, &coverage, self.dated))?;
         Ok(())
     }
@@ -437,17 +438,15 @@ impl Text {
                         continue;
                     }
                     let location = match &diagnostic.anchor {
-                        Some(XlsxAnchor::Sheet { sheet }) => format!("{}: ", sheet.name),
-                        Some(XlsxAnchor::Cell { sheet, a1 } | XlsxAnchor::Range { sheet, a1 }) => {
-                            format!("{}!{a1}: ", sheet.name)
-                        }
-                        _ => String::new(),
+                        Some(XlsxAnchor::Sheet { sheet }) => Some(sheet.name.clone()),
+                        Some(XlsxAnchor::Cell { sheet, a1 } | XlsxAnchor::Range { sheet, a1 }) => Some(format!("{}!{a1}", sheet.name)),
+                        _ => None,
                     };
-                    let message = format!("{location}{}", diagnostic.message);
-                    if diagnostic.code == Truncated {
-                        self.coverage.insert(0, message);
-                    } else {
-                        self.note(message);
+                    match location {
+                        Some(place) if diagnostic.code == Truncated => self.coverage.insert(0, format!("{place}: {}", diagnostic.message)),
+                        Some(place) => self.unread.entry(diagnostic.message.trim_end_matches('.').into()).or_default().push(place),
+                        None if diagnostic.code == Truncated => self.coverage.insert(0, diagnostic.message),
+                        None => self.note(diagnostic.message),
                     }
                 }
                 code => {
@@ -485,8 +484,9 @@ impl Text {
                 let XlsxAnchor::Cell { sheet, a1 } = cell.anchor else { continue };
                 let missing = cell.formula_result == Some(XlsxFormulaResult::Missing) || matches!(cell.value, XlsxExportValue::Empty);
                 let mut value = shown(numbers, cell.value, cell.display_text);
-                if let Some(formula) = &cell.formula {
-                    self.dated |= uses_date(formula);
+                if let Some(formula) = cell.formula {
+                    let formula = self.originals.remove(&(sheet.index, a1.clone())).unwrap_or(formula);
+                    self.dated |= uses_date(&formula);
                     if missing {
                         self.note("Some formulas have no saved result and show [result unresolved]; calculate and save the workbook in Excel to fill them".into());
                         value = UNRESOLVED.into();
@@ -618,9 +618,9 @@ impl Text {
         }
     }
 
-    /// Notes something that the text of a Word document does not show.
-    fn omit(&mut self, what: &'static str, place: String) {
-        let places = self.omitted.entry(what).or_default();
+    /// Notes something that the text does not show. One note lists all its places.
+    fn omit(&mut self, what: &str, place: String) {
+        let places = self.omitted.entry(what.into()).or_default();
         if places.last() != Some(&place) {
             places.push(place);
         }
@@ -737,4 +737,30 @@ impl Text {
             self.push(label.into(), value);
         }
     }
+}
+
+/// Lists places with neighbouring paragraphs together, such as "Paragraph 4–9, 12, Header 1 Paragraph 2".
+fn ranges(places: &[String]) -> String {
+    let numbered: Vec<(&str, Option<usize>)> = places
+        .iter()
+        .map(|place| match place.rfind("Paragraph ").map(|at| place.split_at(at + "Paragraph ".len())) {
+            Some((name, number)) if number.parse::<usize>().is_ok() => (name, number.parse().ok()),
+            _ => (place.as_str(), None),
+        })
+        .collect();
+    let mut previous = "";
+    let runs = numbered.chunk_by(|(name, at), (next, after)| name == next && at.is_some() && at.map(|at| at + 1) == *after);
+    runs.map(|run| {
+        let (name, first) = run[0];
+        let Some(first) = first else {
+            previous = "";
+            return name.to_string();
+        };
+        let last = first + run.len() - 1;
+        // Only the first of several in a row needs the name.
+        let name = if std::mem::replace(&mut previous, name) == name { "" } else { name };
+        if first == last { format!("{name}{first}") } else { format!("{name}{first}–{last}") }
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
 }

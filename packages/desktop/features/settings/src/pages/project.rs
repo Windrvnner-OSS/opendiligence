@@ -6,6 +6,7 @@
 //! startup script; a save that fails says so under its field with Retry.
 
 pub mod access;
+pub mod allowed;
 mod avatar;
 mod menu;
 pub mod qa_dialog;
@@ -61,7 +62,8 @@ pub enum Field {
     Icon,
     Startup,
     Access,
-    /// The Q&A log, with the number of the dialog that saves it.
+    Web,
+    /// The Q&A logs, with the number of the dialog that saves them.
     Workbook(Option<u64>),
 }
 
@@ -87,6 +89,7 @@ pub struct State {
     pub missing: bool,
     pub access: access::Access,
     access_filter: access::Filter,
+    pub allowed: allowed::Allowed,
     workbook: workbook::Draft,
     qa_dialog: qa_dialog::Dialog,
     pub extensions: super::project_extensions::State,
@@ -122,6 +125,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.failed.clear();
         st.missing = false;
         st.access_filter = access::Filter::default();
+        st.allowed = allowed::Allowed::default();
         st.workbook = workbook::Draft::default();
     }
     let access = &mut s.settings_pages_mut().project.access;
@@ -135,7 +139,11 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
             }
         }
         Tab::Extensions => super::project_extensions::load(s, dir),
-        Tab::General => {}
+        Tab::General => {
+            if cfg!(not(target_arch = "wasm32")) && !dir.is_empty() {
+                allowed::load(s);
+            }
+        }
     }
 }
 
@@ -209,6 +217,7 @@ struct ProjectPageSlots {
     color_picker: Option<El>,
     auto_accept: El,
     access: El,
+    allowed: Option<El>,
     startup: Option<El>,
 }
 
@@ -234,6 +243,9 @@ fn build_project_page(s: &dyn SettingsHost, p: &Pal, x: &Project, slots: Project
         rows.insert(0, access);
     } else {
         rows.push(access);
+    }
+    if let Some(allowed) = slots.allowed {
+        rows.push(("settings-project-allowed", allowed));
     }
     if let Some(startup) = slots.startup {
         rows.push(("settings-project-startup", startup));
@@ -278,6 +290,7 @@ fn general<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project) -
             icon_btn: avatar::icon_button(s, p, x),
             color_picker: x.icon.override_url.is_empty().then(|| avatar::colors::<H>(p, x)),
             access: access::view(s, p, x),
+            allowed: allowed::view(s, p),
             auto_accept: auto_accept(s, p, x),
             startup: Page::Worktrees.available().then(|| startup(s, p)),
         },
@@ -446,7 +459,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
             let typed = st.name.text.trim();
             json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
         }
-        Field::Access | Field::Workbook(_) => return,
+        Field::Access | Field::Web | Field::Workbook(_) => return,
         Field::Startup if !Page::Worktrees.available() => return,
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
         Field::Icon => avatar::icon_patch(&x.icon.color, &x.icon.override_url),
@@ -455,7 +468,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
 }
 
 fn patch(s: &mut dyn SettingsHost, id: &str, field: Field, body: Value, _tx: &mut Tx) {
-    if matches!(field, Field::Access | Field::Workbook(_)) && !s.can_write() { return; }
+    if matches!(field, Field::Access | Field::Web | Field::Workbook(_)) && !s.can_write() { return; }
     s.settings_pages_mut().project.failed.retain(|f| *f != field);
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::PatchProject { id: id.to_owned(), field, body }));
 }

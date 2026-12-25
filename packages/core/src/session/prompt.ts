@@ -82,18 +82,13 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   options: { stage: boolean; session?: Session.Info; metadata?: unknown },
 ) {
   const db = (yield* Database.Service).db
-  const scope =
-    Diligence.desktop && options.session
-      ? yield* Diligence.scopeFor(db, options.session.id, options.stage ? "chat" : undefined)
-      : undefined
+  const scope = Diligence.desktop && options.session ? yield* Diligence.scopeFor(db, options.session.id) : undefined
   if (Diligence.desktop) {
     if (!scope)
       return yield* new AttachmentError({
         uri: "",
-        message: "Project access changed. Start a new chat to use the current selection.",
+        message: "This chat belongs to an earlier installation or sign-in. Start a new chat.",
       })
-    if (input.skills?.length)
-      return yield* new AttachmentError({ uri: "", message: "Skill attachments are unavailable." })
     const denied = () => new AttachmentError({ uri: "", message: "Choose a file enabled in Project Settings." })
     const refs = yield* Schema.decodeUnknownEffect(References)(options.metadata ?? {}).pipe(Effect.mapError(denied))
     for (const ref of [...(refs.attachments ?? []), ...(refs.comments ?? [])]) {
@@ -114,7 +109,6 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   const files = input.files
     ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
     : undefined
-  if (scope) yield* Diligence.requireCurrent(db, scope)
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined

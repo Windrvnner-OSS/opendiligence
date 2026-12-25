@@ -1,5 +1,6 @@
 export * as ReadAhead from "./read-ahead.js"
 
+import fs from "node:fs/promises"
 import { Project } from "@opencode/schema/project"
 import { AppProcess } from "@opencode/util/process"
 import { Effect, Semaphore, Stream } from "effect"
@@ -35,7 +36,24 @@ export const Plugin = {
     const store = yield* SavedText.Service
     const bus = yield* Bus.Service
 
+    // A look at a drive that hangs holds some of Bun's few file workers until the drive answers, even if its fiber was
+    // interrupted. So the deal's next look waits for the last one to end.
+    const last = { look: Promise.resolve<unknown>(undefined) }
+    const look = <A>(use: () => Promise<A>) =>
+      Effect.promise((signal) => {
+        const next = last.look.then(() => (signal.aborted ? Promise.reject(signal.reason) : use()))
+        last.look = next.catch(() => undefined)
+        return next
+      })
+
+    // Also catches what an earlier attempt or version left behind.
+    const clean = Effect.gen(function* () {
+      const scope = yield* Diligence.current(db, deal, location.project.directory)
+      yield* store.removeFiles(deal, (files) => look(() => gone(scope, files)))
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("Saved document text could not be deleted", cause)))
+
     const read = Effect.gen(function* () {
+      yield* clean
       // The app ships ripgrep. Without a copy, only a search downloads one.
       if (!(yield* binary.installed)) return
       const scope = yield* Diligence.current(db, deal, location.project.directory)
@@ -43,7 +61,7 @@ export const Plugin = {
       const files = yield* ripgrep.glob({
         environment,
         cwd: scope.root,
-        targets: yield* Effect.promise(() => Diligence.searchTargets(scope, ".")),
+        targets: yield* look(() => Diligence.searchTargets(scope, ".")),
         exclude: ignored,
         hidden: true,
         pattern: "**/*",
@@ -53,8 +71,9 @@ export const Plugin = {
         files.filter((file) => Documents.supports(file.path)),
         (file) =>
           Effect.gen(function* () {
-            if (store.removals(deal) !== removals || !(yield* Diligence.isCurrent(db, scope))) return
-            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, file.path, "file"))
+            if (store.removals(deal) !== removals) return
+            const latest = yield* Diligence.current(db, deal, scope.root)
+            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file.path, "file"))
             const source = yield* access.resolve({ path: absolute })
             if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
             yield* Documents.save(proc, source.environment.files, source.absolute, file.path, {
@@ -77,4 +96,21 @@ export const Plugin = {
       Effect.forkScoped({ startImmediately: true }),
     )
   }),
+}
+
+/** The files that are no longer selected, or no longer exist. */
+async function gone(scope: Diligence.Scope, files: readonly string[]) {
+  const missing: string[] = []
+  const kept = files.filter((file) => Diligence.includes(scope, file))
+  for (let i = 0; i < kept.length; i += 2)
+    await Promise.all(
+      kept.slice(i, i + 2).map((file) =>
+        fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") missing.push(file)
+        }),
+      ),
+    )
+  // Files on a drive that isn't connected look deleted too. Then the deal folder is missing, or empty.
+  const reachable = missing.length > 0 && (await fs.readdir(scope.root).catch(() => [])).length > 0
+  return files.filter((file) => !Diligence.includes(scope, file) || (reachable && missing.includes(file)))
 }

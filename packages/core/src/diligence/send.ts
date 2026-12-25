@@ -7,13 +7,14 @@ import type { Credential } from "../credential.js"
 import type { Model } from "../model.js"
 import type { Provider } from "../provider.js"
 import { Installation } from "./installation.js"
-import { toolNames } from "./scope.js"
+import { mcpTools, toolNames } from "./scope.js"
 
 // Keep only local function definitions in every wire format, including
 // definitions recovered from history. Hosted search and remote MCP run at
 // the provider, outside the local tool permission loop. North is the exception:
 // the tools of the user's own agent there are part of the connection.
-const name = Schema.Literals(toolNames)
+const local = new Set<string>(toolNames)
+const name = Schema.String.check(Schema.makeFilter((name) => local.has(name) || mcpTools.has(name)))
 const tool = Schema.Union([
   Schema.Struct({ type: Schema.Literal("function"), function: Schema.Struct({ name }) }),
   Schema.Struct({ type: Schema.Literal("function"), name }),

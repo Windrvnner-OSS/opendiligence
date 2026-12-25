@@ -427,9 +427,9 @@ export async function lock(connection: Connection) {
   await commit({ id: prior.id, state: "locked", connection })
 }
 
-export async function reinstall(id: string) {
+export async function reinstall(id: string, next: string = randomUUID()) {
   if ((await verified())?.id !== id) throw new Error(restore)
-  await commit({ id: randomUUID(), state: "setup" })
+  await commit({ id: next, state: "setup" })
 }
 
 async function commit(next: NonNullable<ReturnType<typeof read>>) {
@@ -540,7 +540,8 @@ export function methods(id: string, available: Integration.Info["methods"]): Int
           type: "boolean",
           key: "allowFreeModels",
           title: "Allow OpenCode free models",
-          description: "Free models require manual selection. Changing this choice requires a reinstall.",
+          description:
+            "Free models are never the default. You can pick one for a chat, and the assistant can use one for a helper agent. Changing this choice requires a reinstall.",
           default: false,
         },
         ...(method.form ?? []),

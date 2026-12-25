@@ -1,10 +1,10 @@
-//! Native recovery for the most recent completed workbook save in this chat.
+//! Native recovery for the most recent completed save of each workbook in this chat.
 //! Only tool metadata can offer the action. Assistant prose never creates a button.
 use std::collections::VecDeque;
 
 use opencode_kernel::Slot;
-use opencode_kit::model::{Message, Part, ToolStatus};
 use opencode_ui::focus::FocusExt;
+use opencode_ui::toast::{Entry, ToastHost};
 use rune::{El, TextStyle, Tx, row, text};
 use session_view::timeline::MessageFooterInfo;
 
@@ -34,6 +34,13 @@ enum Failure {
     Busy,
     Spawn,
     Locked,
+    ReadOnly,
+    DiskFull,
+    Missing,
+    ArchiveMissing,
+    ArchiveChanged,
+    NoBackup,
+    Unchanged,
     Unavailable,
     Unconfirmed,
 }
@@ -68,20 +75,17 @@ enum Effect {
 }
 
 static RESULTS: Slot<VecDeque<RestoreResult>> = Slot::new();
+/// The message about the last failed try in each chat, so that the next try can close it.
+static NOTICES: Slot<VecDeque<(Box<str>, u64)>> = Slot::new();
 
 fn step(results: &mut VecDeque<RestoreResult>, event: Event<'_>) -> Effect {
     match event {
         Event::Start { session, save } => {
-            if let Some(index) = results
+            if results
                 .iter()
-                .position(|entry| entry.session.as_ref() == session)
+                .any(|entry| entry.session.as_ref() == session && entry.save.as_ref() == save)
             {
-                if matches!(results[index].state, State::Pending)
-                    || results[index].save.as_ref() == save
-                {
-                    return Effect::None;
-                }
-                results.remove(index);
+                return Effect::None;
             }
             if results.len() == MAX_RESULTS {
                 let Some(oldest) = results
@@ -183,55 +187,55 @@ pub(crate) fn workbook_restore_bytes(app: &App) -> usize {
 }
 
 pub(super) fn version(app: &App, session: &str) -> u64 {
-    let Some((message, part)) = stamps::last_save(app, session) else {
+    let saves = stamps::last_saves(app, session);
+    if saves.is_empty() {
         return 0;
-    };
+    }
     let slots = &app.kernel.slots;
     let changes = slots
         .try_untracked(&RESULTS)
         .map_or(0, |_| slots.version(&RESULTS));
-    1 + ((message as u64) << 32) + ((part as u64) << 16) + changes
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (saves, changes).hash(&mut hasher);
+    hasher.finish().max(1)
 }
 
-pub(super) fn action(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Option<El> {
-    if !info.completed || !app.can_write() || !app.live_server_ref()?.is_local() {
-        return None;
+pub(super) fn actions(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
+    if !info.completed
+        || !app.can_write()
+        || !app
+            .live_server_ref()
+            .is_some_and(|server| server.is_local())
+    {
+        return Vec::new();
     }
     let session = info.session_id;
-    let (mi, pi) = stamps::last_save(app, session)?;
-    let t = rune::Tracked::untracked(&app.transcripts).get(session)?;
-    let start = t.hot_index_of(info.message_id)?;
-    if mi < start
-        || t.next_turn_boundary_from(start)
-            .is_some_and(|end| mi >= end)
-    {
-        return None;
-    }
-    let Message::Assistant(step) = t.messages.get(mi)? else {
-        return None;
+    let Some(t) = rune::Tracked::untracked(&app.transcripts).get(session) else {
+        return Vec::new();
     };
-    let Part::Tool(tool) = step.parts.get(pi)? else {
-        return None;
+    let Some(start) = t.hot_index_of(info.message_id) else {
+        return Vec::new();
     };
-    if tool.name != "qa_write" || tool.status != ToolStatus::Completed {
-        return None;
-    }
-    let metadata = tool.payload.metadata();
-    let save = &metadata["restore"];
-    let id = save["id"].as_str()?;
-    let file = save["file"].as_str()?;
-    if session.len() > MAX_ID_BYTES || id.len() > MAX_ID_BYTES {
-        return None;
-    }
+    let end = t.next_turn_boundary_from(start).unwrap_or(usize::MAX);
+    stamps::last_saves(app, session)
+        .into_iter()
+        .filter(|(mi, _)| (start..end).contains(mi))
+        .filter_map(|at| stamps::saved_at(&t.messages, at))
+        .filter(|(id, _)| session.len() <= MAX_ID_BYTES && id.len() <= MAX_ID_BYTES)
+        .map(|(id, file)| action(app, p, session, id, file))
+        .collect()
+}
+
+fn action(app: &App, p: &Pal, session: &str, id: String, file: String) -> El {
     let outcome = app
         .kernel
         .slots
         .try_untracked(&RESULTS)
         .and_then(|results| {
-            results.iter().find(|entry| {
-                entry.session.as_ref() == session
-                    && (entry.save.as_ref() == id || matches!(entry.state, State::Pending))
-            })
+            results
+                .iter()
+                .find(|entry| entry.session.as_ref() == session && entry.save.as_ref() == id)
         })
         .map(|entry| entry.state);
     let label = match outcome {
@@ -244,7 +248,7 @@ pub(super) fn action(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Option
         None => UNDO,
     };
     let face = row()
-        .key("workbook-restore")
+        .key(format!("workbook-restore-{id}"))
         .h(30.0)
         .px(10.0)
         .center_y()
@@ -254,7 +258,6 @@ pub(super) fn action(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Option
         face
     } else {
         let session = session.to_owned();
-        let id = id.to_owned();
         face.role("button")
             .label_static(UNDO)
             .focus_default(p)
@@ -262,15 +265,12 @@ pub(super) fn action(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Option
             .hover(p.pressed)
             .on_press(move |app: &mut App, tx: &mut Tx| restore(app, &session, &id, tx))
     };
-    Some(
-        row().w_full().gap(8.0).center_y().child(control).child(
-            text(file.to_owned())
-                .font(LABEL)
-                .color(p.muted)
-                .grow(1.0)
-                .truncate(),
-        ),
-    )
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(control)
+        .child(text(file).font(LABEL).color(p.muted).grow(1.0).truncate())
 }
 
 fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
@@ -288,10 +288,13 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
         app.kernel.slots.get_or_default(&RESULTS),
         Event::Start { session, save: id },
     ) {
-        Effect::Request => tx.instant(),
+        Effect::Request => {
+            tx.instant();
+            close_notice(app, session);
+        }
         Effect::Notify(failure) => {
             tx.instant();
-            notify(app, failure);
+            notify(app, session, failure);
             return;
         }
         _ => return,
@@ -307,6 +310,13 @@ fn restore(app: &mut App, session: &str, id: &str, tx: &mut Tx) {
             Some("changed") => Ok(Settled::Changed),
             Some("stale") => Ok(Settled::Stale),
             Some("locked") => Err(Failure::Locked),
+            Some("readonly") => Err(Failure::ReadOnly),
+            Some("full") => Err(Failure::DiskFull),
+            Some("missing") => Err(Failure::Missing),
+            Some("archive-missing") => Err(Failure::ArchiveMissing),
+            Some("archive-changed") => Err(Failure::ArchiveChanged),
+            Some("backup") => Err(Failure::NoBackup),
+            Some("unchanged") => Err(Failure::Unchanged),
             Some("unavailable") => Err(Failure::Unavailable),
             _ => Err(Failure::Unconfirmed),
         };
@@ -340,25 +350,65 @@ fn complete(
     ) {
         tx.instant();
         if let Some(failure) = failure {
-            notify(app, failure);
+            notify(app, session, failure);
         }
         prune_workbook_restores(app);
     }
 }
 
-fn notify(app: &mut App, failure: Failure) {
+fn close_notice(app: &mut App, session: &str) {
+    let Some(notices) = app.kernel.slots.try_get_mut(&NOTICES) else {
+        return;
+    };
+    let Some(index) = notices.iter().position(|(of, _)| of.as_ref() == session) else {
+        return;
+    };
+    let closed = notices.remove(index);
+    if notices.is_empty() {
+        app.kernel.slots.remove(&NOTICES);
+    }
+    if let Some((_, id)) = closed {
+        status_toast::dismiss_id(app, id);
+    }
+}
+
+fn notify(app: &mut App, session: &str, failure: Failure) {
     let message = match failure {
         Failure::Busy => "Wait for a workbook restore to finish and try again.",
         Failure::Spawn => "Could not start the workbook restore. Try again.",
         Failure::Locked => {
             "Nothing was restored. Close the workbook in Excel or LibreOffice and try again. If nobody has it open, delete its lock file (~$ or .~lock) in the same folder."
         }
-        Failure::Unavailable => {
-            "Nothing was restored. The workbook or its private backup could not be verified."
+        Failure::ReadOnly => {
+            "Nothing was restored. The Q&A log or its folder is read-only, or you don't have permission for it."
         }
+        Failure::DiskFull => "Nothing was restored. The disk is full.",
+        Failure::Missing => {
+            "Nothing was restored. The Q&A log or its folder can't be found. It may have been moved or deleted."
+        }
+        Failure::ArchiveMissing => {
+            "Nothing was restored. The copy in the Archive folder is gone. If someone moved or renamed it, put it back and try again."
+        }
+        Failure::ArchiveChanged => {
+            "Nothing was restored. The copy in the Archive folder was changed after the save."
+        }
+        Failure::NoBackup => {
+            "Nothing was restored. The app's copy of the earlier version is gone or damaged. Look for an earlier version in the Archive folder beside the log."
+        }
+        Failure::Unchanged => "Nothing was restored. The Q&A log is unchanged. Try again.",
+        Failure::Unavailable => "Nothing was restored. The workbook could not be verified.",
         Failure::Unconfirmed => {
             "Could not confirm the result. Check the workbook before trying again."
         }
     };
-    status_toast::fail(app, "Restore unavailable", message);
+    let (title, description) =
+        status_toast::noted(app, "Restore unavailable".into(), message.into());
+    let id = status_toast::show(app, Entry::new(title, description, true), None);
+    app.announce_urgent();
+    let notices = app.kernel.slots.get_or_default(&NOTICES);
+    notices.retain(|(of, _)| of.as_ref() != session);
+    if notices.len() == MAX_RESULTS {
+        notices.pop_front();
+    }
+    notices.push_back((session.into(), id));
 }

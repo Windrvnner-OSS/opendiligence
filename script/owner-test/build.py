@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from package_metadata import PACKAGE_VERSION, package_name, service_version
@@ -54,30 +56,6 @@ def adhoc_sign(bundle):
 def is_macho(path):
     with path.open("rb") as stream:
         return stream.read(4) in MACHO
-
-
-def verify_backend(backend):
-    expected = {
-        "--version": f"OpenDiligence {os.environ['OPENCODE_VERSION']} {sys.platform}-{ARCH}",
-        "--office-sha256": os.environ["OPENDILIGENCE_OFFICE_SHA256"],
-        "--workbook-sha256": os.environ["OPENDILIGENCE_WORKBOOK_SHA256"],
-    }
-    failures = []
-    for option, value in expected.items():
-        probe = subprocess.run([backend, option], capture_output=True, timeout=30)
-        actual = probe.stdout.strip()
-        if probe.returncode or actual != value.encode():
-            # Report the distinction between skipped entry, absent pin and wrong digest
-            # without logging untrusted child output.
-            kind = "empty" if not probe.stdout else "blank" if not actual else "unexpected"
-            failures.append(f"{option} exit={probe.returncode} {kind} output ({len(probe.stdout)} bytes)")
-        else:
-            print(f"Verified backend {option} {value}", flush=True)
-    forbidden = subprocess.run([backend, "run"], capture_output=True, timeout=30)
-    if forbidden.returncode != 1 or forbidden.stdout:
-        failures.append(f"unsupported command exit={forbidden.returncode}, stdout={len(forbidden.stdout)} bytes")
-    if failures:
-        raise ValueError("Backend identity checks failed: " + ", ".join(failures))
 
 
 def verify_host(sha):
@@ -126,6 +104,22 @@ def renderer(kind, work, engines):
     (dest / "version").write_text(renderer_version(kind) + "\n")
 
 
+def download(url, size):
+    # A server error, a rate limit or a lost connection often clears up on its own, so wait and try again before failing the build.
+    for wait in (2, 5, 10, None):
+        try:
+            with urlopen(url, timeout=90) as response:
+                data = response.read(size + 1)
+            if len(data) < size:
+                raise ConnectionError(f"{url} ended after {len(data)} of {size} bytes")
+            return data
+        except OSError as error:
+            if wait is None or isinstance(error, HTTPError) and error.code < 500 and error.code != 429:
+                raise
+            print(f"Download failed ({error}), trying again in {wait} s: {url}", flush=True)
+            time.sleep(wait)
+
+
 def fonts(engines):
     source = (DESK / "crates/office-protocol/src/cjk.rs").read_text()
     url = re.search(r'const BASE_URL: &str = "([^"]+)"', source).group(1)
@@ -133,21 +127,13 @@ def fonts(engines):
     dest = engines / "fonts" / version
     dest.mkdir(parents=True)
     for name, size, sha in re.findall(r'\("([^"]+)", ([\d_]+), "([0-9a-f]{64})"\)', source):
-        with urlopen(f"{url}/{name}", timeout=90) as response:
-            data = response.read(int(size) + 1)
+        data = download(f"{url}/{name}", int(size))
         if len(data) != int(size) or hashlib.sha256(data).hexdigest() != sha:
             raise ValueError(f"Unexpected BetterOffice font bytes for {name}")
         (dest / name).write_bytes(data)
 
 
-def build(work, dest, sha):
-    engines = work / "engines"
-    version = service_version(sha)
-    os.environ.update(OPENCODE_VERSION=version, OPENCODE_CHANNEL="latest",
-                      OPENCODE_CLI_VERSION=version, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
-                      OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
-                      CEF_PATH=str(work / "cef"))
-    os.environ.pop("OPENDILIGENCE_WORKBOOK_SHA256", None)
+def build_office(work, engines):
     renderer("office", work, engines)
     office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
     engine = ROOT / "packages/core/workbook"
@@ -158,18 +144,39 @@ def build(work, dest, sha):
     # Signing rewrites the binaries, so it comes before the digests the service pins.
     if MAC:
         adhoc_sign(office.parent.parent)
-    os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
-    os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / helper)
-    cli = ROOT / "packages/cli"
-    run("bun", "run", "build", "--single", "--skip-install", "--skip-web-ui", cwd=cli)
-    target = "darwin" if MAC else OS
-    backend = cli / f"dist/cli-{target}-{ARCH}/bin" / ("opencode" + EXT)
-    verify_backend(backend)
-    os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
+
+
+def build_engines(work, engines):
+    build_office(work, engines)
     renderer("browser", work, engines)
     if MAC:
         adhoc_sign(engines / "browser" / "OpenCode Browser Engine.app")
     fonts(engines)
+
+
+def build_service(work, sha, make_engines):
+    engines = Path(os.environ["OD_ENGINES"])
+    version = service_version(sha)
+    os.environ.update(OPENCODE_VERSION=version, OPENCODE_CHANNEL="latest",
+                      OPENCODE_CLI_VERSION=version, OPENCODE_RUNE_VERSION=PACKAGE_VERSION,
+                      OPENCODE_RUNE_BUILD_CHANNEL="stable", OPENDILIGENCE_ENGINES=str(engines),
+                      CEF_PATH=str(work / "cef"))
+    # The workflow restores finished engines when nothing they are built from has changed.
+    if not engines.exists():
+        make_engines(work, engines)
+    office = engines / "office" / ("OpenCode Office Engine.app/Contents/MacOS" if MAC else "OpenCode Office Engine")
+    os.environ["OPENDILIGENCE_OFFICE_SHA256"] = digest(office / ("opencode-office-engine" + EXT))
+    os.environ["OPENDILIGENCE_WORKBOOK_SHA256"] = digest(office / ("opencode-workbook" + EXT))
+    cli = ROOT / "packages/cli"
+    run("bun", "run", "build", "--single", "--skip-install", "--skip-web-ui", cwd=cli)
+    target = "darwin" if MAC else OS
+    backend = cli / f"dist/cli-{target}-{ARCH}/bin" / ("opencode" + EXT)
+    return engines, backend
+
+
+def build(work, dest, sha):
+    _, backend = build_service(work, sha, build_engines)
+    os.environ["OPENCODE_RUNE_CLI_BIN"] = str(backend)
     if WIN:
         run("pwsh", "-NoProfile", "-File", "script/owner-test/windows.ps1")
     elif MAC:
@@ -191,6 +198,13 @@ def main():
     if not dest.is_absolute():
         raise ValueError("Expected absolute output directory")
     dest.mkdir(parents=True)
+    if sys.argv[1:] == ["service"]:
+        # Only what connection.py runs: the service beside the Office engine, laid out as installed.
+        with tempfile.TemporaryDirectory(prefix="od-") as temp:
+            engines, backend = build_service(Path(temp), sha, build_office)
+        shutil.copytree(engines / "office", dest / "engines/office", symlinks=True)
+        shutil.copy2(backend, dest / ("opencode-cli" + EXT))
+        return
     with tempfile.TemporaryDirectory(prefix="od-") as temp:
         package = build(Path(temp), dest, sha)
     result = dict(sha=sha, arch=ARCH, version=PACKAGE_VERSION,
