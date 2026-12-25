@@ -524,7 +524,7 @@
   "rune.storage.damaged.title": "Started with new saved state",
   "rune.storage.diskFull.description": "Changes aren't being saved. What you change stays while OpenCode runs, and is saved as soon as there's space. Free some space on this disk.",
   "rune.storage.diskFull.title": "The disk is full",
-  "rune.storage.firstRun.description": "Another program is holding OpenCode's saved state, so this is a fresh start. Your saved state is untouched. What you change now is lost when OpenCode quits.",
+  "rune.storage.firstRun.description": "The app can't open its saved state. Another program is holding it, or the app has no permission for its folder. Your saved state is untouched. What you change now is lost when you quit.",
   "rune.storage.inUse.description": "Another copy of OpenCode is running. Changes you make in this window won't be saved. Use the other window.",
   "rune.storage.inUse.title": "OpenCode is already open",
   "rune.storage.memoryOnly.description": "OpenCode couldn't open its saved state ({{why}}). What you change now is lost when it quits.",

@@ -187,7 +187,7 @@ async function main(args: string[]) {
   if (engine) process.env.OPENDILIGENCE_OFFICE_ENGINE = engine
   const { start } = await import("@opencode/server/process")
   const { ServiceRegistration } = await import("./services/service-registration")
-  const { Effect } = await import("effect")
+  const { Cause, Effect } = await import("effect")
   const { NodeRuntime, NodeServices } = await import("@effect/platform-node")
   const password = randomBytes(32).toString("base64url")
   const service = Effect.gen(function* () {
@@ -218,10 +218,21 @@ async function main(args: string[]) {
       },
     )
     return yield* server.shutdown
-  })
+  }).pipe(
+    // The desktop shows the user what this prints.
+    Effect.tapCause((cause) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.sync(() => console.error(reason(Cause.squash(cause)))),
+    ),
+  )
   // How the desktop stops the service on Windows. Without a listener it ends at once, without closing anything.
   process.on("SIGBREAK", () => process.emit("SIGTERM"))
   NodeRuntime.runMain(service.pipe(Effect.scoped, Effect.provide(NodeServices.layer)))
+}
+
+/** The innermost message: a database error wraps the one that says what is wrong. */
+function reason(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  return error.cause instanceof Error ? reason(error.cause) : error.message || error.name
 }
 
 // The native build has a single backend entry, even when Bun loads it through a split chunk.
@@ -237,6 +248,6 @@ if (import.meta.main || (typeof OPENDILIGENCE_BACKEND !== "undefined" && OPENDIL
       process.exitCode = INSTALLATION_EXIT
       return
     }
-    console.error(cause instanceof Error ? cause.message : String(cause))
+    console.error(reason(cause))
     process.exitCode = 1
   })

@@ -166,6 +166,9 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     withoutParentSpan,
     Effect.catchCause((cause) => {
       if (!lifecycle || Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+      // The desktop app starts its service itself, and shows why it ended.
+      if (Installation.desktop)
+        return Effect.logError("background service boot failed", { cause }).pipe(Effect.andThen(Effect.failCause(cause)))
       return status.fail.pipe(
         Effect.andThen(
           Scope.close(applicationScope, Exit.failCause(cause)).pipe(

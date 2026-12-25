@@ -222,6 +222,8 @@ pub struct Launch {
     pub grace: Option<Duration>,
     /// The address the setup card names, in its story.
     pub story_addr: Option<String>,
+    /// Why the last start or first read of the window's server failed, until one succeeds.
+    pub failure: Option<String>,
     /// The restored session's newest page, read beside the first reads, until `connect` hands it
     /// to the session's reader.
     pub early_page: Option<crate::session_pages::Early>,
@@ -722,6 +724,7 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     if let Some(tabs) = ready.beta_tabs { queue_beta_tabs(s, tabs, tx); }
     match result {
         Ok(first) => {
+            s.launch.failure = None;
             s.apply_first(first);
             crate::reconnect::heard(s);
             rune::marks::mark("server.first_reads");
@@ -737,7 +740,9 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         // (`packages/app/src/shell/tabs/tabs.tsx`): Home shows the card, a session whose server
         // hasn't answered the unavailable panel (`view::session_state`).
         Err(e) => {
-            let shown = step(s, landed, tx);
+            let changed = s.launch.failure.as_ref() != Some(&e);
+            s.launch.failure = Some(e.clone());
+            let shown = step(s, landed, tx) || changed;
             #[cfg(target_arch = "wasm32")]
             tx.wake_after(Duration::ZERO);
             if shown { s.diag.status = e.into(); }

@@ -437,6 +437,15 @@ impl ContenderPool {
         self.spawned_pids.contains(&pid)
     }
 
+    /// Ends the services this call started that never answered, so that the next try finds none of them.
+    fn end_silent(&mut self) {
+        for item in &self.contenders {
+            if matches!(item.state, ContenderState::Running { .. }) {
+                process::terminate_force(item.pid);
+            }
+        }
+    }
+
     fn in_cooldown(&self) -> bool {
         matches!(self.clock, SpawnClock::Cooldown(_))
     }
@@ -552,6 +561,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             return Err(opencode_servers::sidecar::DISPOSED_ERROR.into());
         }
         if Instant::now() >= deadline {
+            pool.end_silent();
             return Err(pool
                 .failure()
                 .map(str::to_owned)

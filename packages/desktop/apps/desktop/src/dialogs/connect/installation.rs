@@ -43,9 +43,15 @@ pub(crate) fn view(s: &App, p: &Pal) -> El {
             t!("session.error.signedOut.signIn"),
             Some(i.id.clone()),
         ),
+        None if let Some(why) = s.launch.failure.as_ref().filter(|_| launch::offline(s)) => (
+            "OpenDiligence’s local service could not start",
+            why.clone(),
+            t!("common.retry"),
+            None,
+        ),
         _ if crate::dirs::installation_id().is_some() && s.integrations(None).is_none() && runtime::active(s).is_sidecar() => (
             "Checking your connection",
-            "Waiting for the local service. Retry if the connection does not load.".to_owned(),
+            "Waiting for the local service. This can take up to two minutes.".to_owned(),
             t!("common.retry"),
             None,
         ),
