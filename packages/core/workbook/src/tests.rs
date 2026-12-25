@@ -8,6 +8,7 @@ use xlsx_model::{Color, ErrorValue, Fill, HAlign, VAlign};
 const LOG: &[u8] = include_bytes!("fixtures/log.xlsx");
 const TABLES: &[u8] = include_bytes!("fixtures/tables.xlsx");
 const PAIR: &[u8] = include_bytes!("fixtures/pair.xlsx");
+const CHARTS: &[u8] = include_bytes!("fixtures/charts.xlsx");
 const CONTINUED: &[u8] = include_bytes!("../../test/diligence/continued.xlsx");
 const TEMPLATE: &[u8] = include_bytes!("../../src/diligence/qa/template.xlsx");
 
@@ -397,6 +398,19 @@ fn lists_the_ranges_that_formulas_and_names_read() {
     ]);
     assert_eq!(sheets[1]["reads"], reads);
     assert_eq!(sheets[0]["reads"], json!([]));
+}
+
+#[test]
+fn lists_the_ranges_that_charts_read() {
+    let sheets = catalog(&Workbook::open(CHARTS).unwrap()).unwrap();
+    let [first, second] = ["B2", "B20"].map(|cell| [format!("the chart at Summary!{cell}")]);
+    let reads = json!([
+        ["B2", "B20", second],
+        ["B2", "B3", first],
+        ["C2", "C20", second],
+        ["C2", "C3", first]
+    ]);
+    assert_eq!(sheets[0]["reads"], reads);
 }
 
 #[test]

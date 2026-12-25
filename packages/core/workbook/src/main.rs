@@ -156,7 +156,7 @@ fn formulas(
 }
 
 // Neighbours in a column are named together, such as "Summary!B2:B40", because a formula is often filled down.
-fn places(cells: &BTreeMap<(u32, u32, &String), Vec<u32>>, names: &[&String]) -> Vec<String> {
+fn places(cells: &BTreeMap<(u32, u32, &String), Vec<u32>>, names: &[String]) -> Vec<String> {
     let runs = cells.iter().flat_map(|(&(_, col, sheet), rows)| {
         // A formula can read the same range twice.
         (rows.chunk_by(|row, next| next - row < 2)).map(move |run| {
@@ -169,8 +169,7 @@ fn places(cells: &BTreeMap<(u32, u32, &String), Vec<u32>>, names: &[&String]) ->
             }
         })
     });
-    runs.chain(names.iter().map(|name| format!("the name {name}")))
-        .collect()
+    runs.chain(names.iter().cloned()).collect()
 }
 
 fn catalog(book: &Workbook) -> Result<Value> {
@@ -180,22 +179,40 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .context("Cannot read catalog")?;
     let hides = |visibility| visibility != XlsxSheetVisibility::Visible;
     let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
-    // Each range in a formula or name, by sheet, and the names and the rows of each column that read it.
-    type Readers<'a> = (BTreeMap<(u32, u32, &'a String), Vec<u32>>, Vec<&'a String>);
+    // Each range in a formula, name or chart, by sheet, and the names, charts and the rows of each column that read it.
+    type Readers<'a> = (BTreeMap<(u32, u32, &'a String), Vec<u32>>, Vec<String>);
     let mut reads = vec![BTreeMap::<_, Readers>::new(); book.model().sheets.len()];
     let ranges = |text: &str| text.contains(':') || text.to_ascii_uppercase().contains("OFFSET(");
-    for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| ranges(text)) {
+    let charts = (book.model().sheets.iter()).flat_map(|Sheet { name, charts, .. }| {
+        charts.iter().flat_map(move |chart| {
+            let place = match chart.anchor.from_cell() {
+                Some(at) => format!("at {name}!{}", CellRef::new(at.row, at.col).to_a1()),
+                None => format!("on {name}"),
+            };
+            (chart.refs.iter()).map(move |read| (format!("the chart {place}"), &read.formula))
+        })
+    });
+    let owners = (formulas(book.model()))
+        .map(|(owner, cell, text)| {
+            (
+                cell.map(|(sheet, at)| (sheet, at, owner)),
+                format!("the name {owner}"),
+                text,
+            )
+        })
+        .chain(charts.map(|(chart, text)| (None, chart, text)));
+    for (cell, label, formula) in owners.filter(|(.., text)| ranges(text)) {
         let read = |text: &str| {
             (parse_formula(text).map(|formula| references(&formula))).unwrap_or_default()
         };
         for (name, range) in read(formula) {
             let sheet = match &name {
                 Some(name) => book.model().sheet_by_name(name).map(|(id, _)| id),
-                None => cell.map(|(sheet, _)| sheet),
+                None => cell.map(|(sheet, ..)| sheet),
             };
             // One that ends in the row above is a total or a running count. So is one that ends in its own row, unless it
             // would read the same range from far below, such as a share of the total.
-            let running = cell.is_some_and(|(own, at)| {
+            let running = cell.is_some_and(|(own, at, _)| {
                 let moved = || translate_formula(formula, at, CellRef::new(MAX_ROWS / 2, at.col));
                 let same = |moved: String| read(&moved).contains(&(name.clone(), range));
                 Some(own) == sheet
@@ -212,8 +229,10 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .entry([range.start, range.end].map(|at| at.to_a1()))
                 .or_default();
             match cell {
-                Some((own, at)) => (cells.entry((own.0, at.col, owner)).or_default()).push(at.row),
-                None => names.push(owner),
+                Some((own, at, owner)) => {
+                    (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
+                }
+                None => names.push(label.clone()),
             }
         }
     }
