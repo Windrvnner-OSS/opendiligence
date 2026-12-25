@@ -1,6 +1,6 @@
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
-import { turn, until } from "./turn"
+import { endable, turn, until } from "./turn"
 
 export type TestSetup = ReturnType<typeof withWaits>
 
@@ -27,16 +27,20 @@ export function withWaits(setup: TestRendererSetup) {
       renderer.on("destroy", done)
       if (!state.isRunning) void renderer.idle().then(done)
     })
+  const describe = () =>
+    renderer.isDestroyed
+      ? " The renderer is destroyed."
+      : ` ${rendererState(renderer)} Last frame:\n${setup.captureCharFrame()}`
   // As in OpenTUI's waits, what the last key or click queued runs before each check.
-  const wait = (check: () => boolean | Promise<boolean>) =>
-    until(() => turn().then(check), {
-      next,
-      describe: () =>
-        renderer.isDestroyed ? " The renderer is destroyed." : ` Last frame:\n${setup.captureCharFrame()}`,
-    })
+  const wait = (check: () => boolean | Promise<boolean>) => until(() => turn().then(check), { next, describe })
 
   return {
     ...setup,
+    // OpenTUI's own, which sometimes never return on Windows (#503).
+    flush: (...args: Parameters<typeof setup.flush>) => endable(() => setup.flush(...args), describe),
+    waitForVisualIdle: (...args: Parameters<typeof setup.waitForVisualIdle>) =>
+      endable(() => setup.waitForVisualIdle(...args), describe),
+    renderOnce: () => endable(() => setup.renderOnce(), describe),
     waitFor: wait,
     waitForFrame: async (predicate: (frame: string) => boolean | Promise<boolean>) => {
       const last = { frame: "" }
@@ -49,4 +53,28 @@ export function withWaits(setup: TestRendererSetup) {
       return last.frame
     },
   }
+}
+
+// What could still bring the next frame, from OpenTUI's private fields.
+function rendererState(renderer: TestRendererSetup["renderer"]) {
+  const session = renderer["nativeSession"]
+  return `Renderer: ${JSON.stringify({
+    ...renderer.getSchedulerState(),
+    control: renderer.controlState,
+    live: renderer.liveRequestCount,
+    frame: renderer.frameId,
+    pending: Object.entries({
+      frameTimer: renderer["renderTimeout"],
+      queuedFrame: renderer["cancelReadyFrame"],
+      frameAfterOutput: renderer["outputIdleRenderScheduled"],
+      frameRequest: renderer["immediateRerenderRequested"],
+      terminalTransition: renderer["nativeTerminalTransition"],
+      resize: renderer["nativeResizeWait"],
+      sessionTurn: session["scheduled"],
+      output: session["output"],
+      outputDrain: session["blocked"],
+      outputIdle: session["idleWait"],
+      presentation: session["presentationWait"],
+    }).flatMap(([name, value]) => (value ? [name] : [])),
+  })}`
 }
