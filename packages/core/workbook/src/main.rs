@@ -176,17 +176,22 @@ fn catalog(book: &Workbook) -> Result<Value> {
     let mut reads = vec![BTreeMap::<_, Readers>::new(); book.model().sheets.len()];
     let ranges = |text: &str| text.contains(':') || text.to_ascii_uppercase().contains("OFFSET(");
     for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| ranges(text)) {
-        for (sheet, range) in parse_formula(formula)
-            .map(|formula| references(&formula))
-            .unwrap_or_default()
-        {
-            let sheet = match sheet {
-                Some(name) => book.model().sheet_by_name(&name).map(|(id, _)| id),
+        let read = |text: &str| {
+            (parse_formula(text).map(|formula| references(&formula))).unwrap_or_default()
+        };
+        for (name, range) in read(formula) {
+            let sheet = match &name {
+                Some(name) => book.model().sheet_by_name(name).map(|(id, _)| id),
                 None => cell.map(|(sheet, _)| sheet),
             };
-            // One that ends in its own row or the one above is filled down, such as a running count.
+            // One that ends in the row above is a total or a running count. So is one that ends in its own row, unless the
+            // next row would read the same range, such as a share of the total.
             let running = cell.is_some_and(|(own, at)| {
-                Some(own) == sheet && (range.end.row..=range.end.row + 1).contains(&at.row)
+                let next = || translate_formula(formula, at, CellRef::new(at.row + 1, at.col));
+                let same = |next: String| read(&next).contains(&(name.clone(), range));
+                Some(own) == sheet
+                    && (at.row == range.end.row + 1
+                        || at.row == range.end.row && !next().is_ok_and(same))
             });
             let column = range.end.row + 1 == MAX_ROWS;
             let Some(sheet) =

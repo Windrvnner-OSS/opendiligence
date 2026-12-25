@@ -341,6 +341,10 @@ fn lists_the_ranges_that_formulas_and_names_read() {
         // Filled down.
         ("T7", "COUNTA(K$6:K7)"),
         ("T8", "COUNTA(K$6:K7)"),
+        // A share of the total isn't a running count, and a total takes in new questions.
+        ("U6", "N6/SUM(N$6:N$7)"),
+        ("U7", "N7/SUM(N$6:N$7)"),
+        ("U8", "SUM(N$6:N$7)"),
     ];
     for (sheet, cell, formula) in same.chain(own.map(|(cell, text)| (1, cell.into(), text))) {
         let value = Cell {
@@ -365,7 +369,8 @@ fn lists_the_ranges_that_formulas_and_names_read() {
         ["E6", "K7", ["Q&A!T1"]],
         ["K6", "K7", places],
         ["L6", "L7", ["the name Questions"]],
-        ["M6", "M7", ["Q&A!T2"]]
+        ["M6", "M7", ["Q&A!T2"]],
+        ["N6", "N7", ["Q&A!U6:U7"]]
     ]);
     assert_eq!(sheets[1]["reads"], reads);
     assert_eq!(sheets[0]["reads"], json!([]));

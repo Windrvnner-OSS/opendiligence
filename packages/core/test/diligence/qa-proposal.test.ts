@@ -174,9 +174,13 @@ test("the banker is told which formulas miss a new question", () => {
   expect(add({ H2: "Amount" }, {}, reading).notes).toEqual([missed])
   const hidden = { hidden: { H2: "Amount" }, hiddenColumns: [["H", "H"]] } as const
   expect(add({}, {}, { ...reading, ...hidden }).notes).toContain(missed)
-  // But not the column of another table beside the log's own.
+  // So does one without a heading of its own, as below a merged one.
+  expect(add({ H3: 10 }, {}, reading).notes).toEqual([missed])
+  // But not the column of another table beside the log.
   const own = { columns: ["A", "F"], rows: [2, 4], totals: false } as const
-  expect(add({ H2: "Firm" }, {}, { ...reading, tables: [own] }).notes).toEqual([])
+  expect(add({ H2: "Amount" }, {}, { ...reading, tables: [own] }).notes).toEqual([missed])
+  const firms = { columns: ["H", "I"], rows: [2, 4], totals: false } as const
+  expect(add({ H2: "Firm" }, {}, { ...reading, tables: [own, firms] }).notes).toEqual([])
   // One reads the new row already, one ends above the last question, and one reads a column beside the log.
   expect(
     notes([
