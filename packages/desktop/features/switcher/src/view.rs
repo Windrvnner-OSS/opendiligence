@@ -254,7 +254,7 @@ fn finish_results(s: &dyn SwitcherHost, p: &Pal, mut results: El, is_empty: bool
             done => {
                 let said = if done == Empty::Failed {
                     t!("common.requestFailed")
-                } else if s.has_removed_projects() {
+                } else if s.switcher().mode != SwitcherMode::Commands && s.has_removed_projects() {
                     t!("rune.search.removedProjects")
                 } else {
                     t!("palette.empty")
