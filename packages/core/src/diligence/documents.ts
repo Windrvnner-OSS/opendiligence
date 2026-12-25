@@ -47,10 +47,11 @@ export const WorkbookNumbers = Context.Reference<"display" | "full">("@opencode/
   defaultValue: () => "display",
 })
 
-// The financial tool's nested read takes a whole document as one input, up to the engine's 16 MiB output limit.
+// The financial tool's nested read takes a whole document or text file as one input, up to the engine's 16 MiB output
+// limit.
 // Ordinary reads page it for the model.
 export const WholeText = Context.Reference<boolean>("@opencode/Documents/WholeText", { defaultValue: () => false })
-const wholeLimit = 16 * 1024 * 1024
+export const wholeLimit = 16 * 1024 * 1024
 
 // Changed inputs for the recalculation tool's nested read, as `[scenarios, outputs]`: the `[cell, value]` pairs of each
 // scenario, and the cells or ranges to report. The read then returns the engine's answer instead of the text.
