@@ -304,13 +304,15 @@ export function localRoute(method: string, path: string, locked: boolean) {
   // `/btw`: a side question to the chat's own model, with its scope check and provider lock.
   if (method === "POST" && /^\/api\/session\/[\w-]+\/generate$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/(credential|permission\/saved)\/[\w-]+$/.test(path)) return true
+  // The user adds MCP servers in their settings file; these turn one on or off until the next start.
+  if (method === "POST" && /^\/api\/experimental\/mcp\/[^/]+\/(connect|disconnect)$/.test(path)) return true
   // Automations are created and edited in a chat; their page lists and controls them.
   if (get && path === "/api/experimental/automation") return true
   if ((get || method === "DELETE") && /^\/api\/experimental\/automation\/aut_\w+$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/automation\/aut_\w+\/(pause|resume|run)$/.test(path)) return true
   if (
     get &&
-    /^\/api\/(location|config|skill|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/(usage|raw)))$/.test(
+    /^\/api\/(location|config|skill|mcp(\/resource)?|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/(usage|raw)))$/.test(
       path,
     )
   )
