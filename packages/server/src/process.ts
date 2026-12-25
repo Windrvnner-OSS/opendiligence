@@ -142,7 +142,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       yield* installRestartContinuity(context).pipe(Effect.provideService(Scope.Scope, applicationScope))
     }
     // Automations run from any server process (`service`, `opencode serve`, or `--standalone`); the table holds all their state.
-    if (!Installation.desktop) yield* Effect.forkIn(Context.get(context, Automation.Service).run, applicationScope)
+    yield* Effect.forkIn(Context.get(context, Automation.Service).run, applicationScope)
     // Likewise the one-time session search build, once a location has sqlite_fts on.
     yield* Effect.forkIn(Context.get(context, SessionSearchBuild.Service).run, applicationScope)
     const boundAddress = bound.server.address()
@@ -271,7 +271,7 @@ function dispatch(
 }
 
 // The shipped service exposes only Rune's local operations. In particular,
-// do not forward RPC, browser, pairing, terminal, plugin or automation routes,
+// do not forward browser, pairing, terminal or plugin routes, or any RPC method not named here,
 // even to a client that holds a valid service password.
 export function localRoute(method: string, path: string, locked: boolean) {
   const get = method === "GET"
@@ -288,6 +288,7 @@ export function localRoute(method: string, path: string, locked: boolean) {
   }
   if (!locked) return false
   if (method === "POST" && path === "/api/experimental/project/open") return true
+  if (method === "PATCH" && path === "/api/experimental/config") return true
   if (method === "DELETE" && /^\/api\/experimental\/project\/[\w-]+\/text$/.test(path)) return true
   if (get && /^\/api\/experimental\/project\/[\w-]+\/workbook\/sheets$/.test(path)) return true
   if ((method === "POST" || method === "DELETE") && path === "/api/experimental/fs/watch") return true
@@ -301,7 +302,15 @@ export function localRoute(method: string, path: string, locked: boolean) {
   if (method === "POST" && /^\/api\/session\/[\w-]+\/revert\/(stage|commit)$/.test(path)) return true
   if (method === "DELETE" && /^\/api\/session\/[\w-]+\/revert$/.test(path)) return true
   if (method === "POST" && /^\/api\/experimental\/integration\/[\w-][\w.-]*\/model(\/remove)?$/.test(path)) return true
+  // `/automation` and `/goal`, the only commands installed plugins register, and the one RPC method `/goal` needs.
+  if (get && path === "/api/command") return true
+  if (method === "POST" && /^\/api\/session\/[\w-]+\/command$/.test(path)) return true
+  if (method === "POST" && path === "/api/rpc/opencode.goal/get") return true
   if (method === "DELETE" && /^\/api\/credential\/[\w-]+$/.test(path)) return true
+  // Automations are created and edited in a chat; their page lists and controls them.
+  if (get && path === "/api/experimental/automation") return true
+  if ((get || method === "DELETE") && /^\/api\/experimental\/automation\/aut_\w+$/.test(path)) return true
+  if (method === "POST" && /^\/api\/experimental\/automation\/aut_\w+\/(pause|resume|run)$/.test(path)) return true
   if (
     get &&
     /^\/api\/(location|config|form|agent\/[\w-]+|provider\/[\w-][\w.-]*|permission\/(request|saved)|fs\/(list|find|read\/.+)|experimental\/(job|session\/[\w-]+\/context\/(usage|raw)))$/.test(

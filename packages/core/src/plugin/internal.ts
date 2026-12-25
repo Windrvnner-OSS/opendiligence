@@ -339,11 +339,13 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
         ? [
             AgentPlugin.Plugin,
             PlanPlugin.Plugin,
+            GoalPlugin.Plugin,
             SkillPlugin.Plugin,
             ModelsDevPlugin,
             ...DesktopProviders,
             ToolInputRepairPlugin.Plugin,
             QuestionTool.Plugin,
+            AutomationTools.Plugin,
             FinancialModelTool.Plugin,
             WorkbookTools.Plugin,
             ReadTool.Plugin,
@@ -352,12 +354,14 @@ export const list = Effect.fn("PluginInternal.list")(function* () {
             GrepTool.Plugin,
             ReadAhead.Plugin,
             SubagentTool.Plugin,
+            WebFetchTool.Plugin,
           ]
         : pre,
     ),
     post: resolve(
       Diligence.desktop
         ? [
+            ConfigInstructionPlugin.Plugin,
             ConfigAgentPlugin.Plugin,
             // A project cannot redefine the installation’s providers, model URLs or SDK packages.
             ConfigPolicyPlugin.Plugin,

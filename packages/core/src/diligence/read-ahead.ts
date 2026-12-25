@@ -53,8 +53,9 @@ export const Plugin = {
         files.filter((file) => Documents.supports(file.path)),
         (file) =>
           Effect.gen(function* () {
-            if (store.removals(deal) !== removals || !(yield* Diligence.isCurrent(db, scope))) return
-            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(scope, file.path, "file"))
+            if (store.removals(deal) !== removals) return
+            const latest = yield* Diligence.current(db, deal, scope.root)
+            const absolute = yield* Effect.tryPromise(() => Diligence.resolveRead(latest, file.path, "file"))
             const source = yield* access.resolve({ path: absolute })
             if (source.environment.id !== Environment.localID || source.absolute !== absolute) return
             yield* Documents.save(proc, source.environment.files, source.absolute, file.path, {
