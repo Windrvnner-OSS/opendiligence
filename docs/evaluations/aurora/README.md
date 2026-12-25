@@ -2,6 +2,8 @@
 
 19 December 2026 · [Download the two-page report](Aurora-Comparison.pdf) · [Reproduce the evaluation](REPRODUCE.md)
 
+> **Early test.** These three runs used a build from just before the public 0.1.0 beta, with one run per setup. We have since replaced the eight questions and scoring used here, so don't read these scores as a measure of current versions or compare them with newer results.
+
 **Sonnet 5.5 was the strongest setup in this evaluation.** It earned 81 of 85 points on the shared analysis, identified the new file and both changes it introduced, and was the only setup to deliver a memo within 450 words. Haiku 5.5 was an economical first pass. The mixed setup started below Sonnet on displayed spend, finished 56% above it, and earned zero on the new evidence.
 
 This independent custom exercise uses [AA-Briefcase-Lite](https://huggingface.co/datasets/ArtificialAnalysis/AA-Briefcase-Lite/tree/4dec557b47d43867a1648c0974db1d8208c8b677) material by Artificial Analysis. It carries no official score, endorsement, or certification from Artificial Analysis. Separate formal Aurora acceptance remains outstanding.

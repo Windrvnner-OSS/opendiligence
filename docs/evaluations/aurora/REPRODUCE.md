@@ -1,5 +1,7 @@
 # Reproduce the Aurora Eggs workflow blind
 
+> **Early test.** This guide reproduces the first Aurora comparison, run on a build from just before the public 0.1.0 beta. We have since replaced its questions and scoring. The sample room still works for trying the app.
+
 This independent OpenDiligence evaluation uses the public AA-Briefcase-Lite sample from Artificial Analysis (2026, Apache-2.0) at revision `4dec557b47d43867a1648c0974db1d8208c8b677`. The setup script downloads only the allowlisted inputs and verifies their sizes and SHA-256 hashes. It uses Python 3.9 or later and the standard library. It requires internet access to Hugging Face and its HTTPS download endpoints. [Dataset provenance and license](https://huggingface.co/datasets/ArtificialAnalysis/AA-Briefcase-Lite/tree/4dec557b47d43867a1648c0974db1d8208c8b677)
 
 For a blind run, work from this guide and leave the publisher page, prior results, answer materials and file contents unopened. Use the OpenDiligence desktop app for diligence. Keep the guide, captures and any other downloaded materials outside the project and its grants. Arrange any time and spending limits before starting.
