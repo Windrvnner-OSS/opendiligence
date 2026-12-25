@@ -240,3 +240,21 @@ test("charts count as missing content, pictures and formatting don't", () => {
   expect(kinds("Images not read: Paragraph 3")).toEqual(["images"])
   expect(kinds("Some formats are approximate")).toEqual(["images"])
 })
+
+test("saved formula results are named as such, not as images", () => {
+  const saved = "Cached formula results are unverified"
+  expect(DealSearch.notes(DealSearch.coverage("model.xlsx", [saved]))).toEqual([
+    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+  ])
+  expect(
+    DealSearch.notes(DealSearch.coverage("model.xlsx", ["Comments are omitted", saved, "Images omitted"])),
+  ).toEqual([
+    "Partial review of model.xlsx: Comments are omitted",
+    "Formula results are the values saved in the workbook, not recalculated, in model.xlsx.",
+    "Images, drawings or formatting not searched in model.xlsx.",
+  ])
+  // Nearly every model has them, so they stay out of the headline.
+  expect(DealSearch.warning(DealSearch.coverage("model.xlsx", [saved]))).toMatchObject({ minor: true })
+  expect(DealSearch.partial([saved], [saved], false)).toMatchObject({ minor: true })
+  expect(DealSearch.partial([saved, "Comments are omitted"], [saved], false)).not.toHaveProperty("minor")
+})

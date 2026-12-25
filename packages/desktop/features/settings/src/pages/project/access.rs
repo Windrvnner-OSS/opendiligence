@@ -81,6 +81,8 @@ impl FilterState {
 pub struct Entry {
     name: String,
     folder: bool,
+    /// Core never follows links, because they can lead out of the deal.
+    link: bool,
 }
 
 #[derive(Default)]
@@ -182,9 +184,9 @@ pub fn entries(server: &Server, dir: &str) -> Option<Vec<Entry>> {
     for file in std::fs::read_dir(dir).ok()? {
         let file = file.ok()?;
         let kind = file.file_type().ok()?;
-        if !kind.is_dir() && !kind.is_file() { continue; }
+        if !kind.is_dir() && !kind.is_file() && !kind.is_symlink() { continue; }
         let Ok(name) = file.file_name().into_string() else { continue };
-        items.push(Entry { name, folder: kind.is_dir() });
+        items.push(Entry { name, folder: kind.is_dir(), link: kind.is_symlink() });
     }
     items.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
     Some(items)
@@ -267,6 +269,11 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     }
     let access = body.children(matches[start..end].iter().map(|&(i, item)| {
         let name = if item.folder { format!("{}/", item.name) } else { item.name.clone() };
+        if item.link && !selected(item) {
+            return row().key(format!("entry-{i}")).w_full().center_y().gap(8.0)
+                .child(text(name).font(COPY).color(p.muted).grow(1.0).truncate())
+                .child(text("Link, can’t be read. Add the original instead.").font(COPY).color(p.muted));
+        }
         let control = switch(p, &format!("access-{i}"), selected(item)).label(format!("Allow reading {name}"));
         let control = if enabled {
             control.on_press(move |s: &mut H, tx: &mut Tx| toggle(s, i, tx))

@@ -5584,7 +5584,7 @@ declare module "opencode:plugin" {
           file: string
           location?: string
         }) => Promise<{
-          status: "available" | "stale" | "unavailable"
+          status: "available" | "stale" | "unreadable" | "unavailable"
           directory?: string
           visibility?: "hidden" | "unknown"
           version?: string

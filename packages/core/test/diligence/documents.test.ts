@@ -1031,6 +1031,12 @@ it.live("checks physical text and Slack lines on every click and skips the reade
     yield* files.write(file, new TextEncoder().encode("one"))
     expect(yield* Documents.locate(proc, files, file, "L3")).toEqual({ status: "stale" })
     expect(yield* Documents.locate(proc, files, file, "L1")).toEqual({ status: "available" })
+    // The passage may well be there.
+    const locked = {
+      ...files,
+      read: () => Effect.fail(new Environment.Failed({ path: file, cause: { code: "EBUSY" } })),
+    }
+    expect(yield* Documents.locate(proc, locked, file, "L1")).toEqual({ status: "unreadable" })
   }),
 )
 
@@ -1064,7 +1070,7 @@ it.live("checks PDF page numbers against the current PDF, independent of extract
     expect(yield* Documents.locate(proc, files, file, "Page 2")).toEqual({ status: "stale" })
     expect(yield* Documents.locate(proc, files, file, "L1")).toEqual({ status: "stale" })
     yield* files.write(file, new TextEncoder().encode("Unreadable"))
-    expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "stale" })
+    expect(yield* Documents.locate(proc, files, file, "Page 1")).toEqual({ status: "unreadable" })
   }),
 )
 
