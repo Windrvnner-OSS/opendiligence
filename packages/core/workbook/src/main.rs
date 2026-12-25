@@ -146,6 +146,24 @@ fn formulas(
     cells.chain(names)
 }
 
+// Neighbours in a column are named together, such as "Summary!B2:B40", because a formula is often filled down.
+fn places(cells: &BTreeMap<(u32, u32, &String), Vec<u32>>, names: &[&String]) -> Vec<String> {
+    let runs = cells.iter().flat_map(|(&(_, col, sheet), rows)| {
+        // A formula can read the same range twice.
+        (rows.chunk_by(|row, next| next - row < 2)).map(move |run| {
+            let [first, last] =
+                [run[0], run[run.len() - 1]].map(|row| CellRef::new(row, col).to_a1());
+            if first == last {
+                format!("{sheet}!{first}")
+            } else {
+                format!("{sheet}!{first}:{last}")
+            }
+        })
+    });
+    runs.chain(names.iter().map(|name| format!("the name {name}")))
+        .collect()
+}
+
 fn catalog(book: &Workbook) -> Result<Value> {
     let read = book
         .read_cells(&ReadRequest::default())?
@@ -153,8 +171,9 @@ fn catalog(book: &Workbook) -> Result<Value> {
         .context("Cannot read catalog")?;
     let hides = |visibility| visibility != XlsxSheetVisibility::Visible;
     let hides_sheets = (read.sheets.iter()).any(|sheet| hides(sheet.visibility));
-    // Each range in a formula or name, by sheet, and the cells or names that read it.
-    let mut reads = vec![BTreeMap::<_, Vec<_>>::new(); book.model().sheets.len()];
+    // Each range in a formula or name, by sheet, and the names and the rows of each column that read it.
+    type Readers<'a> = (BTreeMap<(u32, u32, &'a String), Vec<u32>>, Vec<&'a String>);
+    let mut reads = vec![BTreeMap::<_, Readers>::new(); book.model().sheets.len()];
     for (owner, cell, formula) in formulas(book.model()).filter(|(.., text)| text.contains(':')) {
         for (sheet, range) in parse_formula(formula)
             .map(|formula| references(&formula))
@@ -174,15 +193,14 @@ fn catalog(book: &Workbook) -> Result<Value> {
             else {
                 continue;
             };
-            let places = (reads[sheet.0 as usize])
+            let (cells, names) = (reads[sheet.0 as usize])
                 .entry([range.start, range.end].map(|at| at.to_a1()))
                 .or_default();
-            // The app names at most 9.
-            if places.len() < 10 {
-                places.push(match cell {
-                    Some((_, at)) => format!("{owner}!{}", at.to_a1()),
-                    None => format!("the name {owner}"),
-                });
+            match cell {
+                Some((own, at)) => {
+                    (cells.entry((own.0, at.col, owner)).or_default()).push(at.row)
+                }
+                None => names.push(owner),
             }
         }
     }
@@ -192,11 +210,9 @@ fn catalog(book: &Workbook) -> Result<Value> {
             sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":false,"internal":true,"tables":[],"merged":[],"formulas":[],"reads":[],"hidden":{},"hiddenRows":[],"hiddenColumns":[],"cells":{}}));
             continue;
         }
-        // Each cell in a merged area, and whether it is the first.
+        // The merged area of each cell.
         let areas = (model.merges.iter())
-            .flat_map(|&range| {
-                (model.cells_in_range(range)).map(move |(at, _)| (at, at == range.start))
-            })
+            .flat_map(|area| (model.cells_in_range(*area)).map(move |(at, _)| (at, area)))
             .collect::<HashMap<_, _>>();
         let totals = (book.model().tables.iter())
             .filter(|table| table.sheet.0 == index)
@@ -218,11 +234,13 @@ fn catalog(book: &Workbook) -> Result<Value> {
             }
             let blank = cell.formula.is_none() && cell.value == CellValue::Empty;
             let shown = !model.row_hidden(at.row) && !model.col_hidden(at.col);
-            if blank && !(shown && areas.contains_key(&at)) {
+            let area = areas.get(&at).filter(|_| shown);
+            // An area in one row is like a single cell.
+            if blank && area.is_none_or(|area| area.start.row == area.end.row) {
                 continue;
             }
             let value = match cell.value {
-                _ if shown && areas.get(&at) == Some(&false) => Value::Null,
+                _ if area.is_some_and(|area| area.start != at) => Value::Null,
                 CellValue::Text { ref value } => json!(value),
                 CellValue::Number { value } => {
                     let date =
@@ -260,7 +278,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
                 .next()
                 .is_some()
         });
-        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], places)| json!([from, to, places])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
+        sheets.push(json!({"name":entry.name,"visibility":entry.visibility,"editable":entry.editable,"internal":hides_cells || hides_sheets,"tables":tables,"merged":merged,"formulas":formulas.into_values().collect::<Vec<_>>(),"reads":reads[index as usize].iter().map(|([from, to], (cells, names))| json!([from, to, places(cells, names)])).collect::<Vec<_>>(),"hidden":hidden,"hiddenRows":rows,"hiddenColumns":columns,"cells":cells}));
     }
     Ok(sheets.into())
 }
@@ -316,15 +334,9 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
     let mut ranges = Vec::new();
     for change in &batch.changes {
         let at = change.at()?;
-        if sheet.col_hidden(at.col)
-            || sheet.merges.iter().any(|r| r.contains(at))
-            || sheet.hyperlinks.iter().any(|l| l.range.contains(at))
-        {
-            refuse!(
-                "{}!{} is hidden, merged or linked",
-                batch.sheet,
-                change.cell
-            );
+        let whole = |area: &CellRange| area.start == at && area.end.row == at.row;
+        if sheet.col_hidden(at.col) || (sheet.merges.iter()).any(|r| r.contains(at) && !whole(r)) {
+            refuse!("{}!{} is hidden or merged", batch.sheet, change.cell);
         }
         let copied = change.value.get("formulaRow").is_some();
         if !copied
@@ -340,11 +352,7 @@ fn edit(bytes: &[u8], batch: &mut Batch, text_only: bool) -> Result<Vec<u8>> {
         if at.row + 1 == batch.header && change.before == "" {
             let column = CellRange::new(at, CellRef::new(u32::MAX, at.col));
             if let Some(merge) = sheet.merges.iter().find(|r| r.overlaps(&column)) {
-                refuse!(
-                    "{}!{} is hidden, merged or linked",
-                    batch.sheet,
-                    merge.to_a1()
-                );
+                refuse!("{}!{} is merged", batch.sheet, merge.to_a1());
             }
             // Excel sorts only the columns in the table or filter, so a new one beside it would no longer match its rows.
             let mut tables = (book.model().tables.iter())

@@ -553,7 +553,18 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ saveID: Schema.String.check(Schema.isUUID()) }),
         success: Schema.Struct({
-          status: Schema.Literals(["restored", "changed", "locked", "stale", "unavailable", "uncertain"]),
+          status: Schema.Literals([
+            "restored",
+            "changed",
+            "locked",
+            "stale",
+            "readonly",
+            "full",
+            "missing",
+            "backup",
+            "unavailable",
+            "uncertain",
+          ]),
         }),
         error: [SessionNotFoundError, LocationNotFoundError],
       }).annotateMerge(
