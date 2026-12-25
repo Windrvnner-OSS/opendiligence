@@ -100,6 +100,7 @@ pub(crate) enum Event<'a> {
     ConfirmRemoval(Arc<ProjectSelection>),
     CancelRemoval,
     SaveWorkbook { body: Value, attempt: Option<u64> },
+    SaveWeb(Value),
     Saved,
 }
 
@@ -139,6 +140,11 @@ impl Access {
                 let Self::Ready(items) = self else { return Effect::None };
                 *self = Self::Saving(std::mem::take(items));
                 return Effect::Save { field: Field::Workbook(attempt), body };
+            }
+            Event::SaveWeb(body) => {
+                let Self::Ready(items) = self else { return Effect::None };
+                *self = Self::Saving(std::mem::take(items));
+                return Effect::Save { field: Field::Web, body };
             }
             Event::Saved => {
                 if let Self::Saving(items) = self {
@@ -201,6 +207,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     };
     let log = workbook::view(s, p, &selection);
     let enabled = s.can_write() && matches!(state, Access::Ready(_));
+    let web = web(s, p, selection.experimental.web, enabled);
     let filter = &settings.access_filter;
     let (selected_only, offset) = match filter.state {
         FilterState::All { start } => (false, start),
@@ -269,7 +276,7 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             .child(control)
     }));
     if cfg!(target_arch = "wasm32") || !s.is_live() {
-        return col().w_full().child(log).child(access);
+        return col().w_full().child(log).child(web).child(access);
     }
     let status = if matches!(state, Access::Saving(_)) {
         "Saving access…"
@@ -290,7 +297,32 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
     let footer = row().w_full().center_y().gap(12.0)
         .child(text(status).font(COPY).color(p.muted).grow(1.0).wrap())
         .children(done);
-    col().w_full().child(access.child(footer)).child(log.pb(16.0))
+    col().w_full().child(access.child(footer)).child(web).child(log.pb(16.0))
+}
+
+fn web<H: SettingsHost + 'static>(s: &H, p: &Pal, on: bool, enabled: bool) -> El {
+    let control = switch(p, "web-access", on).label("Web access");
+    let control = if enabled {
+        control.on_press(|s: &mut H, tx: &mut Tx| toggle_web(s, tx))
+    } else { control.disabled(true) };
+    let failed = s.settings_pages().project.failed.contains(&Field::Web);
+    col().w_full().pt(12.0).gap(8.0)
+        .child(row().w_full().center_y().gap(8.0)
+            .child(text("Web access").font(TITLE).color(p.text).grow(1.0))
+            .child(control))
+        .child(text("Let the agent open web pages, and show web pictures in its replies, in this project. Both load from this computer without asking you first, and each site sees the full address. The agent writes the addresses, so they can contain details from your documents. Each page it opens is listed in the chat.").font(COPY).color(p.muted).wrap())
+        .children(failed.then(|| text("Could not save web access. Try again.").font(COPY).color(p.danger)))
+}
+
+fn toggle_web(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    let Some((id, selection)) = editable_selection(s) else { return };
+    let body = json!({
+        "selection": { "folders": selection.folders, "files": selection.files, "experimental": { "web": !selection.experimental.web } },
+    });
+    let state = &mut s.settings_pages_mut().project.access;
+    if let Effect::Save { field, body } = state.step(Event::SaveWeb(body)) {
+        patch(s, &id, field, body, tx);
+    }
 }
 
 fn finish_removal(s: &mut dyn SettingsHost, confirmed: bool, tx: &mut Tx) {
