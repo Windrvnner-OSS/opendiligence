@@ -56,6 +56,7 @@ import { eventually } from "../lib/eventually"
 const file = process.env.OPENDILIGENCE_INSTALLATION!
 const scenario = process.env.SCENARIO!
 const crashing = scenario === "north-crash" || scenario === "north-pause-crash"
+const helperTools = ["deal_changes", "financial_model", "glob", "grep", "read", "recalculate_workbook"]
 const stateful = crashing || ["north-sessions", "north-restored", "north-recovered", "north-parked"].includes(scenario)
 const recovering = scenario === "north-recovered"
 const coldDiscovery = recovering
@@ -809,7 +810,7 @@ it.live("sidecar connection: " + scenario, () =>
           checkDiligence((yield* ask(parent.id, "Parent opening")).turn, "Analyze")
           const child = yield* sessions.create({ parentID: parent.id, model, agent: Agent.ID.make(agent) })
           const review = yield* ask(child.id, "Read pair")
-          expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
+          expect(names(review.made[0])).toEqual(helperTools)
           expect(review.last).toEqual([user("Read pair"), ...pair])
           expect(reads(child.id)).toEqual(once)
           yield* sessions.wait(parent.id)
@@ -864,7 +865,7 @@ it.live("sidecar connection: " + scenario, () =>
           )
         }
         const review = yield* ask(child.id, "Child read")
-        expect(names(review.made[0])).toEqual(["glob", "grep", "read"])
+        expect(names(review.made[0])).toEqual(helperTools)
         expect(review.last).toEqual([user("Child read"), ...pair])
         expect(reads(child.id)).toEqual({ "Fees/a.txt": 1, "b.txt": 1 })
         yield* sessions.wait(parent.id)
