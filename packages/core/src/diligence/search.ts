@@ -51,11 +51,11 @@ export const pattern = (input: string, literal = false) => {
     .join("")
 }
 
-/** The matches kept of a file. It has more if they were cut off. */
+/** The matches kept of a file, and how many it has. */
 export interface Found {
   readonly file: string
   readonly matches: readonly FileSystem.Match[]
-  readonly more: boolean
+  readonly count: number
 }
 
 // The largest number up to a maximum that fits, or 0.
@@ -101,10 +101,11 @@ export const render = (
   const select = (files: number, each: number) => {
     const shown = found.slice(0, files).map((item) => ({ ...item, matches: item.matches.slice(0, each) }))
     const matches = shown.flatMap((item) => item.matches)
-    const more = shown.filter((item, index) => item.more || item.matches.length < found[index]!.matches.length)
+    const more = shown.filter((item) => item.matches.length < item.count)
     const rest = found.slice(files)
     const truncated = more.length > 0 || rest.length > 0
-    const count = truncated ? `Showing ${matches.length} matches. There are more.` : `Found ${matches.length} matches`
+    const total = found.reduce((total, item) => total + item.count, 0)
+    const count = truncated ? `Showing ${matches.length} of ${total} matches.` : `Found ${matches.length} matches`
     const cut = [
       "Results are truncated. To see the rest, search one of these files with path, or use a more specific pattern.",
       ...(rest.length ? [`Matches not shown: ${names(rest.map((item) => item.file))}.`] : []),
