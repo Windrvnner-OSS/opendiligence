@@ -581,8 +581,13 @@ const layer = Layer.effect(
       let publish = Effect.void
       let test: Effect.Effect<void, AuthorizationError> = Effect.void
       const current = Installation.current()?.connection
+      const stored = current?.northAccount ? (yield* credentials.get(current.credentialID))?.value : undefined
       const replacing =
-        value.type === "key" && current && !Installation.matches(integrationID, current.credentialID, value)
+        value.type === "key" &&
+        current &&
+        (current.northAccount
+          ? stored?.type !== "key" || stored.key !== value.key
+          : !Installation.matches(integrationID, current.credentialID, value))
       let ids: ReadonlySet<string> | undefined
       if (value.type === "key" && !saved.account) {
         const north = integrationID === "cohere-north"
