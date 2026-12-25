@@ -11,7 +11,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **Better matches.** A search ignores capitals and treats straight and curly quotes, dashes and spaces alike. A match in a workbook shows its whole row.
 - **Word files.** Clause numbers, cross-references, table rows, text boxes and tracked changes are now read.
 - **Excel files.** Files from other apps that leave out cell addresses are read in full. Before, only their last row was.
-- **Macros.** The assistant can read and search the macro code (VBA) of a workbook and explain what it does, also if the macro project is locked with a password. The app never runs macros. The preview doesn't show them. It doesn't read macros in Word and PowerPoint files, or old Excel 4.0 macro sheets.
+- **Macros.** The assistant can read and search the macro code (VBA) of a workbook and explain what it does, also if the macro project is locked for viewing. The app never runs macros. The preview doesn't show them. It doesn't read macros in Word and PowerPoint files, or old Excel 4.0 macro sheets.
 - **Long PDFs.** A long PDF no longer blocks a chat, and the text of PDFs up to 100 MB is read.
 - **Network drives.** A deal stays in the list while its drive is disconnected. A search or file list says what it couldn't reach, and a project folder works again without a restart.
 - **Returned Q&A logs.** The app matches each reply to its question, shows what differs, and asks you when it isn't sure. A placeholder such as "TBC" is no longer copied as an answer.

@@ -52,19 +52,18 @@ impl Format {
 pub fn write(format: Format, bytes: &[u8], numbers: Numbers, out: &mut dyn Write) -> Result<()> {
     let input = Cursor::new(bytes);
     let mut text = Text::default();
+    macros::add(&mut text, bytes);
     match format {
         Format::Xls => {
             let mut options = XlsOptions::default();
             options.max_cells = MAX_XLS_CELLS;
             let mut workbook = Xls::new_with_options(input, options)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            macros::add(&mut text, bytes, || workbook.vba_project());
             export(text, sheets, |name| xls(&mut workbook, name), numbers, out)
         }
         Format::Xlsb => {
             let mut workbook = Xlsb::new(input)?;
             let sheets = workbook.sheets_metadata().to_vec();
-            macros::package(&mut text, bytes);
             export(text, sheets, |name| xlsb(&mut workbook, name), numbers, out)
         }
     }

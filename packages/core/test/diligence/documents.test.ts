@@ -1254,17 +1254,18 @@ office("shows macro code after the cells, by module and line", () =>
   }),
 )
 
-office("shows the code of a macro project that is locked with a password, and says so", () =>
+office("shows the code of a macro project that is locked for viewing, and says so", () =>
   Effect.gen(function* () {
+    // The flag that Excel's lock sets, scrambled as the format wants it.
     const locked = Buffer.from(
-      (yield* macroProject)
-        .toString("latin1")
-        .replace("7A1B2C3D-1111-4222-8333-0123456789AB", "00000000-0000-0000-0000-000000000000"),
+      (yield* macroProject).toString("latin1").replace("41439E26A226A226A226A2", "41439E26A226A227A327A3"),
       "latin1",
     )
     const doc = yield* extractFile("locked.xlsm", workbook([["Model", price]], "", "", [], locked))
     expect(doc.lines).toEqual([["Model!B1", "100"], ...growthMacro, ...openMacro])
-    expect(doc.notice).toContain("locked with a password, but its code is not encrypted, so it is shown")
+    expect(doc.notice).toContain(
+      "The macro project is locked for viewing, but its code is not encrypted, so it is shown",
+    )
   }),
 )
 
@@ -1279,6 +1280,27 @@ office("reads the cells of a workbook whose macros are damaged, and says that no
       expect(doc.lines).toEqual([["Model!B1", "100"]])
       expect(doc.notice).toContain(macrosUnread)
     }
+    // An .xls that has lost the list of its modules.
+    const name = Buffer.from("dir\0", "utf16le")
+    const xls = Buffer.from(
+      yield* Effect.promise(() => Bun.file(new URL("../fixtures/office/macros.xls", import.meta.url)).bytes()),
+    )
+    xls.write("d1r", xls.indexOf(name), "utf16le")
+    const doc = yield* extractFile("damaged.xls", xls)
+    expect(doc.lines.some(([label]) => label.startsWith("Macro "))).toBe(false)
+    expect(doc.notice).toContain(macrosUnread)
+  }),
+)
+
+office("keeps the macro code of a workbook whose cells alone pass the text limit", () =>
+  Effect.gen(function* () {
+    const rows = Array.from(
+      { length: 600 },
+      (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="str"><v>${"x".repeat(32_000)}</v></c></row>`,
+    ).join("")
+    const doc = yield* extractFile("large.xlsm", workbook([["Model", rows]], "", "", [], yield* macroProject))
+    expect(doc.notice).toContain("Export stopped at the 16 MiB text limit before Model!A")
+    expect(doc.lines.slice(-8)).toEqual([...growthMacro, ...openMacro])
   }),
 )
 

@@ -1493,6 +1493,7 @@ version = "0.5.1"
 dependencies = [
  "anyhow",
  "calamine",
+ "cfb",
  "objc2",
  "objc2-core-foundation",
  "objc2-io-surface",

@@ -61,7 +61,7 @@ fn main() {
                 (None, Some(kind)) => {
                     let mut text = Text::default();
                     if kind == Kind::Spreadsheet {
-                        macros::package(&mut text, &bytes);
+                        macros::add(&mut text, &bytes);
                     }
                     office_preview::extract::write(text, kind, &bytes, now, numbers, out)
                 }
