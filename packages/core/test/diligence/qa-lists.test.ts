@@ -173,6 +173,11 @@ test("numbers go on over the sheet, unless the lists have their own", () => {
   // An empty list goes on too.
   const { C12, C13, D12, D13, ...empty } = cells
   expect(number(read(11, empty))).toEqual([3, "New 1"])
+  // So do questions that have no number yet.
+  const { D12: _, D13: __, ...unnumbered } = cells
+  expect(number(read(11, unnumbered))).toEqual([3, 4, 5, "New 1"])
+  // Only the banker knows what follows 1.1, but the other questions still need a number that is free.
+  expect(number(read(11, { ...unnumbered, A6: 1.1 }))).toEqual([2, 3, 4, "New 1"])
 })
 
 test("a prepared number is used before the next list", () => {

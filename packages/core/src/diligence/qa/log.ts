@@ -736,7 +736,7 @@ export function prepare(
   const questions = w.asked(header)
   const numbered = questions.filter((row) => w.get("number", row))
   if (input.append?.length) {
-    const { table, last, prepared, start, used, inUse, numbers } = place(w, input.append.length, {
+    const { table, last, prepared, start, own, used, inUse, numbers } = place(w, input.append.length, {
       cells,
       formulas,
       questions,
@@ -772,7 +772,7 @@ export function prepare(
     if (!numbered.length)
       for (const [i, row] of questions.entries()) {
         const cell = w.at("number", row)
-        if (cell && cells[cell] !== null && !isMerged(sheet, cell) && !formulas.has(cell)) add(cell, i + 1)
+        if (cell && cells[cell] !== null && !isMerged(sheet, cell) && !formulas.has(cell)) add(cell, own[i]!)
       }
     for (const [i, entry] of input.append.entries()) {
       const row = start + i
@@ -868,9 +868,14 @@ function place(
       covers(columns, w.columns.question!) && (top <= header + 1 || (!headings && top <= visible)) && visible <= bottom,
   )
   const numbers = (rows: number[]) => rows.map((row) => cells[w.at("number", row)]!)
-  // The questions of a log without numbers get theirs below.
-  const own = numbered.length ? numbers(numbered) : questions.map((_, i) => i + 1)
-  const used = numbered.length || !questions.length ? [...w.elsewhere, ...own] : own
+  // The questions of a log without numbers get the next ones.
+  const own = numbered.length
+    ? numbers(numbered)
+    : questions.reduce<(string | number)[]>((own, _) => {
+        const used = [...w.elsewhere, ...own]
+        return [...own, nextNumber(used) ?? nextNumber([...used, 0])!]
+      }, [])
+  const used = [...w.elsewhere, ...own]
   const inUse = (number: unknown) => used.some((n) => normalize(`${n}`) === normalize(`${number}`))
   const rows = Object.entries(cells)
     .map(([cell, value]) => ({ cell, value, ...split(cell) }))
@@ -966,5 +971,5 @@ function place(
     throw new Error(
       `${isHidden(sheet, under[0].row) ? `Hidden row ${under[0].row} has` : `Row ${under[0].row} has hidden`} content ${table ? "directly below the table" : "below the last question"}. Move or delete it in Excel first.`,
     )
-  return { table, last, prepared, start, used, inUse, numbers }
+  return { table, last, prepared, start, own, used, inUse, numbers }
 }
