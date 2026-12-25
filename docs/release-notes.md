@@ -19,6 +19,7 @@ OpenDiligence sends no telemetry or crash reports. Your prompts and relevant doc
 - **MCP servers.** Add MCP servers under `mcp` in your settings file, and the assistant can use their tools in every chat and automation. It doesn't ask first, and a call can contain details from your documents, so add only servers you trust. Servers in a deal folder are ignored. A local server starts in your settings folder, not in the open folder as in OpenCode. A chat tells you when a server isn't connected.
 - **Network drives.** A deal stays in the list while its drive is disconnected. A search or file list says what it couldn't reach, and a project folder works again without a restart.
 - **Returned Q&A logs.** The app matches each reply to its question, shows what differs, and asks you when it isn't sure. A placeholder such as "TBC" is no longer copied as an answer.
+- **Several Q&A logs.** A project can have several logs, such as one for each counterparty. You can add, change and remove them in **Project Settings**.
 - **Saving a Q&A log.** The app checks the parts of the workbook it changed, and doesn't save if it finds damage. Text with an invisible character, such as a manual line break pasted from Word, is saved correctly.
 - **Archive folder.** The app can read the Archive folder it creates beside your Q&A log.
 - **Helper agents.** The Q&A log can still be saved after a helper agent reports back.

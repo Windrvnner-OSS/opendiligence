@@ -992,6 +992,18 @@ test("hidden cells are compared, copied and shown, always with where they are hi
   expect(asked.questions[0]!.text.replaceAll("\\", "")).toContain("Reference: [hidden column J] South")
 })
 
+test("replies in a later table without headings are matched, and a separate table is named", () => {
+  const rows = others.map((row) => answer(row, "Yes."))
+  const prepare = (headings: boolean) => {
+    const tables = [{ columns: ["A", "Z"], rows: [4, 5], totals: false, headings }] as const
+    return Replies.prepare({ working: log(others), returned: copy(rows, { tables }) })
+  }
+  expect(prepare(false).notes[0]).toBe("3 replies in the returned copy: 3 matched")
+  expect(prepare(false).notes.join()).not.toContain("separate table")
+  expect(prepare(true).notes[0]).toBe("1 reply in the returned copy: 1 matched")
+  expect(prepare(true).notes).toContain("Left out of the returned copy, as a separate table: rows 4–5")
+})
+
 test("the notes say which question numbers the log or the copy uses more than once", () => {
   const rows = others.map((row) => ({ ...row, "No.": 2 }))
   const { notes } = Replies.prepare({

@@ -1344,6 +1344,17 @@ it.live("sidecar connection: " + scenario, () =>
         // Removing files from the deal stops neither the outstanding request nor its queue.
         const scoped = yield* sessions.create({ location, model, title: "Scope" })
         yield* ask(scoped.id, "Scoped opening")
+        // `/btw` sees the chat and the deal's instructions, and leaves nothing in the chat.
+        const opening = turns.at(-1)!
+        const chat = yield* sessions.messages({ sessionID: scoped.id })
+        yield* sessions.generate({ sessionID: scoped.id, prompt: "Side question" })
+        const side = turns.at(-1)!
+        expect(plain(side.messages.at(-1)!.content)).toBe("Side question")
+        expect(side.tools).toEqual([])
+        expect(side.messages[0]).toEqual(opening.messages[0])
+        expect(plain(side.messages[0].content)).toContain("You assist the banker with deal diligence.")
+        expect(JSON.stringify(side.messages)).toContain("Answer to Scoped opening")
+        expect(yield* sessions.messages({ sessionID: scoped.id })).toEqual(chat)
         // A one-shot generation is independent of the chat's running turn.
         const held = hold("Pending summary")
         const generation = yield* sessions

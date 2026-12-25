@@ -97,6 +97,20 @@ test("a page says which question numbers are used more than once", () => {
   expect(WorkbookTools.page(log(), "Log.xlsx", 1)!.repeated).toBeUndefined()
 })
 
+test("a page says which rows it leaves out because they are a separate table", () => {
+  const table = { columns: ["A", "C"], rows: [7, 9], totals: false, headings: true } as const
+  const page = (headings: boolean) =>
+    WorkbookTools.page(
+      Workbook.log([{ ...sheet, tables: [{ ...table, headings }] }], sheet.name, { ...none, ...named }),
+      "Log.xlsx",
+      1,
+    )!
+  expect(page(true).separate).toBe("rows 7–9")
+  expect(page(true).rows.map(([row]) => row)).not.toContain(7)
+  expect(page(false).separate).toBeUndefined()
+  expect(page(false).rows.map(([row]) => row)).toContain(7)
+})
+
 test("the headings of hidden columns are listed with their mark", () => {
   const { hidden, ...rest } = sheet
   const working = Workbook.log([{ ...rest, hidden: { ...hidden, F1: "Comments" } }], sheet.name, { ...none, ...named })
