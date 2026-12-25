@@ -68,6 +68,7 @@ export const Plugin = {
     const sessions = scoped && Option.getOrThrow(yield* Effect.serviceOption(SessionStore.Service))
     const generate = scoped && Option.getOrThrow(yield* Effect.serviceOption(Generate.Service))
     const access = yield* FileAccess.Service
+    const fs = yield* FSUtil.Service
     const permission = yield* Permission.Service
     const skills = yield* Skill.Service
     const sessionInstructions = yield* SessionInstructions.Service
@@ -75,6 +76,18 @@ export const Plugin = {
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
+
+    // A deal chat may also read the files that belong to one of the user's skills. A link there may lead anywhere but
+    // into the open deal folder, where only the selection counts.
+    const ownSkill = Effect.fnUntraced(function* (file: string, root: string) {
+      if (Skill.isUri(file)) return true
+      if (!isAbsolute(file)) return false
+      const listed = (yield* skills.list()).some((skill) => {
+        const location = Skill.locate(skill)
+        return location._tag === "disk" && FSUtil.contains(location.directory, path.resolve(file))
+      })
+      return listed && !FSUtil.contains(yield* fs.resolve(root), yield* fs.resolve(file))
+    })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -92,10 +105,10 @@ export const Plugin = {
             return Effect.gen(function* () {
               const workingDirectory = yield* currentWorkingDirectory
               if (input.limit === 0) return yield* new ToolFailure({ message: "Limit must be a positive integer" })
-              if (scoped) {
-                const scope = yield* scoped(context.sessionID)
+              const scope = scoped && (yield* scoped(context.sessionID))
+              if (scope && !(yield* ownSkill(input.path, scope.root))) {
                 const absolute = path.resolve(scope.root, input.path)
-                // The app saves the full text of a long web page. Only the chat that opened the page can read it.
+                // The app saves the full text of a long web page or MCP result. Only the chat that got it can read it.
                 if (path.basename(path.dirname(absolute)) === ToolOutput.DIRECTORY && sessions) {
                   const messages = yield* sessions.messages({ sessionID: context.sessionID, type: "assistant" })
                   const opened = messages.some(
@@ -104,7 +117,9 @@ export const Plugin = {
                       message.content.some(
                         (part) =>
                           part.type === "tool" &&
-                          part.name === WebFetchTool.name &&
+                          // Not by the MCP tools known now: a server may be off or removed since.
+                          (part.name === WebFetchTool.name ||
+                            !Diligence.toolNames.some((name) => name === part.name)) &&
                           part.state.status === "completed" &&
                           part.state.metadata?.outputPath === absolute,
                       ),
@@ -125,11 +140,14 @@ export const Plugin = {
                   if (root) return latest
                   yield* Effect.tryPromise({
                     try: () => Diligence.resolveRead(latest, absolute),
-                    catch: () =>
+                    catch: (error) =>
                       new ToolFailure({
-                        message: [...latest.folders, ...latest.files].includes(resource.split("/")[0]!)
-                          ? ToolSearch.unavailable(resource)
-                          : Diligence.removed,
+                        message:
+                          error instanceof Diligence.LinkError
+                            ? ToolSearch.linked([resource]).join("")
+                            : [...latest.folders, ...latest.files].includes(resource.split("/")[0]!)
+                              ? ToolSearch.unavailable(resource)
+                              : Diligence.removed,
                       }),
                   })
                   return latest
@@ -161,23 +179,38 @@ export const Plugin = {
                   return { ...doc, path: resource, metadata }
                 }
                 const missing: string[] = []
+                const links: string[] = []
                 const found = root
                   ? {
                       output: ReadToolFileSystem.list(
-                        (yield* Effect.promise(() => Diligence.targets(latest, ".", missing))).map((item) => ({
+                        (yield* Effect.promise(() => Diligence.targets(latest, ".", missing, links))).map((item) => ({
                           name: path.basename(item.absolute),
                           type: item.directory ? "directory" : "file",
                         })),
                         input,
                       ),
-                      notice: ToolSearch.shown(missing.map(ToolSearch.unavailable)).join("\n"),
-                      warning: missing.length
-                        ? { summary: "Some files not listed", details: missing.map(ToolSearch.unavailable) }
-                        : undefined,
                     }
                   : yield* Documents.readPlain(target.environment.files, target.absolute, target.resource, input)
+                if (!root && found.output.type === "directory")
+                  links.push(
+                    ...(yield* target.environment.files.list(target.absolute)).flatMap((entry) =>
+                      entry.type === "symlink" ? [`${resource}/${entry.name}`] : [],
+                    ),
+                  )
                 yield* validate
-                return { ...found, path: resource, metadata }
+                if (found.output.type !== "directory") return { ...found, path: resource, metadata }
+                const unavailable = missing.map(ToolSearch.unavailable)
+                const linked = ToolSearch.linked(links.toSorted())
+                return {
+                  output: found.output,
+                  path: resource,
+                  metadata,
+                  notice: [...ToolSearch.shown(unavailable), ...linked].join("\n"),
+                  warning:
+                    unavailable.length + linked.length
+                      ? { summary: "Some files not listed", details: [...unavailable, ...linked] }
+                      : undefined,
+                }
               }
               if (Skill.isUri(input.path)) {
                 const parsed = Skill.parseAddress(input.path)

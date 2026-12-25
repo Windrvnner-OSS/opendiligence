@@ -179,7 +179,7 @@ export const row = (labels: readonly string[], values: Buffer, line: number, off
 /** What a search left out of a file, or a file it left out. */
 export type Note =
   | { readonly kind: "unread" | "part"; readonly file: string; readonly text: string }
-  | { readonly kind: "type" | "images"; readonly file: string }
+  | { readonly kind: "type" | "images" | "saved" | "calculated"; readonly file: string }
 
 export const unavailable = (file: string): Note => ({
   kind: "unread",
@@ -193,7 +193,11 @@ export const unreadable = (file: string): Note => ({ kind: "unread", file, text:
 
 // Nearly every deal has these. Any other warning means that text, figures or charts can be missing.
 const routine =
-  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details|Cached formula results) /
+  /^(?:Images|Vector drawings|Inspect the original PDF|Some formats|Some (?:rich text )?formatting|Some source details) /
+// Nothing is missing, but the values may be old, or not what Excel shows.
+const saved = /^Cached formula results /
+const calculated = /^Formulas show the app's own calculation/
+const minor = (warning: string) => routine.test(warning) || saved.test(warning) || calculated.test(warning)
 
 /** What the user is told on a tool's row. A minor one, such as only pictures or formatting, stays out of the headline. */
 export interface Warning {
@@ -204,10 +208,12 @@ export interface Warning {
 
 /** What the warnings of a document that was read mean for a search in it. */
 export const coverage = (file: string, warnings: readonly string[]): Note[] => {
-  const missed = warnings.filter((warning) => !routine.test(warning))
+  const missed = warnings.filter((warning) => !minor(warning))
   return [
     ...(missed.length ? [{ kind: "part" as const, file, text: missed.join(", ") }] : []),
-    ...(missed.length < warnings.length ? [{ kind: "images" as const, file }] : []),
+    ...(warnings.some((warning) => saved.test(warning)) ? [{ kind: "saved" as const, file }] : []),
+    ...(warnings.some((warning) => calculated.test(warning)) ? [{ kind: "calculated" as const, file }] : []),
+    ...(warnings.some((warning) => routine.test(warning)) ? [{ kind: "images" as const, file }] : []),
   ]
 }
 
@@ -219,6 +225,7 @@ export const notes = (input: readonly Note[], whole = false) => {
   const files = (kind: Note["kind"]) => sorted.flatMap((note) => (note.kind === kind ? [note.file] : []))
   const types = Map.groupBy(files("type"), (file) => path.extname(file).toLowerCase() || "no extension")
   const part = sorted.flatMap((note) => (note.kind === "part" ? [note] : []))
+  const results = { saved: files("saved"), calculated: files("calculated") }
   const images = files("images")
   return [
     ...Map.groupBy(
@@ -245,6 +252,16 @@ export const notes = (input: readonly Note[], whole = false) => {
     ...part.slice(0, partial).map((note) => `Partial review of ${note.file}: ${note.text}`),
     ...(part.length > partial
       ? [`Also searched only in part: ${names(part.slice(partial).map((note) => note.file))}.`]
+      : []),
+    ...(results.saved.length
+      ? [
+          `Formula results are the values saved in the workbook, not recalculated, in ${names(results.saved, whole ? results.saved.length : 5)}.`,
+        ]
+      : []),
+    ...(results.calculated.length
+      ? [
+          `Formula results are the app's own calculation, not Excel's saved results, in ${names(results.calculated, whole ? results.calculated.length : 5)}.`,
+        ]
       : []),
     ...(images.length
       ? [`Images, drawings or formatting not searched in ${names(images, whole ? images.length : 5)}.`]
@@ -281,7 +298,6 @@ export const partial = (
   seen: boolean,
 ): Warning | undefined => {
   if (!details.length) return
-  if (seen || warnings.every((warning) => routine.test(warning)))
-    return { summary: "Some details not read", details, minor: true }
+  if (seen || warnings.every(minor)) return { summary: "Some details not read", details, minor: true }
   return { summary: "Some content not read", details }
 }

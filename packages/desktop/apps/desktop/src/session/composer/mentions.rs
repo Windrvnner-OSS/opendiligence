@@ -45,9 +45,9 @@ impl MentionsHost for App {
         session_view::TimelineHost::agent_label(self, id)
     }
 
-    fn mention_skill_visible(&self, id: &str) -> bool {
-        // Native Core already applies diligence and rejects skill attachments.
-        !crate::dirs::installed() || id != "diligence"
+    fn mention_skill_visible(&self, skill: &Skill) -> bool {
+        // Every deal chat already follows the app's own. The user can have one of the same name.
+        !crate::dirs::installed() || skill.path != "skill://diligence/SKILL.md"
     }
 
     fn mentions(&self) -> &Mentions {

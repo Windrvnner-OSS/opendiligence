@@ -117,12 +117,27 @@ pub struct CellText {
     pub literal: bool,
 }
 
+/// Where the formula results that a workbook shows come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Results {
+    /// Excel saved them.
+    #[default]
+    Saved,
+    /// The file has none for some formula, or asks to be calculated when it opens, so the engine gave them.
+    Calculated,
+    /// The file needs that too, but the calculation did not settle, so they are what it holds.
+    Unsettled,
+}
+
 /// Metadata returned once a document has been opened and laid out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Opened {
     pub pages: Vec<PageInfo>,
     pub sheets: Vec<String>,
     pub wants_cjk: bool,
+    #[serde(default)]
+    pub results: Results,
 }
 
 /// Requests sent from desktop (`features/office`) to `opencode-office-engine`.
