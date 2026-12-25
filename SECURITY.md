@@ -6,7 +6,7 @@ OpenDiligence is a beta desktop app. This page says what it protects, what it do
 
 - **One AI provider.** The provider and endpoint you choose during setup are locked for the installation. Prompts and document content go only there, apart from what the assistant puts in a web address if you turn on web access. The app sends no telemetry or crash reports.
 - **Selected files.** In each project, the assistant can read only the files and folders you select. A chat can't read another project's chats, or files selected only there.
-- **Few tools.** The assistant can read and search the selected files, calculate, and create or update the Q&A log you confirm. It can't run commands or change your other files. It can open web pages, and show web pictures in its replies, only in projects where you turn on **Web access**, which is off by default. It asks before it saves the log, unless you turn on Auto Accept. On North, it can also use the tools set up in your North account. North runs those.
+- **Few tools.** The assistant can read and search the selected files, calculate, and create or update the Q&A logs you confirm. It can't run commands or change your other files. It can open web pages, and show web pictures in its replies, only in projects where you turn on **Web access**, which is off by default. It asks before it saves a log, unless you turn on Auto Accept. On North, it can also use the tools set up in your North account. North runs those.
 - **Local service.** The app's background service accepts connections from your computer only and needs a password that changes at each start.
 
 ## What the app doesn't protect
