@@ -2,7 +2,7 @@
 //! `SettingsReply`) and applied back on the UI thread via [`apply_reply`].
 
 use opencode_i18n::t;
-use opencode_kit::client::{PluginEndpoint, Server};
+use opencode_kit::client::{PluginEndpoint, Server, WORKBOOK_TIMEOUT};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, EnvSecretScope, EnvSecretSummary, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::project::SheetCandidate;
@@ -340,7 +340,7 @@ fn workbook_error(error: &WireError, fallback: &str) -> String {
 fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandidate>, String> {
     let path = format!("/api/experimental/project/{}/workbook/sheets?file={}", percent_encode(id), percent_encode(file));
     let invalid = "Could not read the workbook’s sheets. Check file access and try again.";
-    let mut value = srv.get(&path).map_err(|error| workbook_error(&error, invalid))?;
+    let mut value = srv.get_within(&path, WORKBOOK_TIMEOUT).map_err(|error| workbook_error(&error, invalid))?;
     let sheets = value.get_mut("sheets").map(Value::take).unwrap_or_default();
     let sheets: Vec<SheetCandidate> = serde_json::from_value(sheets).map_err(|_| invalid.to_owned())?;
     if sheets.is_empty() {
@@ -352,9 +352,11 @@ fn workbook_sheets(srv: &Server, id: &str, file: &str) -> Result<Vec<SheetCandid
 /// The saved project, and what the user must know about the change, in the server's words.
 type Patched = (Option<Project>, Option<String>);
 
-fn patch_project(srv: &Server, id: &str, body: Value) -> Result<Patched, WireError> {
+fn patch_project(srv: &Server, id: &str, body: Value, workbook: bool) -> Result<Patched, WireError> {
     let path = format!("/api/project/{}", percent_encode(id));
-    srv.write("PATCH", &path, Some(body)).map(|v| {
+    // Choosing a log reads its workbook.
+    let saved = if workbook { srv.write_within("PATCH", &path, Some(body), WORKBOOK_TIMEOUT) } else { srv.write("PATCH", &path, Some(body)) };
+    saved.map(|v| {
         let v = v.get("data").unwrap_or(&v);
         let notice = v["experimental"]["notice"].as_str().map(str::to_owned);
         (opencode_kit::project::with_project_scope(srv.project_scope(), || parse_project(v)), notice)
@@ -439,14 +441,14 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
         }
         SettingsRequest::PatchProject { id, field, body } => {
-            let (result, notice) = match patch_project(srv, &id, body) {
+            let (result, notice) = match patch_project(srv, &id, body, matches!(field, ProjectField::Workbook(_))) {
                 Ok((project, notice)) => (Ok(project), notice),
                 Err(error) => (Err(error), None),
             };
             SettingsReply::ProjectPatched { field, result, notice, id }
         }
         SettingsRequest::RenameProject { id, name } => {
-            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })).map(|(project, _)| project) }
+            SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name }), false).map(|(project, _)| project) }
         }
         SettingsRequest::DisconnectProvider { server, id, name } => {
             let result = srv.integration(&id, None).and_then(|i| {
