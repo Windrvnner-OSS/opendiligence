@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, desc, eq, gt, isNotNull, isNull, lte, min, or } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, lte, min, or, type SQL } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -393,26 +393,19 @@ const layer = Layer.effect(
       if (!Installation.desktop) return info(record)
       const shown = { ...info(record), problem: yield* problem(record) }
       const { lastOutcome, lastMessageID } = record.history
-      if (!lastMessageID || (lastOutcome !== "fired" && lastOutcome !== "late")) return shown
+      if (!lastMessageID) return shown
       const message = yield* db
         .select({ sessionID: SessionMessageTable.session_id, seq: SessionMessageTable.seq })
         .from(SessionMessageTable)
         .where(eq(SessionMessageTable.id, lastMessageID))
         .get()
         .pipe(Effect.orDie)
-      if (!message) return shown
-      const after = (type: "idle" | "assistant", order: typeof asc) =>
+      const find = (sessionID: SessionSchema.ID, order: SQL, ...where: SQL[]) =>
         db
           .select()
           .from(SessionMessageTable)
-          .where(
-            and(
-              eq(SessionMessageTable.session_id, message.sessionID),
-              eq(SessionMessageTable.type, type),
-              gt(SessionMessageTable.seq, message.seq),
-            ),
-          )
-          .orderBy(order(SessionMessageTable.seq))
+          .where(and(eq(SessionMessageTable.session_id, sessionID), ...where))
+          .orderBy(order)
           .get()
           .pipe(
             Effect.orDie,
@@ -422,13 +415,30 @@ const layer = Layer.effect(
                 : Effect.succeed(undefined),
             ),
           )
-      const idle = yield* after("idle", asc)
-      if (idle?.type === "idle")
-        return idle.outcome === "failed"
-          ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
-          : shown
-      const reply = yield* after("assistant", desc)
-      if (reply?.type !== "assistant" || !reply.retry) return shown
+      if (message && (lastOutcome === "fired" || lastOutcome === "late")) {
+        const idle = yield* find(
+          message.sessionID,
+          asc(SessionMessageTable.seq),
+          eq(SessionMessageTable.type, "idle"),
+          gt(SessionMessageTable.seq, message.seq),
+        )
+        if (idle?.type === "idle")
+          return idle.outcome === "failed"
+            ? { ...shown, lastOutcome: "failed" as const, lastOutput: idle.error?.message }
+            : shown
+      }
+      // While the chat still works on an earlier run, this run's message waits in the inbox.
+      const waiting = message
+        ? undefined
+        : yield* db
+            .select({ sessionID: SessionInboxTable.session_id })
+            .from(SessionInboxTable)
+            .where(eq(SessionInboxTable.id, lastMessageID))
+            .get()
+            .pipe(Effect.orDie)
+      const sessionID = message?.sessionID ?? waiting?.sessionID
+      const latest = sessionID && (yield* find(sessionID, desc(SessionMessageTable.seq)))
+      if (!latest || latest.type !== "assistant" || !latest.retry) return shown
       return { ...shown, problem: shown.problem ?? ("provider-retrying" as const) }
     })
 
