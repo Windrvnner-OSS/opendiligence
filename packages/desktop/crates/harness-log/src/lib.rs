@@ -94,6 +94,16 @@ pub fn reveal(path: &str) -> Result<browser_policy::VerifiedLocalPath, browser_p
     if record("reveal", &[("path", &verified.path)]) {
         return Ok(verified);
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // Without a desktop environment, `xdg-open` runs the file manager itself and ends only when
+        // its window closes. Wait just long enough to catch a failure.
+        let (done, result) = std::sync::mpsc::channel();
+        let path = verified.path.clone();
+        std::thread::spawn(move || done.send(browser_policy::reveal_in_file_manager(&path)));
+        result.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or(Ok(verified))
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     browser_policy::reveal_in_file_manager(&verified.path)
 }
 
