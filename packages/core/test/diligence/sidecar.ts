@@ -52,6 +52,7 @@ import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Bus } from "@opencode/core/bus"
+import { keepDatabase } from "../fixture/keep-database"
 import { offlineModels } from "../fixture/models"
 import { promptLocationNode } from "../fixture/prompt-location"
 import { testEffect } from "../lib/effect"
@@ -322,7 +323,30 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     // Reply due dates and expiry dates mean nothing without it.
     expect((yield* readInitial(selected.instructions)).text).toContain("Today's date: ")
     expect((yield* readInitial(selected.instructions)).text).not.toContain(".opencode")
-    expect(JSON.stringify((yield* call("read", { path: "VDR" })).content)).not.toContain("outside")
+    // A link is named wherever its files are left out, and never followed.
+    const linked = "Not included, because links to files and folders are not followed: VDR/outside."
+    const folder = yield* call("read", { path: "VDR" })
+    expect(folder.output).toMatchObject({ entries: ["claim.txt", "denied.txt"] })
+    for (const result of [
+      folder,
+      yield* call("glob", { pattern: "**/*.txt" }),
+      yield* call("glob", { pattern: "**/*.txt", path: "VDR/outside" }),
+      yield* call("grep", { pattern: "Excluded" }),
+      yield* call("deal_changes", {}),
+    ]) {
+      const content = JSON.stringify(result.content)
+      expect(content).toContain(linked)
+      // The user sees it too, not only the assistant.
+      expect(result.metadata).toMatchObject({ warning: { details: expect.arrayContaining([linked]) } })
+      expect(content).not.toContain("Private.txt")
+    }
+    expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", path: "VDR/claim.txt" })).content)).not.toContain(
+      "outside",
+    )
+    expect((yield* call("read", { path: "VDR/outside" }).pipe(Effect.flip)).message).toBe(linked)
+    expect((yield* call("read", { path: "VDR/outside/Private.txt" }).pipe(Effect.flip)).message).toBe(
+      linked.replace("outside", "outside/Private.txt"),
+    )
     expect((yield* call("read", { path: "VDR/denied.txt" }).pipe(Effect.result))._tag).toBe("Failure")
     expect(JSON.stringify((yield* call("grep", { pattern: "Atlas", include: "VDR/**/*.txt" })).content)).toContain(
       "Atlas unique phrase",
@@ -344,8 +368,18 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
       expect((yield* prompt(lead.id, file))._tag).toBe("Success")
       expect((yield* prompt(lead.id, "Private.txt"))._tag).toBe("Failure")
     })
-    const initial = JSON.stringify((yield* call("deal_changes", {})).content)
+    const checked = yield* call("deal_changes", {})
+    // The user sees the notes too, not only the assistant.
+    expect(checked.metadata).toMatchObject({
+      warning: {
+        summary: "Some files not checked",
+        details: [expect.stringContaining("This deal was first checked at "), linked],
+      },
+    })
+    const initial = JSON.stringify(checked.content)
     expect(initial).not.toContain("claim.txt")
+    // Without this, a first check looks the same as a deal in which nothing changed.
+    expect(initial).toContain("This deal was first checked at ")
     yield* write("VDR/new.txt", "New arrival")
     yield* checkSource("VDR/new.txt", "New arrival")
     expect((yield* prompt(lead.id, "Log.txt"))._tag).toBe("Failure")
@@ -358,9 +392,24 @@ it.live("desktop Core limits real tool snapshots, attachments and restored sessi
     yield* write("VDR/claim.txt", "Atlas unique phrase. Revised source")
     yield* write("VDR/denied.txt", "Still denied")
     yield* write("VDR/00 - Archives/past.txt", "Superseded")
-    const report = JSON.stringify((yield* call("deal_changes", {})).content)
+    // Files that this chat may not read are not named in the notes either.
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.join(root, "VDR/linked"))
+      await fs.symlink(path.join(root, "Private.txt"), path.join(root, "VDR/linked/denied.txt"))
+    })
+    const latest = yield* call("deal_changes", {})
+    expect(JSON.stringify(latest.metadata)).toContain(linked)
+    expect(JSON.stringify(latest.metadata)).not.toContain("denied.txt")
+    const search = yield* call("grep", { pattern: "Excluded" })
+    expect(search.metadata).toMatchObject({
+      warning: {
+        details: expect.arrayContaining(["Partial search: read permission unavailable for one or more files.", linked]),
+      },
+    })
+    expect(JSON.stringify(search.content)).not.toContain("denied.txt")
+    const report = JSON.stringify(latest.content)
     for (const path of ["VDR/new.txt", "VDR/claim.txt", "Fees/Fee.txt", "Log.txt"]) expect(report).toContain(path)
-    for (const value of ["Private.txt", "outside", "denied.txt", "past.txt", "Revised source", root])
+    for (const value of ["Private.txt", "denied.txt", "past.txt", "Revised source", root])
       expect(report).not.toContain(value)
     expect((yield* Diligence.check(db, child.id)).folders).toContain("Fees")
     const scratch = yield* Project.scratch(yield* FSUtil.Service, yield* Global.Service)
@@ -566,7 +615,10 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const warned = { warning: { details: [all] } }
     expect((yield* call("grep", { pattern: "Lease" })).metadata).toMatchObject(warned)
     expect((yield* call("glob", { pattern: "**/*", limit: 1 })).metadata).toMatchObject(warned)
-    expect(yield* text("deal_changes", {})).toContain(all)
+    const checked = yield* call("deal_changes", {})
+    expect(JSON.stringify(checked.content)).toContain(all)
+    expect(checked.metadata).toMatchObject({ warning: { summary: "Archive folders not checked" } })
+    expect(checked.metadata).not.toHaveProperty("warning.minor")
     const texts = skipped("Archive (2), Evidence/Terms/00 - Archives (1), Evidence/Terms/99_ARCHIVE (1)")
     expect(yield* text("grep", { pattern: "Lease", include: "*.txt" })).toContain(texts)
     expect(yield* text("glob", { pattern: "**/*.txt" })).toContain(texts)
@@ -575,6 +627,12 @@ it.live("discovery omits superseded answers before paging, and read lists and op
     const whole = yield* call("grep", { pattern: "Lease", path: "Evidence/Terms/Archive Policy" })
     expect(whole.metadata).not.toHaveProperty("warning")
     expect(current.metadata).not.toHaveProperty("warning")
+    // Every check says since when changes are known. Alone, that must not look like something is missing.
+    yield* write("Lease.txt", "Lease")
+    yield* projects.update({ projectID: project.id, selection: { folders: [], files: ["Lease.txt"] } })
+    expect((yield* call("deal_changes", {})).metadata).toMatchObject({
+      warning: { summary: "Earlier changes not known", minor: true },
+    })
   }),
 )
 
@@ -1378,8 +1436,9 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     const project = yield* projects.resolve(location.directory)
     const root = location.directory
     const names = ["Cabinet/a.pdf", "Cabinet/b.pdf", "Shelf/k.pdf", "loose.pdf"]
+    const late = "Shelf/late.pdf"
+    const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
     yield* Effect.promise(async () => {
-      const pdf = path.join(import.meta.dir, "../fixtures/pdf/plain.pdf")
       await Promise.all(["Cabinet", "Shelf"].map((name) => fs.mkdir(path.join(root, name))))
       await Promise.all(names.map((name) => fs.copyFile(pdf, path.join(root, name))))
     })
@@ -1388,7 +1447,7 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     const stored = () =>
       savedFiles(global.data)
         .map((row) => path.relative(root, row.file).split(path.sep).join("/"))
-        .filter((name) => names.includes(name))
+        .filter((name) => [...names, late].includes(name))
     const until = (expected: string[]) =>
       Effect.sync(stored).pipe(
         Effect.repeat({
@@ -1402,10 +1461,14 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     yield* select(["Cabinet", "Shelf"], ["loose.pdf"])
     yield* until(names)
 
-    // Deleted from the folder. The app notices when it reads the deal again.
-    yield* Effect.promise(() => fs.rm(path.join(root, "Cabinet/b.pdf")))
+    // Deleted from the folder. The app notices when it reads the deal again. It then lists the deal, and Windows
+    // refuses to rename a folder meanwhile: the text of a new file is only saved after that.
+    yield* Effect.promise(async () => {
+      await fs.rm(path.join(root, "Cabinet/b.pdf"))
+      await fs.copyFile(pdf, path.join(root, late))
+    })
     yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
-    yield* until(["Cabinet/a.pdf", "Shelf/k.pdf", "loose.pdf"])
+    yield* until(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
 
     // A drive that is away: its folder is missing, or an empty one is in its place.
     const away = root + "-away"
@@ -1424,7 +1487,7 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
     yield* select(["Cabinet", "Shelf"], ["loose.pdf", "another.pdf"])
     yield* looked(4)
     yield* Effect.sleep("100 millis")
-    expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", "loose.pdf"])
+    expect(stored()).toEqual(["Cabinet/a.pdf", "Shelf/k.pdf", late, "loose.pdf"])
     yield* Effect.promise(async () => {
       await fs.rmdir(root)
       await fs.rename(away, root)
@@ -1432,19 +1495,18 @@ it.live("removing or deleting a file also deletes its saved text, but not while 
 
     // Removed from the deal. The text is gone when the change is saved.
     expect((yield* select(["Shelf"])).experimental?.notice).toBeUndefined()
-    expect(stored()).toEqual(["Shelf/k.pdf"])
+    expect(stored()).toEqual(["Shelf/k.pdf", late])
 
     // If the text can't be deleted, the user is told.
     const file = path.join(global.data, `opendiligence-text-${Installation.current()!.id}.db`)
-    yield* Effect.promise(async () => {
+    const release = yield* Effect.promise(() => {
       const db = new SQLite(file)
       db.run("CREATE TRIGGER refuse BEFORE DELETE ON document_text BEGIN SELECT RAISE(ABORT, 'refused'); END")
       db.close()
-      await fs.rm(file + "-shm", { force: true })
-      await fs.mkdir(file + "-shm")
+      return keepDatabase(file)
     })
     expect((yield* select([])).experimental?.notice).toContain("text saved from removed files could not be deleted")
-    yield* Effect.promise(() => fs.rmdir(file + "-shm"))
+    yield* Effect.promise(release)
     expect((yield* select([], ["another.pdf"])).experimental?.notice).toBeUndefined()
     expect(stored()).toEqual([])
   }),

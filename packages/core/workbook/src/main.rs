@@ -272,7 +272,7 @@ fn catalog(book: &Workbook) -> Result<Value> {
             .map(|table| {
                 let (start, end) = (table.range.start, table.range.end);
                 let columns = [start.col, end.col].map(col_to_letters);
-                json!({"columns":columns,"rows":[start.row + 1, end.row + 1],"totals":table.totals_rows > 0})
+                json!({"columns":columns,"rows":[start.row + 1, end.row + 1],"totals":table.totals_rows > 0,"headings":table.header_rows > 0})
             })
             .collect::<Vec<_>>();
         let merged = (model.merges.iter())

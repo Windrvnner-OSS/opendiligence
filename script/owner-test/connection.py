@@ -320,8 +320,8 @@ def check_chat(api, project, requests, notes, original, office, process):
             "The fixture was not offered as a Q&A log")
     binding = {"file": WORKBOOK, "sheet": SHEET, "create": False}
     bound = expected(project_path, 200, {
-        "selection": {"files": [WORKBOOK], "folders": [], "experimental": {"qa": binding}},
-    }, "PATCH")["selection"]["experimental"]["qa"]
+        "selection": {"files": [WORKBOOK], "folders": [], "experimental": {"qa": [binding]}},
+    }, "PATCH")["selection"]["experimental"]["qa"][0]
     require(all(bound[key] == value for key, value in binding.items()), "Project did not bind the expected Q&A log")
     agent = expected("/api/agent/build" + query, 200)["data"]
     require(agent["name"] == "Analyze", "The installed lead agent is not Analyze")
