@@ -308,12 +308,17 @@ export const recover = Effect.gen(function* () {
       message: "The app closed before this Q&A draft was saved, so the draft is lost. Ask for it again.",
     }
     const failed = { sessionID, assistantMessageID: step.id, id: part.id, executed: part.executed === true, error }
+    const notice = {
+      sessionID,
+      assistantMessageID: step.id,
+      ordinal: step.content.filter((part) => part.type === "text").length,
+    }
     if (!settled) yield* bus.publish(SessionEvent.Tool.Failed, failed)
-    yield* bus.publish(
-      SessionEvent.Execution.Failed,
-      { sessionID, error },
-      { commit: (seq) => store.release(sessionID, seq) },
-    )
+    yield* bus.publishAll([
+      [SessionEvent.Text.Started, notice],
+      [SessionEvent.Text.Ended, { ...notice, text: error.message }],
+      [SessionEvent.Execution.Failed, { sessionID, error }, { commit: (seq: number) => store.release(sessionID, seq) }],
+    ])
   }
 })
 

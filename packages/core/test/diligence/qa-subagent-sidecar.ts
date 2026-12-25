@@ -632,9 +632,13 @@ for (const crashed of [false, true])
       yield* room.card
       const messages = yield* (yield* room.restart(crashed)).messages({ sessionID: room.sessionID, order: "asc" })
       expect(messages.findLast((message) => message.type === "assistant")).toMatchObject({
-        content: [{ type: "tool", name: "qa_write", state: { status: "error" } }],
+        // The window doesn't draw the error of a tool or of the whole run, so the chat says it in words.
+        content: [
+          { type: "tool", name: "qa_write", state: { status: "error" } },
+          { type: "text", text: lost },
+        ],
       })
-      // The chat ends the request with this error, and no model continues without the draft.
+      // No model continues without the draft.
       expect(messages.at(-1)).toMatchObject({ type: "idle", outcome: "failed", error: { message: lost } })
       expect(yield* room.answer).toBeUndefined()
     }),
