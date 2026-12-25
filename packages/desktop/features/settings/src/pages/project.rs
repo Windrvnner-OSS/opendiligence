@@ -86,6 +86,8 @@ pub struct State {
     /// Whether the server reported `LocationNotFoundError` for the loaded project's folder
     /// (`workspaces/location.tsx:63-77`, works on both local and remote servers).
     pub missing: bool,
+    /// The Q&A log that was saved when the folder was last checked, if it was gone.
+    pub missing_log: Option<String>,
     pub access: access::Access,
     access_filter: access::Filter,
     workbook: workbook::Draft,
@@ -122,6 +124,7 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.sent = (shown, meta.start.clone());
         st.failed.clear();
         st.missing = false;
+        st.missing_log = None;
         st.access_filter = access::Filter::default();
         st.workbook = workbook::Draft::default();
     }
@@ -139,10 +142,14 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
 
 /// Looks for the open project's folder and lists what is in it.
 fn check_location(s: &mut dyn SettingsHost, reset: bool) {
+    // A new log is created on its first save.
+    let log = active_project_id(s)
+        .and_then(|id| project_meta(&id).selection)
+        .and_then(|selection| selection.experimental.qa.as_deref().filter(|log| !log.create).map(|log| log.file.clone()));
     let st = &mut s.settings_pages_mut().project;
     let dir = st.dir.clone();
     if let access::Effect::CheckLocation = st.access.step(access::Event::Load { dir: &dir, reset }) {
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir }));
+        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckProjectLocation { dir, log }));
     }
 }
 

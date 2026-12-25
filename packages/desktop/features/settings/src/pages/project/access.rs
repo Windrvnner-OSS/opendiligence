@@ -1,5 +1,7 @@
 //! Readable entries are loaded on the settings worker. Only the banker sees the full list.
 use opencode_i18n::t;
+use opencode_kit::integration::location_query;
+use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_kit::{client::Server, project::ProjectSelection};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
@@ -10,6 +12,7 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 
 use super::{COPY, Field, Project, SettingsHost, TITLE, patch, project_meta};
+use crate::jobs::SettingsReply;
 use crate::switch;
 use super::workbook;
 use crate::pages::{filter_field, ghost_button};
@@ -197,6 +200,29 @@ impl Access {
     }
 }
 
+/// Looks for the project folder and its Q&A log, and lists what is in the folder.
+pub(crate) fn check(srv: &Server, dir: String, log: Option<String>) -> SettingsReply {
+    let path = format!("/api/location{}", location_query(Some(&dir)));
+    let missing = match srv.get_json_with(&path, |bytes| {
+        opencode_kit::json::from_slice::<opencode_kit::json::lenient::StrictIgnored>(bytes)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(()) => Some(false),
+        Err(WireError { kind: WireKind::Status { tag: Some(tag), .. }, .. }) if tag == "LocationNotFoundError" => Some(true),
+        // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
+        Err(_) => None,
+    };
+    let entries = entries(srv, &dir);
+    // The server stops looking for the folder once it has loaded the project.
+    let missing = if matches!(entries, Err(Fault::Missing)) { Some(true) } else { missing };
+    let missing_log = log.filter(|file| {
+        let path = std::path::Path::new(&dir).join(file);
+        entries.is_ok() && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    });
+    SettingsReply::ProjectLocationChecked { entries, dir, missing_log, missing }
+}
+
 pub fn entries(server: &Server, dir: &str) -> Result<Vec<Entry>, Fault> {
     if !server.is_local() { return Err(Fault::Other("Could not load file access.".to_owned())); }
     let files = std::fs::read_dir(dir).map_err(|error| match error.kind() {
@@ -305,7 +331,16 @@ pub fn view<H: SettingsHost + opencode_ui::popup::PopupHost + 'static>(s: &H, p:
             let confirm = button("Remove access", ButtonVariant::Danger)
                 .on_press(|s: &mut H, tx: &mut Tx| finish_removal(s, true, tx))
                 .build(&kit(p));
-            let message = format!("Removing access to {} cancels current and queued work in this project. Your chats and unsent drafts stay here. You can continue with the remaining sources.", item.name);
+            let mut message = format!("Removing access to {} cancels current and queued work in this project. Your chats and unsent drafts stay here. You can continue with the remaining sources.", item.name);
+            if let Some(log) = selection.experimental.qa.as_deref()
+                && if item.folder { log.file.split_once('/').is_some_and(|(folder, _)| folder == item.name) } else { log.file == item.name }
+            {
+                message.push_str(&if item.folder {
+                    format!(" The project's Q&A log, {}, is in this folder. You will have to choose it again.", log.file)
+                } else {
+                    " This file is also the project's Q&A log. You will have to choose it again.".to_owned()
+                });
+            }
             body = body.child(text(message).font(COPY).color(p.muted).wrap())
                 .child(row().gap(8.0).child(cancel).child(confirm));
         }

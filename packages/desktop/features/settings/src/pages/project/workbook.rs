@@ -84,6 +84,7 @@ fn choose(s: &mut dyn SettingsHost, file: String, create: bool, tx: &mut Tx) {
         s.settings_pages_mut().project.workbook = Draft::New(file);
         return;
     }
+    s.settings_pages_mut().project.missing_log = None;
     qa_dialog::open(s, id, file);
 }
 
@@ -200,19 +201,26 @@ pub(super) fn view<H: SettingsHost + 'static>(
     let saving = matches!(s.settings_pages().project.access, Access::Saving(_));
     let workbook = selection.experimental.qa.as_deref();
     let replacing = workbook.is_some();
+    let missing = workbook.is_some_and(|log| s.settings_pages().project.missing_log.as_ref() == Some(&log.file));
     let saved = workbook.map_or_else(
         || {
             "Choose one workbook and sheet for Q&A updates. Other workbooks stay read-only."
                 .to_owned()
         },
-        |log| format!("{} · {}", log.file, log.sheet),
+        |log| {
+            if missing {
+                format!("{} is missing. Put it back, or choose another workbook.", log.file)
+            } else {
+                format!("{} · {}", log.file, log.sheet)
+            }
+        },
     );
     let mut body = col()
         .w_full()
         .pt(12.0)
         .gap(8.0)
         .child(text("Q&A log").font(TITLE).color(p.text))
-        .child(text(saved).font(COPY).color(p.muted).wrap_anywhere());
+        .child(text(saved).font(COPY).color(if missing { p.danger } else { p.muted }).wrap_anywhere());
     let file = match &s.settings_pages().project.workbook {
         Draft::Saved => {
             let folders = new_log_folder(selection).is_some();

@@ -63,6 +63,8 @@ pub enum SettingsRequest {
     },
     CheckProjectLocation {
         dir: String,
+        /// The project's saved Q&A log.
+        log: Option<String>,
     },
     LoadWorkbookSheets { id: String, file: String, attempt: u64 },
     PatchProject {
@@ -221,6 +223,8 @@ pub enum SettingsReply {
     ProjectLocationChecked {
         entries: Result<Vec<access::Entry>, access::Fault>,
         dir: String,
+        /// The Q&A log, if it is gone.
+        missing_log: Option<String>,
         /// `Some(true)` only on server-reported `LocationNotFoundError`; `None` leaves prior state intact.
         missing: Option<bool>,
     },
@@ -423,22 +427,8 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             };
             SettingsReply::ProjectExtensionsLoaded { dir, plugins, skills, sources, lsps }
         }
-        SettingsRequest::CheckProjectLocation { dir } => {
-            let path = format!("/api/location{}", location_query(Some(&dir)));
-            let missing = match srv.get_json_with(&path, |bytes| {
-                opencode_kit::json::from_slice::<opencode_kit::json::lenient::StrictIgnored>(bytes)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            }) {
-                Ok(()) => Some(false),
-                Err(WireError { kind: WireKind::Status { tag: Some(tag), .. }, .. }) if tag == "LocationNotFoundError" => Some(true),
-                // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
-                Err(_) => None,
-            };
-            let entries = access::entries(srv, &dir);
-            // The server stops looking for the folder once it has loaded the project.
-            let missing = if matches!(entries, Err(access::Fault::Missing)) { Some(true) } else { missing };
-            SettingsReply::ProjectLocationChecked { entries, dir, missing }
+        SettingsRequest::CheckProjectLocation { dir, log } => {
+            access::check(srv, dir, log)
         }
         SettingsRequest::LoadWorkbookSheets { id, file, attempt } => {
             SettingsReply::WorkbookSheetsLoaded { result: workbook_sheets(srv, &id, &file), id, attempt }
@@ -639,12 +629,13 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             st.apply_loaded(plugins, skills, sources, lsps);
         }
-        SettingsReply::ProjectLocationChecked { dir, missing, entries } => {
+        SettingsReply::ProjectLocationChecked { dir, missing, missing_log, entries } => {
             let st = &host.settings_pages().project;
             if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
                 return;
             }
             tx.instant();
+            host.settings_pages_mut().project.missing_log = missing_log;
             host.settings_pages_mut().project.access.step(access::Event::Loaded(entries));
             if let Some(missing) = missing {
                 host.settings_pages_mut().project.missing = missing;
