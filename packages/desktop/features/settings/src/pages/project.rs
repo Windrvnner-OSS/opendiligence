@@ -62,6 +62,7 @@ pub enum Field {
     Icon,
     Startup,
     Access,
+    Web,
     /// The Q&A log, with the number of the dialog that saves it.
     Workbook(Option<u64>),
 }
@@ -458,7 +459,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
             let typed = st.name.text.trim();
             json!({ "name": if typed == super::projects::folder_name(&x.directory) { "" } else { typed } })
         }
-        Field::Access | Field::Workbook(_) => return,
+        Field::Access | Field::Web | Field::Workbook(_) => return,
         Field::Startup if !Page::Worktrees.available() => return,
         Field::Startup => json!({ "commands": { "start": st.startup.text } }),
         Field::Icon => avatar::icon_patch(&x.icon.color, &x.icon.override_url),
@@ -467,7 +468,7 @@ fn save(s: &mut dyn SettingsHost, field: Field, tx: &mut Tx) {
 }
 
 fn patch(s: &mut dyn SettingsHost, id: &str, field: Field, body: Value, _tx: &mut Tx) {
-    if matches!(field, Field::Access | Field::Workbook(_)) && !s.can_write() { return; }
+    if matches!(field, Field::Access | Field::Web | Field::Workbook(_)) && !s.can_write() { return; }
     s.settings_pages_mut().project.failed.retain(|f| *f != field);
     s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::PatchProject { id: id.to_owned(), field, body }));
 }

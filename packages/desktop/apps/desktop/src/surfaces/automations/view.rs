@@ -17,7 +17,6 @@ const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 enum EmptyState {
-    Unavailable,
     Failed,
     Loading,
     NoCommand,
@@ -25,10 +24,6 @@ enum EmptyState {
 }
 
 pub fn page(s: &App, p: &Pal, panel_sz: [f32; 2]) -> El {
-    // The installed app keeps the navigation links but registers no scheduler or poll.
-    if crate::dirs::installed() && !s.kernel.slots.get(&AUTOMATIONS).fixture_mode {
-        return empty_page(s, p, EmptyState::Unavailable);
-    }
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
@@ -147,10 +142,6 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
 
 fn empty_page(s: &App, p: &Pal, state: EmptyState) -> El {
     let (heading, description) = match state {
-        EmptyState::Unavailable => (
-            t!("rune.automations.unavailable.title"),
-            Some(t!("rune.automations.unavailable.description")),
-        ),
         EmptyState::Failed => (t!("automations.failed"), None),
         EmptyState::Loading => (t!("automations.loading"), None),
         EmptyState::NoCommand => (t!("automations.empty.title"), None),
@@ -179,14 +170,7 @@ fn empty_page(s: &App, p: &Pal, state: EmptyState) -> El {
         .items_center()
         .child(col().w_full().gap(8.0).items_center().child(glyph).child(copy));
 
-    if matches!(state, EmptyState::Unavailable) {
-        let back = button(t!("ui.common.back"), ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .on_press(super::toggle)
-            .build(&kit(p))
-            .key("automations-back");
-        inner = inner.child(back);
-    } else if matches!(state, EmptyState::CanCreate) {
+    if matches!(state, EmptyState::CanCreate) {
         let cta = button(t!("automations.empty.cta"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .icon(&ic::PLUS)

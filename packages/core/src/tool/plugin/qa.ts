@@ -75,6 +75,8 @@ type State = { scope: Diligence.Scope; pins: WorkbookFiles.Pin[] } & (
     }
 )
 const stale = "This comparison is no longer current. Inspect the workbooks again."
+const lost =
+  "The app no longer holds this draft, for example because it restarted. Tell the banker, then inspect the workbooks again."
 const archivedLog = "Files in an Archive folder are old. Use a current workbook as the Q&A log."
 const bound = "This project already has a Q&A log. The banker can change it in Project Settings."
 // Other files can be added to the deal or removed while a comparison or save goes on.
@@ -84,7 +86,9 @@ const names = (pins: readonly WorkbookFiles.Pin[]) => pins.map((pin) => pin.file
 const failure = (message: string) => new ToolFailure({ message })
 const message = (e: unknown) => {
   if (Environment.isUnavailable(e)) return failure(Environment.unavailableMessage)
-  return failure(e instanceof Error && !("code" in e) ? e.message : stale)
+  const reason = WorkbookFiles.explain(e)
+  if (reason) return failure(`Nothing was saved. ${reason}`)
+  return failure(e instanceof Error ? e.message : stale)
 }
 const validate = <T>(fn: () => T) => Effect.try({ try: fn, catch: message })
 const attempt = <T>(fn: () => Promise<T>) => Effect.tryPromise({ try: fn, catch: message })
@@ -266,6 +270,7 @@ export const Plugin = {
         .orderBy(desc(SessionMessageTable.seq))
         .get()
         .pipe(Effect.orDie)
+      // The banker wrote an automation's prompt too, so a scheduled run is a request of its own.
       const user = yield* db
         .select({
           id: SessionMessageTable.id,
@@ -276,12 +281,13 @@ export const Plugin = {
         .where(
           and(
             eq(SessionMessageTable.session_id, call.sessionID),
-            // The banker's /goal is a request too. Only the goal plugin writes these notices, one per round.
+            // An automation's message or the banker's /goal is a request too. Only the goal plugin writes goal
+            // notices, one per round.
             or(
               eq(SessionMessageTable.type, "user"),
               and(
                 eq(SessionMessageTable.type, "synthetic"),
-                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'goal'`,
+                sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') IN ('automation', 'goal')`,
               ),
             ),
           ),
@@ -317,7 +323,8 @@ export const Plugin = {
       const resource = create ? path.dirname(absolute) : absolute
       yield* Effect.tryPromise({
         try: () => Diligence.resolveRead(scope, resource, create ? undefined : "file"),
-        catch: (e) => (Environment.isUnavailable(e) ? message(e) : failure(reason)),
+        catch: (e) =>
+          Environment.isUnavailable(e) || (reason === stale && WorkbookFiles.explain(e)) ? message(e) : failure(reason),
       })
       const target = yield* access.authorizeRead(resource, call)
       if (target.absolute !== resource || target.environment.id !== Environment.localID) return yield* failure(stale)
@@ -599,7 +606,8 @@ export const Plugin = {
           execute: (input, call) =>
             Effect.gen(function* () {
               const state = current.get(call.sessionID)
-              if (state?.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
+              if (!state) return yield* failure(lost)
+              if (state.kind !== "proposed" || state.proposal !== input.proposal) return yield* failure(stale)
               current.delete(call.sessionID)
               const { scope, pins, sheet, staged } = state
               const target = pins[0]!
@@ -712,7 +720,13 @@ export const Plugin = {
                     transaction,
                   )
                   yield* committed(settled)
-                  if (settled?.status === "original") yield* WorkbookRestore.forget(global.data, prepared, archived)
+                  // A share can lose the reply to a rename it carried out.
+                  if (settled?.status === "saved" || settled?.status === "created") return { pending, finished: true }
+                  if (settled?.status !== "original") {
+                    yield* Effect.logWarning("Could not confirm a workbook save", result.cause)
+                    return yield* failure(WorkbookRestore.unconfirmed)
+                  }
+                  yield* WorkbookRestore.forget(global.data, prepared, archived)
                   return yield* Effect.failCause(result.cause)
                 }, Effect.uninterruptible)
                 // Nothing cuts staging short, so the staged copy is always removed again. A Stop
