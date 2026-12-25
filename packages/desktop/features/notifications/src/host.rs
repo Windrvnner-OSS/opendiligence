@@ -7,6 +7,14 @@ use serde_json::Value;
 
 use crate::{Kinds, Notifier};
 
+/// One run of an automation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutomationRun {
+    pub id: String,
+    pub name: String,
+    pub number: u64,
+}
+
 /// An inline answer submitted from an actionable notification button or reply field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotificationReply<'a> {
@@ -109,6 +117,16 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     /// actionable toast button click).
     fn has_tab_for_root(&self, root_session_id: &str) -> bool {
         self.is_tab_open(root_session_id)
+    }
+
+    /// The automation `session_id` is running for, which posts whether or not its chat has a tab.
+    fn automation_run(&self, session_id: &str) -> Option<AutomationRun> {
+        let _ = session_id;
+        None
+    }
+    /// Opens the Automations page after a click on a notification that isn't about a chat.
+    fn open_automations(&mut self, tx: &mut Tx) {
+        let _ = tx;
     }
 
     /// Whether pending request `request_id` is currently loaded in this window.

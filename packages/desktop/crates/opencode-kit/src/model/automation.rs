@@ -90,6 +90,7 @@ impl AutomationOutcome {
 pub enum AutomationProblem {
     ChatDeleted,
     FolderUnavailable,
+    ProviderRetrying,
 }
 
 impl AutomationProblem {
@@ -97,6 +98,7 @@ impl AutomationProblem {
         match raw {
             "chat-deleted" => Some(Self::ChatDeleted),
             "folder-unavailable" => Some(Self::FolderUnavailable),
+            "provider-retrying" => Some(Self::ProviderRetrying),
             _ => None,
         }
     }

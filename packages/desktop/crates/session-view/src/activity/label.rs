@@ -354,6 +354,26 @@ fn shell_car(b: &events::Bucket) -> Car {
     car(format!("shell-{:?}", b.verb), events::verb_word(b.verb), Vec::new(), vec![shell_clause(b, text)])
 }
 
+/// What a finished automation tool did. One that failed or still runs counts as used.
+fn automation_done(name: &str, status: &opencode_kit::model::ToolStatus) -> Option<(&'static str, &'static str)> {
+    if *status != opencode_kit::model::ToolStatus::Completed {
+        return None;
+    }
+    Some(match name {
+        "automation_create" => ("Created", "an automation"),
+        "automation_update" => ("Changed", "an automation"),
+        "automation_pause" => ("Paused", "an automation"),
+        "automation_resume" => ("Resumed", "an automation"),
+        "automation_delete" => ("Deleted", "an automation"),
+        "automation_list" => ("Checked", "the automations"),
+        _ => return None,
+    })
+}
+
+fn automation_car(verb: &str, what: &str) -> Car {
+    car(format!("automation-{verb}"), verb, Vec::new(), vec![clause("automation", None, what.to_owned())])
+}
+
 /// The verb a mode names a group with.
 fn mode_verb(mode: Mode) -> &'static str {
     match mode {
@@ -385,6 +405,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut non_fallback_calls = false;
     let mut failed_reads = 0;
     let mut log_failures = LogFailures::default();
+    let mut automations: Vec<(&'static str, &'static str)> = Vec::new();
     let mut progress = None;
     // Each is kept once. The same words can be about other files, so the details count too.
     let mut warnings: Vec<&opencode_kit::model::ToolWarning> = Vec::new();
@@ -422,6 +443,13 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             counts.set_flag(Counts::FLAG_TOOL);
             counts.use_tool("Q&A log", false);
             log_failures.record(&t, sum);
+        } else if let Some(done) = automation_done(t.name, t.status) {
+            if !automations.contains(&done) {
+                automations.push(done);
+            }
+        } else if t.name.starts_with("automation_") {
+            counts.set_flag(Counts::FLAG_TOOL);
+            counts.use_tool("Automations", false);
         } else {
             counts.record_summary(t.name, sum, rule, script_steps);
         }
@@ -449,6 +477,25 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
     let edits = |m: Mode| m == Mode::Edit && !counts.files.is_empty();
     let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (!(m == Mode::Edit && script_steps) && counts.has_mode(m))) else {
+        let automation_cars = automations.iter().map(|&(verb, what)| automation_car(verb, what));
+        if let Some(&(verb, what)) = automations.first() {
+            let others: Vec<Clause> = automations[1..]
+                .iter()
+                .map(|(verb, what)| clause(format!("automation-{verb}"), None, format!("{} {what}", verb.to_lowercase())))
+                .chain(buckets.iter().zip(&launched).map(|(b, text)| shell_clause(b, text.clone())))
+                .collect();
+            return Some(Activity {
+                verb: verb.to_owned(),
+                chips: Vec::new(),
+                main: what.to_owned(),
+                main_clauses: vec![clause("automation", None, what.to_owned())],
+                others: others.iter().map(|c| c.text.clone()).collect(),
+                other_clauses: others,
+                other_chips: Vec::new(),
+                other_chips_verb: None,
+                cars: automation_cars.chain(buckets.iter().map(shell_car)).collect(),
+            });
+        }
         let first = buckets.first()?;
         let main = plural!("ui.timeline.event.shells", first.count);
         return Some(Activity {
@@ -537,6 +584,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         .iter()
         .cloned()
         .chain(warned.clone())
+        .chain(automations.iter().map(|(verb, what)| clause(format!("automation-{verb}"), None, format!("{} {what}", verb.to_lowercase()))))
         .chain(PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of))
         .chain(launched_clauses)
         .collect();
@@ -559,6 +607,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     if let Some(warned) = warned {
         cars.push(car("warning", "", Vec::new(), vec![warned]));
     }
+    cars.extend(automations.iter().map(|&(verb, what)| automation_car(verb, what)));
     if !files.is_empty() {
         cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), edit_clauses()));
     }

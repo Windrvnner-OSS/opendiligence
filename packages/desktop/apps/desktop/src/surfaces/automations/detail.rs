@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::App;
 
-use super::AUTOMATIONS;
-use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, outcome_note, problem_note, relative_time, status_label, trigger_time_span};
+use super::{AUTOMATIONS, attention};
+use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, outcome_note, delivered, problem_ink, problem_note, since, status_label, trigger_time_span, until};
 use super::parts::{
     BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
     selectable_text, session_link,
@@ -40,10 +40,16 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
         definition = definition.child(rule(p)).child(args.render(s, p, &entry.key));
     }
 
-    let output = if let Some(problem) = info.problem {
+    let waiting = attention::waiting(s, &entry.server, info);
+    let output = if let Some(heading) = waiting {
+        let words = "The automation goes on once you have answered in its chat.".to_owned();
+        Some(notice_card(p, entry, heading, words, p.text, true))
+    } else if let Some(problem) = info.problem {
         Some(problem_card(p, entry, problem))
     } else if failed {
         Some(failure_card(s, p, entry, busy))
+    } else if let (Some(chat), Some(at)) = (delivered(info), info.last_run_at) {
+        Some(reply_card(s, p, entry, chat, at))
     } else {
         info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()).map(|out| {
             Section {
@@ -52,7 +58,7 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
                 title: t!("automations.lastOutput"),
                 description: info.last_run_at.map(|at| {
                     row().w_full().flex_wrap().gap(6.0).center_y()
-                        .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
+                        .child(text(since(at, s.now_minute_ms())).font(META).color(p.muted))
                         .child(text("·").font(META).color(p.faint))
                         .child(instant_with_zone(p, format_date(at), at, &info.tz, META))
                 }),
@@ -70,7 +76,7 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
             .bar(session_view::scroller::Bar::ScrollView)
             .build::<App>(p, viewport, content)
     };
-    let header = header(p, entry, multi_project, failed, busy, running, width);
+    let header = header(p, entry, multi_project, failed, waiting, busy, running, width);
     let article = col().key("auto-detail-article").role("article").grow(1.0).shrink().min_w(0.0).min_h(0.0);
     if width < 720.0 {
         // Keep actions reachable without pinning a multi-line header in a short stacked pane.
@@ -85,7 +91,8 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
     )
 }
 
-fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool, running: bool, width: f32) -> El {
+#[allow(clippy::too_many_arguments)]
+fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, waiting: Option<&'static str>, busy: bool, running: bool, width: f32) -> El {
     let info = &entry.row;
     let is_event = matches!(info.trigger, AutomationTrigger::Event { .. });
     let live = info.status == AutomationStatus::Active && is_event;
@@ -97,8 +104,10 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
             .center_y()
             .child(rune_kit::Loader::new().size(12.0).build(&kit(p)))
             .child(text(t!("automations.status.running")).font(BODY).color(p.text))
+    } else if let Some(waiting) = waiting {
+        status_pill(p.warning, true, text(waiting).font(BODY).color(p.text))
     } else if let Some(problem) = info.problem {
-        status_pill(p.danger, true, text(problem_note(problem)).font(BODY).color(p.danger))
+        status_pill(problem_ink(p, problem), true, text(problem_note(problem)).font(BODY).color(problem_words(p, problem)))
     } else if failed {
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
     } else if expired && let Some(at) = info.expires {
@@ -249,7 +258,21 @@ fn problem_card(p: &Pal, entry: &Entry, problem: AutomationProblem) -> El {
                 format!("{}\nCheck that the folder is still there, that its drive is connected and that you may open it. {next}", info.directory),
             )
         }
+        AutomationProblem::ProviderRetrying => (
+            "The AI provider doesn't answer yet",
+            "The run keeps trying by itself. If this goes on, check your internet connection.".to_owned(),
+        ),
     };
+    notice_card(p, entry, heading, words, problem_words(p, problem), problem == AutomationProblem::ProviderRetrying)
+}
+
+/// The warning colour is too light to read as text.
+fn problem_words(p: &Pal, problem: AutomationProblem) -> rune::Color {
+    if problem == AutomationProblem::ProviderRetrying { p.text } else { p.danger }
+}
+
+/// `chat` adds a button that opens the automation's chat.
+fn notice_card(p: &Pal, entry: &Entry, heading: &'static str, words: String, ink: rune::Color, chat: bool) -> El {
     col()
         .key("auto-problem-card")
         .role("alert")
@@ -257,8 +280,38 @@ fn problem_card(p: &Pal, entry: &Entry, problem: AutomationProblem) -> El {
         .px(18.0)
         .py(16.0)
         .gap(6.0)
-        .child(text(heading).font(BODY_MED).color(p.danger).wrap())
+        .child(text(heading).font(BODY_MED).color(ink).wrap())
         .child(text(words).font(BODY).color(p.muted).wrap().w_full())
+        .children(chat.then(|| open_chat(p, entry)).flatten().map(|open| row().mt(6.0).child(open)))
+}
+
+fn open_chat(p: &Pal, entry: &Entry) -> Option<El> {
+    let (server, chat) = (entry.server.clone(), attention::chat(&entry.row)?.to_owned());
+    Some(
+        button("Open the chat", ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App, tx: &mut Tx| super::open_session(s, &server, &chat, tx))
+            .build(&kit(p))
+            .key("auto-open-chat"),
+    )
+}
+
+/// When the last run was, with the way to what it said.
+fn reply_card(s: &App, p: &Pal, entry: &Entry, chat: &str, at: i64) -> El {
+    col()
+        .key("auto-reply-card")
+        .w_full()
+        .px(18.0)
+        .py(16.0)
+        .gap(6.0)
+        .child(text("Last run").font(BODY_MED).color(p.text))
+        .child(
+            row().w_full().flex_wrap().gap(6.0).center_y()
+                .child(text(since(at, s.now_minute_ms())).font(META).color(p.muted))
+                .child(text("·").font(META).color(p.faint))
+                .child(instant_with_zone(p, format_date(at), at, &entry.row.tz, META)),
+        )
+        .child(row().child(session_link(p, "auto-reply-link", entry.server.clone(), chat, "Open the reply".to_owned(), BODY_MED)))
 }
 
 fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
@@ -275,7 +328,7 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         .center_y()
         .child(text(heading).font(BODY_MED).color(p.danger));
     if let Some(at) = info.last_run_at {
-        title_line = title_line.child(rune::el::text_fmt(format_args!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
+        title_line = title_line.child(rune::el::text_fmt(format_args!("· {}", since(at, s.now_minute_ms()))).font(BODY).color(p.muted));
     }
     let mut left = col().w_full().gap(6.0).child(title_line);
     if let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()) {
@@ -284,14 +337,16 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         left = left.child(session_view::scroller::scroller("auto-failure-output").build::<App>(p, vp, excerpt));
     }
 
+    // A prompt fails in its chat, mostly because of the key, the model or the network, which a new chat can't fix.
+    let chat = matches!(info.action, AutomationAction::Prompt { .. }).then(|| open_chat(p, entry)).flatten();
     let fix_entry = entry.clone();
-    let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
+    let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(chat.unwrap_or_else(|| {
         button(t!("automations.action.fixInSession"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App, tx: &mut Tx| super::fix_in_session(s, &fix_entry, tx))
             .build(&kit(p))
-            .key("auto-fix-in-session"),
-    );
+            .key("auto-fix-in-session")
+    }));
     if info.status == AutomationStatus::Paused {
         let resume_entry = entry.clone();
         btns = btns.child(
@@ -361,7 +416,7 @@ fn details(s: &App, p: &Pal, entry: &Entry) -> El {
             .flex_wrap()
             .gap(4.0)
             .center_y()
-            .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
+            .child(text(until(at, s.now_minute_ms())).font(META).color(p.muted))
             .child(text("·").font(META).color(p.faint))
             .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
         rows = rows.child(field(p, t!("automations.nextRunLabel"), next_val));
